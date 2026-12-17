@@ -331,7 +331,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	mcpGatewayStore, err := mcpgateway.NewStore(
 		ts.DB,
 		creds,
-		encKV,
 		atgrp.NewStore(ts.DB, ts.SpaceStore),
 		http.DefaultClient,
 		MCPOAuthCallbackURL,

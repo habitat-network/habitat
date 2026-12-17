@@ -17,11 +17,14 @@
 //     provider, named "mcp:" + the server's name. Each member then connects with
 //     StartAuthorization, which returns the authorization URL to send their
 //     browser to, and CompleteAuthorization, called from pear's OAuth callback.
-//     Each member's tokens are stored in the encrypted keyval store and
-//     refreshed by pear as needed.
 //   - AuthTypeToken: each member supplies their own bearer token (for example
-//     a personal access token) with ConnectWithToken, which stores it
-//     encrypted. Pear never refreshes it.
+//     a personal access token) with ConnectWithToken. Pear never refreshes it.
+//
+// Either way, a member's sign-in is their connection of the credentials
+// store's mcp provider, named "mcp:" + the server's name and granted to
+// credentials.ConsumerMCPGateway. The credentials store holds the tokens,
+// refreshes them, and applies them to the gateway's requests (see
+// Downstream); none leaves it.
 //   - AuthTypeManual: the server needs no auth, and every member is connected
 //     automatically.
 //

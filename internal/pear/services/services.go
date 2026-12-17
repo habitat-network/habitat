@@ -536,13 +536,12 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 
 	// Org-configured MCP servers, their OAuth clients as integrations, and
-	// members' OAuth tokens for them. Org admins choose the servers' URLs, so
-	// OAuth discovery and token requests only reach public addresses unless
-	// allowed for development.
+	// members' sign-ins to them as connections. Org admins choose the
+	// servers' URLs, so OAuth discovery and requests to them only reach
+	// public addresses unless allowed for development.
 	s.MCPGatewayStore, err = mcpgateway.NewStore(
 		s.DB,
 		s.Credentials,
-		secretKV,
 		s.Groups,
 		outbound,
 		cfg.Origin()+mcpgateway.OAuthCallbackPath,

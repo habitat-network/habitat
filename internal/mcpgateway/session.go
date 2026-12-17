@@ -33,8 +33,8 @@ const DefaultServerTimeout = 10 * time.Second
 // maxConcurrentServers bounds how many servers ForEach reaches at once.
 const maxConcurrentServers = 8
 
-// WithSession opens an MCP client session to server on did's behalf,
-// refreshing did's access token if need be, calls fn with it, and ends it.
+// WithSession opens an MCP client session to server on did's behalf, calls
+// fn with it, and ends it. did's access token is refreshed as need be.
 // It's the one way pear talks to a member's connected server.
 //
 // fn must use the context it's given for every call on the session: it has
@@ -95,51 +95,41 @@ func ForEach[T any](
 	_ = g.Wait()
 }
 
-// Downstream is how pear reaches a member's connected MCP server: its URL,
-// the headers that authorize the member's requests to it, and the HTTP client
-// to make them with (the store's, so they're restricted the same way as its
-// own requests to the server). Open a session to it with WithSession.
+// Downstream is how pear reaches a member's connected MCP server: its URL and
+// the HTTP client to reach it with. For an OAuth or token server the client's
+// transport is the credential store's, which sends the member's token (and
+// refreshes it) itself, so no caller ever sees it; for a manual server it is
+// the store's client. Open a session to it with WithSession.
 type Downstream struct {
-	URL     string
-	Headers map[string]string
-	Client  *http.Client
+	URL    string
+	Client *http.Client
 }
 
-// connect opens an MCP client session to d over streamable HTTP, sending d's
-// headers with every request. The caller closes the session.
+// connect opens an MCP client session to d over streamable HTTP. The caller
+// closes the session.
 //
 // ctx must not carry the values of an inbound MCP request; see
 // sessionContext.
 func (d *Downstream) connect(ctx context.Context) (*mcp.ClientSession, error) {
-	base := http.DefaultTransport
-	if d.Client != nil && d.Client.Transport != nil {
-		base = d.Client.Transport
+	httpClient := http.DefaultClient
+	if d.Client != nil {
+		// Without the client's Timeout, which would cut off a long tool call
+		// or the session's event stream: sessions are bounded by ctx.
+		httpClient = &http.Client{
+			Transport:     d.Client.Transport,
+			CheckRedirect: d.Client.CheckRedirect,
+			Jar:           d.Client.Jar,
+		}
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "habitat-pear", Version: "0.1.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:   d.URL,
-		HTTPClient: &http.Client{Transport: headerRoundTripper{headers: d.Headers, base: base}},
+		HTTPClient: httpClient,
 	}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect to mcp server: %w", err)
 	}
 	return session, nil
-}
-
-// headerRoundTripper adds static headers to every outgoing request,
-// authorizing calls to a connected MCP server on the caller's behalf, then
-// sends it with base.
-type headerRoundTripper struct {
-	headers map[string]string
-	base    http.RoundTripper
-}
-
-func (t headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	for name, value := range t.headers {
-		req.Header.Set(name, value)
-	}
-	return t.base.RoundTrip(req)
 }
 
 // sessionContext returns a context with ctx's deadline, cancellation and

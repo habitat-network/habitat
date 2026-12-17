@@ -6,27 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
-	"github.com/habitat-network/habitat/internal/keyval"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
-
-// FlowsNamespace is the keyval namespace in-progress authorizations are
-// stored under, keyed by their OAuth state, for flowTTL.
-const FlowsNamespace = "mcp_oauth_flows"
-
-// flowTTL is how long a member has to finish authorizing with a server once
-// they've started.
-const flowTTL = 10 * time.Minute
 
 // serverRow is the GORM model for an org's MCP server.
 type serverRow struct {
@@ -39,14 +30,14 @@ type serverRow struct {
 	// AuthTypeOAuth server's client and endpoints, or "" for a token or
 	// manual server.
 	IntegrationID credentials.IntegrationID `gorm:"column:integration_id;size:64;not null;default:''"`
-	// Generation is random, and new each time a server is added. Members'
-	// tokens are bound to it, so a removed server's tokens, which keyval
-	// can't enumerate to delete, never reach one re-added under its name.
+	// Legacy: Generation bound members' vault tokens to the row they were
+	// issued for. Nothing reads it; new rows write a random one because the
+	// column is NOT NULL.
 	Generation string `gorm:"column:generation;not null"`
 
 	// Legacy: OAuth is the OAuth client configuration of a server added
 	// before integrations, in oauth_ columns. New rows leave it empty.
-	OAuth oauthConfig `gorm:"embedded;embeddedPrefix:oauth_"`
+	OAuth legacyOAuthColumns `gorm:"embedded;embeddedPrefix:oauth_"`
 	// Legacy: OAuthClientSecretEnc is OAuth's client secret encrypted with
 	// encrypt.EncryptCBOR, of a server added before integrations. New rows
 	// leave it empty.
@@ -57,6 +48,21 @@ type serverRow struct {
 }
 
 func (serverRow) TableName() string { return "mcp_servers" }
+
+// Legacy: legacyOAuthColumns are the oauth_ columns of mcp_servers, which
+// rows added before integrations hold and nothing in this package reads. They
+// are kept, with their names and types, until a later release drops them.
+type legacyOAuthColumns struct {
+	Resource              string `gorm:"column:resource;not null;default:''"`
+	Issuer                string `gorm:"column:issuer;not null;default:''"`
+	AuthURL               string `gorm:"column:auth_url;not null;default:''"`
+	TokenURL              string `gorm:"column:token_url;not null;default:''"`
+	IssParameterSupported bool   `gorm:"column:iss_parameter_supported;not null;default:false"`
+	// Scopes are space-separated.
+	Scopes    string `gorm:"column:scopes;not null;default:''"`
+	ClientID  string `gorm:"column:client_id;not null;default:''"`
+	AuthStyle int    `gorm:"column:auth_style;not null;default:0"`
+}
 
 // Models returns the GORM models this package persists, for db.Migrate.
 func Models() []any { return []any{&serverRow{}} }
@@ -69,20 +75,6 @@ func (r *serverRow) server() *Server {
 		AuthType:    r.AuthType,
 		URL:         r.URL,
 	}
-}
-
-// grant names did's tokens for r.
-func (r *serverRow) grant(did syntax.DID) grant {
-	return grant{org: r.OrgDID, server: r.Name, generation: r.Generation, did: did}
-}
-
-// flow is an in-progress authorization, as stored in keyval.
-type flow struct {
-	OrgID      syntax.DID
-	Server     ServerName
-	Generation string
-	DID        syntax.DID
-	Verifier   string
 }
 
 // OrgMemberships lists the org.atgrp groups a user belongs to, by their
@@ -114,8 +106,8 @@ type ServerConfig interface {
 		update ServerUpdate,
 	) (*Server, error)
 	// RemoveServer deletes an org's MCP server, with its integration and
-	// every connection on it. Members' vault tokens for it are left behind
-	// but never used again (see serverRow.Generation).
+	// every member's connection to it, so a server re-added under its name
+	// never reuses them.
 	RemoveServer(ctx context.Context, orgID syntax.DID, name ServerName) error
 	// ListServers lists the MCP servers configured for an org, sorted by
 	// name, along with whether did has connected to each one.
@@ -143,7 +135,7 @@ type MemberConnections interface {
 	// ErrAuthorizationNotFound for an unknown, used or expired state.
 	CompleteAuthorization(ctx context.Context, state, code, iss string) error
 	// ConnectWithToken connects did to orgID's token server name with token,
-	// did's own access token for it, which is stored encrypted. It returns
+	// did's own access token for it, replacing any token did gave before. It returns
 	// ErrTokenRequired for an empty token, and ErrTokenNotSupported for an
 	// OAuth server, which is connected to with StartAuthorization instead.
 	ConnectWithToken(
@@ -153,19 +145,16 @@ type MemberConnections interface {
 		name ServerName,
 		token string,
 	) error
-	// DisconnectServer deletes did's tokens for orgID's OAuth or token server name, or
-	// returns ErrNotConnected if there are none.
+	// DisconnectServer deletes did's connection to orgID's OAuth or token
+	// server name, or returns ErrNotConnected if there is none.
 	DisconnectServer(ctx context.Context, did syntax.DID, orgID syntax.DID, name ServerName) error
 }
 
 type store struct {
 	db *gorm.DB
-	// creds holds OAuth servers' clients, as integrations.
-	creds *credentials.Store
-	// vault holds members' tokens.
-	vault *tokenVault
-	// flows holds in-progress authorizations, keyed by their OAuth state.
-	flows  keyval.EncryptedStore
+	// creds holds OAuth servers' clients, as integrations, and members'
+	// sign-ins, as their connections.
+	creds  *credentials.Store
 	orgs   OrgMemberships
 	client *http.Client
 	// callbackURL is pear's OAuth redirect URI, where authorization servers
@@ -175,15 +164,14 @@ type store struct {
 	presetClients map[Preset]PresetClient
 }
 
-// NewStore returns a Store keeping server configuration in db, OAuth
-// servers' clients as integrations in creds, and members' tokens and
-// in-progress authorizations in encKV, which the store namespaces itself.
-// client makes every request to MCP servers and their authorization servers,
-// and callbackURL is the absolute URL pear serves its OAuth callback at.
+// NewStore returns a Store keeping server configuration in db, and OAuth
+// servers' clients and members' sign-ins in creds. client makes OAuth
+// discovery requests and every request to manual servers (creds' own clients
+// reach the others), and callbackURL is the absolute URL pear serves its
+// OAuth callback at.
 func NewStore(
 	db *gorm.DB,
 	creds *credentials.Store,
-	encKV keyval.EncryptedStore,
 	orgs OrgMemberships,
 	client *http.Client,
 	callbackURL string,
@@ -204,8 +192,6 @@ func NewStore(
 	s := &store{
 		db:          db,
 		creds:       creds,
-		vault:       newTokenVault(encKV, client),
-		flows:       encKV.Namespace(FlowsNamespace),
 		orgs:        orgs,
 		client:      client,
 		callbackURL: callbackURL,
@@ -246,43 +232,84 @@ func (s *store) getMemberRow(
 	return row, nil
 }
 
-// oauthConfig returns row's OAuth client configuration, with its client
-// secret, from its integration.
-func (s *store) oauthConfig(ctx context.Context, row *serverRow) (*oauthConfig, error) {
-	if row.IntegrationID == "" {
-		return nil, fmt.Errorf("mcp server %q has no oauth integration", row.Name)
+// connectionName names did's connection to an org's server, and the server's
+// integration.
+func connectionName(name ServerName) string { return "mcp:" + string(name) }
+
+// memberConnection finds a member's connection named for row among conns,
+// their connections in row's org. It may be stale: one on an integration
+// other than row's is left from a server removed while the member was
+// signing in to it (see isFor).
+func memberConnection(
+	row *serverRow,
+	conns []credentials.Connection,
+) (credentials.Connection, bool) {
+	i := slices.IndexFunc(conns, func(c credentials.Connection) bool {
+		return c.Provider == mcp.ID && c.Name == connectionName(row.Name)
+	})
+	if i < 0 {
+		return credentials.Connection{}, false
 	}
-	in, err := s.creds.LegacyIntegrationConfig(ctx, row.OrgDID, row.IntegrationID, mcp.ID)
-	if err != nil {
-		return nil, fmt.Errorf("get mcp server integration: %w", err)
-	}
-	ep, err := helpers.MCPOAuthEndpointsFrom(in.Config)
-	if err != nil {
-		return nil, err
-	}
-	secret, err := helpers.ClientSecret(in)
-	if err != nil {
-		return nil, err
-	}
-	scopes := in.Scopes
-	if len(scopes) == 0 {
-		scopes = ep.Scopes
-	}
-	return &oauthConfig{
-		Resource:              ep.Resource,
-		Issuer:                ep.Issuer,
-		AuthURL:               ep.AuthURL,
-		TokenURL:              ep.TokenURL,
-		IssParameterSupported: ep.IssParameterSupported,
-		Scopes:                scopes,
-		ClientID:              in.ClientID,
-		AuthStyle:             ep.AuthStyle,
-		ClientSecret:          secret,
-	}, nil
+	return conns[i], true
 }
 
-// integrationName names the integration of an org's server.
-func integrationName(name ServerName) string { return "mcp:" + string(name) }
+// isFor reports whether c, named for row, is a connection to it rather than
+// a stale one.
+func isFor(c credentials.Connection, row *serverRow) bool {
+	return c.Integration == row.IntegrationID
+}
+
+// getConnection returns did's connection to row, active or not, or
+// ErrNotConnected.
+func (s *store) getConnection(
+	ctx context.Context,
+	row *serverRow,
+	did syntax.DID,
+) (credentials.Connection, error) {
+	conns, err := s.creds.ListConnections(ctx, row.OrgDID, did)
+	if err != nil {
+		return credentials.Connection{}, fmt.Errorf("list mcp connections: %w", err)
+	}
+	c, ok := memberConnection(row, conns)
+	if !ok || !isFor(c, row) {
+		return credentials.Connection{}, ErrNotConnected
+	}
+	return c, nil
+}
+
+// connectInput is how did connects to row, replacing their connection to it
+// if they have one. A stale connection in the way is deleted.
+func (s *store) connectInput(
+	ctx context.Context,
+	row *serverRow,
+	did syntax.DID,
+) (credentials.ConnectInput, error) {
+	in := credentials.ConnectInput{
+		Org:         row.OrgDID,
+		Member:      did,
+		Provider:    mcp.ID,
+		Integration: row.IntegrationID,
+		Name:        connectionName(row.Name),
+		Params:      credentials.Params{"url": row.URL},
+		Actor:       did,
+	}
+	conns, err := s.creds.ListConnections(ctx, row.OrgDID, did)
+	if err != nil {
+		return credentials.ConnectInput{}, fmt.Errorf("list mcp connections: %w", err)
+	}
+	c, ok := memberConnection(row, conns)
+	switch {
+	case !ok:
+	case isFor(c, row):
+		in.Reconnect = c.ID
+	default:
+		err := s.creds.DeleteConnection(ctx, row.OrgDID, c.ID, did)
+		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+			return credentials.ConnectInput{}, fmt.Errorf("delete stale mcp connection: %w", err)
+		}
+	}
+	return in, nil
+}
 
 // putIntegration discovers ns.URL's authorization server, registering
 // with it unless ns has a client, and stores the client and endpoints as
@@ -309,7 +336,7 @@ func (s *store) putIntegration(
 	config["url"] = ns.URL
 	in := credentials.NewIntegration{
 		Provider: mcp.ID,
-		Name:     integrationName(name),
+		Name:     connectionName(name),
 		Scopes:   ep.Scopes,
 		Config:   config,
 		Preset:   app,
@@ -421,9 +448,13 @@ func (s *store) RemoveServer(ctx context.Context, orgID syntax.DID, name ServerN
 	if err != nil {
 		return err
 	}
+	if err := s.deleteConnections(ctx, row); err != nil {
+		return err
+	}
 	if row.IntegrationID != "" {
-		if err := s.deleteIntegration(ctx, orgID, row.IntegrationID); err != nil {
-			return err
+		err := s.creds.DeleteIntegration(ctx, orgID, row.IntegrationID, "")
+		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+			return fmt.Errorf("delete mcp server client: %w", err)
 		}
 	}
 	res := s.db.WithContext(ctx).
@@ -438,26 +469,22 @@ func (s *store) RemoveServer(ctx context.Context, orgID syntax.DID, name ServerN
 	return nil
 }
 
-// deleteIntegration deletes every connection on the org's integration id,
-// so re-adding the server never reuses one, then the integration.
-func (s *store) deleteIntegration(
-	ctx context.Context,
-	orgID syntax.DID,
-	id credentials.IntegrationID,
-) error {
-	conns, err := s.creds.ListIntegrationConnections(ctx, orgID, id)
+// deleteConnections deletes every member's connection to row, so re-adding
+// the server never reuses one. A token server has no integration, so its
+// connections are those without one named for it.
+func (s *store) deleteConnections(ctx context.Context, row *serverRow) error {
+	conns, err := s.creds.ListIntegrationConnections(ctx, row.OrgDID, row.IntegrationID)
 	if err != nil {
 		return fmt.Errorf("list mcp server connections: %w", err)
 	}
 	for _, c := range conns {
-		err := s.creds.DeleteConnection(ctx, orgID, c.ID, "")
+		if c.Provider != mcp.ID || c.Name != connectionName(row.Name) {
+			continue
+		}
+		err := s.creds.DeleteConnection(ctx, row.OrgDID, c.ID, "")
 		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
 			return fmt.Errorf("delete mcp server connection: %w", err)
 		}
-	}
-	err = s.creds.DeleteIntegration(ctx, orgID, id, "")
-	if err != nil && !errors.Is(err, credentials.ErrNotFound) {
-		return fmt.Errorf("delete mcp server client: %w", err)
 	}
 	return nil
 }
@@ -473,19 +500,15 @@ func (s *store) listRows(ctx context.Context, orgID syntax.DID) ([]serverRow, er
 	return rows, nil
 }
 
-// connected reports whether did can reach row: always for a manual server,
-// and for an OAuth server if did holds tokens issued for it.
-func (s *store) connected(ctx context.Context, row *serverRow, did syntax.DID) (bool, error) {
+// connected reports whether a member whose connections in row's org are
+// conns can reach row: always for a manual server, else if they have an
+// active connection to it. One that needs reauthorization doesn't count.
+func connected(row *serverRow, conns []credentials.Connection) bool {
 	if row.AuthType == AuthTypeManual {
-		return true, nil
+		return true
 	}
-	_, err := s.vault.get(ctx, row.grant(did))
-	if errors.Is(err, ErrNotConnected) {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	return true, nil
+	c, ok := memberConnection(row, conns)
+	return ok && isFor(c, row) && c.Status == credentials.StatusActive
 }
 
 func (s *store) ListServers(
@@ -497,13 +520,16 @@ func (s *store) ListServers(
 	if err != nil {
 		return nil, err
 	}
+	conns, err := s.creds.ListConnections(ctx, orgID, did)
+	if err != nil {
+		return nil, fmt.Errorf("list mcp connections: %w", err)
+	}
 	out := make([]*ServerWithStatus, len(rows))
 	for i := range rows {
-		connected, err := s.connected(ctx, &rows[i], did)
-		if err != nil {
-			return nil, err
+		out[i] = &ServerWithStatus{
+			Server:    rows[i].server(),
+			Connected: connected(&rows[i], conns),
 		}
-		out[i] = &ServerWithStatus{Server: rows[i].server(), Connected: connected}
 	}
 	return out, nil
 }
@@ -521,59 +547,46 @@ func (s *store) StartAuthorization(
 	if row.AuthType == AuthTypeToken {
 		return "", ErrTokenRequired
 	}
-	cfg, err := s.oauthConfig(ctx, row)
+	in, err := s.connectInput(ctx, row, did)
 	if err != nil {
 		return "", err
 	}
-	state := rand.Text()
-	verifier := oauth2.GenerateVerifier()
-	if err := s.flows.PutEncrypted(ctx, state, flow{
-		OrgID:      orgID,
-		Server:     name,
-		Generation: row.Generation,
-		DID:        did,
-		Verifier:   verifier,
-	}, flowTTL); err != nil {
-		return "", fmt.Errorf("store mcp authorization: %w", err)
+	authURL, err := s.creds.StartConnection(ctx, in, s.callbackURL)
+	if err != nil {
+		return "", fmt.Errorf("start mcp authorization: %w", err)
 	}
-	return cfg.authorizationURL(s.callbackURL, state, verifier), nil
+	return authURL, nil
 }
 
 func (s *store) CompleteAuthorization(ctx context.Context, state, code, iss string) error {
 	if state == "" {
 		return ErrAuthorizationNotFound
 	}
-	// Consumed first, so a state can't be replayed even if exchanging fails.
-	var f flow
-	err := s.flows.ConsumeEncrypted(ctx, state, &f)
-	if errors.Is(err, keyval.ErrNotFound) {
+	callback := url.Values{"state": {state}}
+	if code != "" {
+		callback.Set("code", code)
+	}
+	if iss != "" {
+		callback.Set("iss", iss)
+	}
+	// The state is consumed first, so it can't be replayed even if
+	// completing fails.
+	_, err := s.creds.CompleteConnectionByState(ctx, state, callback)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, credentials.ErrFlowNotFound):
 		return ErrAuthorizationNotFound
-	} else if err != nil {
-		return fmt.Errorf("get mcp authorization: %w", err)
-	}
-	row, err := s.getRow(ctx, f.OrgID, f.Server)
-	if err != nil {
-		return err
-	}
-	if row.Generation != f.Generation {
-		// Removed, and re-added, while the member was authorizing.
+	case errors.Is(err, credentials.ErrNotFound):
+		// The server's integration, or the connection being replaced, went
+		// while the member was authorizing: the server was removed.
 		return ErrServerNotFound
+	default:
+		// The store keeps no distinction between a response the
+		// authorization server refused or pear couldn't verify, and a
+		// failure of its own.
+		return fmt.Errorf("%w: %w", ErrAuthorizationFailed, err)
 	}
-	cfg, err := s.oauthConfig(ctx, row)
-	if err != nil {
-		return err
-	}
-	if err := cfg.checkIssuer(iss); err != nil {
-		return err
-	}
-	if code == "" {
-		return fmt.Errorf("%w: no authorization code", ErrAuthorizationFailed)
-	}
-	token, err := cfg.exchange(ctx, s.client, s.callbackURL, code, f.Verifier)
-	if err != nil {
-		return err
-	}
-	return s.vault.put(ctx, row.grant(f.DID), token)
 }
 
 func (s *store) ConnectWithToken(
@@ -593,11 +606,14 @@ func (s *store) ConnectWithToken(
 	if token == "" {
 		return ErrTokenRequired
 	}
-	// A personal access token has no expiry or refresh token.
-	return s.vault.put(ctx, row.grant(did), &oauth2.Token{
-		AccessToken: token,
-		TokenType:   "Bearer",
-	})
+	in, err := s.connectInput(ctx, row, did)
+	if err != nil {
+		return err
+	}
+	if _, err := s.creds.ConnectWithForm(ctx, in, map[string]string{"token": token}); err != nil {
+		return fmt.Errorf("store mcp token: %w", err)
+	}
+	return nil
 }
 
 func (s *store) DisconnectServer(
@@ -610,11 +626,17 @@ func (s *store) DisconnectServer(
 	if err != nil {
 		return err
 	}
-	g := row.grant(did)
-	if _, err := s.vault.get(ctx, g); err != nil {
+	c, err := s.getConnection(ctx, row, did)
+	if err != nil {
 		return err
 	}
-	return s.vault.delete(ctx, g)
+	err = s.creds.DeleteConnection(ctx, orgID, c.ID, did)
+	if errors.Is(err, credentials.ErrNotFound) {
+		return ErrNotConnected
+	} else if err != nil {
+		return fmt.Errorf("delete mcp connection: %w", err)
+	}
+	return nil
 }
 
 func (s *store) ListConnectedServers(
@@ -635,13 +657,13 @@ func (s *store) ListConnectedServers(
 	if err != nil {
 		return nil, err
 	}
+	conns, err := s.creds.ListConnections(ctx, orgID, did)
+	if err != nil {
+		return nil, fmt.Errorf("list mcp connections: %w", err)
+	}
 	var out []*Server
 	for i := range rows {
-		connected, err := s.connected(ctx, &rows[i], did)
-		if err != nil {
-			return nil, err
-		}
-		if connected {
+		if connected(&rows[i], conns) {
 			out = append(out, rows[i].server())
 		}
 	}
@@ -661,25 +683,35 @@ func (s *store) Downstream(
 	if row.AuthType == AuthTypeManual {
 		return &Downstream{URL: row.URL, Client: s.client}, nil
 	}
-	g := row.grant(did)
-	token, err := s.vault.get(ctx, g)
+	c, err := s.getConnection(ctx, row, did)
 	if err != nil {
 		return nil, err
 	}
-	if token.needsRefresh() {
-		cfg, err := s.oauthConfig(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		if token, err = s.vault.refresh(ctx, g, cfg); err != nil {
-			return nil, err
-		}
+	if c.Status != credentials.StatusActive {
+		return nil, ErrNotConnected
+	}
+	rt, err := s.creds.Transport(ctx, credentials.Use{
+		Org:        orgID,
+		Connection: c.ID,
+		Consumer:   credentials.ConsumerMCPGateway,
+		Actor:      did,
+	})
+	if errors.Is(err, credentials.ErrDenied) {
+		// Not a member of the org, or the connection was just marked as
+		// needing reauthorization.
+		return nil, fmt.Errorf("%w: %w", ErrNotConnected, err)
+	} else if err != nil {
+		return nil, fmt.Errorf("reach mcp server: %w", err)
 	}
 	return &Downstream{
-		URL:    row.URL,
-		Client: s.client,
-		Headers: map[string]string{
-			"Authorization": token.oauth2().Type() + " " + token.AccessToken,
+		URL: row.URL,
+		Client: &http.Client{
+			Transport: rt,
+			// The transport never follows a redirect, and neither may its
+			// client: see credentials.Store.Transport.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}, nil
 }
