@@ -34,7 +34,14 @@ it("returns a subject's docs newest first", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    relation: "owner",
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   const rows = await docsFor(db, ALICE);
   expect(rows).toEqual([
@@ -61,7 +68,14 @@ it("excludes docs the subject has no grant on", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    relation: "owner",
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   expect(await docsFor(db, BOB)).toEqual([]);
 });
@@ -80,7 +94,14 @@ it("upserts on conflict rather than duplicating", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    relation: "owner",
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   expect(await docsFor(db, ALICE)).toHaveLength(1);
   expect((await docByUri(db, URI))?.title).toBe("Renamed");
@@ -120,7 +141,7 @@ it("personal mode excludes an org's docs even with a personal grant", async () =
     uri: `${ORG_DOC}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: ORG_DOC,
     subjectDid: ALICE,
-    relation: "manager",
+    access: ["read", "create", "update", "delete", "manage:update"],
   });
   await upsertConnectedOrg(db, {
     orgDid: ORG,
@@ -142,7 +163,7 @@ it("personal mode keeps another person's doc shared with the subject", async () 
     uri: `${URI}/${BOB}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: BOB,
-    relation: "reader",
+    access: ["read"],
   });
   // ALICE is a person, not a connected org, so her doc stays listed.
   await upsertConnectedOrg(db, { orgDid: ORG, name: "Org", connectedBy: BOB });
@@ -173,7 +194,7 @@ it("org mode includes a doc shared with the whole org", async () => {
     uri: `${ORG_DOC}/${ORG}/network.habitat.relationship.spaceRelation/self`,
     spaceUri: ORG_DOC,
     orgDid: ORG,
-    relation: "reader",
+    access: ["read"],
   });
   expect(await docsFor(db, BOB, ORG)).toEqual([orgDocSummary]);
 });
@@ -186,7 +207,7 @@ it("org mode includes a doc the subject holds a personal grant on", async () => 
     uri: `${ORG_DOC}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: ORG_DOC,
     subjectDid: ALICE,
-    relation: "manager",
+    access: ["read", "create", "update", "delete", "manage:update"],
   });
   expect(await docsFor(db, ALICE, ORG)).toEqual([orgDocSummary]);
   expect(await docsFor(db, BOB, ORG)).toEqual([]);
@@ -199,13 +220,13 @@ it("org mode lists a doc once when granted both ways", async () => {
     uri: `${ORG_DOC}/${ORG}/network.habitat.relationship.spaceRelation/self`,
     spaceUri: ORG_DOC,
     orgDid: ORG,
-    relation: "reader",
+    access: ["read"],
   });
   await upsertDocAccess(db, {
     uri: `${ORG_DOC}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: ORG_DOC,
     subjectDid: ALICE,
-    relation: "manager",
+    access: ["read", "create", "update", "delete", "manage:update"],
   });
   expect(await docsFor(db, ALICE, ORG)).toEqual([orgDocSummary]);
 });
@@ -218,7 +239,7 @@ it("org mode drops a doc once its org-wide grant is revoked", async () => {
     uri: relationUri,
     spaceUri: ORG_DOC,
     orgDid: ORG,
-    relation: "reader",
+    access: ["read"],
   });
   await deleteDocOrgAccess(db, relationUri);
   expect(await docsFor(db, BOB, ORG)).toEqual([]);
@@ -236,7 +257,14 @@ it("org mode excludes personal docs and other orgs' docs", async () => {
     uri: `${URI}/${ALICE}/network.habitat.relationship.userRelation/self`,
     spaceUri: URI,
     subjectDid: ALICE,
-    relation: "owner",
+    access: [
+      "read",
+      "create",
+      "update",
+      "delete",
+      "manage:update",
+      "manage:delete",
+    ],
   });
   const otherOrgDoc = "at:space/did:web:other.example/network.habitat.docs/xyz";
   await upsertDoc(db, {
@@ -249,7 +277,7 @@ it("org mode excludes personal docs and other orgs' docs", async () => {
     uri: `${otherOrgDoc}/did:web:other.example/network.habitat.relationship.spaceRelation/self`,
     spaceUri: otherOrgDoc,
     orgDid: "did:web:other.example",
-    relation: "reader",
+    access: ["read"],
   });
   expect(await docsFor(db, ALICE, ORG)).toEqual([]);
 });

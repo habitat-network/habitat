@@ -22,3 +22,19 @@ func TestParseAccess(t *testing.T) {
 		require.ErrorIs(t, err, ErrInvalidAccess, bad)
 	}
 }
+
+func TestParseAccessList(t *testing.T) {
+	got, err := ParseAccessList([]string{"delete", "read", "manage:update"})
+	require.NoError(t, err)
+	require.Equal(t, []Access{AccessRead, AccessDelete, AccessManageUpdate}, got,
+		"in AllAccess order")
+
+	for name, in := range map[string][]string{
+		"empty":     nil,
+		"unknown":   {"read", "owner"},
+		"duplicate": {"read", "read"},
+	} {
+		_, err := ParseAccessList(in)
+		require.ErrorIs(t, err, ErrInvalidAccess, name)
+	}
+}

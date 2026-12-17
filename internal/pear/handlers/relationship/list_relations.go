@@ -39,19 +39,29 @@ func ListRelations(s *services.Services, w http.ResponseWriter, r *http.Request)
 		httpx.WriteInvalidRequest(ctx, w, "invalid subjectType", nil)
 		return
 	}
+	var filter habitat_syntax.Access
+	if params.Access != "" {
+		var err error
+		if filter, err = habitat_syntax.ParseAccess(params.Access); err != nil {
+			httpx.WriteInvalidRequest(ctx, w, "failed to parse access", err)
+			return
+		}
+	}
 
 	views := make([]any, 0)
 
 	if params.SubjectType != "space" {
-		userViews, err := listUserRelationViews(s, ctx, space, params)
+		userViews, err := listUserRelationViews(s, ctx, space, params.SubjectDid, filter)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("list user relations: %w", err))
 			return
 		}
 		views = append(views, userViews...)
 	}
-	if params.SubjectType != "user" {
-		spaceViews, err := listSpaceRelationViews(s, ctx, space, params)
+	// subjectDid only filters userRelation records; a spaceRelation's subject
+	// is a space, never a DID.
+	if params.SubjectType != "user" && params.SubjectDid == "" {
+		spaceViews, err := listSpaceRelationViews(s, ctx, space, filter)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("list space relations: %w", err))
 			return

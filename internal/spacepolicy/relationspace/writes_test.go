@@ -43,11 +43,29 @@ func TestPolicySetUserRelationWritesOneRecordPerSubject(t *testing.T) {
 	require.ElementsMatch(t, writes, grant.Access)
 }
 
-func TestPolicySetUserRelationRefusesAccessNoRoleGrants(t *testing.T) {
+// A relation states exactly the access it grants, in the record's access
+// list, in the order of [habitat_syntax.AllAccess].
+func TestPolicySetRelationWritesAccessList(t *testing.T) {
 	store, _, space := newSpace(t)
-	_, err := relationspace.New(noAccess, store).SetUserRelation(t.Context(), space,
-		alice, []habitat_syntax.Access{habitat_syntax.AccessCreate})
-	require.ErrorIs(t, err, relationspace.ErrUnsupportedAccess)
+	p := relationspace.New(noAccess, store)
+	_, err := p.SetUserRelation(t.Context(), space, alice,
+		[]habitat_syntax.Access{habitat_syntax.AccessDelete, habitat_syntax.AccessCreate})
+	require.NoError(t, err)
+	_, err = p.SetSpaceRelation(t.Context(), space, team, habitat_syntax.AccessUpdate, readOnly)
+	require.NoError(t, err)
+
+	user := relations(t, store, space, habitat_syntax.UserRelationCollection)
+	require.Len(t, user, 1)
+	require.Equal(t, string(alice), user[0].Value["subject"])
+	require.Equal(t, []any{"create", "delete"}, user[0].Value["access"])
+	require.NotContains(t, user[0].Value, "relation")
+
+	spaceRel := relations(t, store, space, habitat_syntax.SpaceRelationCollection)
+	require.Len(t, spaceRel, 1)
+	require.Equal(t, team.String(), spaceRel[0].Value["subject"])
+	require.Equal(t, "update", spaceRel[0].Value["subjectAccess"])
+	require.Equal(t, []any{"read"}, spaceRel[0].Value["access"])
+	require.NotContains(t, spaceRel[0].Value, "subjectRole")
 }
 
 func TestPolicySetSpaceRelationKeyedBySubjectAndSubjectAccess(t *testing.T) {

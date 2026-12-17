@@ -10,23 +10,23 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-/** A relationship record granting a role to a user (by DID) on object (a space). The object is always the space this record is written into; groups are spaces too, so granting a role to a user on a group-space is just an ordinary user relation. Owned by the org repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
+/** A relationship record granting a user (by DID) access on the space it is written into. Groups are spaces too, so granting access to a user on a group-space is just an ordinary user relation. Owned by the space authority's repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
 type Main = { $type: "network.habitat.relationship.userRelation";
 
   /**
-   * DID of the user the role is granted to.
+   * DID of the user granted access.
    */
   "subject":l.DidString;
 
   /**
-   * Role granted on the object space (owner|manager|writer|reader).
+   * The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once.
    */
-  "relation":"owner" | "manager" | "writer" | "reader" | l.UnknownString;"createdAt"?:l.DatetimeString };
+  "access":("read" | "create" | "update" | "delete" | "manage:update" | "manage:delete" | l.UnknownString)[];"createdAt"?:l.DatetimeString };
 
 export type { Main };
 
-/** A relationship record granting a role to a user (by DID) on object (a space). The object is always the space this record is written into; groups are spaces too, so granting a role to a user on a group-space is just an ordinary user relation. Owned by the org repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
-const main = /*#__PURE__*/ l.record<"tid", Main>("tid", $nsid, /*#__PURE__*/ l.object({"subject":/*#__PURE__*/ l.string({"format":"did"}),"relation":/*#__PURE__*/ l.string<{"knownValues":["owner","manager","writer","reader"]}>(),"createdAt":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"}))}));
+/** A relationship record granting a user (by DID) access on the space it is written into. Groups are spaces too, so granting access to a user on a group-space is just an ordinary user relation. Owned by the space authority's repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
+const main = /*#__PURE__*/ l.record<"tid", Main>("tid", $nsid, /*#__PURE__*/ l.object({"subject":/*#__PURE__*/ l.string({"format":"did"}),"access":/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(), {"minLength":1,"maxLength":6}),"createdAt":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"}))}));
 
 export { main };
 

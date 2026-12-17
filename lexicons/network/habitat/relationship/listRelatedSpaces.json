@@ -4,12 +4,12 @@
     "defs": {
         "main": {
             "type": "query",
-            "description": "List the spaces on which a user holds a role, expanding space-role usersets (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space-role usersets) and built-in role implications. Returns only spaces the caller has the reader role on.",
+            "description": "List the spaces on which a user holds an access, directly or through space relations (groups, including org member/admin groups, are spaces, so group membership and nested groups resolve as space relations). Returns only spaces the caller holds read on.",
             "parameters": {
                 "type": "params",
                 "required": [
                     "did",
-                    "relation"
+                    "access"
                 ],
                 "properties": {
                     "did": {
@@ -17,15 +17,17 @@
                         "format": "did",
                         "description": "DID of the user."
                     },
-                    "relation": {
+                    "access": {
                         "type": "string",
-                        "enum": [
-                            "owner",
-                            "manager",
-                            "writer",
-                            "reader"
+                        "knownValues": [
+                            "read",
+                            "create",
+                            "update",
+                            "delete",
+                            "manage:update",
+                            "manage:delete"
                         ],
-                        "description": "The role to query for."
+                        "description": "The access to query for."
                     },
                     "spaceType": {
                         "type": "string",
@@ -48,7 +50,7 @@
                                 "type": "string",
                                 "format": "uri"
                             },
-                            "description": "URIs of spaces where the user holds the role."
+                            "description": "URIs of spaces where the user holds the access."
                         }
                     }
                 }

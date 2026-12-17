@@ -159,30 +159,30 @@ describe("ensureCommentsSpace", () => {
       // The doc's readers and writers can read and write its comments...
       {
         subject: DOC,
-        subjectRole: "reader",
-        relation: "reader",
+        subjectAccess: "read",
+        access: ["read"],
         space: COMMENTS_SPACE,
       },
       {
         subject: DOC,
-        subjectRole: "writer",
-        relation: "writer",
+        subjectAccess: "create",
+        access: ["read", "create", "update", "delete"],
         space: COMMENTS_SPACE,
       },
       // ...and, the other way round, a writer of the comments space (a
       // commenter) can read the doc, without a second grant on it.
       {
         subject: COMMENTS_SPACE,
-        subjectRole: "writer",
-        relation: "reader",
+        subjectAccess: "create",
+        access: ["read"],
         space: DOC,
       },
       // Doc managers manage the comments space, so any editor — not only
       // the owner who created it — can add a commenter.
       {
         subject: DOC,
-        subjectRole: "manager",
-        relation: "manager",
+        subjectAccess: "manage:update",
+        access: ["read", "create", "update", "delete", "manage:update"],
         space: COMMENTS_SPACE,
       },
     ]);

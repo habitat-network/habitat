@@ -4,10 +4,10 @@ package habitat
 
 // NetworkHabitatRelationshipSetSpaceRelationInput represents the input for network.habitat.relationship.setSpaceRelation
 type NetworkHabitatRelationshipSetSpaceRelationInput struct {
-	Relation    string `json:"relation"`
-	Space       string `json:"space"`
-	Subject     string `json:"subject"`
-	SubjectRole string `json:"subjectRole"`
+	Access        []string `json:"access"`
+	Space         string   `json:"space"`
+	Subject       string   `json:"subject"`
+	SubjectAccess string   `json:"subjectAccess"`
 }
 
 // NetworkHabitatRelationshipSetSpaceRelationOutput represents the output for network.habitat.relationship.setSpaceRelation

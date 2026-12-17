@@ -173,7 +173,7 @@ export async function anyDocFor(
 }
 
 // upsertDocAccess records or updates a live grant, keyed by
-// (subjectDid, spaceUri) — a user holds at most one role on a given space.
+// (subjectDid, spaceUri) — a user holds at most one relation on a given space.
 // uri (the relation record's own URI) is stored alongside purely so the
 // matching delete tombstone, which carries only that URI, can find this row.
 export async function upsertDocAccess(
@@ -182,7 +182,7 @@ export async function upsertDocAccess(
     uri: string;
     spaceUri: string;
     subjectDid: string;
-    relation: string;
+    access: string[];
   },
 ): Promise<void> {
   const row = { ...access, updatedAt: Date.now() };
@@ -193,7 +193,7 @@ export async function upsertDocAccess(
       target: [docAccess.subjectDid, docAccess.spaceUri],
       set: {
         uri: row.uri,
-        relation: row.relation,
+        access: row.access,
         updatedAt: row.updatedAt,
       },
     });
@@ -213,7 +213,7 @@ export async function upsertDocOrgAccess(
     uri: string;
     spaceUri: string;
     orgDid: string;
-    relation: string;
+    access: string[];
   },
 ): Promise<void> {
   const row = { ...access, updatedAt: Date.now() };
@@ -224,7 +224,7 @@ export async function upsertDocOrgAccess(
       target: [docOrgAccess.orgDid, docOrgAccess.spaceUri],
       set: {
         uri: row.uri,
-        relation: row.relation,
+        access: row.access,
         updatedAt: row.updatedAt,
       },
     });

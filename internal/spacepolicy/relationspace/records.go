@@ -7,54 +7,11 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// legacyRoleGrants is what each relationship role granted before relations
-// listed their access. Each role grants what the one below it does.
-var legacyRoleGrants = map[string][]habitat_syntax.Access{
-	"reader": {habitat_syntax.AccessRead},
-	"writer": {
-		habitat_syntax.AccessRead,
-		habitat_syntax.AccessCreate, habitat_syntax.AccessUpdate, habitat_syntax.AccessDelete,
-	},
-	"manager": {
-		habitat_syntax.AccessRead,
-		habitat_syntax.AccessCreate, habitat_syntax.AccessUpdate, habitat_syntax.AccessDelete,
-		habitat_syntax.AccessManageUpdate,
-	},
-	"owner": {
-		habitat_syntax.AccessRead,
-		habitat_syntax.AccessCreate, habitat_syntax.AccessUpdate, habitat_syntax.AccessDelete,
-		habitat_syntax.AccessManageUpdate, habitat_syntax.AccessManageDelete,
-	},
-}
-
-// legacyRoleCheck is the access that selects a role's holders on a subject
-// space: the one only that role and those above it held.
-var legacyRoleCheck = map[string]habitat_syntax.Access{
-	"reader":  habitat_syntax.AccessRead,
-	"writer":  habitat_syntax.AccessCreate,
-	"manager": habitat_syntax.AccessManageUpdate,
-	"owner":   habitat_syntax.AccessManageDelete,
-}
-
-// LegacyRoleGrants returns the access a relation record naming role, as
-// records did before they listed access, grants.
-func LegacyRoleGrants(role string) ([]habitat_syntax.Access, bool) {
-	access, ok := legacyRoleGrants[role]
-	return access, ok
-}
-
-// LegacyRoleCheck returns the access that a spaceRelation's legacy
-// subjectRole stands for on the subject space.
-func LegacyRoleCheck(role string) (habitat_syntax.Access, bool) {
-	access, ok := legacyRoleCheck[role]
-	return access, ok
-}
-
 // ParseRelation returns the grant a relation record in collection states, or
 // false when the record is not a valid relation. A userRelation is
 // {subject: did, access: [...]}; a spaceRelation is {subject: spaceURI,
-// subjectAccess, access: [...]}. Records in the older shape, which name one
-// role in relation (and subjectRole), are read too.
+// subjectAccess, access: [...]}. The access list names at least one access and
+// none twice.
 func ParseRelation(collection syntax.NSID, value map[string]any) (spacepolicy.Grant, bool) {
 	access, ok := parseGranted(value)
 	if !ok {
@@ -86,36 +43,28 @@ func ParseRelation(collection syntax.NSID, value map[string]any) (spacepolicy.Gr
 	}
 }
 
-// parseGranted reads the access a relation grants: its access list, or the
-// role an older record names.
+// parseGranted reads the access list a relation grants.
 func parseGranted(value map[string]any) ([]habitat_syntax.Access, bool) {
-	list, isList := value["access"].([]any)
-	if !isList {
-		role, _ := value["relation"].(string)
-		return LegacyRoleGrants(role)
-	}
-	if len(list) == 0 {
+	list, ok := value["access"].([]any)
+	if !ok {
 		return nil, false
 	}
-	access := make([]habitat_syntax.Access, 0, len(list))
+	names := make([]string, 0, len(list))
 	for _, item := range list {
-		s, _ := item.(string)
-		a, err := habitat_syntax.ParseAccess(s)
-		if err != nil {
+		s, ok := item.(string)
+		if !ok {
 			return nil, false
 		}
-		access = append(access, a)
+		names = append(names, s)
 	}
-	return access, true
+	access, err := habitat_syntax.ParseAccessList(names)
+	return access, err == nil
 }
 
 // parseSubjectAccess reads the access a spaceRelation's subjects hold on the
-// subject space: subjectAccess, or the role an older record names.
+// subject space.
 func parseSubjectAccess(value map[string]any) (habitat_syntax.Access, bool) {
-	if s, ok := value["subjectAccess"].(string); ok {
-		a, err := habitat_syntax.ParseAccess(s)
-		return a, err == nil
-	}
-	role, _ := value["subjectRole"].(string)
-	return LegacyRoleCheck(role)
+	s, _ := value["subjectAccess"].(string)
+	a, err := habitat_syntax.ParseAccess(s)
+	return a, err == nil
 }

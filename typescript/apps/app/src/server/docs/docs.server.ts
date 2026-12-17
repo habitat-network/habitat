@@ -5,6 +5,7 @@ import {
 } from "@atproto/syntax";
 import { network } from "api";
 import { Effect } from "effect";
+import { type Access, holds } from "./access";
 import { catchWhen, errorNamed, isRefusal } from "@/server/xrpc/errors";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace } from "@/server/xrpc/records";
@@ -39,9 +40,9 @@ export const createDocSpace = Effect.fn("createDocSpace")(function* (
   );
 });
 
-// checkRelation asks pear whether did holds relation on space. A caller who
-// doesn't already hold at least reader has the check endpoint reject the
-// query itself (it requires reader to call) rather than answer
+// checkRelation asks pear whether did holds access on space. A caller who
+// doesn't already hold read has the check endpoint reject the query itself
+// (it requires read to call) rather than answer
 // { allowed: false }; both mean "no". Pear turning the check down is a 4xx
 // (isRefusal), and so is a space that isn't one. Anything else (an expired
 // session, pear failing) isn't an answer, so it fails the Effect for the
@@ -49,7 +50,7 @@ export const createDocSpace = Effect.fn("createDocSpace")(function* (
 const checkRelation = Effect.fn("checkRelation")(function* (
   did: DidString,
   space: string,
-  relation: "writer" | "reader",
+  access: typeof holds.write | typeof holds.read,
 ) {
   if (!isSpaceRefString(space)) return false;
   // Asked as the member: the check answers for the caller.
@@ -57,7 +58,7 @@ const checkRelation = Effect.fn("checkRelation")(function* (
   return yield* xrpc
     .asUser(did)
     .atHost.call(relationship.checkUserRelation.main, {
-      params: { subject: did, relation, space },
+      params: { subject: did, access, space },
     })
     .pipe(
       Effect.map((res) => res.allowed),
@@ -69,7 +70,7 @@ const checkRelation = Effect.fn("checkRelation")(function* (
 // before handing out a doc's content: DocRoom itself has no ACL, so it would
 // otherwise fan out to whoever asks.
 export const hasDocAccess = (did: DidString, docId: string) =>
-  checkRelation(did, docId, "reader");
+  checkRelation(did, docId, holds.read);
 
 // DocRole is the caller's tier on a doc: an editor can change the
 // document itself, a commenter can only add comments to it, a viewer can
@@ -79,9 +80,9 @@ export type DocRole = "editor" | "commenter" | "viewer";
 // docRole resolves the caller's own tier on a doc, from three live
 // relation checks:
 //
-//   writer on the doc space      -> editor    (also true of the owner/a manager)
-//   writer on the comments space -> commenter (what a commenter grant writes)
-//   reader on the doc space      -> viewer
+//   create on the doc space      -> editor    (also true of the owner/a manager)
+//   create on the comments space -> commenter (what a commenter grant writes)
+//   read on the doc space        -> viewer
 //
 // The order is load-bearing, because the two spaces inherit from each
 // other (see SPACE_RELATIONS): an editor is a comments-space writer too,
@@ -103,9 +104,9 @@ export const docRole = Effect.fn("docRole")(function* (
 ) {
   const [isDocWriter, isCommentsWriter, isDocReader] = yield* Effect.all(
     [
-      checkRelation(did, docId, "writer"),
-      checkRelation(did, commentsSpaceUri(docId) ?? "", "writer"),
-      checkRelation(did, docId, "reader"),
+      checkRelation(did, docId, holds.write),
+      checkRelation(did, commentsSpaceUri(docId) ?? "", holds.write),
+      checkRelation(did, docId, holds.read),
     ],
     { concurrency: "unbounded" },
   );
@@ -120,7 +121,7 @@ export const docRole = Effect.fn("docRole")(function* (
 });
 
 // listUserGrants lists the user grants on space — every one, or only those
-// of filter's subject or relation.
+// of filter's subject, or whose access includes filter's access.
 //
 // A space that doesn't exist holds no grants, rather than being an error:
 // docs created before comments spaces were introduced have none, and pear
@@ -130,7 +131,7 @@ export const docRole = Effect.fn("docRole")(function* (
 export const listUserGrants = Effect.fn("listUserGrants")(function* (
   org: DidString,
   space: SpaceRefString,
-  filter: { subjectDid?: DidString; relation?: string } = {},
+  filter: { subjectDid?: DidString; access?: Access } = {},
 ) {
   const group = (yield* Xrpc).asGroup(org).atHost;
   return yield* group

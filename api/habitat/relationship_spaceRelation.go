@@ -6,11 +6,11 @@ import "encoding/json"
 
 // NetworkHabitatRelationshipSpaceRelation represents a network.habitat.relationship.spaceRelation record
 type NetworkHabitatRelationshipSpaceRelation struct {
-	LexiconTypeID string `json:"$type"`
-	CreatedAt     string `json:"createdAt,omitempty"`
-	Relation      string `json:"relation"`
-	Subject       string `json:"subject"`
-	SubjectRole   string `json:"subjectRole"`
+	LexiconTypeID string   `json:"$type"`
+	Access        []string `json:"access"`
+	CreatedAt     string   `json:"createdAt,omitempty"`
+	Subject       string   `json:"subject"`
+	SubjectAccess string   `json:"subjectAccess"`
 }
 
 // MarshalJSON sets $type to "network.habitat.relationship.spaceRelation" before encoding.

@@ -14,35 +14,19 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-var (
-	// ErrRelationNotFound is returned for a relation record that does not
-	// exist.
-	ErrRelationNotFound = errors.New("relation not found")
-	// ErrUnsupportedAccess is returned for access that no relation record can
-	// state yet. Records still name a role, so they grant only what one of the
-	// roles grants.
-	ErrUnsupportedAccess = errors.New("no relationship role grants exactly this access")
-)
+// ErrRelationNotFound is returned for a relation record that does not exist.
+var ErrRelationNotFound = errors.New("relation not found")
 
-// legacyRoleFor returns the role that grants exactly access.
-func legacyRoleFor(access []habitat_syntax.Access) (string, bool) {
-	for role, granted := range legacyRoleGrants {
-		if len(granted) == len(access) && !slices.ContainsFunc(access,
-			func(a habitat_syntax.Access) bool { return !slices.Contains(granted, a) }) {
-			return role, true
+// accessNames returns access as stored: its values, in [habitat_syntax.AllAccess]
+// order, each once.
+func accessNames(access []habitat_syntax.Access) []string {
+	names := make([]string, 0, len(access))
+	for _, a := range habitat_syntax.AllAccess {
+		if slices.Contains(access, a) {
+			names = append(names, string(a))
 		}
 	}
-	return "", false
-}
-
-// legacySubjectRole returns the role whose holders on a subject space a holds.
-func legacySubjectRole(a habitat_syntax.Access) (string, bool) {
-	for role, check := range legacyRoleCheck {
-		if check == a {
-			return role, true
-		}
-	}
-	return "", false
+	return names
 }
 
 // SetUserRelation grants subject access on space, replacing what subject was
@@ -53,20 +37,16 @@ func (p Policy) SetUserRelation(
 	subject syntax.DID,
 	access []habitat_syntax.Access,
 ) (habitat_syntax.SpaceRecordURI, error) {
-	role, ok := legacyRoleFor(access)
-	if !ok {
-		return "", fmt.Errorf("%w: %v", ErrUnsupportedAccess, access)
-	}
 	value, err := spaces.MarshalRecord(habitat.NetworkHabitatRelationshipUserRelation{
 		Subject:   subject.String(),
-		Relation:  role,
+		Access:    accessNames(access),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal user relation: %w", err)
 	}
 	uri, _, err := p.records.PutRecord(ctx, space, space.SpaceAuthority(),
-		habitat_syntax.UserRelationCollection, userRelationRkey(subject), value)
+		habitat_syntax.UserRelationCollection, UserRelationRkey(subject), value)
 	if err != nil {
 		return "", fmt.Errorf("put user relation: %w", err)
 	}
@@ -82,25 +62,17 @@ func (p Policy) SetSpaceRelation(
 	subjectAccess habitat_syntax.Access,
 	access []habitat_syntax.Access,
 ) (habitat_syntax.SpaceRecordURI, error) {
-	subjectRole, ok := legacySubjectRole(subjectAccess)
-	if !ok {
-		return "", fmt.Errorf("%w: subject access %s", ErrUnsupportedAccess, subjectAccess)
-	}
-	role, ok := legacyRoleFor(access)
-	if !ok {
-		return "", fmt.Errorf("%w: %v", ErrUnsupportedAccess, access)
-	}
 	value, err := spaces.MarshalRecord(habitat.NetworkHabitatRelationshipSpaceRelation{
-		Subject:     subject.String(),
-		SubjectRole: subjectRole,
-		Relation:    role,
-		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+		Subject:       subject.String(),
+		SubjectAccess: string(subjectAccess),
+		Access:        accessNames(access),
+		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal space relation: %w", err)
 	}
 	uri, _, err := p.records.PutRecord(ctx, space, space.SpaceAuthority(),
-		habitat_syntax.SpaceRelationCollection, spaceRelationRkey(subject, subjectRole), value)
+		habitat_syntax.SpaceRelationCollection, SpaceRelationRkey(subject, subjectAccess), value)
 	if err != nil {
 		return "", fmt.Errorf("put space relation: %w", err)
 	}

@@ -41,6 +41,14 @@ import {
   type DocRole,
 } from "@/server/docs/docs.server";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
+import {
+  type Access,
+  holds,
+  MANAGE,
+  READ,
+  WRITE,
+  writesWithoutManaging,
+} from "@/server/docs/access";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
 import { AppEnv, currentMember, query } from "@/server/effect/services";
@@ -71,23 +79,23 @@ const SharedDocFields = {
   ),
 };
 
-// The tiers a doc grantee can hold, and the relation each is stored as:
+// The tiers a doc grantee can hold, and the access each is granted:
 //
-//   editor    -> manager on the doc space
-//   commenter -> writer  on the comments space
-//   viewer    -> reader  on the doc space
+//   editor    -> MANAGE on the doc space
+//   commenter -> WRITE  on the comments space
+//   viewer    -> READ   on the doc space
 //
-// Editors get "manager" so they can share the doc themselves (pear's
+// Editors get manage:update so they can share the doc themselves (pear's
 // setUserRelation requires it). A commenter is granted on the comments
 // space alone, and reads the doc because the comments space's writers are
 // readers of the doc space.
 const ROLE_TO_GRANT: Record<
   DocRole,
-  { relation: "manager" | "writer" | "reader"; onComments: boolean }
+  { access: Access[]; onComments: boolean }
 > = {
-  editor: { relation: "manager", onComments: false },
-  commenter: { relation: "writer", onComments: true },
-  viewer: { relation: "reader", onComments: false },
+  editor: { access: MANAGE, onComments: false },
+  commenter: { access: WRITE, onComments: true },
+  viewer: { access: READ, onComments: false },
 };
 
 // grantSpaces returns the two spaces a doc's grants can live on: its own
@@ -100,15 +108,18 @@ function grantSpaces(docId: SpaceRefString) {
   ];
 }
 
-// relationToRole maps a stored relation back to the tier it represents; the
-// space it was found on is part of the answer.
+// relationToRole maps a stored relation's access back to the tier it
+// represents; the space it was found on is part of the answer. The owner's
+// own relation is no tier.
 function relationToRole(
-  relation: string,
+  access: readonly string[],
   onComments: boolean,
 ): DocRole | undefined {
-  if (onComments) return relation === "writer" ? "commenter" : undefined;
-  if (relation === "manager" || relation === "writer") return "editor";
-  if (relation === "reader") return "viewer";
+  if (onComments)
+    return writesWithoutManaging(access) ? "commenter" : undefined;
+  if (access.includes(holds.own)) return undefined;
+  if (access.includes(holds.write)) return "editor";
+  if (access.includes(holds.read)) return "viewer";
   return undefined;
 }
 
@@ -177,9 +188,9 @@ export const createDoc = createServerFn({ method: "POST" })
 
       // An org doc space is created with no roles, so its creator holds
       // nothing on it yet. The group owns the space, so its
-      // session can grant them manager.
+      // session can grant them manage access.
       yield* group.call(relationship.setUserRelation.main, {
-        body: { subject: did, relation: "manager", space: uri },
+        body: { subject: did, access: MANAGE, space: uri },
       });
 
       // The group writes every record in the doc's space, so the space
@@ -207,7 +218,7 @@ export const createDoc = createServerFn({ method: "POST" })
           uri,
           spaceUri: uri,
           subjectDid: did,
-          relation: "manager",
+          access: MANAGE,
         });
         // Record the room's identity now, so the owner-republish alarm
         // knows the owner before the syncer delivers it.
@@ -273,7 +284,7 @@ export const listDocAccess = createServerFn({ method: "GET" })
           listUserGrants(org, space).pipe(
             Effect.map((relations) =>
               relations.flatMap((r) => {
-                const role = relationToRole(r.relation, onComments);
+                const role = relationToRole(r.access, onComments);
                 return role ? [{ did: r.subject, role }] : [];
               }),
             ),
@@ -304,14 +315,14 @@ export const shareDoc = createServerFn({ method: "POST" })
         });
       }
       const group = (yield* Xrpc).asGroup(org).atHost;
-      const { relation, onComments } = ROLE_TO_GRANT[data.role];
+      const { access, onComments } = ROLE_TO_GRANT[data.role];
       const spaces = grantSpaces(data.docId);
       const space = spaces.find((s) => s.onComments === onComments)?.space;
       if (!space) return yield* new BadRequest({ message: "Invalid doc" });
 
       if (onComments) yield* ensureCommentsSpace(data.docId, org);
       const { uri } = yield* group.call(relationship.setUserRelation.main, {
-        body: { subject: data.subjectDid, relation, space },
+        body: { subject: data.subjectDid, access, space },
       });
       // Clear the grant on the other space, written after the new one so
       // the subject is never briefly without access.
@@ -327,7 +338,7 @@ export const shareDoc = createServerFn({ method: "POST" })
           uri,
           spaceUri: data.docId,
           subjectDid: data.subjectDid,
-          relation,
+          access,
         });
       });
       yield* Effect.logInfo("shared doc", {
@@ -359,11 +370,11 @@ export const revokeDocAccess = createServerFn({ method: "POST" })
 
 // --- Sharing with the whole group ----------------------------------------
 
-// The group-wide grant is "reader"/"writer", never "manager": letting every
-// member reshare would be too broad.
-const ORG_ROLE_TO_RELATION: Record<"editor" | "viewer", "writer" | "reader"> = {
-  editor: "writer",
-  viewer: "reader",
+// The group-wide grant is READ or WRITE, never MANAGE: letting every member
+// reshare would be too broad.
+const ORG_ROLE_TO_ACCESS: Record<"editor" | "viewer", Access[]> = {
+  editor: WRITE,
+  viewer: READ,
 };
 
 // groupRelation finds the doc's spaceRelation naming the group's members
@@ -388,7 +399,7 @@ export const getDocOrgAccess = createServerFn({ method: "GET" })
     orgFn("docs.groupAccess", function* ({ org }, data) {
       const relation = yield* groupRelation(org, data.docId);
       if (!relation) return null;
-      return relation.relation === "writer"
+      return relation.access.includes(holds.write)
         ? ("editor" as const)
         : ("viewer" as const);
     }),
@@ -413,8 +424,8 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
       const { uri } = yield* group.call(relationship.setSpaceRelation.main, {
         body: {
           subject: atgrp.membersSpace(org),
-          subjectRole: "reader",
-          relation: ORG_ROLE_TO_RELATION[data.role],
+          subjectAccess: holds.read,
+          access: ORG_ROLE_TO_ACCESS[data.role],
           space: data.docId,
         },
       });
@@ -423,7 +434,7 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
           uri,
           spaceUri: data.docId,
           orgDid: org,
-          relation: ORG_ROLE_TO_RELATION[data.role],
+          access: ORG_ROLE_TO_ACCESS[data.role],
         }),
       );
     }),

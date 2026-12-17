@@ -10,28 +10,28 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-/** A relationship record granting a role to all subjects holding subjectRole on subject (a space userset) on object, which is the space this record is written into. Enables cross-space inheritance, e.g. spaceA's writers as writers of spaceB. The object is always the space this record is written into; groups are spaces too, so granting a role to a group's members on a group-space is just an ordinary space relation. Owned by the org repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
+/** A relationship record granting access on the space it is written into to every subject holding subjectAccess on subject, another space. Enables cross-space inheritance, e.g. everyone who can create in spaceA can read spaceB. Groups are spaces too, so granting access to a group's members is just an ordinary space relation. Owned by the space authority's repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
 type Main = { $type: "network.habitat.relationship.spaceRelation";
 
   /**
-   * URI of the subject space (or group-space) whose role-holders form the userset.
+   * URI of the subject space (or group-space) whose access holders are granted access.
    */
   "subject":l.UriString;
 
   /**
-   * The role held on the subject space, forming the userset.
+   * The access held on the subject space that selects the subjects: everyone holding it there is granted access here.
    */
-  "subjectRole":"owner" | "manager" | "writer" | "reader";
+  "subjectAccess":"read" | "create" | "update" | "delete" | "manage:update" | "manage:delete" | l.UnknownString;
 
   /**
-   * Role granted on the object space (owner|manager|writer|reader).
+   * The access granted on the space: space scopes (read, create, update, delete, manage:update, manage:delete). Nothing is implied: list every kind granted. Each value at most once.
    */
-  "relation":"owner" | "manager" | "writer" | "reader" | l.UnknownString;"createdAt"?:l.DatetimeString };
+  "access":("read" | "create" | "update" | "delete" | "manage:update" | "manage:delete" | l.UnknownString)[];"createdAt"?:l.DatetimeString };
 
 export type { Main };
 
-/** A relationship record granting a role to all subjects holding subjectRole on subject (a space userset) on object, which is the space this record is written into. Enables cross-space inheritance, e.g. spaceA's writers as writers of spaceB. The object is always the space this record is written into; groups are spaces too, so granting a role to a group's members on a group-space is just an ordinary space relation. Owned by the org repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
-const main = /*#__PURE__*/ l.record<"tid", Main>("tid", $nsid, /*#__PURE__*/ l.object({"subject":/*#__PURE__*/ l.string({"format":"uri"}),"subjectRole":/*#__PURE__*/ l.enum(["owner","manager","writer","reader"]),"relation":/*#__PURE__*/ l.string<{"knownValues":["owner","manager","writer","reader"]}>(),"createdAt":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"}))}));
+/** A relationship record granting access on the space it is written into to every subject holding subjectAccess on subject, another space. Enables cross-space inheritance, e.g. everyone who can create in spaceA can read spaceB. Groups are spaces too, so granting access to a group's members is just an ordinary space relation. Owned by the space authority's repo within the space it governs so authorized app users can manage it and other apps can read the permission structure. */
+const main = /*#__PURE__*/ l.record<"tid", Main>("tid", $nsid, /*#__PURE__*/ l.object({"subject":/*#__PURE__*/ l.string({"format":"uri"}),"subjectAccess":/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(),"access":/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["read","create","update","delete","manage:update","manage:delete"]}>(), {"minLength":1,"maxLength":6}),"createdAt":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"}))}));
 
 export { main };
 
