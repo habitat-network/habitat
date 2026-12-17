@@ -120,6 +120,61 @@ describe("FakeSlack", () => {
     expect(none.body.messages).toEqual([]);
   });
 
+  it("replies are the parent then its replies, oldest first, paged; a deleted parent's thread is not found", async () => {
+    const slack = new FakeSlack();
+    const ch = slack.addChannel({ name: "c" });
+    const parent = slack.post(ch, "U1", "p");
+    const r = ["r1", "r2", "r3"].map((t) =>
+      slack.post(ch, "U2", t, { thread_ts: parent }),
+    );
+    const first = await call(slack, "conversations.replies", {
+      channel: ch,
+      ts: parent,
+      limit: "2",
+    });
+    expect(first.body.messages.map((m: any) => m.text)).toEqual(["p", "r1"]);
+    expect(first.body.has_more).toBe(true);
+    const rest = await call(slack, "conversations.replies", {
+      channel: ch,
+      ts: parent,
+      cursor: first.body.response_metadata.next_cursor,
+    });
+    expect(rest.body.messages.map((m: any) => m.text)).toEqual(["r2", "r3"]);
+    expect(rest.body.messages[0].thread_ts).toBe(parent);
+    const one = await call(slack, "conversations.replies", {
+      channel: ch,
+      ts: parent,
+      oldest: r[1]!,
+      latest: r[1]!,
+      inclusive: "true",
+    });
+    expect(one.body.messages.map((m: any) => m.ts)).toEqual([r[1]]);
+    expect(slack.repliesOf(ch).map((m) => m.text)).toEqual(["r1", "r2", "r3"]);
+    // A message with no replies is a thread of one.
+    const lone = slack.post(ch, "U1", "lone");
+    expect(
+      (
+        await call(slack, "conversations.replies", { channel: ch, ts: lone })
+      ).body.messages.map((m: any) => m.text),
+    ).toEqual(["lone"]);
+    slack.remove(ch, parent);
+    expect(
+      (await call(slack, "conversations.replies", { channel: ch, ts: parent }))
+        .body.error,
+    ).toBe("thread_not_found");
+    expect(slack.repliesOf(ch)).toEqual([]);
+  });
+
+  it("conversationOf is the channel as conversations.info returns it", async () => {
+    const slack = new FakeSlack();
+    const ch = slack.addChannel({ name: "c" });
+    slack.rename(ch, "d");
+    expect(
+      (await call(slack, "conversations.info", { channel: ch })).body.channel,
+    ).toEqual(slack.conversationOf(ch));
+    expect(slack.conversationOf(ch).name).toBe("d");
+  });
+
   it("users.info and the rate-limit fault", async () => {
     const slack = new FakeSlack();
     slack.addUser({ id: "U1", name: "a", email: "a@example.com" });

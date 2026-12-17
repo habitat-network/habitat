@@ -18,10 +18,12 @@ test.skip(
 //   redirects back to the app, where the admin finishes the connection;
 //   the workspace's bot token stays in pear;
 // - the first crawl mirrors the channels the bot is in as group spaces and
-//   their messages as records shaped like Slack's;
+//   their messages, thread replies and the channel itself as records
+//   shaped like Slack's;
 // - linking a Slack user to a member gives the member the channels Slack
 //   lets that user read;
-// - a message posted afterwards arrives as a signed Events API request.
+// - a message or reply posted afterwards arrives as a signed Events API
+//   request.
 test.use({ storageState: storageStateFor("olive") });
 
 // The fake Slack's app, as compose.yaml configures it.
@@ -32,6 +34,8 @@ const SLACK_APP = {
 };
 const SPACE_TYPE = "network.habitat.connector.slack.channel";
 const MESSAGE = "network.habitat.connector.slack.message";
+const REPLY = "network.habitat.connector.slack.reply";
+const CONVERSATION = "network.habitat.connector.slack.conversation";
 
 async function slack<T>(method: string, path: string, body?: unknown) {
   const res = await fetch(`http://${fakeSlack}${path}`, {
@@ -79,10 +83,16 @@ test("an admin connects Slack and its channels show up in the org", async ({
     private: true,
     members: [outsider.id],
   });
-  await slack("POST", "/admin/messages", {
+  const hello = await slack<{ ts: string }>("POST", "/admin/messages", {
     channel: general.id,
     user: oliveUser.id,
     text: "hello from slack",
+  });
+  const firstReply = await slack<{ ts: string }>("POST", "/admin/messages", {
+    channel: general.id,
+    user: outsider.id,
+    text: "a reply in the thread",
+    thread_ts: hello.ts,
   });
   const secretMessage = await slack<{ ts: string }>("POST", "/admin/messages", {
     channel: secret.id,
@@ -95,11 +105,15 @@ test("an admin connects Slack and its channels show up in the org", async ({
     text: "olive never reads this slack message",
   });
 
-  const recordsUrl = (channel: string) =>
-    `${CHALK_ORIGIN}/g/${encodeURIComponent(org.did)}/explorer/${SPACE_TYPE}/${channel}/${encodeURIComponent(org.did)}/${MESSAGE}`;
-  async function expectRecord(channel: string, text: string) {
+  const recordsUrl = (channel: string, collection = MESSAGE) =>
+    `${CHALK_ORIGIN}/g/${encodeURIComponent(org.did)}/explorer/${SPACE_TYPE}/${channel}/${encodeURIComponent(org.did)}/${collection}`;
+  async function expectRecord(
+    channel: string,
+    text: string,
+    collection = MESSAGE,
+  ) {
     await expect(async () => {
-      await page.goto(recordsUrl(channel));
+      await page.goto(recordsUrl(channel, collection));
       await expect(page.getByText(text)).toBeVisible({ timeout: 3_000 });
     }).toPass({ timeout: 60_000, intervals: [1_000, 2_000, 3_000] });
   }
@@ -149,7 +163,7 @@ test("an admin connects Slack and its channels show up in the org", async ({
     await expect(page.getByText("Links saved")).toBeVisible();
   });
 
-  await test.step("olive reads the channels Slack lets her read", async () => {
+  await test.step("olive reads the channels Slack lets them read", async () => {
     await expectRecord(general.id, "hello from slack");
     await expectRecord(secret.id, "only for the secret channel");
     // The record is Slack's message object, keyed by its ts.
@@ -157,6 +171,15 @@ test("an admin connects Slack and its channels show up in the org", async ({
     await expect(
       page.getByText(new RegExp(`"user":\\s*"${oliveUser.id}"`)),
     ).toBeVisible();
+    // Thread replies are their own records, pointing at their parent.
+    await expectRecord(general.id, "a reply in the thread", REPLY);
+    await page.goto(`${recordsUrl(general.id, REPLY)}/${firstReply.ts}`);
+    await expect(
+      page.getByText(new RegExp(`"thread_ts":\\s*"${hello.ts}"`)),
+    ).toBeVisible();
+    // The channel itself is a record too, as conversations.info returns it.
+    await page.goto(`${recordsUrl(general.id, CONVERSATION)}/self`);
+    await expect(page.getByText(/"name":\s*"general"/)).toBeVisible();
   });
 
   await test.step("a channel olive's Slack account can't read stays closed", async () => {
@@ -167,12 +190,19 @@ test("an admin connects Slack and its channels show up in the org", async ({
     ).toHaveCount(0);
   });
 
-  await test.step("a message posted now arrives through the Events API", async () => {
+  await test.step("a message and a reply posted now arrive through the Events API", async () => {
     await slack("POST", "/admin/messages", {
       channel: general.id,
       user: outsider.id,
       text: "posted after the crawl",
     });
     await expectRecord(general.id, "posted after the crawl");
+    await slack("POST", "/admin/messages", {
+      channel: general.id,
+      user: outsider.id,
+      text: "a reply after the crawl",
+      thread_ts: hello.ts,
+    });
+    await expectRecord(general.id, "a reply after the crawl", REPLY);
   });
 });

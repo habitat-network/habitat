@@ -69,6 +69,21 @@ describe("known items", () => {
     expect(state.finishCrawl(crawl)).toEqual([]);
     expect(state.isKnown("messages:C1", "m4")).toBe(false);
   });
+
+  it("forgetScope drops sub-scopes (scope/...) too, and not a scope that only shares a prefix", () => {
+    const { state } = setup();
+    state.remember("replies:C1", "t1");
+    state.remember("replies:C1/t1", "r1");
+    state.remember("replies:C10/t1", "r1");
+    state.remember("replies:C1x", "r1");
+    const crawl = state.beginCrawl("replies:C1/t1");
+    state.forgetScope("replies:C1");
+    expect(state.isKnown("replies:C1", "t1")).toBe(false);
+    expect(state.isKnown("replies:C1/t1", "r1")).toBe(false);
+    expect(() => state.markSeen(crawl, ["r2"])).toThrow(/unknown crawl/);
+    expect(state.isKnown("replies:C10/t1", "r1")).toBe(true);
+    expect(state.isKnown("replies:C1x", "r1")).toBe(true);
+  });
 });
 
 describe("crawls", () => {

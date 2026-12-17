@@ -47,7 +47,7 @@ export interface SlackChannel {
   [k: string]: unknown;
 }
 
-/** A message object, as conversations.history returns it. */
+/** A message object, as conversations.history and conversations.replies return it. */
 export interface SlackMessage {
   type: string;
   ts: string;
@@ -211,6 +211,52 @@ export class SlackClient {
     const out = await this.call<{ messages: SlackMessage[] }>(
       "conversations.history",
       { channel, latest: ts, oldest: ts, inclusive: "true", limit: "1" },
+      true,
+    );
+    if (out === GONE) return GONE;
+    return out.messages.find((m) => m.ts === ts) ?? GONE;
+  }
+
+  /**
+   * One page of a thread's replies, oldest first, without its parent
+   * (conversations.replies starts each thread with it). "gone" once the
+   * parent, or the channel, is.
+   */
+  async listReplies(
+    channel: string,
+    thread: string,
+    cursor?: string,
+  ): Promise<Page<SlackMessage> | Gone> {
+    const out = await this.call<{ messages: SlackMessage[] }>(
+      "conversations.replies",
+      { channel, ts: thread, ...this.paging(cursor) },
+      true,
+    );
+    return out === GONE
+      ? GONE
+      : {
+          items: out.messages.filter((m) => m.ts !== thread),
+          nextCursor: nextCursor(out),
+        };
+  }
+
+  /** The thread's reply with this ts, if conversations.replies still has it. */
+  async getReply(
+    channel: string,
+    thread: string,
+    ts: string,
+  ): Promise<SlackMessage | Gone> {
+    if (ts === thread) return GONE;
+    const out = await this.call<{ messages: SlackMessage[] }>(
+      "conversations.replies",
+      {
+        channel,
+        ts: thread,
+        latest: ts,
+        oldest: ts,
+        inclusive: "true",
+        limit: "1",
+      },
       true,
     );
     if (out === GONE) return GONE;

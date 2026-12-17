@@ -88,7 +88,14 @@ export async function startFakeSlack(opts: {
           id: slack.addChannel(body as Parameters<FakeSlack["addChannel"]>[0]),
         };
       case "/admin/messages":
-        return { ts: slack.post(body.channel, body.user, body.text) };
+        return {
+          ts: slack.post(
+            body.channel,
+            body.user,
+            body.text,
+            body.thread_ts ? { thread_ts: body.thread_ts } : undefined,
+          ),
+        };
       case "/admin/join":
         slack.join(body.channel, body.user);
         return {};

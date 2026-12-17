@@ -3,6 +3,8 @@
  */
 
 export * as channel from "./slack/channel.js";
+export * as conversation from "./slack/conversation.js";
 export * as identities from "./slack/identities.js";
 export * as identity from "./slack/identity.js";
 export * as message from "./slack/message.js";
+export * as reply from "./slack/reply.js";

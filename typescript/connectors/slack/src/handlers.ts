@@ -11,9 +11,13 @@
 //
 // What is mirrored: the channels the token's bot is in (`is_member`); a
 // bot token cannot read the history of a channel it is not in. DMs and
-// group DMs never. Thread replies are not mirrored yet (conversations.replies
-// per thread parent); thread parents and broadcast replies are, as
-// conversations.history returns them.
+// group DMs never. Each channel space holds three collections:
+// - message: conversations.history, top-level messages and thread
+//   broadcasts, keyed by ts;
+// - reply: conversations.replies, every reply in a thread (broadcasts too),
+//   keyed by ts, with thread_ts naming the parent message;
+// - conversation: the channel itself, as conversations.info returns it,
+//   keyed self.
 //
 // Readers: a public channel's are every mapped Slack user ("all"); a private
 // channel's are its conversations.members. Both are staged by Slack user id
@@ -49,6 +53,11 @@ import {
 
 export const SPACE_TYPE = "network.habitat.connector.slack.channel";
 export const MESSAGE_COLLECTION = "network.habitat.connector.slack.message";
+export const REPLY_COLLECTION = "network.habitat.connector.slack.reply";
+export const CONVERSATION_COLLECTION =
+  "network.habitat.connector.slack.conversation";
+/** The conversation record's key: one per channel space. */
+export const CONVERSATION_RKEY = "self";
 export const IDENTITIES_SPACE_TYPE =
   "network.habitat.connector.slack.identities";
 export const IDENTITY_COLLECTION = "network.habitat.connector.slack.identity";
@@ -66,7 +75,16 @@ export type ContentBody =
   | { t: "crawl.channels"; crawl?: string; cursor?: string }
   | { t: "crawl.messages"; channel: string; crawl?: string; cursor?: string }
   | { t: "message"; channel: string; ts: string }
+  | {
+      t: "crawl.replies";
+      channel: string;
+      thread: string;
+      crawl?: string;
+      cursor?: string;
+    }
+  | { t: "reply"; channel: string; thread: string; ts: string }
   | { t: "channel"; channel: string }
+  | { t: "conversation"; channel: string }
   | { t: "identities.publish" };
 
 export type AccessBody =
@@ -83,6 +101,10 @@ export type Work = { lane: Lane; body: SlackBody };
 
 const CHANNELS_SCOPE = "channels";
 const messagesScope = (channel: string) => `messages:${channel}`;
+/** A channel's threads; each thread's replies are a sub-scope of it. */
+const repliesScope = (channel: string) => `replies:${channel}`;
+const threadScope = (channel: string, thread: string) =>
+  `${repliesScope(channel)}/${thread}`;
 const accessKey = (channel: string) => `channel:${channel}`;
 const IDENTITIES_ACCESS_KEY = "identities";
 
@@ -143,14 +165,29 @@ export function urlVerificationChallenge(payload: unknown): string | undefined {
 const channelId = (c: SlackEvent["channel"]): string | undefined =>
   typeof c === "string" ? c : c?.id;
 
-/** A reply inside a thread, not also sent to the channel: not mirrored yet (conversations.replies). */
-const isThreadReply = (
-  m: { ts?: string; thread_ts?: string; subtype?: string } | undefined,
-) => !!m?.thread_ts && m.thread_ts !== m.ts && m.subtype !== "thread_broadcast";
+/** A reply inside a thread (a broadcast one too): its thread_ts is its parent's. */
+const isInThread = (
+  m: { ts?: string; thread_ts?: string } | undefined,
+): m is { ts: string; thread_ts: string } =>
+  !!m?.ts && !!m.thread_ts && m.thread_ts !== m.ts;
+
+/** Message subtypes that change the channel itself. */
+const CHANNEL_CHANGES = new Set([
+  "channel_topic",
+  "channel_purpose",
+  "channel_name",
+  "group_topic",
+  "group_purpose",
+  "group_name",
+]);
 
 const channelWork = (channel: string): Work => ({
   lane: "content",
   body: { t: "channel", channel },
+});
+const conversationWork = (channel: string): Work => ({
+  lane: "content",
+  body: { t: "conversation", channel },
 });
 const accessWork = (channel: string): Work => ({
   lane: "access",
@@ -170,7 +207,8 @@ export function eventToWork(payload: unknown): Work[] {
     case "message": {
       if (e.channel_type === "im" || e.channel_type === "mpim") return [];
       let ts: string | undefined;
-      let probe: Parameters<typeof isThreadReply>[0];
+      let probe:
+        { ts?: string; thread_ts?: string; subtype?: string } | undefined;
       if (e.subtype === "message_changed") {
         ts = e.message?.ts;
         probe = e.message;
@@ -181,13 +219,25 @@ export function eventToWork(payload: unknown): Work[] {
         ts = e.ts;
         probe = e;
       }
-      // A reply in a thread is not mirrored, but it changes its parent's
-      // reply_count, reply_users and latest_reply, and Slack sends no
-      // separate event for that (message_replied arrives as a plain message
-      // with thread_ts): re-read the parent instead.
-      if (isThreadReply(probe)) ts = probe?.thread_ts;
       if (!ts) return [];
-      return [{ lane: "content", body: { t: "message", channel, ts } }];
+      const work: Work[] = [];
+      const thread = isInThread(probe) ? probe.thread_ts : undefined;
+      // A broadcast reply is in the channel's history too.
+      if (!thread || probe?.subtype === "thread_broadcast")
+        work.push({ lane: "content", body: { t: "message", channel, ts } });
+      // A reply also changes its parent's reply_count, reply_users and
+      // latest_reply, and Slack sends no separate event for that
+      // (message_replied arrives as a plain message with thread_ts): re-read
+      // the parent too.
+      if (thread) {
+        work.push(
+          { lane: "content", body: { t: "reply", channel, thread, ts } },
+          { lane: "content", body: { t: "message", channel, ts: thread } },
+        );
+      }
+      if (e.subtype && CHANNEL_CHANGES.has(e.subtype))
+        work.push(conversationWork(channel));
+      return work;
     }
     case "member_joined_channel":
     case "member_left_channel": {
@@ -195,7 +245,8 @@ export function eventToWork(payload: unknown): Work[] {
       const bots = new Set((p.authorizations ?? []).map((a) => a.user_id));
       if (e.user && bots.has(e.user))
         return [channelWork(channel), accessWork(channel)];
-      return [accessWork(channel)];
+      // num_members changes.
+      return [conversationWork(channel), accessWork(channel)];
     }
     case "channel_created":
     case "channel_unarchive":
@@ -206,9 +257,13 @@ export function eventToWork(payload: unknown): Work[] {
     case "channel_deleted":
     case "group_deleted":
       return [channelWork(channel)];
+    case "channel_archive":
+    case "group_archive":
+    case "channel_rename":
+    case "group_rename":
+      // The space and its readers stay; the channel record changes.
+      return [conversationWork(channel)];
     default:
-      // channel_archive / group_archive: the space and its readers stay.
-      // channel_rename / group_rename: nothing mirrored holds the name.
       // user_change: an email change is picked up by the next sync's
       // identities.match. A public channel is staged for every Slack user,
       // so a newly mapped user reads it once identities.set applies.
@@ -317,6 +372,33 @@ function messageRecord(m: SlackMessage): RecordPut {
   };
 }
 
+/** A reply record: Slack's message object as conversations.replies returns it. */
+function replyRecord(m: SlackMessage): RecordPut {
+  return {
+    collection: REPLY_COLLECTION,
+    rkey: messageRkey(m.ts),
+    value: {
+      $type: REPLY_COLLECTION,
+      ...(toRecordValue(m) as Record<string, unknown>),
+    },
+  };
+}
+
+/** The channel record: Slack's conversation object as conversations.info returns it. */
+function conversationRecord(ch: SlackChannel): RecordPut {
+  return {
+    collection: CONVERSATION_COLLECTION,
+    rkey: CONVERSATION_RKEY,
+    value: {
+      $type: CONVERSATION_COLLECTION,
+      ...(toRecordValue(ch) as Record<string, unknown>),
+    },
+  };
+}
+
+/** A thread parent: a message whose thread_ts is its own ts. */
+const isParent = (m: SlackMessage) => m.thread_ts === m.ts;
+
 function identityRecord(sourceId: string, did: Did): RecordPut {
   return {
     collection: IDENTITY_COLLECTION,
@@ -366,7 +448,10 @@ export function createSlackConnector(): Connector<SlackBody> {
     const fresh: string[] = [];
     for (const ch of channels) {
       if (!(await ctx.state.isKnown(CHANNELS_SCOPE, ch.id))) fresh.push(ch.id);
-      await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
+      const space = await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
+      // conversations.list gives the same conversation object as
+      // conversations.info.
+      await ctx.pear.putRecords(space, [conversationRecord(ch)]);
     }
     // Marking a channel seen also makes it known, which is what lets access
     // work give its space readers (see applyStaged).
@@ -402,6 +487,7 @@ export function createSlackConnector(): Connector<SlackBody> {
     await ctx.pear.deleteSpace(channelSpace(ctx.group, channel));
     await ctx.state.forget(CHANNELS_SCOPE, channel);
     await ctx.state.forgetScope(messagesScope(channel));
+    await ctx.state.forgetScope(repliesScope(channel));
     await ctx.state.dropStaged(channel);
   }
 
@@ -425,6 +511,13 @@ export function createSlackConnector(): Connector<SlackBody> {
         records.map((r) => r.rkey),
       );
     }
+    for (const m of page.items.filter(isParent)) {
+      await ctx.enqueue("content", {
+        t: "crawl.replies",
+        channel: body.channel,
+        thread: m.ts,
+      });
+    }
     if (page.nextCursor) {
       await ctx.enqueue("content", {
         t: "crawl.messages",
@@ -441,6 +534,104 @@ export function createSlackConnector(): Connector<SlackBody> {
         gone.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
       );
     }
+    for (const ts of gone) await dropThread(ctx, body.channel, ts);
+  }
+
+  /** A deleted message's thread, if it had one: its replies go too. */
+  async function dropThread(
+    ctx: GroupContext<"content">,
+    channel: string,
+    ts: string,
+  ): Promise<void> {
+    if (await ctx.state.isKnown(repliesScope(channel), ts))
+      await ctx.enqueue("content", { t: "crawl.replies", channel, thread: ts });
+  }
+
+  async function crawlReplies(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "crawl.replies" }>,
+  ): Promise<void> {
+    const source = await sourceFor(ctx);
+    const scope = threadScope(body.channel, body.thread);
+    const page = await source.listReplies(
+      body.channel,
+      body.thread,
+      body.cursor,
+    );
+    if (page === GONE) {
+      // The parent (or the channel) is gone: so is every reply in the
+      // thread. A crawl that sees nothing finds them all gone.
+      const gone = await ctx.state.finishCrawl(
+        await ctx.state.beginCrawl(scope),
+      );
+      if (gone.length) {
+        await ctx.pear.deleteRecords(
+          channelSpace(ctx.group, body.channel),
+          gone.map((rkey) => ({ collection: REPLY_COLLECTION, rkey })),
+        );
+      }
+      await ctx.state.forget(repliesScope(body.channel), body.thread);
+      return;
+    }
+    const crawl = body.crawl ?? (await ctx.state.beginCrawl(scope));
+    const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
+    await ctx.state.remember(repliesScope(body.channel), body.thread);
+    if (page.items.length) {
+      const records = page.items.map(replyRecord);
+      await ctx.pear.putRecords(space, records);
+      await ctx.state.markSeen(
+        crawl,
+        records.map((r) => r.rkey),
+      );
+    }
+    if (page.nextCursor) {
+      await ctx.enqueue("content", { ...body, crawl, cursor: page.nextCursor });
+      return;
+    }
+    const gone = await ctx.state.finishCrawl(crawl);
+    if (gone.length) {
+      await ctx.pear.deleteRecords(
+        space,
+        gone.map((rkey) => ({ collection: REPLY_COLLECTION, rkey })),
+      );
+    }
+  }
+
+  async function reply(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "reply" }>,
+  ): Promise<void> {
+    const source = await sourceFor(ctx);
+    const scope = threadScope(body.channel, body.thread);
+    const rkey = messageRkey(body.ts);
+    const m = await source.getReply(body.channel, body.thread, body.ts);
+    if (m === GONE) {
+      await ctx.pear.deleteRecords(channelSpace(ctx.group, body.channel), [
+        { collection: REPLY_COLLECTION, rkey },
+      ]);
+      await ctx.state.forget(scope, rkey);
+      return;
+    }
+    const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
+    await ctx.pear.putRecords(space, [replyRecord(m)]);
+    await ctx.state.remember(repliesScope(body.channel), body.thread);
+    await ctx.state.remember(scope, rkey);
+  }
+
+  /** Rewrites a mirrored channel's conversation record. */
+  async function conversation(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "conversation" }>,
+  ): Promise<void> {
+    const source = await sourceFor(ctx);
+    const ch = await source.getChannel(body.channel);
+    // Gone, or not mirrored: `channel` work removes the space. Not yet
+    // known: the work that creates the space writes the record with it.
+    if (ch === GONE || !mirrored(ch)) return;
+    if (!(await ctx.state.isKnown(CHANNELS_SCOPE, ch.id))) return;
+    await ctx.pear.putRecords(channelSpace(ctx.group, ch.id), [
+      conversationRecord(ch),
+    ]);
   }
 
   async function message(
@@ -456,6 +647,7 @@ export function createSlackConnector(): Connector<SlackBody> {
         { collection: MESSAGE_COLLECTION, rkey },
       ]);
       await ctx.state.forget(scope, rkey);
+      await dropThread(ctx, body.channel, body.ts);
       return;
     }
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
@@ -473,7 +665,8 @@ export function createSlackConnector(): Connector<SlackBody> {
       await removeChannel(ctx, body.channel);
       return;
     }
-    await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
+    const space = await ctx.pear.createClosedSpace(SPACE_TYPE, ch.id);
+    await ctx.pear.putRecords(space, [conversationRecord(ch)]);
     await ctx.state.remember(CHANNELS_SCOPE, ch.id);
     await ctx.enqueue("access", { t: "channel.access", channel: ch.id });
     await ctx.enqueue("content", { t: "crawl.messages", channel: ch.id });
@@ -657,6 +850,12 @@ export function createSlackConnector(): Connector<SlackBody> {
           return crawlMessages(ctx, body);
         case "message":
           return message(ctx, body);
+        case "crawl.replies":
+          return crawlReplies(ctx, body);
+        case "reply":
+          return reply(ctx, body);
+        case "conversation":
+          return conversation(ctx, body);
         case "channel":
           return channel(ctx, body);
         case "identities.publish":

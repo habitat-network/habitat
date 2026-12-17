@@ -137,28 +137,39 @@ export class GroupState {
   }
 
   forget(scope: string, key: string): void {
-    this.sql.exec("DELETE FROM connector_known WHERE scope = ? AND key = ?", scope, key);
+    this.sql.exec(
+      "DELETE FROM connector_known WHERE scope = ? AND key = ?",
+      scope,
+      key,
+    );
   }
 
   /**
-   * Forgets every item of scope and drops its crawls, for a container that
-   * is gone (a deleted channel's messages). A crawl of scope still running
-   * then fails its next markSeen and finds the container gone on retry.
+   * Forgets every item of scope and of its sub-scopes (`scope/...`, say a
+   * channel's threads), and drops their crawls, for a container that is
+   * gone (a deleted channel's messages). A crawl of them still running then
+   * fails its next markSeen and finds the container gone on retry.
    */
   forgetScope(scope: string): void {
-    this.sql.exec("DELETE FROM connector_known WHERE scope = ?", scope);
+    // substr, not LIKE: a scope may hold % or _.
+    const inScope = "(scope = ? OR substr(scope, 1, length(?) + 1) = ? || '/')";
+    const p = [scope, scope, scope];
+    this.sql.exec(`DELETE FROM connector_known WHERE ${inScope}`, ...p);
     this.sql.exec(
       `DELETE FROM connector_crawl_seen
-       WHERE crawl_id IN (SELECT id FROM connector_crawls WHERE scope = ?)`,
-      scope,
+       WHERE crawl_id IN (SELECT id FROM connector_crawls WHERE ${inScope})`,
+      ...p,
     );
-    this.sql.exec("DELETE FROM connector_crawls WHERE scope = ?", scope);
+    this.sql.exec(`DELETE FROM connector_crawls WHERE ${inScope}`, ...p);
   }
 
   isKnown(scope: string, key: string): boolean {
     return (
-      this.sql.exec("SELECT 1 FROM connector_known WHERE scope = ? AND key = ?", scope, key)
-        .length > 0
+      this.sql.exec(
+        "SELECT 1 FROM connector_known WHERE scope = ? AND key = ?",
+        scope,
+        key,
+      ).length > 0
     );
   }
 
@@ -169,7 +180,10 @@ export class GroupState {
       scope,
     );
     for (const { id } of older) {
-      this.sql.exec("UPDATE connector_crawls SET superseded = 1 WHERE id = ?", id);
+      this.sql.exec(
+        "UPDATE connector_crawls SET superseded = 1 WHERE id = ?",
+        id,
+      );
       this.sql.exec("DELETE FROM connector_crawl_seen WHERE crawl_id = ?", id);
     }
     const id = crypto.randomUUID();
@@ -234,7 +248,10 @@ export class GroupState {
         JSON.stringify(gone),
       );
     }
-    this.sql.exec("DELETE FROM connector_crawl_seen WHERE crawl_id = ?", crawlId);
+    this.sql.exec(
+      "DELETE FROM connector_crawl_seen WHERE crawl_id = ?",
+      crawlId,
+    );
     this.sql.exec("DELETE FROM connector_crawls WHERE id = ?", crawlId);
     return gone;
   }
@@ -267,7 +284,11 @@ export class GroupState {
       throw new RangeError(`generation ${gen} of ${key} was never issued`);
     }
     if (gen <= row.claimed) return false;
-    this.sql.exec("UPDATE connector_generations SET claimed = ? WHERE key = ?", gen, key);
+    this.sql.exec(
+      "UPDATE connector_generations SET claimed = ? WHERE key = ?",
+      gen,
+      key,
+    );
     return true;
   }
 
@@ -321,7 +342,10 @@ export class GroupState {
       "INSERT INTO connector_staged_spaces (space) VALUES (?) ON CONFLICT DO NOTHING",
       space,
     );
-    this.sql.exec("DELETE FROM connector_staged_readers WHERE space = ?", space);
+    this.sql.exec(
+      "DELETE FROM connector_staged_readers WHERE space = ?",
+      space,
+    );
     this.sql.exec(
       `INSERT INTO connector_staged_readers (space, source_id)
        SELECT ?, value FROM json_each(?) WHERE true
@@ -368,7 +392,10 @@ export class GroupState {
   }
 
   dropStaged(space: string): void {
-    this.sql.exec("DELETE FROM connector_staged_readers WHERE space = ?", space);
+    this.sql.exec(
+      "DELETE FROM connector_staged_readers WHERE space = ?",
+      space,
+    );
     this.sql.exec("DELETE FROM connector_staged_spaces WHERE space = ?", space);
   }
 

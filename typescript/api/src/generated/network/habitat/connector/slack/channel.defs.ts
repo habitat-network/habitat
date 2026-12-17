@@ -4,6 +4,8 @@
 
 import { l } from "@atproto/lex";
 import * as SlackMessage from "./message.defs.js";
+import * as SlackReply from "./reply.defs.js";
+import * as SlackConversation from "./conversation.defs.js";
 
 const $nsid = "network.habitat.connector.slack.channel";
 
@@ -12,7 +14,7 @@ type $nsid = typeof $nsid;
 export { $nsid };
 
 /** A Slack channel mirrored by the Slack connector. The space key is the Slack channel id. The space is owned by the organization; its readers are the channel's members (a public channel: every linked Slack user). */
-const main = /*#__PURE__*/ l.space("any", $nsid, [/*#__PURE__*/ l.typedRef(() => SlackMessage.main)]);
+const main = /*#__PURE__*/ l.space("any", $nsid, [/*#__PURE__*/ l.typedRef(() => SlackMessage.main),/*#__PURE__*/ l.typedRef(() => SlackReply.main),/*#__PURE__*/ l.typedRef(() => SlackConversation.main)]);
 
 export { main };
 

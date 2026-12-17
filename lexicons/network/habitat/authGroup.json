@@ -97,7 +97,11 @@
           "resource": "space",
           "spaceType": "network.habitat.connector.slack.channel",
           "authority": "*",
-          "collection": ["network.habitat.connector.slack.message"],
+          "collection": [
+            "network.habitat.connector.slack.message",
+            "network.habitat.connector.slack.reply",
+            "network.habitat.connector.slack.conversation"
+          ],
           "action": ["create", "update", "delete"],
           "manage": ["create", "update", "delete"]
         },

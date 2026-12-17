@@ -19,6 +19,8 @@
 //   is not in. conversations.history: `not_in_channel` for a public one.
 // - conversations.history: top-level messages and thread broadcasts, newest
 //   first; replies live only in the thread.
+// - conversations.replies: the parent, then its replies, oldest first;
+//   `thread_not_found` once the parent is deleted (its thread goes with it).
 // - `response_metadata.next_cursor` is "" on the last page.
 
 import type { SlackChannel, SlackMessage, SlackUser } from "../source.ts";
@@ -187,6 +189,8 @@ export class FakeSlack {
         return this.conversationsHistory(params);
       case "conversations.members":
         return this.conversationsMembers(params);
+      case "conversations.replies":
+        return this.conversationsReplies(params);
       case "users.list":
         return this.usersList(params);
       case "users.info":
@@ -296,6 +300,36 @@ export class FakeSlack {
       pin_count: 0,
       channel_actions_ts: null,
       channel_actions_count: 0,
+      response_metadata: { next_cursor: page.next },
+    });
+  }
+
+  /**
+   * A thread: its parent, then its replies, oldest first, paged; the range
+   * applies to both. A message with no replies is a thread of one.
+   */
+  private conversationsReplies(params: Record<string, string>): Response {
+    const ch = this.visible(params.channel);
+    if (!ch) return this.error("channel_not_found");
+    if (!ch.members.has(this.botUserId)) return this.error("not_in_channel");
+    const parent = ch.messages.find((m) => m.ts === params.ts);
+    if (!parent) return this.error("thread_not_found");
+    const inclusive = params.inclusive === "true" || params.inclusive === "1";
+    const inRange = (ts: string) => {
+      const lo = compareTs(ts, params.oldest ?? "0");
+      if (lo < 0 || (lo === 0 && !inclusive)) return false;
+      if (params.latest === undefined) return true;
+      const hi = compareTs(ts, params.latest);
+      return hi < 0 || (hi === 0 && inclusive);
+    };
+    const thread = [parent, ...(ch.replies.get(parent.ts) ?? [])].filter((m) =>
+      inRange(m.ts),
+    );
+    const page = this.page(thread, params);
+    if (!page) return this.error("invalid_cursor");
+    return this.ok({
+      messages: structuredClone(page.slice),
+      has_more: page.next !== "",
       response_metadata: { next_cursor: page.next },
     });
   }
@@ -510,6 +544,9 @@ export class FakeSlack {
     const ch = this.mustChannel(channel);
     const m = this.mustMessage(ch, ts);
     ch.messages = ch.messages.filter((x) => x !== m);
+    // A deleted parent takes its thread with it (Slack can leave a
+    // tombstone instead; the connector handles both).
+    if (!m.thread_ts || m.thread_ts === m.ts) ch.replies.delete(m.ts);
     for (const [parent, replies] of ch.replies) {
       if (!replies.includes(m)) continue;
       ch.replies.set(
@@ -594,6 +631,20 @@ export class FakeSlack {
   }
 
   /** A stable view of one channel's messages, oldest first, for assertions. */
+  /** Every reply in the channel's threads (broadcasts included), oldest first. */
+  repliesOf(channel: string): SlackMessage[] {
+    const ch = this.mustChannel(channel);
+    return [...ch.replies.values()]
+      .flat()
+      .sort((a, b) => compareTs(a.ts, b.ts))
+      .map((m) => structuredClone(m));
+  }
+
+  /** The channel as conversations.info returns it. */
+  conversationOf(channel: string): SlackChannel {
+    return this.channelObject(this.mustChannel(channel));
+  }
+
   messagesOf(channel: string): SlackMessage[] {
     return structuredClone(this.mustChannel(channel).messages);
   }

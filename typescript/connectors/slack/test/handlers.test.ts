@@ -14,11 +14,13 @@ import {
   eventToWork,
   identitiesSet,
   identitiesSpace,
+  CONVERSATION_COLLECTION,
   IDENTITY_COLLECTION,
   identitiesMatch,
   MEMBER_EMAIL_COLLECTION,
   MESSAGE_COLLECTION,
   METADATA_SPACE_TYPE,
+  REPLY_COLLECTION,
   slackConnector,
   SPACE_TYPE,
   suggestIdentities,
@@ -210,6 +212,21 @@ function expectMirror(h: Harness<SlackBody>, slack: FakeSlack) {
       // The record is Slack's message object as conversations.history returns it.
       expect(records.get(m.ts)).toEqual({ $type: MESSAGE_COLLECTION, ...m });
     }
+    // Thread replies, as conversations.replies returns them.
+    const replies = slack.repliesOf(ch.id);
+    const replyRecords = h.pear.records(uri, REPLY_COLLECTION);
+    expect([...replyRecords.keys()].sort(), `replies of ${ch.id}`).toEqual(
+      replies.map((m) => m.ts).sort(),
+    );
+    for (const m of replies)
+      expect(replyRecords.get(m.ts)).toEqual({ $type: REPLY_COLLECTION, ...m });
+    // The channel itself, as conversations.info returns it.
+    expect(
+      Object.fromEntries(h.pear.records(uri, CONVERSATION_COLLECTION)),
+      `conversation of ${ch.id}`,
+    ).toEqual({
+      self: { $type: CONVERSATION_COLLECTION, ...slack.conversationOf(ch.id) },
+    });
     const userIds = ch.is_private ? [...ch.members] : Object.keys(ids);
     const readers = [
       ...new Set(
@@ -232,6 +249,10 @@ function cb(event: Record<string, unknown>, bot = "UBOT") {
 
 describe("eventToWork", () => {
   const content = (body: SlackBody): Work => ({ lane: "content", body });
+  const reply = (ts: string, thread = "1.000001"): Work =>
+    content({ t: "reply", channel: "C1", thread, ts });
+  const conversation = (channel: string): Work =>
+    content({ t: "conversation", channel });
   const access = (channel: string): Work => ({
     lane: "access",
     body: { t: "channel.access", channel },
@@ -294,7 +315,11 @@ describe("eventToWork", () => {
         ts: "2.000000",
         thread_ts: "1.000001",
       }),
-      [content({ t: "message", channel: "C1", ts: "2.000000" })],
+      [
+        content({ t: "message", channel: "C1", ts: "2.000000" }),
+        reply("2.000000"),
+        content({ t: "message", channel: "C1", ts: "1.000001" }),
+      ],
     ],
     [
       "thread parent's reply metadata",
@@ -306,7 +331,21 @@ describe("eventToWork", () => {
       }),
       [content({ t: "message", channel: "C1", ts: "1.000001" })],
     ],
-    // A thread reply is not mirrored; its parent's reply metadata is.
+    [
+      "topic set",
+      cb({
+        type: "message",
+        subtype: "channel_topic",
+        channel: "C1",
+        ts: "3.000000",
+        topic: "launch",
+      }),
+      [
+        content({ t: "message", channel: "C1", ts: "3.000000" }),
+        conversation("C1"),
+      ],
+    ],
+    // A thread reply is re-read, and so is its parent's reply metadata.
     [
       "thread reply",
       cb({
@@ -315,7 +354,10 @@ describe("eventToWork", () => {
         ts: "2.000000",
         thread_ts: "1.000001",
       }),
-      [content({ t: "message", channel: "C1", ts: "1.000001" })],
+      [
+        reply("2.000000"),
+        content({ t: "message", channel: "C1", ts: "1.000001" }),
+      ],
     ],
     [
       "thread reply edited",
@@ -325,7 +367,10 @@ describe("eventToWork", () => {
         channel: "C1",
         message: { ts: "2.000000", thread_ts: "1.000001" },
       }),
-      [content({ t: "message", channel: "C1", ts: "1.000001" })],
+      [
+        reply("2.000000"),
+        content({ t: "message", channel: "C1", ts: "1.000001" }),
+      ],
     ],
     [
       "thread reply deleted",
@@ -336,7 +381,10 @@ describe("eventToWork", () => {
         deleted_ts: "2.000000",
         previous_message: { ts: "2.000000", thread_ts: "1.000001" },
       }),
-      [content({ t: "message", channel: "C1", ts: "1.000001" })],
+      [
+        reply("2.000000"),
+        content({ t: "message", channel: "C1", ts: "1.000001" }),
+      ],
     ],
     [
       "DM",
@@ -361,12 +409,12 @@ describe("eventToWork", () => {
     [
       "member joined",
       cb({ type: "member_joined_channel", channel: "C1", user: "U1" }),
-      [access("C1")],
+      [conversation("C1"), access("C1")],
     ],
     [
       "member left",
       cb({ type: "member_left_channel", channel: "C1", user: "U1" }),
-      [access("C1")],
+      [conversation("C1"), access("C1")],
     ],
     [
       "bot joined",
@@ -403,8 +451,16 @@ describe("eventToWork", () => {
       cb({ type: "group_deleted", channel: "C1" }),
       [channel("C1")],
     ],
-    ["channel_archive", cb({ type: "channel_archive", channel: "C1" }), []],
-    ["group_archive", cb({ type: "group_archive", channel: "C1" }), []],
+    [
+      "channel_archive",
+      cb({ type: "channel_archive", channel: "C1" }),
+      [conversation("C1")],
+    ],
+    [
+      "group_archive",
+      cb({ type: "group_archive", channel: "C1" }),
+      [conversation("C1")],
+    ],
     [
       "channel_unarchive",
       cb({ type: "channel_unarchive", channel: "C1" }),
@@ -418,12 +474,12 @@ describe("eventToWork", () => {
     [
       "channel_rename",
       cb({ type: "channel_rename", channel: { id: "C1", name: "y" } }),
-      [],
+      [conversation("C1")],
     ],
     [
       "group_rename",
       cb({ type: "group_rename", channel: { id: "C1", name: "y" } }),
-      [],
+      [conversation("C1")],
     ],
     ["user_change", cb({ type: "user_change", user: { id: "U1" } }), []],
     [
@@ -558,7 +614,7 @@ describe("full crawl", () => {
     // Not in: not mirrored.
     expect(h.pear.spaces.has(space(ws.ch.outside!))).toBe(false);
     expect(h.pear.spaces.has(space(ws.ch.hidden!))).toBe(false);
-    // Five posts and the broadcast reply; the thread-only reply is not mirrored.
+    // Five posts and the broadcast reply; the thread-only reply is a reply record only.
     const general = h.pear.records(space(ws.ch.general!), MESSAGE_COLLECTION);
     expect(general.size).toBe(6);
     expect(general.has(ws.msg.r1!)).toBe(false);
@@ -706,6 +762,84 @@ describe("full crawl", () => {
     ).toMatchObject({
       attachments: [{ id: 1, ts: "1700000000.5", title: "x" }],
     });
+  });
+});
+
+describe("threads and channels", () => {
+  it("a reply, its edit and its deletion reach the reply collection", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    const general = ws.ch.general!;
+    const r = s.post(general, "U2", "a reply", { thread_ts: ws.msg.g2! });
+    deliver(h, s);
+    await h.drain();
+    expect(
+      h.pear.records(space(general), REPLY_COLLECTION).get(r),
+    ).toMatchObject({ text: "a reply", thread_ts: ws.msg.g2 });
+    expectMirror(h, s);
+    s.edit(general, r, "edited reply");
+    deliver(h, s);
+    await h.drain();
+    expectMirror(h, s);
+    s.remove(general, r);
+    deliver(h, s);
+    await h.drain();
+    expect(h.pear.records(space(general), REPLY_COLLECTION).has(r)).toBe(false);
+    expectMirror(h, s);
+  });
+
+  it("deleting a thread's parent removes its replies", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.pear.records(space(ws.ch.general!), REPLY_COLLECTION).size).toBe(
+      2,
+    );
+    ws.slack.remove(ws.ch.general!, ws.msg.g1!);
+    deliver(h, ws.slack);
+    await h.drain();
+    expect(h.pear.records(space(ws.ch.general!), REPLY_COLLECTION).size).toBe(
+      0,
+    );
+    expectMirror(h, ws.slack);
+  });
+
+  it("a resync finds replies and threads that changed without an event", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    s.remove(ws.ch.general!, ws.msg.r1!);
+    s.post(ws.ch.secret!, "U3", "new reply", { thread_ts: ws.msg.s1! });
+    s.rename(ws.ch.ops!, "ops-renamed");
+    s.takeEvents();
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expectMirror(h, s);
+  });
+
+  it("renaming, archiving and membership changes update the channel record", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    s.rename(ws.ch.general!, "town-square");
+    s.archive(ws.ch.ops!);
+    s.join(ws.ch.secret!, "U2");
+    deliver(h, s);
+    await h.drain();
+    expect(
+      h.pear
+        .records(space(ws.ch.general!), CONVERSATION_COLLECTION)
+        .get("self"),
+    ).toMatchObject({ name: "town-square" });
+    expectMirror(h, s);
   });
 });
 
@@ -942,7 +1076,7 @@ describe("events", () => {
     expectMirror(h, ws.slack);
   });
 
-  it("a thread reply posted or deleted re-reads its parent's reply metadata", async () => {
+  it("a thread reply posted or deleted re-reads the reply and its parent's reply metadata", async () => {
     const ws = seedWorkspace();
     const h = await harness(ws);
     enqueueAll(h, crawlStart());
@@ -955,6 +1089,15 @@ describe("events", () => {
     expect(deliver(h, ws.slack)).toEqual([
       {
         lane: "content",
+        body: {
+          t: "reply",
+          channel: ws.ch.general,
+          thread: ws.msg.g3,
+          ts: reply,
+        },
+      },
+      {
+        lane: "content",
         body: { t: "message", channel: ws.ch.general, ts: ws.msg.g3 },
       },
     ]);
@@ -964,7 +1107,11 @@ describe("events", () => {
       latest_reply: reply,
       reply_users: ["U4"],
     });
+    // A reply is a reply record, not a message record.
     expect(records().has(reply)).toBe(false);
+    expect(
+      h.pear.records(space(ws.ch.general!), REPLY_COLLECTION).has(reply),
+    ).toBe(true);
     ws.slack.remove(ws.ch.general!, reply);
     deliver(h, ws.slack);
     await h.drain();
@@ -980,6 +1127,7 @@ describe("events", () => {
     const uri = space(ws.ch.secret!);
     ws.slack.join(ws.ch.secret!, "U2");
     expect(deliver(h, ws.slack)).toEqual([
+      { lane: "content", body: { t: "conversation", channel: ws.ch.secret } },
       { lane: "access", body: { t: "channel.access", channel: ws.ch.secret } },
     ]);
     await h.drain();
@@ -1053,7 +1201,10 @@ describe("events", () => {
     enqueueAll(h, crawlStart());
     await h.drain();
     ws.slack.archive(ws.ch.ops!);
-    expect(deliver(h, ws.slack)).toEqual([]);
+    // Only the channel record changes.
+    expect(deliver(h, ws.slack)).toEqual([
+      { lane: "content", body: { t: "conversation", channel: ws.ch.ops } },
+    ]);
     ws.slack.calls.length = 0;
     enqueueAll(h, crawlStart());
     await h.drain();
@@ -1084,13 +1235,16 @@ describe("events", () => {
     expectMirror(h, ws.slack);
   });
 
-  it("rename changes nothing mirrored", async () => {
+  it("rename rewrites only the channel record", async () => {
     const ws = seedWorkspace();
     const h = await harness(ws);
     enqueueAll(h, crawlStart());
     await h.drain();
     ws.slack.rename(ws.ch.general!, "town-square");
-    expect(deliver(h, ws.slack)).toEqual([]);
+    expect(deliver(h, ws.slack)).toEqual([
+      { lane: "content", body: { t: "conversation", channel: ws.ch.general } },
+    ]);
+    await h.drain();
     expectMirror(h, ws.slack);
   });
 });

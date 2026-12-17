@@ -87,6 +87,22 @@ describe("fake Slack server", () => {
       });
       expect(got).toHaveLength(1);
       const { body, ts, sig } = got[0]!;
+      // thread_ts posts a reply into that message's thread.
+      const parent = JSON.parse(body).event.ts;
+      await fetch(`${server.url}/admin/messages`, {
+        method: "POST",
+        body: JSON.stringify({
+          channel: ch.id,
+          user: user.id,
+          text: "re",
+          thread_ts: parent,
+        }),
+      });
+      expect(JSON.parse(got.at(-1)!.body).event).toMatchObject({
+        type: "message",
+        text: "re",
+        thread_ts: parent,
+      });
       expect(JSON.parse(body)).toMatchObject({
         type: "event_callback",
         event: { type: "message", text: "hi" },
