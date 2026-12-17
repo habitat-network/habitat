@@ -91,8 +91,7 @@ credential:<domain>?action=<action>[&action=…][&connection=<id>[&connection=�
   the old IDs, so the rename needs no data migration.
 - The scope names the provider and nothing else: there is no matching against
   connection hosts and no domain validation beyond "is this a registered
-  provider ID". An unknown domain is malformed, as an unknown permission set
-  is today.
+  provider ID". A request or role policy naming an unknown provider is refused.
 - `*` is valid only in role policies, not in an app's request. **(call)**
 - Providers that front no single service (`mcp`, `genericapikey`, `ollama`)
   keep their current non-domain IDs and cannot be requested by apps: a
@@ -108,13 +107,17 @@ credential:<domain>?action=<action>[&action=…][&connection=<id>[&connection=�
 - Requested scopes are normalised: scopes with the same domain merge into one
   with the union of their actions.
 
-`internal/scope` gains `Credential{Domain Selector; Actions; Connections
-[]string}` implementing `Scope`. `Covers` and `Intersect`: `*` covers any
-domain, otherwise domains compare by equality; actions intersect as sets; no
-connections covers any, named connections cover only those. `scope.Set`
-gains `AllowsCredential(domain, connectionID, action)`. `internal/scope`
-learns the set of provider IDs the way it learns bundled permission
-sets, without importing `internal/credentials` (builder picks how).
+`internal/scope` gains a `Credential` scope value holding one provider, one
+action and one connection selector; a scope string expands to one value per
+action and connection, as a `space:` string expands per action. (Scope values
+are map keys, so the value cannot hold lists.) `Covers` and `Intersect`: `*`
+covers any provider, otherwise providers compare by equality; actions must
+match; no connection covers any, a named connection covers only itself.
+`scope.Set` gains `AllowsCredential(provider, connectionID, action)`.
+`internal/scope` keeps no provider list: any domain parses, and whether it is
+a registered provider is checked where the registry is at hand, at PAR and
+when a role policy is written. A scope naming an unknown provider matches no
+connection.
 `scope.All()`, which the group account itself holds, covers every credential
 permission including `manage`. **(call)**
 
@@ -265,7 +268,10 @@ Checks, all at request time, for connection C and action A:
 3. `SessionPermissions` — the token's scopes intersected with the
    authorizer's live roles, role policies included — allows A on C
    (`AllowsCredential` with C's provider domain and ID).
-4. The app is not paused or removed for the org.
+4. The app is not paused for the org, through the store's existing
+   `ConsumerStatus` hook. Nothing implements that hook yet (pausing and
+   removing apps belong to the connectors plan), so today this check always
+   passes.
 
 The store gains a use path for a caller already authorized by scope: it
 skips the grant-row lookup and keeps the active check, host and redirect
@@ -290,8 +296,10 @@ shipped, so nothing migrates.
 
 ## Revocation
 
-- Removing an app's access to the org (the existing connected-apps removal)
-  ends its sessions' use of credentials with everything else.
+- Removing an app's access to the org would end its use of credentials with
+  everything else, but pear has no way to remove a connected app today; that
+  is the connectors plan's work and is not added here. Until then the ways to
+  cut an app off are the three below.
 - To take one credential away from one app, a member signs the app in again
   and narrows or unticks it; the new session replaces the old scope. There
   is no per-connection revoke. **(call)** This is the cost of having no
