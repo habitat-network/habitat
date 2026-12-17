@@ -45,6 +45,10 @@ type Options struct {
 	// Routes registers the Kernel's handlers. Every route it registers runs
 	// with sessions, CSRF protection and Inertia.
 	Routes func(rt *routing.Router)
+	// CSRFExcept lists the paths whose POSTs skip the CSRF check, such as an
+	// OAuth authorization endpoint that other sites may POST to. Patterns are
+	// those of middleware.ValidateCSRFToken.Except.
+	CSRFExcept []string
 }
 
 // UI serves the Kernel's routes and the pear-pages assets.
@@ -78,7 +82,7 @@ func New(opts Options) (*UI, error) {
 	rt := routing.New()
 	group := rt.Middleware(
 		middleware.StartSession{Store: opts.Sessions},
-		middleware.ValidateCSRFToken{},
+		middleware.ValidateCSRFToken{Except: opts.CSRFExcept},
 		inertia.Middleware{
 			// Set explicitly: the default calls vite.From, which panics
 			// without the full-app scope.

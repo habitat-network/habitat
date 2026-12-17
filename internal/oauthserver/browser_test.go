@@ -48,9 +48,10 @@ func newBrowser(t *testing.T, o *OAuthServer) *browserHandler {
 		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
 	))
 	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
-		Routes:    o.BrowserRoutes,
-		PublicDir: dir,
+		Sessions:   webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Routes:     o.BrowserRoutes,
+		PublicDir:  dir,
+		CSRFExcept: BrowserCSRFExcept,
 	})
 	require.NoError(t, err)
 	version, err := (&vite.Vite{PublicDir: dir, BuildDir: "ui"}).ManifestHash()
@@ -191,6 +192,20 @@ func (b *testBrowser) inertiaPost(path string, form url.Values) landing {
 	b.t.Helper()
 	req := b.newRequest(http.MethodPost, path, form)
 	req.Header.Set("X-Inertia", "true")
+	return b.do(req, false)
+}
+
+// inertiaPostJSON submits fields as JSON, which is how Inertia's
+// useForm().post sends a form, without following the answer.
+func (b *testBrowser) inertiaPostJSON(path string, fields map[string]string) landing {
+	b.t.Helper()
+	body, err := json.Marshal(fields)
+	require.NoError(b.t, err)
+	req, err := http.NewRequest(http.MethodPost, b.abs(path), strings.NewReader(string(body)))
+	require.NoError(b.t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Inertia", "true")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	return b.do(req, false)
 }
 
@@ -383,30 +398,33 @@ func TestParallelAuthorizeFlowsBothComplete(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
 
-	flowA, flowB := f.newFlow("state-aaaa"), f.newFlow("state-bbbb")
-	toProviderA := b.step(f.par(t, flowA))
-	require.Equal(t, http.StatusSeeOther, toProviderA.status)
-	toProviderB := b.step(f.par(t, flowB))
-	require.Equal(t, http.StatusSeeOther, toProviderB.status)
-
-	// B finishes first, then A, in the same browser.
-	for _, run := range []struct {
-		flow       pkceFlow
-		toProvider landing
-	}{{flowB, toProviderB}, {flowA, toProviderA}} {
-		consent := b.get(run.toProvider.header.Get("Location"))
+	// Both flows sign in, in the same browser, and wait at their consent
+	// pages, so both proofs are pending at once.
+	flows := []pkceFlow{f.newFlow("state-aaaa"), f.newFlow("state-bbbb")}
+	toProvider := make([]landing, len(flows))
+	for i, flow := range flows {
+		toProvider[i] = b.step(f.par(t, flow))
+		require.Equal(t, http.StatusSeeOther, toProvider[i].status)
+	}
+	requests := make([]string, len(flows))
+	for i := range flows {
+		consent := b.get(toProvider[i].header.Get("Location"))
 		require.Equal(t, http.StatusOK, consent.status, consent.body)
 		require.Equal(t, consentPath, consent.url.Path)
-		done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
-		require.Equal(t, http.StatusOK, done.status, done.body)
-
-		got := f.app.callbacks[len(f.app.callbacks)-1]
-		require.Equal(t, run.flow.state, got.Get("state"))
-		// The code is bound to its own request's PKCE challenge.
-		tok := f.exchange(t, run.flow, got.Get("code"))
-		require.NotEmpty(t, tok.AccessToken)
+		requests[i] = requestOf(t, consent.url)
 	}
-	require.Len(t, f.app.callbacks, 2)
+	require.NotEqual(t, requests[0], requests[1])
+
+	// Consent to A, then to B.
+	for i, flow := range flows {
+		done := b.post("/oauth/consent", url.Values{"request": {requests[i]}})
+		require.Equal(t, http.StatusOK, done.status, done.body)
+		require.Len(t, f.app.callbacks, i+1)
+		got := f.app.callbacks[i]
+		require.Equal(t, flow.state, got.Get("state"))
+		// The code is bound to its own request's PKCE challenge.
+		require.NotEmpty(t, f.exchange(t, flow, got.Get("code")).AccessToken)
+	}
 }
 
 func TestConsentRefusesRequestBoundToAnotherSession(t *testing.T) {
@@ -530,4 +548,112 @@ func TestLoginHintCookieSetOnCallback(t *testing.T) {
 	require.True(t, hint.Secure)
 	require.False(t, hint.HttpOnly, "apps must be able to read it from JS")
 	require.Equal(t, http.SameSiteLaxMode, hint.SameSite)
+}
+
+func TestBrowserCSRFExceptsOnlyAuthorize(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	crossSite := func(path string) landing {
+		req := b.newRequest(http.MethodPost, path, url.Values{"request": {"anything"}})
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		return b.do(req, false)
+	}
+
+	// A client may POST its authorization request from its own site.
+	authorize := crossSite("/oauth/authorize")
+	require.NotEqual(t, http.StatusForbidden, authorize.status, authorize.body)
+	require.Equal(t, http.StatusBadRequest, authorize.status, authorize.body)
+
+	// Approving access is pear's own form, which no other site may post.
+	require.Equal(t, http.StatusForbidden, crossSite("/oauth/consent").status)
+}
+
+func TestInertiaFormsAcceptJSON(t *testing.T) {
+	t.Run("opensocial", func(t *testing.T) {
+		pds := login_testutil.NewPassthroughProvider(t)
+		groups, _, orgDID := newTestGroup(t, "did:web:example.did.com")
+		o, err := NewOAuthServer(
+			encrypt.TestKey,
+			&login.Router{Pds: pds},
+			pdsoauth.NewDummyDirectory("http://pds.url"),
+			dbtestutil.NewDB(t, Models()),
+			keyval_testutil.New(t),
+			noop.Meter{},
+			"https://habitat.example",
+			NewJWTBearerStore(),
+			groups,
+			nil,
+			nil,
+			"",
+		)
+		require.NoError(t, err)
+		srv := newOAuthTestServer(t, o, nil)
+		pds.RedirectURI = srv.URL + "/oauth-callback"
+		f := browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
+		b := newTestBrowser(t, srv)
+
+		flow := f.newFlow("client-state")
+		landed := b.get(flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
+			"&handle=" + url.QueryEscape(orgDID.String()))
+		require.Equal(t, opensocialPath, landed.url.Path, landed.body)
+
+		res := b.inertiaPostJSON("/oauth/opensocial", map[string]string{
+			"request": requestOf(t, landed.url),
+			"handle":  "admin.example.com",
+		})
+		require.Equal(t, http.StatusConflict, res.status, res.body)
+		require.True(t, strings.HasPrefix(res.header.Get("X-Inertia-Location"), pds.Server.URL))
+	})
+
+	t.Run("mcp", func(t *testing.T) {
+		ts := setupMCPTest(t)
+		ts.startAuthorize(t, ts.register(t))
+
+		res := ts.browser.inertiaPostJSON(MCPAuthorizeSubmitPath, map[string]string{
+			"request": ts.request,
+			"handle":  mcpTestDID,
+		})
+		require.Equal(t, http.StatusConflict, res.status, res.body)
+		require.NotEmpty(t, res.header.Get("X-Inertia-Location"))
+	})
+
+	t.Run("create-group field error", func(t *testing.T) {
+		pds := login_testutil.NewPassthroughProvider(t)
+		creator := &fakeCreator{}
+		o, err := NewOAuthServer(
+			encrypt.TestKey,
+			&login.Router{Pds: pds},
+			pdsoauth.NewDummyDirectory("http://pds.url"),
+			dbtestutil.NewDB(t, Models()),
+			keyval_testutil.New(t),
+			noop.Meter{},
+			"https://habitat.example",
+			NewJWTBearerStore(),
+			creator,
+			creator,
+			nil,
+			"",
+		)
+		require.NoError(t, err)
+		srv := newOAuthTestServer(t, o, nil)
+		pds.RedirectURI = srv.URL + "/oauth-callback"
+		f := browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
+		b := newTestBrowser(t, srv)
+
+		flow := f.newFlow("client-state")
+		landed := b.get(flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
+			"&prompt=create")
+		require.Equal(t, createGroupPath, landed.url.Path, landed.body)
+
+		res := b.inertiaPostJSON("/oauth/create-group", map[string]string{
+			"request":     requestOf(t, landed.url),
+			"handle":      "a.b",
+			"displayName": "Gardeners",
+			"creator":     "alice.example.com",
+		})
+		require.Equal(t, http.StatusFound, res.status, res.body)
+		back := b.visit(res.header.Get("Location"))
+		require.Equal(t, map[string]string{"handle": errHandleInvalid}, back.errors(t))
+		require.Empty(t, creator.created)
+	})
 }

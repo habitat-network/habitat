@@ -217,11 +217,15 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 // for the shared callback to pick up once the login completes.
 func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	ctx := r.Context()
-	requestKey, _, stop := o.pageRequest(r)
-	if stop != nil {
+	form, err := r.Bind[handleForm]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	requestKey := form.Request
+	if _, stop := o.pageRequest(r, requestKey); stop != nil {
 		return stop
 	}
-	handle := strings.TrimPrefix(strings.TrimSpace(r.FormValue("handle")), "@")
+	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
 	if handle == "" {
 		return web.Invalid("handle", "Enter your handle.")
 	}

@@ -642,7 +642,12 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 //  2. Creates the OAuth authorization response, redirecting the user agent
 //     back to the client application with an authorization code.
 func (o *OAuthServer) consent(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequest(r)
+	form, err := r.Bind[requestForm]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	requestKey := form.Request
+	requester, stop := o.pageRequest(r, requestKey)
 	if stop != nil {
 		return stop
 	}
@@ -925,7 +930,12 @@ func groupOf(requester fosite.AuthorizeRequester) syntax.DID {
 func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	ctx := r.Context()
 	browser := r.Session().ID()
-	requestKey, requester, stop := o.pageRequest(r)
+	form, err := r.Bind[handleForm]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	requestKey := form.Request
+	requester, stop := o.pageRequest(r, requestKey)
 	if stop != nil {
 		return stop
 	}
@@ -933,8 +943,7 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	// The client named the member signing in: that's who signs in.
 	memberID := o.flows.hint(ctx, requestKey, browser).DID
 	if memberID == "" {
-		var err error
-		memberID, err = o.resolveLoginHint(ctx, r.FormValue("handle"))
+		memberID, err = o.resolveLoginHint(ctx, form.Handle)
 		if err != nil {
 			return web.Invalid("handle", "failed to resolve handle")
 		}

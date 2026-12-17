@@ -61,7 +61,12 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
 	browser := r.Session().ID()
-	requestKey, requester, stop := o.pageRequest(r)
+	form, err := r.Bind[groupForm]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	requestKey := form.Request
+	requester, stop := o.pageRequest(r, requestKey)
 	if stop != nil {
 		return stop
 	}
@@ -69,9 +74,9 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	group := pendingGroup{
-		Handle:      strings.ToLower(strings.TrimSpace(r.FormValue("handle"))),
-		DisplayName: strings.TrimSpace(r.FormValue("displayName")),
-		Description: strings.TrimSpace(r.FormValue("description")),
+		Handle:      strings.ToLower(strings.TrimSpace(form.Handle)),
+		DisplayName: strings.TrimSpace(form.DisplayName),
+		Description: strings.TrimSpace(form.Description),
 	}
 	hint := o.flows.hint(ctx, requestKey, browser)
 	if !validGroupHandle(group.Handle) {
@@ -95,7 +100,7 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	// The client named who is creating the group: that's who signs in.
 	creator := hint.DID
 	if !hint.Fixed {
-		creator, err = o.resolveLoginHint(ctx, strings.TrimSpace(r.FormValue("creator")))
+		creator, err = o.resolveLoginHint(ctx, strings.TrimSpace(form.Creator))
 		if err != nil || creator == "" {
 			return web.Invalid(
 				"creator", "We couldn't find that account. Check your handle and try again.",

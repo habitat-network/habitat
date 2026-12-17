@@ -16,6 +16,12 @@ import (
 // or belongs to another browser.
 const msgRequestExpired = "This sign-in request expired. Go back to the app you came from and try again."
 
+// BrowserCSRFExcept lists the browser routes whose POSTs skip the CSRF check,
+// for webui.Options.CSRFExcept. RFC 6749 lets a client POST its authorization
+// request, so /oauth/authorize, the flow's entry point, must take POSTs from
+// other sites.
+var BrowserCSRFExcept = []string{"oauth/authorize"}
+
 // BrowserRoutes registers the browser half of pear's OAuth flows and the
 // sign-in pages on rt, a router whose routes run with sessions, CSRF
 // protection and Inertia (see webui.New). Every handler that reads or writes
@@ -44,20 +50,55 @@ func pagePath(path, requestKey string) string {
 	return path + "?" + url.Values{"request": {requestKey}}.Encode()
 }
 
-// pageRequest returns the request a sign-in page or form is for, named by
-// its request field, if this browser owns it and it hasn't expired. A
-// non-nil response means stop.
-func (o *OAuthServer) pageRequest(r *web.Request) (string, fosite.AuthorizeRequester, *web.Response) {
+// pageRequest returns the request requestKey names, for a sign-in page or
+// form, if this browser owns it and it hasn't expired. A non-nil response
+// means stop.
+func (o *OAuthServer) pageRequest(
+	r *web.Request, requestKey string,
+) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
-	requestKey := r.FormValue("request")
 	if requestKey == "" || !o.flows.owns(ctx, requestKey, r.Session().ID()) {
-		return "", nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
+		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
 	if err != nil {
-		return "", nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
+		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
-	return requestKey, requester, nil
+	return requester, nil
+}
+
+// pageRequestOf is pageRequest for a page, which names its request in the
+// URL's request parameter.
+func (o *OAuthServer) pageRequestOf(
+	r *web.Request,
+) (string, fosite.AuthorizeRequester, *web.Response) {
+	requestKey := r.URL.Query().Get("request")
+	requester, stop := o.pageRequest(r, requestKey)
+	return requestKey, requester, stop
+}
+
+// The forms below are read with Bind, which takes Laravel's parsed input:
+// Inertia's useForm posts JSON, and the native consent form posts
+// form-encoded fields, which net/http's FormValue alone would see.
+
+// requestForm is a form that only names its request.
+type requestForm struct {
+	Request string `json:"request"`
+}
+
+// handleForm is the opensocial and MCP handle prompts' form.
+type handleForm struct {
+	Request string `json:"request"`
+	Handle  string `json:"handle"`
+}
+
+// groupForm is the create-group page's form.
+type groupForm struct {
+	Request     string `json:"request"`
+	Handle      string `json:"handle"`
+	DisplayName string `json:"displayName"`
+	Description string `json:"description"`
+	Creator     string `json:"creator"`
 }
 
 // display returns how the requester's client presents itself, or nothing for
@@ -80,7 +121,7 @@ func (noDisplay) policyURI() string   { return "" }
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
 func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequest(r)
+	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
@@ -115,7 +156,7 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 // for.
 func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 	ctx := r.Context()
-	requestKey, requester, stop := o.pageRequest(r)
+	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
@@ -142,7 +183,7 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 // createGroupPage asks for the group a prompt=create request creates, and
 // who creates it.
 func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequest(r)
+	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
@@ -164,7 +205,7 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 // mcpPage asks an MCP client's user for their handle, prefilled with the
 // hint mcpAuthorize saved.
 func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequest(r)
+	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
@@ -178,7 +219,7 @@ func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
 // disambiguatePage asks who is signing in, for a request that didn't say. It
 // sends the answer back to /oauth/authorize as a GET form.
 func (o *OAuthServer) disambiguatePage(r *web.Request) *web.Response {
-	requestKey, _, stop := o.pageRequest(r)
+	requestKey, _, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
