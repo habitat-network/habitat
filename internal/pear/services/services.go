@@ -247,7 +247,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("derive host kem key: %w", err)
 	}
-	hv, err := hive.NewHive(cfg.HiveDomain, cfg.Domain, s.DB.WithContext(ctx))
+	hv, err := hive.NewHive(cfg.HiveDomain, cfg.Domain, s.DB)
 	if err != nil {
 		return nil, fmt.Errorf("setup hive (identity service for org): %w", err)
 	}
@@ -311,7 +311,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// which wakes subscribe streams.
 	s.SpacesStore.Events().Listen(s.SpaceEvents)
 	s.SpaceBlobs = spaces.NewSpaceBlobs(s.SpacesStore, s.BlobStore)
-	s.NotifyStore = notify.NewStore(s.DB.WithContext(ctx))
+	s.NotifyStore = notify.NewStore(s.DB)
 	// Syncers registered through authorizeSpaceSync are sent
 	// notifySpaceUpdate as queued jobs.
 	notify.NewNotifier(s.NotifyStore, s.Jobs).Listen(s.SpaceEvents)
@@ -376,9 +376,9 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup PDS client factory: %w", err)
 	}
-	s.EmailDomainStore = emaildomain.NewStore(s.DB.WithContext(ctx))
+	s.EmailDomainStore = emaildomain.NewStore(s.DB)
 	s.EmailResolver = habitat_identity.NewEmailResolver(
-		s.DB.WithContext(ctx), s.EmailDomainStore, s.Hive,
+		s.DB, s.EmailDomainStore, s.Hive,
 	)
 	// An identity minted for an email gets its inbox with it, so groups can
 	// invite its owner before they first sign in.
@@ -415,7 +415,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		logins,
 		// The OAuth server needs privileged access to look up hive identities.
 		s.HiveDir,
-		s.DB.WithContext(ctx),
+		s.DB,
 		kv.Namespace("oauth"),
 		otel.Meter("habitat-meter"),
 		cfg.Origin(),
