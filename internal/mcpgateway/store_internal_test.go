@@ -15,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/mcpgateway/mcpgatewaytest"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -29,6 +30,13 @@ func (noOrgs) MemberSpaces(
 	return nil, nil
 }
 
+// allMembers makes every DID a member of every org.
+type allMembers struct{}
+
+func (allMembers) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) {
+	return true, nil
+}
+
 const testCallback = "https://pear.example.com/mcp-oauth/callback"
 
 // newTestStore returns a store over a fresh database, whose credential store
@@ -39,12 +47,13 @@ func newTestStore(
 	opts ...Option,
 ) (*store, *gorm.DB) {
 	t.Helper()
-	db := db_testutil.NewDB(t, append(Models(), credentials.Models()...))
+	db := db_testutil.NewDB(t, Models(), credentials.Models(), keyval.Models())
 	reg, err := credentials.NewRegistry(mcp.New())
 	require.NoError(t, err)
 	creds, err := credentials.NewStore(
 		db, encrypt.TestSealer(t), keyval_testutil.NewEncrypted(t), reg,
 		credentials.WithPresetSecrets(apps),
+		credentials.WithMembership(allMembers{}),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, creds.Close()) })

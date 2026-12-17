@@ -101,5 +101,12 @@ func migrate(ctx context.Context, _ *cli.Command, s *services.Services) error {
 	if err := s.MemberManager.BackfillMembers(ctx); err != nil {
 		return fmt.Errorf("backfill memberspace members: %w", err)
 	}
+	// MCP servers' clients and members' tokens were stored, encrypted with
+	// the credential key, before the credential store; copy them into it.
+	// This is repeatable, so it runs with every migration until a later
+	// release drops the legacy columns and vault entries.
+	if err := s.MCPGatewayStore.MoveLegacyCredentials(ctx, s.Config.CredentialKey); err != nil {
+		return fmt.Errorf("move legacy mcp credentials: %w", err)
+	}
 	return nil
 }

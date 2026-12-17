@@ -89,6 +89,11 @@ type Store interface {
 	ServerConfig
 	MemberConnections
 	ConnectedServers
+	// MoveLegacyCredentials copies OAuth servers' clients and members'
+	// tokens stored before the credentials store into it. legacyKey is the
+	// key they were encrypted with. It's idempotent, so `pear migrate` runs
+	// it every time.
+	MoveLegacyCredentials(ctx context.Context, legacyKey []byte) error
 }
 
 // ServerConfig is an org's MCP servers, as its admins configure them.
@@ -332,8 +337,24 @@ func (s *store) putIntegration(
 	if err != nil {
 		return "", err
 	}
+	return s.storeIntegration(ctx, orgID, name, ns.URL, ep, client, app)
+}
+
+// storeIntegration stores client and the endpoints ep of the server name at
+// serverURL as its integration, replacing any there. app is the preset's
+// credentials store app, whose client the integration names instead of
+// storing client.
+func (s *store) storeIntegration(
+	ctx context.Context,
+	orgID syntax.DID,
+	name ServerName,
+	serverURL string,
+	ep helpers.MCPOAuthEndpoints,
+	client helpers.MCPOAuthClient,
+	app credentials.PresetID,
+) (credentials.IntegrationID, error) {
 	config := ep.Config()
-	config["url"] = ns.URL
+	config["url"] = serverURL
 	in := credentials.NewIntegration{
 		Provider: mcp.ID,
 		Name:     connectionName(name),
@@ -344,6 +365,7 @@ func (s *store) putIntegration(
 	// A preset's client is pear's, from flags, so rotating it reaches every
 	// org: the integration only names it.
 	if app == "" {
+		var err error
 		in.ClientID = client.ID
 		if in.Secret, err = helpers.EncodeClientSecret(client.Secret); err != nil {
 			return "", err
