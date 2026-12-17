@@ -6,6 +6,7 @@ import (
 
 	"github.com/ory/fosite"
 	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -30,18 +31,15 @@ const (
 	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
 )
 
-// BrowserCSRFExcept lists the browser routes whose POSTs skip the CSRF check,
-// for webui.Options.CSRFExcept. RFC 6749 lets a client POST its authorization
-// request, so /oauth/authorize, the flow's entry point, must take POSTs from
-// other sites.
-var BrowserCSRFExcept = []string{"oauth/authorize"}
-
 // BrowserRoutes registers the browser half of pear's OAuth flows and the
 // sign-in pages on rt, a router whose routes run with sessions, CSRF
 // protection and Inertia (see webui.New). Every handler that reads or writes
 // flow state is here, since only a Kernel route can reach the session.
 func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
-	rt.Match([]string{http.MethodGet, http.MethodPost}, "/oauth/authorize", o.authorize)
+	// RFC 6749 lets a client POST its authorization request, so the flow's
+	// entry point takes POSTs from other sites.
+	rt.Match([]string{http.MethodGet, http.MethodPost}, "/oauth/authorize", o.authorize).
+		Without(middleware.ValidateCSRFToken{})
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
 	rt.Post("/oauth/opensocial", o.opensocial)

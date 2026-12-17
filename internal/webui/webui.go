@@ -52,12 +52,9 @@ type Options struct {
 	// Sessions stores session payloads; see KeyvalSessions.
 	Sessions session.Store
 	// Routes registers the Kernel's handlers. Every route it registers runs
-	// with sessions, CSRF protection and Inertia.
+	// with sessions, CSRF protection and Inertia; a route that other sites
+	// may POST to opts out with Without(middleware.ValidateCSRFToken{}).
 	Routes func(rt *routing.Router)
-	// CSRFExcept lists the paths whose POSTs skip the CSRF check, such as an
-	// OAuth authorization endpoint that other sites may POST to. Patterns are
-	// those of middleware.ValidateCSRFToken.Except.
-	CSRFExcept []string
 	// Proxies lists the reverse proxies trusted for X-Forwarded-* headers.
 	// Behind a TLS-terminating proxy the Kernel otherwise sees plain HTTP, so
 	// the redirects it builds (such as web.Invalid's back to the form) would
@@ -103,7 +100,7 @@ func New(opts Options) (*UI, error) {
 	rt := routing.New()
 	group := rt.Middleware(
 		middleware.StartSession{Store: opts.Sessions},
-		middleware.ValidateCSRFToken{Except: opts.CSRFExcept},
+		middleware.ValidateCSRFToken{},
 		inertia.Middleware{
 			// Set explicitly: the default calls vite.From, which panics
 			// without the full-app scope.

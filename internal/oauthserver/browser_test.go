@@ -50,10 +50,9 @@ func newBrowser(t *testing.T, o *OAuthServer) *browserHandler {
 		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
 	))
 	ui, err := webui.New(webui.Options{
-		Sessions:   webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
-		Routes:     o.BrowserRoutes,
-		PublicDir:  dir,
-		CSRFExcept: BrowserCSRFExcept,
+		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Routes:    o.BrowserRoutes,
+		PublicDir: dir,
 	})
 	require.NoError(t, err)
 	version, err := (&vite.Vite{PublicDir: dir, BuildDir: "ui"}).ManifestHash()
@@ -554,7 +553,7 @@ func TestLoginHintCookieSetOnCallback(t *testing.T) {
 	require.Equal(t, http.SameSiteLaxMode, hint.SameSite)
 }
 
-func TestBrowserCSRFExceptsOnlyAuthorize(t *testing.T) {
+func TestBrowserCSRFSkipsOnlyAuthorize(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
 	crossSite := func(path string) landing {
