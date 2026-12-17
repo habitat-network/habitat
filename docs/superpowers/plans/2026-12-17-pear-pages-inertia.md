@@ -71,7 +71,10 @@
    - **Consent is a native `<form method="POST">` with a hidden `_token`.** fosite may answer with a redirect or a `form_post` HTML page, and an Inertia XHR can't follow either.
    - **Opensocial, create-group and MCP use Inertia `useForm().post`.** They validate, then leave with `inertia.Location`.
    - **Disambiguate stays a native GET form** to `/oauth/authorize`.
-6. **fosite writes through a recorder.** `WriteAuthorizeResponse` and `WriteAuthorizeError` write into `httptest.NewRecorder()`, which is turned into a `*web.Response`.
+6. **pear builds fosite's authorize responses as `*web.Response`.** It doesn't use fosite's `WriteAuthorizeResponse`/`WriteAuthorizeError` (which take an `http.ResponseWriter`) or an `httptest` recorder.
+   - `authorizeRedirect` and `authorizeError` copy those two writers for the response modes pear's clients allow. `client.GetResponseModes()` lists only default, query and fragment, so fosite rejects `form_post` before a response is written, and pear configures no response-mode extension.
+   - They return the redirect URL as well as the response. A handler reached by an Inertia visit can then leave with `inertia.Location(url)` instead of a 303 that the XHR would follow across origins.
+   - A parity test runs fosite's writers into a recorder and compares the results with pear's. That test is the only place a recorder is used. It catches drift when fosite is upgraded.
 7. **Browser routes fail with `web.Abortf`.** That renders the `Error` page for browsers and Laravel's JSON for requests that expect JSON. This replaces `httpx.Write*` and the raw `err.Error()` leaks in those handlers.
 8. **The login-hint cookie stays.** It keeps its own signing and domain, but `set` and `clear` return `*http.Cookie` for `res.WithCookie` instead of writing to `w`.
 9. **Dead pages are deleted, not ported.** `admin/login`, `admin/index` and `login/habitat` call endpoints no Go code serves (`/admin/*`, `network.habitat.admin.*`, `network.habitat.org.loginMember`), and nothing links to them.
@@ -115,7 +118,9 @@ internal/webui/
 internal/oauthserver/
   flows.go          # flowStore over keyval: bind/owns, hops, proofs, hints
   flows_test.go
-  browser.go        # (*OAuthServer).BrowserRoutes(*routing.Router); page handlers; recorded(); leave()
+  browser.go        # (*OAuthServer).BrowserRoutes(*routing.Router); page handlers
+  authorize_response.go       # authorizeRedirect, authorizeError: fosite's authorize writers as *web.Response
+  authorize_response_test.go  # parity with fosite's writers
   browser_test.go   # Kernel-level tests (helper newBrowser)
   oauth_server.go   # authorize/callback/consent become web.Handlers; gorilla/sessions removed
   group_create.go, mcp.go   # create-group/MCP handlers become web.Handlers (opensocial is in oauth_server.go)
@@ -272,7 +277,18 @@ This task moves every handler that used `sessionStore` in one step, because the 
 
     All handlers have the type `web.Handler`.
   - `func pagePath(path, requestKey string) string` returns e.g. `/ui/login/consent?request=<key>`. It replaces the bare `consentPath`, `opensocialPath`, `createGroupPath` and `disambiguationPath` redirects. Keep those constants as the path part.
-  - `func recorded(write func(w http.ResponseWriter)) *web.Response`: turns fosite's writes into a response, copying status, headers and body.
+  - In `authorize_response.go`:
+    - `func authorizeRedirect(ar fosite.AuthorizeRequester, resp fosite.AuthorizeResponder) (string, *web.Response)` mirrors `(*fosite.Fosite).WriteAuthorizeResponse` (v0.49.0, `authorize_write.go`):
+      - copy `*ar.GetRedirectURI()` (fosite mutates its own copy in place);
+      - **fragment mode:** clear `Fragment`, then append `"#" + params.Encode()` when there are parameters;
+      - **query and default modes:** `q.Set` each parameter over the URI's own query, then `RawQuery = q.Encode()`;
+      - return `web.Redirect(loc).WithStatus(303)`, with every `resp.GetHeader()` entry, `Cache-Control: no-store` and `Pragma: no-cache`.
+      - Build the URL directly. Don't use `web.Response.WithQuery`: it appends, which would duplicate a key already in the client's redirect URI.
+    - `func (o *OAuthServer) authorizeError(ctx context.Context, ar fosite.AuthorizeRequester, err error) (string, *web.Response)` mirrors `(*fosite.Fosite).WriteAuthorizeError` (`authorize_error.go`):
+      - `rfc := fosite.ErrorToRFC6749Error(err).WithLegacyFormat(cfg.GetUseLegacyErrorFormat(ctx)).WithExposeDebug(cfg.GetSendDebugMessagesToClients(ctx))`. `cfg` is the `*fosite.Config` that `New` builds; keep it on `OAuthServer`.
+      - **`ar == nil` or `!ar.IsRedirectURIValid()`:** return `""` and `web.JSON(rfc).WithStatus(rfc.CodeField)` with the no-store headers.
+      - **otherwise:** `v := rfc.ToValues(); v.Set("state", ar.GetState())`. Fragment mode appends `"#" + v.Encode()`. Query and default modes `v.Add` the URI's own query values (fosite keeps both on this path), then set `RawQuery`. Return a 303 as above.
+    - `func leave(r *web.Request, loc string, res *web.Response) *web.Response` returns `inertia.Location(loc)` when `r` carries `X-Inertia` and `loc != ""`, else `res`.
   - Off-site redirects use `inertia.Location(url)`.
   - `loginHintCookie.set(ctx, dir, did) *http.Cookie` and `loginHintCookie.clear() *http.Cookie`. `HandleForgetLogin` stays a net/http handler and calls `http.SetCookie(w, o.loginHint.clear())`.
   - Page props. Each page handler first checks `o.flows.owns(ctx, request, r.Session().ID())` and that the PAR session exists, else returns `web.Abortf(400, "This sign-in request expired. Go back to the app you came from and try again.")`.
@@ -317,13 +333,22 @@ This task moves every handler that used `sessionStore` in one step, because the 
   - `TestCallbackUnknownStateRendersErrorPage`: `GET /oauth-callback?state=nope` → 400. With `Accept: text/html` the body is the `Error` page; with `Accept: application/json` it's JSON.
   - `TestStaleAuthSessionCookieDoesNotBreakAuthorize`: a request carrying an old `auth-session=garbage` cookie completes the flow.
   - `TestLoginHintCookieSetOnCallback`: the callback response sets `habitat_login_hint` with the same attributes as today.
-- [ ] **Step 3: Run them to verify they fail.** Run `go test ./internal/oauthserver/...`. Expected: compile errors (`BrowserRoutes`, `newBrowser` undefined).
-- [ ] **Step 4: Implement `browser.go`:** `BrowserRoutes`, the five page handlers, `pagePath` and `recorded`.
+- [ ] **Step 2b: Write the parity test** in `authorize_response_test.go`: `TestAuthorizeResponsesMatchFosite`. It is table-driven over:
+  - response mode: default, query, fragment;
+  - a redirect URI with and without its own query (including a key that the response also sets, such as `state`);
+  - success (`NewAuthorizeResponse` parameters plus `iss`, and a custom response header);
+  - errors: `ErrInvalidRequest.WithHint(...)` and `ErrAccessDenied`, each with a valid and with an invalid redirect URI.
+
+  For each case, run `o.provider.WriteAuthorizeResponse` or `WriteAuthorizeError` into `httptest.NewRecorder()`. Serve pear's `*web.Response` through a one-route `web.Kernel`. Compare the status, the parsed `Location` (scheme, host, path, query values and fragment values compared as sets, since key order differs), `Cache-Control`, `Pragma`, any custom headers, and the JSON body for invalid URIs. Ignore the `Content-Type` charset suffix.
+  - Add `TestLeaveUsesInertiaLocation`: with `X-Inertia: true`, `leave` gives 409 and an `X-Inertia-Location` equal to the URL; without it, the 303 is returned unchanged.
+- [ ] **Step 3: Run them to verify they fail.** Run `go test ./internal/oauthserver/...`. Expected: compile errors (`BrowserRoutes`, `newBrowser`, `authorizeRedirect`, `authorizeError` undefined).
+- [ ] **Step 4: Implement `authorize_response.go`** (`authorizeRedirect`, `authorizeError`, `leave`) and run `go test ./internal/oauthserver/ -run 'AuthorizeResponsesMatchFosite|LeaveUsesInertiaLocation'`. Expected: PASS. Then implement `browser.go`: `BrowserRoutes`, the five page handlers and `pagePath`.
 - [ ] **Step 5: Convert `authorize`, `callback`, `consent` and `continueToConsent`** in `oauth_server.go to `web.Handler`.
   - `retrieveAuthorizeRequest` takes `(r *web.Request)` and returns `(fosite.AuthorizeRequester, string, *web.Response)`; a non-nil response means stop. It binds with `o.flows.bind` whenever it resolves a request key.
   - Replace `session.Values`/`Save` with `o.flows` calls, keyed by `r.Session().ID()`.
   - `continueToConsent` saves the proof and returns `web.Redirect(pagePath(consentPath, key))`, or `finishAuthorize` when there are no scopes.
-  - `finishAuthorize` returns `recorded(func(w) { o.provider.WriteAuthorizeResponse(...) })`.
+  - `finishAuthorize` takes `r *web.Request` and does `loc, res := authorizeRedirect(requester, resp); return leave(r, loc, res)`. It keeps `resp.AddParameter("iss", issuer)`.
+  - Every `o.provider.WriteAuthorizeError(ctx, w, ar, err)` becomes `loc, res := o.authorizeError(ctx, ar, err); return leave(r, loc, res)` (Go can't pass a two-value call alongside `r`).
   - Server errors become `web.Abortf(500, ...)` after `o.metrics.*Err(...)`. Client errors keep their wording through `web.Abortf(400|401, msg)`.
 - [ ] **Step 6: Convert `opensocial`** (`oauth_server.go`) **and `createGroup`** (`group_create.go`).
   - Validation failures return `web.Invalid(field, message)` with today's messages.
@@ -331,7 +356,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
   - The sign-in hint is read with `o.flows.hint(ctx, request, browser)`. It is written by `authorize` with `o.flows.saveHint`.
 - [ ] **Step 7: Convert `mcpAuthorize` and `mcpAuthorizeSubmit`** (`mcp.go`).
   - `mcpAuthorize` creates the PAR session, binds it, and redirects to `pagePath(MCPAuthorizePagePath, key)`. It no longer passes the client name or login hint as query parameters.
-  - fosite errors go through `recorded`.
+  - fosite errors go through `o.authorizeError` and `leave`, as in Step 5.
   - `mcpAuthorizeSubmit` reads form fields and leaves with `inertia.Location`.
 - [ ] **Step 8: Change `loginHintCookie.set` and `clear`** to return `*http.Cookie`, and attach the cookies with `res.WithCookie`. Update `login_hint_cookie_test.go` to assert on the returned cookie.
 - [ ] **Step 9: Remove gorilla/sessions** from `internal/oauthserver`: the store, its options, its imports, and `github.com/gorilla/sessions` in `go.mod` (`go mod tidy`). The exported `Handle{Authorize,Callback,Consent,Opensocial,CreateGroup,MCPAuthorize,MCPAuthorizeSubmit}` methods are deleted; `BrowserRoutes` replaces them.
