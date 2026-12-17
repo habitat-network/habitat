@@ -53,17 +53,17 @@ acts as the group account within the scopes approved.
 
 ## What a connector does with the APIs
 
-| Need | API |
-| --- | --- |
-| Create a space for a source container | `com.atproto.space.createSpace` |
-| Write, update, delete records in bulk | `com.atproto.space.applyWrites` |
-| Set who reads a space by list | `com.atproto.memberspace.putMembers`, `removeMembers` |
-| Set who reads a space by relation | `network.habitat.relationship.setUserRelation`, `setSpaceRelation`, `deleteRelation` |
-| Change a policy | `com.atproto.space.updateSpace` |
-| Remove a space | `com.atproto.space.deleteSpace` |
-| List what it has written | `com.atproto.space.listSpaces`, `listRecords` |
-| Map source accounts to members | read `network.habitat.identity.link` records |
-| Follow changes in Habitat | `network.habitat.space.subscribe` |
+| Need                                  | API                                                                                  |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| Create a space for a source container | `com.atproto.space.createSpace`                                                      |
+| Write, update, delete records in bulk | `com.atproto.space.applyWrites`                                                      |
+| Set who reads a space by list         | `com.atproto.memberspace.putMembers`, `removeMembers`                                |
+| Set who reads a space by relation     | `network.habitat.relationship.setUserRelation`, `setSpaceRelation`, `deleteRelation` |
+| Change a policy                       | `com.atproto.space.updateSpace`                                                      |
+| Remove a space                        | `com.atproto.space.deleteSpace`                                                      |
+| List what it has written              | `com.atproto.space.listSpaces`, `listRecords`                                        |
+| Map source accounts to members        | read `network.habitat.identity.link` records                                         |
+| Follow changes in Habitat             | `network.habitat.space.subscribe`                                                    |
 
 The policy kinds are the real ones, with no connector-specific limits:
 
@@ -353,12 +353,12 @@ the cron trigger and for health across groups.
 
 ## Trust
 
-| A faulty or hostile connector can | It cannot |
-| --- | --- |
-| Show source data to the wrong members of the group | Read or write spaces outside the scopes approved |
-| Fill its quota with junk | Change roles or memberships |
-| Read every identity link in the group, if granted | Add or change identity links |
-| Stop syncing | Keep access after an admin removes it |
+| A faulty or hostile connector can                          | It cannot                                                      |
+| ---------------------------------------------------------- | -------------------------------------------------------------- |
+| Show source data to the wrong members of the group         | Read or write spaces outside the scopes approved               |
+| Fill its quota with junk                                   | Change roles or memberships                                    |
+| Read every identity link in the group, if granted          | Add or change identity links                                   |
+| Stop syncing                                               | Keep access after an admin removes it                          |
 | Call the source as the connected account, within its grant | Read a refresh token, client secret, API key or signing secret |
 
 The first row is inherent: the group trusts the connector to copy the

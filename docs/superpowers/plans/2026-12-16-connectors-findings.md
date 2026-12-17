@@ -53,6 +53,7 @@ Entries are numbered in the order found and never renumbered.
    token; a real connector signs the admin in with a member session.
 
 ## Found during implementation
+
 9. **Sandbox only: Docker builds cannot download packages.** Build steps
    inside containers (`apk`, `npm`) do not trust the session's HTTPS proxy, so
    the e2e test bed's PLC, pear and app images fail to build here. Not a
@@ -99,10 +100,10 @@ Entries are numbered in the order found and never renumbered.
     Object with a TTL.
 18. **Saving identities must trigger an access crawl.** Otherwise new
     mappings take effect only at the next periodic sync. Applies equally once
-    identity links arrive by subscription (P2). *Fixed:* the settings route
+    identity links arrive by subscription (P2). _Fixed:_ the settings route
     enqueues `identitiesChanged()` (a full crawl, see 32).
 19. **GroupState needs `forgetScope`.** A deleted channel's message keys stay
-    in state forever. *Fixed:* `forgetScope(scope)` drops a scope's items and
+    in state forever. _Fixed:_ `forgetScope(scope)` drops a scope's items and
     its crawls; a crawl still running fails its next `markSeen` and, on
     retry, finds the channel gone. The reference connector calls it on both
     delete paths (event and crawl).
@@ -130,7 +131,7 @@ Entries are numbered in the order found and never renumbered.
     through the same serialisation boundary.
 24. **A webhook to any DID creates Durable Object storage for it.** The
     webhook route must check the registry of connected groups before
-    touching a group's object. *Fixed:* `ConnectorRegistry.hasGroup`; webhook
+    touching a group's object. _Fixed:_ `ConnectorRegistry.hasGroup`; webhook
     and per-group admin routes answer 404 for a group that never connected
     (e2e step 10).
 25. **OAuth sessions sit unencrypted in Durable Object storage.** Acceptable
@@ -176,6 +177,7 @@ surviving message records remain.
     script is that check.
 
 ## Follow-ups (2026-12-16, later)
+
 32. **Identity mappings feed content, not only readers.** Records carry
     `authorDid`, so a new mapping must rewrite records too; an access crawl
     alone left the mirror stale (caught by the test kit's mirror check).
@@ -220,10 +222,10 @@ surviving message records remain.
       needs its own provider or drops signed webhooks.
     - This changes the phase order: real connectors follow the credential
       store's phase 4, which itself needs pause and removal (P3).
-    **Code status:** not built. The reference connector still keeps the
-    fake source's token and webhook secret in its `source` setting and
-    verifies webhooks itself; the SDK has no credential client. The SDK's
-    OAuth sessions for pear stay in the group object (finding 25 stands).
+      **Code status:** not built. The reference connector still keeps the
+      fake source's token and webhook secret in its `source` setting and
+      verifies webhooks itself; the SDK has no credential client. The SDK's
+      OAuth sessions for pear stay in the group object (finding 25 stands).
 37. **Credential store status (2026-12-17).** Its core, MCP gateway and LLM
     connections are on main (#1863, #1868), used in process only. No
     `network.habitat.credential.*` lexicon exists yet, so connectors cannot
