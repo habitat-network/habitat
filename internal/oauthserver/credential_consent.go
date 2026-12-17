@@ -50,6 +50,10 @@ const (
 // noteSetUpInSettings is the note of a provider only a manager can set up.
 const noteSetUpInSettings = "Set this provider up in settings first."
 
+// noteProviderCannot is the note of a provider that serves none of the
+// actions the app asked for.
+const noteProviderCannot = "This provider can't do what the app asked."
+
 // errUnknownConnection: the member chose a connection their consent entry did
 // not offer.
 var errUnknownConnection = errors.New("oauthserver: connection not offered")
@@ -66,7 +70,9 @@ type credentialEntry struct {
 	Note    string   `json:"note,omitempty"`
 	// Connections are the org connections the member may choose among.
 	Connections []credentialConnection `json:"connections"`
-	Connect     *credentialConnect     `json:"connect,omitempty"`
+	// Connect is set when the member holds manage and can connect the
+	// provider here: the first connection, or another one.
+	Connect *credentialConnect `json:"connect,omitempty"`
 }
 
 type credentialConnection struct {
@@ -227,6 +233,7 @@ func (o *OAuthServer) grantedEntry(
 	}
 	if len(actions) == 0 {
 		entry.State = entryUnavailable
+		entry.Note = noteProviderCannot
 		return entry, nil
 	}
 	for _, c := range conns {
@@ -240,11 +247,11 @@ func (o *OAuthServer) grantedEntry(
 				credentialConnection{ID: string(c.ID), Name: c.Name})
 		}
 	}
-	if len(entry.Connections) > 0 {
-		entry.State = entryReady
-		return entry, nil
-	}
+	ready := len(entry.Connections) > 0
 	entry.State = entryNeedsManager
+	if ready {
+		entry.State = entryReady
+	}
 	manage, err := o.groups.AllowsCredential(
 		ctx, org, authorizer, provider, "", scope.CredentialManage)
 	if err != nil {
@@ -253,10 +260,14 @@ func (o *OAuthServer) grantedEntry(
 	if !manage {
 		return entry, nil
 	}
+	// A member who manages the provider may connect it here: the first
+	// connection, or another one.
 	option, err := o.credentials.ConnectOption(ctx, org, credentials.ProviderID(provider))
 	switch {
 	case err == nil:
-		entry.State = entryNeedsSetup
+		if !ready {
+			entry.State = entryNeedsSetup
+		}
 		entry.Connect = &credentialConnect{Kind: string(option.Kind)}
 		for _, f := range option.Fields {
 			entry.Connect.Fields = append(entry.Connect.Fields, credentialField{
@@ -264,7 +275,9 @@ func (o *OAuthServer) grantedEntry(
 			})
 		}
 	case errors.Is(err, credentials.ErrNoIntegration):
-		entry.Note = noteSetUpInSettings
+		if !ready {
+			entry.Note = noteSetUpInSettings
+		}
 	case errors.Is(err, credentials.ErrNotSupported), errors.Is(err, credentials.ErrNotFound):
 	default:
 		return credentialEntry{}, fmt.Errorf("connect option for %s: %w", provider, err)

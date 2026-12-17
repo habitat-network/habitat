@@ -151,6 +151,7 @@ func TestCredentialEntriesStates(t *testing.T) {
 		conns: []credentials.Connection{conn(testGroup, "c1", "ready.com")},
 		options: map[credentials.ProviderID]credentials.ConnectOption{
 			"setup.com": form,
+			"ready.com": form,
 		},
 		optionErrs: map[credentials.ProviderID]error{
 			"nointegration.com": credentials.ErrNoIntegration,
@@ -185,6 +186,10 @@ func TestCredentialEntriesStates(t *testing.T) {
 	require.Equal(t, []credentialConnection{{ID: "c1", Name: "name c1"}}, ready.Connections)
 	require.Equal(t, []string{"proxy"}, ready.Actions)
 	require.Equal(t, "credential:ready.com?action=proxy", ready.Scope)
+	require.Equal(t, &credentialConnect{
+		Kind:   "form",
+		Fields: []credentialField{{Name: "apiKey", Label: "API key", Secret: true}},
+	}, ready.Connect, "a manager may connect another")
 
 	setup := byProvider["setup.com"]
 	require.Equal(t, entryNeedsSetup, setup.State)
@@ -206,17 +211,35 @@ func TestCredentialEntriesStates(t *testing.T) {
 
 	require.Equal(t, entryUnavailable, byProvider["withheld.com"].State)
 	require.Empty(t, byProvider["withheld.com"].Connections)
+	require.Empty(t, byProvider["withheld.com"].Note, "the page says the roles can't grant it")
 
 	t.Run("without manage a missing credential waits for a manager", func(t *testing.T) {
 		o := &OAuthServer{groups: fakeGroups{}, credentials: creds}
 		got, err := o.credentialEntries(t.Context(), testGroup, testMember, g)
 		require.NoError(t, err)
 		for _, e := range got {
-			if e.Provider == "setup.com" {
+			switch e.Provider {
+			case "setup.com":
 				require.Equal(t, entryNeedsManager, e.State)
+				require.Nil(t, e.Connect)
+			case "ready.com":
+				require.Equal(t, entryReady, e.State)
 				require.Nil(t, e.Connect)
 			}
 		}
+	})
+
+	t.Run("a ready provider with no integration offers no connect", func(t *testing.T) {
+		creds := creds
+		creds.optionErrs = map[credentials.ProviderID]error{"ready.com": credentials.ErrNoIntegration}
+		o := &OAuthServer{groups: fakeGroups{manage: true}, credentials: creds}
+		got, err := o.credentialEntries(t.Context(), testGroup, testMember,
+			grantable{Granted: []string{"credential:ready.com?action=proxy"}})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, entryReady, got[0].State)
+		require.Nil(t, got[0].Connect)
+		require.Empty(t, got[0].Note)
 	})
 
 	t.Run("without a store there are no entries", func(t *testing.T) {
@@ -280,6 +303,15 @@ func TestCredentialEntriesDropsUnsupportedAction(t *testing.T) {
 		[]string{"credential:x.com?action=proxy&action=token"}, got, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"credential:x.com?action=proxy"}, narrowed)
+
+	t.Run("a provider that serves none of them is unavailable", func(t *testing.T) {
+		got, err := o.credentialEntries(t.Context(), testGroup, testMember,
+			grantable{Granted: []string{"credential:x.com?action=token"}})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, entryUnavailable, got[0].State)
+		require.Equal(t, "This provider can't do what the app asked.", got[0].Note)
+	})
 }
 
 func TestNarrowCredentials(t *testing.T) {

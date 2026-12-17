@@ -80,7 +80,12 @@ function EntryBody({
 }) {
   switch (entry.state) {
     case "ready":
-      return <Connections entry={entry} ticked={ticked} onTick={onTick} />;
+      return (
+        <>
+          <Connections entry={entry} ticked={ticked} onTick={onTick} />
+          {entry.connect && <ConnectAnother request={request} entry={entry} />}
+        </>
+      );
     case "needsSetup":
       return (
         <>
@@ -98,7 +103,7 @@ function EntryBody({
         />
       );
     case "unavailable":
-      return <NotGranted text="Your roles can't grant this." />;
+      return <NotGranted text={entry.note ?? "Your roles can't grant this."} />;
   }
 }
 
@@ -154,15 +159,47 @@ function Connections({
   );
 }
 
+// ConnectAnother offers a member who manages a ready provider another
+// connection: a redirect provider connects at once, a form provider first
+// shows its fields.
+function ConnectAnother({
+  request,
+  entry,
+}: {
+  request: string;
+  entry: CredentialEntry;
+}) {
+  const [open, setOpen] = useState(false);
+  if (entry.connect?.kind !== "form") {
+    return (
+      <ConnectForm request={request} entry={entry} label="Connect another" />
+    );
+  }
+  if (open) return <ConnectForm request={request} entry={entry} />;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="self-start"
+      onClick={() => setOpen(true)}
+    >
+      Connect another
+    </Button>
+  );
+}
+
 // ConnectForm connects a credential in place: a form provider posts the
 // typed values, a redirect provider just posts and pear answers with the
 // provider's authorization page as a full page visit.
 function ConnectForm({
   request,
   entry,
+  label = "Connect",
 }: {
   request: string;
   entry: CredentialEntry;
+  label?: string;
 }) {
   const fields =
     entry.connect?.kind === "form" ? (entry.connect.fields ?? []) : [];
@@ -201,7 +238,7 @@ function ConnectForm({
         className="self-start"
         disabled={form.processing}
       >
-        Connect
+        {label}
       </Button>
     </form>
   );

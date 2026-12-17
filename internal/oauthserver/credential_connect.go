@@ -14,7 +14,6 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
-	"github.com/habitat-network/habitat/internal/scope"
 )
 
 const (
@@ -100,9 +99,8 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	return seeOther(pagePath(consentPath, form.Request))
 }
 
-// requireConnectable refuses unless the consent page lists provider as one
-// the authorizer can connect here: not yet set up, or ready and the
-// authorizer manages it (to add another connection).
+// requireConnectable refuses unless the consent page offers to connect
+// provider here, as it does to a member who manages it.
 func (o *OAuthServer) requireConnectable(
 	ctx context.Context,
 	requester fosite.AuthorizeRequester,
@@ -122,21 +120,8 @@ func (o *OAuthServer) requireConnectable(
 		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
 	}
 	for _, e := range entries {
-		if e.Provider != provider {
-			continue
-		}
-		switch e.State {
-		case entryNeedsSetup:
+		if e.Provider == provider && e.Connect != nil {
 			return nil
-		case entryReady:
-			manage, err := o.groups.AllowsCredential(
-				ctx, org, authorizer, provider, "", scope.CredentialManage)
-			if err != nil {
-				return web.Abortf(http.StatusInternalServerError, "failed to check manage: %w", err)
-			}
-			if manage {
-				return nil
-			}
 		}
 	}
 	return refuse

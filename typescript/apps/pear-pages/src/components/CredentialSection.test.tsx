@@ -134,6 +134,82 @@ describe("CredentialSection", () => {
     expect(screen.getByText("Not granted")).toBeTruthy();
   });
 
+  it("prefers the entry's note for unavailable", () => {
+    mockForm([]);
+    renderSection([
+      {
+        ...base,
+        state: "unavailable",
+        note: "This provider can't do what the app asked.",
+      },
+    ]);
+    expect(
+      screen.getByText("This provider can't do what the app asked."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Your roles can't grant this.")).toBeNull();
+    expect(screen.getByText("Not granted")).toBeTruthy();
+  });
+
+  it("offers no connect for a ready entry without connect", () => {
+    mockForm([]);
+    renderSection([{ ...base, connections: [{ id: "c1", name: "Work key" }] }]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("connects another form connection to a ready entry", () => {
+    const posted: Posted[] = [];
+    mockForm(posted);
+    renderSection([
+      {
+        ...base,
+        connections: [{ id: "c1", name: "Work key" }],
+        connect: {
+          kind: "form",
+          fields: [
+            { name: "apiKey", label: "API key", secret: true, optional: false },
+          ],
+        },
+      },
+    ]);
+    expect(screen.getByText("Work key")).toBeTruthy();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect another" }));
+    fireEvent.change(screen.getByLabelText("API key"), {
+      target: { value: "sk-2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(posted).toEqual([
+      {
+        url: "/oauth/consent/credential",
+        data: {
+          request: "req-1",
+          provider: "openai.com",
+          values: { apiKey: "sk-2" },
+        },
+      },
+    ]);
+  });
+
+  it("connects another redirect connection to a ready entry", () => {
+    const posted: Posted[] = [];
+    mockForm(posted);
+    renderSection([
+      {
+        ...base,
+        provider: "github.com",
+        connections: [{ id: "c1", name: "Org" }],
+        connect: { kind: "redirect" },
+      },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Connect another" }));
+    expect(posted).toEqual([
+      {
+        url: "/oauth/consent/credential",
+        data: { request: "req-1", provider: "github.com", values: {} },
+      },
+    ]);
+  });
+
   it("posts a form connection's values", () => {
     const posted: Posted[] = [];
     mockForm(posted);

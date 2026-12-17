@@ -89,6 +89,39 @@ func TestCredentialConnectForm(t *testing.T) {
 	entries := c.entries(t)
 	require.Equal(t, entryReady, entries[0].State)
 	require.Equal(t, []string{"newopenai.com"}, ids(entries[0].Connections))
+	require.NotNil(t, entries[0].Connect, "a manager may connect another")
+}
+
+func TestCredentialConnectAnotherWhenReady(t *testing.T) {
+	ready := func(manage bool) (credentialConsent, *fakeConnectState) {
+		st := &fakeConnectState{added: []credentials.Connection{conn(testGroup, "c1", "openai.com")}}
+		return newConnectConsent(t, manage, st, apiKeyOption), st
+	}
+	add := func(c credentialConsent) landing {
+		return c.connect(t, c.b, map[string]any{
+			"request": c.request, "provider": "openai.com",
+			"values": map[string]string{"apiKey": "sk-other"},
+		})
+	}
+
+	c, st := ready(true)
+	entry := c.entries(t)[0]
+	require.Equal(t, entryReady, entry.State)
+	require.NotNil(t, entry.Connect)
+	res := add(c)
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	require.Len(t, st.forms, 1)
+	require.Len(t, c.entries(t)[0].Connections, 2)
+
+	t.Run("not without manage", func(t *testing.T) {
+		c, st := ready(false)
+		entry := c.entries(t)[0]
+		require.Equal(t, entryReady, entry.State)
+		require.Nil(t, entry.Connect)
+		res := add(c)
+		require.Equal(t, http.StatusForbidden, res.status, res.body)
+		require.Empty(t, st.forms)
+	})
 }
 
 func TestCredentialConnectFormError(t *testing.T) {
