@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -89,7 +90,9 @@ func TestCredentialConnectForm(t *testing.T) {
 }
 
 func TestCredentialConnectFormError(t *testing.T) {
-	st := &fakeConnectState{formErrs: []error{errors.New("api key is required sk-secret")}}
+	st := &fakeConnectState{
+		formErrs: []error{errors.New("credentials: submit form: api key is required sk-secret")},
+	}
 	c := newConnectConsent(t, true, st, apiKeyOption)
 
 	res := c.connect(t, c.b, map[string]any{
@@ -258,4 +261,107 @@ func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, res.status, res.body)
 	require.Contains(t, res.body, "This sign-in request expired.")
 	require.Len(t, st.completes, 1, "the connection is kept")
+}
+
+func TestCredentialConnectRedirectUsesAtprotoCallbackForMCPClient(t *testing.T) {
+	st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+
+	// Re-bind the pending request to a dynamically registered MCP client.
+	body, err := json.Marshal(map[string]any{
+		"redirect_uris": []string{"https://mcp.example/cb"}, "client_name": "MCP",
+	})
+	require.NoError(t, err)
+	reg, err := c.b.client.Post(
+		c.f.srv.URL+MCPRegisterPath, "application/json", strings.NewReader(string(body)))
+	require.NoError(t, err)
+	defer func() { _ = reg.Body.Close() }()
+	require.Equal(t, http.StatusCreated, reg.StatusCode)
+	var client struct {
+		ClientID string `json:"client_id"`
+	}
+	require.NoError(t, json.NewDecoder(reg.Body).Decode(&client))
+	var rec requestRecord
+	require.NoError(t, c.f.o.storage.kv.Get(t.Context(), c.request, &rec))
+	rec.ClientID = client.ClientID
+	require.NoError(t, c.f.o.storage.kv.Put(t.Context(), c.request, rec, parSessionTTL))
+	requester, err := c.f.o.storage.GetPARSession(t.Context(), c.request)
+	require.NoError(t, err)
+	require.NotEqual(t, c.f.o.issuer, c.f.o.issuerFor(requester.GetClient()), "an MCP client")
+
+	res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+	require.Equal(t, http.StatusConflict, res.status, res.body)
+	require.Equal(t, []string{"https://habitat.example/oauth/credential-callback"}, st.redirects)
+}
+
+func TestCredentialConnectRedirectPicksFreeName(t *testing.T) {
+	st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+	st.added = []credentials.Connection{
+		conn(testGroup, "a", "openai.com"), conn(testGroup, "b", "openai.com"),
+	}
+	st.added[0].Name, st.added[1].Name = "openai.com", "openai.com-2"
+	st.added[0].Status = credentials.StatusRevoked
+
+	res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+	require.Equal(t, http.StatusConflict, res.status, res.body)
+	require.Equal(t, "openai.com-3", st.starts[0].Name)
+
+	t.Run("none free is refused before the provider", func(t *testing.T) {
+		st := &fakeConnectState{startURL: "https://idp.example/auth?state=s2"}
+		c := newConnectConsent(t, true, st, redirectOption)
+		for i := 1; i <= connectionNameTries; i++ {
+			name := "openai.com"
+			if i > 1 {
+				name += "-" + string(rune('0'+i))
+			}
+			cn := conn(testGroup, name, "other.com")
+			cn.Name = name
+			st.added = append(st.added, cn)
+		}
+		res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+		require.Equal(t, http.StatusSeeOther, res.status, res.body)
+		require.Empty(t, st.starts)
+		var got struct{ Provider, Message string }
+		c.b.visit(res.header.Get("Location")).prop(t, "credentialError", &got)
+		require.Equal(t, "openai.com", got.Provider)
+	})
+}
+
+func TestCredentialConnectDoesNotShowInternalErrors(t *testing.T) {
+	for _, cause := range []error{
+		credentials.ErrDenied, credentials.ErrFlowNotFound,
+		errors.New("pq: connection refused to db-host-7"),
+	} {
+		st := &fakeConnectState{formErrs: []error{fmt.Errorf("wrapped: %w", cause)}}
+		c := newConnectConsent(t, true, st, apiKeyOption)
+		res := c.connect(t, c.b, map[string]any{
+			"request": c.request, "provider": "openai.com",
+			"values": map[string]string{"apiKey": "k"},
+		})
+		var got struct{ Provider, Message string }
+		c.b.visit(res.header.Get("Location")).prop(t, "credentialError", &got)
+		require.Equal(t, msgCredentialConnect, got.Message)
+	}
+}
+
+func TestCredentialCallbackReloadReturnsToConsent(t *testing.T) {
+	st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+
+	// Another browser learning the state does not burn the owner's.
+	other := newTestBrowser(t, c.f.srv)
+	require.Equal(
+		t,
+		http.StatusBadRequest,
+		other.step("/oauth/credential-callback?state=s1").status,
+	)
+
+	for range 2 {
+		back := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+		require.Equal(t, http.StatusSeeOther, back.status, back.body)
+		require.Equal(t, pagePath(consentPath, c.request), back.header.Get("Location"))
+	}
+	require.Len(t, st.completes, 1)
 }

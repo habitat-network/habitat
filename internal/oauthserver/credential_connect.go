@@ -28,6 +28,10 @@ const (
 	credentialErrorKey = "credentialError"
 )
 
+// submitFormPrefix starts the error ConnectWithForm wraps a provider's form
+// validation failure in. Only these carry words fit for the member to read.
+const submitFormPrefix = "credentials: submit form: "
+
 // msgCredentialConnect is what a connection that could not be made says when
 // the cause is not one the member can act on.
 const msgCredentialConnect = "We couldn't connect this account. Try again."
@@ -75,12 +79,17 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	}
 	in := credentials.ConnectInput{Org: org, Provider: provider, Actor: authorizer}
 	if option.Kind == credentials.ConnectRedirect {
-		return o.startCredentialRedirect(r, form, requester, option, in)
+		return o.startCredentialRedirect(r, form, option, in)
 	}
-	var lastErr error
-	for n := 1; n <= connectionNameTries; n++ {
-		in.Name = connectionName(form.Provider, n)
+	names, err := o.freeNames(ctx, org, form.Provider)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
+	}
+	lastErr := credentials.ErrNameTaken
+	for _, name := range names {
+		in.Name = name
 		_, lastErr = o.credentials.ConnectWithForm(ctx, in, form.Values)
+		// A name taken since freeNames looked is raced; try the next.
 		if !errors.Is(lastErr, credentials.ErrNameTaken) {
 			break
 		}
@@ -133,12 +142,31 @@ func (o *OAuthServer) requireConnectable(
 	return refuse
 }
 
-// connectionName is the name of a new connection of provider on its nth try.
-func connectionName(provider string, n int) string {
-	if n <= 1 {
-		return provider
+// freeNames returns the names a new connection of provider may take, in
+// order of preference: the provider ID, then "-2" to "-9" suffixes, leaving
+// out those org's connections already use.
+func (o *OAuthServer) freeNames(
+	ctx context.Context, org syntax.DID, provider string,
+) ([]string, error) {
+	conns, err := o.credentials.ListConnections(ctx, org, "")
+	if err != nil {
+		return nil, err
 	}
-	return provider + "-" + strconv.Itoa(n)
+	taken := map[string]bool{}
+	for _, c := range conns {
+		taken[c.Name] = true
+	}
+	var names []string
+	for n := 1; n <= connectionNameTries; n++ {
+		name := provider
+		if n > 1 {
+			name += "-" + strconv.Itoa(n)
+		}
+		if !taken[name] {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // startCredentialRedirect sends the member to the provider to connect. A
@@ -147,16 +175,23 @@ func connectionName(provider string, n int) string {
 func (o *OAuthServer) startCredentialRedirect(
 	r *web.Request,
 	form connectForm,
-	requester fosite.AuthorizeRequester,
 	option credentials.ConnectOption,
 	in credentials.ConnectInput,
 ) *web.Response {
 	ctx := r.Context()
-	in.Name = form.Provider
+	names, err := o.freeNames(ctx, in.Org, form.Provider)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
+	}
+	if len(names) == 0 {
+		return o.credentialFailed(r, form.Request, form.Provider, nil, credentials.ErrNameTaken)
+	}
+	in.Name = names[0]
 	if option.Preset == "" {
 		in.Integration = option.Integration
 	}
-	callback := o.issuerFor(requester.GetClient()) + credentialCallbackPath
+	// The callback is one route on the atproto issuer, whatever client asked.
+	callback := o.issuer + credentialCallbackPath
 	authURL, err := o.credentials.StartConnection(ctx, in, callback)
 	if err != nil {
 		return o.credentialFailed(r, form.Request, form.Provider, nil, err)
@@ -184,15 +219,21 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	query := r.URL.Query()
 	state := query.Get("state")
 	browser := r.Session().ID()
-	requestKey, provider, ok := o.flows.credentialState(ctx, browser, state)
+	flow, ok := o.flows.credentialState(ctx, browser, state)
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
+	}
+	requestKey, provider := flow.RequestKey, flow.Provider
+	if flow.Used {
+		// A reload: the connection was already made, or failed, once.
+		return seeOther(pagePath(consentPath, requestKey))
 	}
 	requester, stop := o.pageRequest(r, requestKey)
 	if stop != nil {
 		// The request is gone but the member did connect: keep the
 		// connection, which they will find on their next sign-in.
-		if proof, ok := o.flows.proof(ctx, requestKey, browser); ok && proof.Authorizer != "" {
+		if proof, ok := o.flows.proof(ctx, requestKey, browser); ok &&
+			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil {
 			if _, err := o.credentials.CompleteConnection(
 				ctx, proof.Authorizer, state, query,
 			); err != nil {
@@ -217,18 +258,13 @@ func (o *OAuthServer) credentialFailed(
 	r *web.Request, requestKey, provider string, values map[string]string, err error,
 ) *web.Response {
 	msg := msgCredentialConnect
-	switch {
-	case errors.Is(err, credentials.ErrNameTaken):
+	if errors.Is(err, credentials.ErrNameTaken) {
 		msg = "A connection with this name already exists."
-	case errors.Is(err, credentials.ErrNotSupported),
-		errors.Is(err, credentials.ErrNoIntegration),
-		errors.Is(err, credentials.ErrNotFound),
-		errors.Is(err, credentials.ErrUnknownProvider):
-	default:
-		// A provider's own words, such as "api key is required".
-		slog.WarnContext(r.Context(), "connect credential", "provider", provider, "error", err)
-		msg = redact(strings.TrimPrefix(err.Error(), "credentials: submit form: "), values)
+	} else if _, words, ok := strings.Cut(err.Error(), submitFormPrefix); ok {
+		// A provider's own words about the form, such as "api key is required".
+		msg = redact(words, values)
 	}
+	slog.WarnContext(r.Context(), "connect credential", "provider", provider, "error", err)
 	r.Session().Flash(credentialErrorKey, credentialError{Provider: provider, Message: msg})
 	return seeOther(pagePath(consentPath, requestKey))
 }

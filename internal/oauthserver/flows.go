@@ -141,11 +141,14 @@ func (f *flowStore) hint(ctx context.Context, requestKey, browser string) signIn
 	return h
 }
 
-// credentialFlow is a credential connection a member started at a
-// provider during consent.
+// credentialFlow is a credential connection a member started at a provider
+// during consent.
 type credentialFlow struct {
 	RequestKey string `json:"r"`
 	Provider   string `json:"p"`
+	// Used is set once the provider's redirect has come back, so a reload of
+	// it is not taken for a new one.
+	Used bool `json:"u,omitempty"`
 }
 
 // saveCredentialState remembers that the browser started a connection of
@@ -160,14 +163,30 @@ func (f *flowStore) saveCredentialState(
 		credentialFlow{RequestKey: requestKey, Provider: provider})
 }
 
-// credentialState returns the request and provider of the connection state
-// names, if this browser started it.
+// credentialState returns the connection state names, if this browser started
+// it, and marks it used: the first call returns it with Used false, later
+// ones with Used true.
 func (f *flowStore) credentialState(
 	ctx context.Context, browser, state string,
-) (requestKey, provider string, ok bool) {
+) (credentialFlow, bool) {
 	if state == "" {
-		return "", "", false
+		return credentialFlow{}, false
 	}
-	c, ok := getFlow[credentialFlow](ctx, f.kv, credentialStateKey(state), browser)
-	return c.RequestKey, c.Provider, ok
+	var rec flowRecord[credentialFlow]
+	if err := f.kv.Consume(ctx, credentialStateKey(state), &rec); err != nil {
+		return credentialFlow{}, false
+	}
+	// Put it back: used if its owner is the one asking, so a reload finds it;
+	// as it was otherwise, so a foreign tab that learned the state can't
+	// burn the owner's.
+	owner := rec.Browser == browser
+	kept := rec
+	kept.Value.Used = rec.Value.Used || owner
+	if err := f.kv.Put(ctx, credentialStateKey(state), kept, flowTTL); err != nil {
+		slog.WarnContext(ctx, "keep credential state", "error", err)
+	}
+	if !owner {
+		return credentialFlow{}, false
+	}
+	return rec.Value, true
 }
