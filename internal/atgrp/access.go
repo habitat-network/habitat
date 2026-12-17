@@ -66,7 +66,7 @@ func (s *Store) LoadAccess(ctx context.Context, group, actor syntax.DID) (Access
 
 func (s *Store) loadRoles(ctx context.Context, group syntax.DID, ids []string) (Access, error) {
 	access := Access{Member: true, group: group, assignable: make(map[string]bool)}
-	uris := make([]habitat_syntax.SpaceRecordURI, 0, 2*len(ids))
+	var uris []habitat_syntax.SpaceRecordURI
 	for _, id := range ids {
 		for _, collection := range []syntax.NSID{RoleCollection, CredentialRolePolicyCollection} {
 			uris = append(uris, habitat_syntax.ConstructSpaceRecordURI(
