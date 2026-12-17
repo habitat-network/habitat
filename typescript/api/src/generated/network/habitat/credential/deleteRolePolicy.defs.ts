@@ -24,7 +24,7 @@ export const $output = /*#__PURE__*/ l.payload();
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Remove the credential permissions of a role of an org. Succeeds if the role has none. Requires service-auth. Requires the community.configure action. */
+/** Remove the credential permissions of a role of an org. Succeeds if the role has none. A deleted admin policy may be restored by a later built-in methods migration; to keep the admin role without credentials, put an empty permissions list instead. Requires service-auth. Requires the community.configure action. */
 const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output);
 
 export { main };
