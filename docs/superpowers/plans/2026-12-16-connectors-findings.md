@@ -404,3 +404,44 @@ event. The reference connector's spec still passes beside it.
 69. **Sandbox note:** the agent proxy's port changes when the container
     restarts, so image builds and the Playwright sandbox config read it
     from the environment.
+
+### Member emails, thread replies and channel records (2026-12-17)
+
+Resolves 58, 61 and 67. Settles 60 for now: guests cannot sign in to
+Habitat, so they are out of scope.
+
+70. **Members' emails are records in an org metadata space.** Pear had
+    each email-domain member's verified email only in its own
+    `member_emails` table. It now also writes a `network.habitat.member.email`
+    record (key: member DID) to `network.habitat.metadata/self`. Pear
+    creates that space on first use with an atgrp policy (admins and members
+    read; only the group writes). The members space is left to atgrp. The
+    record goes when the member leaves. Members who joined before this get
+    theirs at their next sign-in. Members who did not come through an email
+    domain have no record.
+71. **Slack links users by email on its own.** Every sync, and Slack's
+    `team_join`, runs `identities.match`. It reads the email records through
+    the group session, matches Slack profile emails (case-insensitive,
+    unique on both sides, no bots or deactivated users) and adds the
+    matches to the mapping. A Slack user the admin already linked keeps
+    that link. Unlinking a matched user by hand does not hold: the next sync
+    matches them again. That needs a "never match" mark if it matters.
+72. **Replies are a collection of their own.** `network.habitat.connector.slack.reply`
+    (key: ts, `thread_ts` → parent) holds `conversations.replies`.
+    A broadcast reply is in both `message` and `reply`, as Slack returns it
+    from both. Each thread parent seen by a history crawl gets its own
+    paged reply crawl (crawl state `replies:<channel>/<thread>`). A reply
+    event re-reads that reply and its parent. A deleted parent's thread
+    reads as `thread_not_found`, which removes its replies.
+73. **The SDK's `forgetScope` now takes sub-scopes too** (`scope/...`), so
+    removing a channel also drops its per-thread crawl state.
+74. **A resync costs one `conversations.replies` call per thread.** That's
+    fine for an org's own Slack app (Tier 3). It would not be under 53's
+    limits for a distributed app.
+75. **The channel is a `conversation` record** (key `self`), from
+    `conversations.list` on a crawl and `conversations.info` after
+    rename, archive, topic or purpose changes and membership changes
+    (`num_members`). The collection is not named `channel`, because that
+    NSID is the space type. Real Slack's list and info objects differ in a
+    few fields; the fake returns the same object from both, so the record
+    can change shape between a crawl and an event.

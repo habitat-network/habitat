@@ -245,6 +245,21 @@ email) and joins it to the group's mappings (email → DID). For a source
 with only its own account ids, the mapping for an account arrives later,
 whenever it is made. Mappings change rarely.
 
+**Members' emails are records (2026-12-17).** When a member signs in through
+their organization's email domain, pear writes their verified email as a
+`network.habitat.member.email` record (key: the member's DID) in the group's
+metadata space, `network.habitat.metadata/self`. Pear creates that space on
+first use with an atgrp policy: admins and members read it, and only the
+group writes it. The record goes when the member leaves. Existing members
+get theirs at their next sign-in. A connector reads the space through its
+group session and, on every sync, links each source account whose email
+matches exactly one member; a link the admin made by hand is never
+replaced. For now:
+
+- only email-domain members have an email record; anyone else is linked by
+  hand;
+- guests are out of scope, since they cannot sign in to Habitat.
+
 **Stage readers by source id.** Each time access work computes a space's
 readers, it saves the list in the group's connector storage as source
 account ids, mapped or not. A container everyone may read is saved as one
@@ -263,7 +278,11 @@ stored state instead of from a fresh read.
 source's fields for that item, as close as the record format allows, with
 source account ids left as they are. Records carry no Habitat DIDs, so a
 mapping change never rewrites content. There are no shared lexicons across
-connectors; each connector's collections mirror its source.
+connectors; each connector's collections mirror its source. Each kind of
+source item is its own collection. A Slack channel space, for example, holds
+`message` (conversations.history), `reply` (conversations.replies, each
+pointing at its parent by `thread_ts`) and `conversation` (the channel itself,
+from conversations.info, key `self`).
 
 **Each connector publishes its mappings in a space.** The connector defines
 an identity space of its own type holding one record per mapped source
