@@ -254,6 +254,8 @@ Behaviour:
 - `crawl.access`: enqueue `channel.access` for every channel, paged.
 - Settings: `source = {baseUrl, token, webhookSecret}`,
   `identities = {[email]: did}`.
+  (As built. Task 10 replaces the token and secret in `source` with a
+  credential-store connection.)
 
 - [ ] Tests: full crawl mirrors the fake source exactly; Review Focus 5;
   edit/delete events; channel deletion removes the space; a 500 during
@@ -350,4 +352,62 @@ shape" (findings 34). The `GroupState` storage exists.
 - [ ] Request the identity space's scope alongside the channel scope.
 - [ ] e2e: map bob after the first sync and see him become a reader; read
   the identity space's records.
+- [ ] Commit.
+
+### Task 10: Source access through pear's credential store
+
+Not started. Blocked on the credential store's phase 4 (external proxy,
+token and verify methods). Implements the design's "Source credentials"
+(findings 36): the connector manages no source session.
+
+**Files:**
+- Create: `typescript/connectors/sdk/src/credentials.ts`,
+  `sdk/test/credentials.test.ts`
+- Create (pear): `internal/credentials/providers/fakechat/provider.go`, a
+  test-only provider for the fake source built from `helpers.APIKey`
+  (bearer) and `helpers.HMACWebhook{Header: "X-Fake-Signature", Prefix:
+  "sha256="}`
+- Modify: `sdk/src/group-object.ts` (drop `verifyWebhook` with a local
+  secret), `reference/src/source.ts`, `src/handlers.ts`, `src/worker.ts`,
+  `testkit/src/harness.ts`, `e2e/testbed.sh`, `e2e/run.mjs`
+
+**Interfaces:**
+- Produces, in the SDK:
+  - `sourceFetch(connection: string, req: {method, path, query?, headers?,
+    body?}): Promise<Response>` calling
+    `network.habitat.credential.proxy` with the group session. A 429 keeps
+    its `Retry-After`, so `RateLimited.fromResponse` is unchanged.
+  - `sourceToken(connection: string): Promise<{accessToken, expiresAt}>`
+    calling `getAccessToken`, cached in memory until shortly before
+    `expiresAt`; never written to storage.
+  - `verifySourceWebhook(connection: string, raw: string, headers:
+    Headers): Promise<boolean>` calling `verifyWebhook`.
+  - `GroupContext.source`, a `FetchFn` bound to the group's connection, so
+    handlers do not see the connection ID.
+- Consumes: setting `source = {connection, pageSize?}` (no `baseUrl`,
+  `token` or `webhookSecret`).
+
+- [ ] Tests first (SDK, against a stub pear): proxy requests carry the
+  connection and never an `Authorization` header of the caller's; a 429 is
+  surfaced as `RateLimited` with the source's delay; `needs_reauth` and a
+  revoked grant surface as a typed error the queue retries with backoff;
+  `sourceToken` is refetched after expiry and is not in Durable Object
+  storage.
+- [ ] `SourceClient` takes the context's `source` fetch in place of a base
+  URL and token.
+- [ ] Webhook route: `verifySourceWebhook` in place of the local HMAC
+  check; 401 when pear answers invalid.
+- [ ] Request `rpc:network.habitat.credential.proxy` and
+  `rpc:network.habitat.credential.verifyWebhook` with the space scopes.
+- [ ] Connect flow: after pear's OAuth callback, send the admin to pear's
+  connect-and-grant page for provider `fakechat`; store the returned
+  connection ID in `source`.
+- [ ] Test kit: the harness's `source` fetch goes straight to the fake
+  source, and a second mode runs it through the same serialisation
+  boundary as the proxy (findings 31).
+- [ ] Test bed: register `fakechat` and allow the fake source's loopback
+  host for external consumers behind a dev-only flag.
+- [ ] e2e: the ten steps pass with no token or secret in connector
+  storage; revoke the grant in pear and see the next sync fail and readers
+  stay as they were.
 - [ ] Commit.

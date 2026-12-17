@@ -224,3 +224,11 @@ surviving message records remain.
     fake source's token and webhook secret in its `source` setting and
     verifies webhooks itself; the SDK has no credential client. The SDK's
     OAuth sessions for pear stay in the group object (finding 25 stands).
+37. **Credential store status (2026-12-17).** Its core, MCP gateway and LLM
+    connections are on main (#1863, #1868), used in process only. No
+    `network.habitat.credential.*` lexicon exists yet, so connectors cannot
+    call it; that is its phase 4. The design now states that a connector
+    manages no source session, and phase 2 Task 10 plans the SDK credential
+    client and the reference connector's move. The store's `HMACWebhook`
+    helper reads its secret from the integration, so the fake source's
+    signing secret becomes an integration secret, not a per-group setting.

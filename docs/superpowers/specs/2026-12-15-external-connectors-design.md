@@ -167,12 +167,23 @@ sync. That is true of any design.
 
 ## Source credentials (decided)
 
-Connectors use pear's credential store for every request to the source.
-That store is designed in
-`docs/superpowers/specs/2026-12-16-credential-store-design.md` on branch
-`claude/sharp-tesla-7059ej`; this section says only how a connector uses it.
-A connector never holds a source token, refresh token, client secret, API
-key or webhook signing secret.
+Connectors use pear's credential store (`internal/credentials`, design in
+`docs/superpowers/specs/2026-12-16-credential-store-design.md`) for every
+request to the source. This section says only how a connector uses it.
+
+**A connector manages no source session.** It runs no sign-in flow with
+the source, stores no source token, refresh token, client secret, API key
+or webhook signing secret, and never refreshes anything. Pear connects the
+account, keeps the credential, refreshes it under one lease, and records
+every use. The only session a connector keeps is its own OAuth session
+with pear as the group account, which is how it calls the credential store
+at all.
+
+**Status (2026-12-17).** The store is on main and used in process by the
+MCP and LLM gateways. Its external methods (proxy, token, verify,
+app-requested connections) are its phase 4 and are not built; the SDK's
+credential client is its phase 5. Until phase 4, no connector can reach a
+real source this way.
 
 - **Connecting the source.** The connector sends the admin to a pear page
   naming the provider and the actions it needs. The admin connects the
@@ -213,12 +224,15 @@ Consequences to plan for:
 - **Rate-limit responses pass through.** The proxy returns the source's
   status and headers, so the SDK's handling of 429 and `Retry-After` is
   unchanged. The connector's rate budget stays in its own state.
-- **Local testing.** The proxy refuses loopback and private hosts for
-  external consumers, so the fake source cannot be reached through it in
-  the pear-only test bed as it stands. The test bed needs a test-only
-  allowance in pear, or a fake source on a public-looking host.
-- **Webhook verification for `generic-api-key`.** That provider has no
-  signing scheme; a source that signs webhooks needs its own provider.
+- **Local testing.** The store gives external consumers a client that
+  refuses loopback and private hosts, so the fake source cannot be reached
+  through the proxy in the pear-only test bed as it stands. The test bed
+  needs a test-only allowance in pear, or a fake source on a public-looking
+  host.
+- **The fake source needs a provider.** `generic-api-key` covers its bearer
+  token but has no signing scheme. A small test-only provider built from
+  the store's `APIKey` and `HMACWebhook` helpers covers both; it is
+  registered only in test and dev builds.
 
 ## Identities, staged readers and record shape (decided)
 
