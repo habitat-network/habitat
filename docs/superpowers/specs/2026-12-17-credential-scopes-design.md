@@ -154,6 +154,13 @@ New lexicon `network.habitat.credential.rolePolicy`:
   they hold, narrow what is there, and keep entries they lack, but never add
   one. The session itself needs write access to the collection in the
   members space, which the admin role's `space:*?collection=*` gives.
+- Making a role a default, including creating it as one, hands its policy
+  to every invitee, so the writer must hold every credential permission in
+  the role's policy as the batch leaves it (a policy write in the same batch
+  counts in place of the stored one), or the write is forbidden.
+- A role created without a policy write in the same batch starts with no
+  policy: one already stored under its ID, left by a group-authored write,
+  is deleted in the same transaction.
 - Providers are not checked on write. A policy naming a provider
   the host does not know is stored and grants nothing; an app's request for
   it is still refused at PAR. This keeps atgrp free of the provider

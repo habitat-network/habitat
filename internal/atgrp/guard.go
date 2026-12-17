@@ -3,6 +3,7 @@ package atgrp
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
@@ -45,9 +46,10 @@ func (s *Store) ApplyGroupWrites(
 		if err := tx2.ValidateGroupWriteResult(ctx, group, plan); err != nil {
 			return err
 		}
-		for _, role := range plan.deletedRoles {
+		for _, role := range slices.Concat(plan.deletedRoles, plan.unpolicedRoles) {
 			// A role's policy goes with it, so a role made later under the
-			// same ID starts with none.
+			// same ID starts with none; and a new role never inherits a
+			// policy some group-authored write left behind.
 			if err := tx2.deleteCredentialRolePolicy(ctx, group, role); err != nil {
 				return err
 			}

@@ -29,6 +29,9 @@ type GroupWritePlan struct {
 	ChangedMembers []syntax.DID
 	ChangedRoles   bool
 	deletedRoles   []string
+	// unpolicedRoles are created without a policy write in the batch: any
+	// policy already stored under their ID is an orphan and is deleted.
+	unpolicedRoles []string
 	keepAdmin      bool
 }
 
@@ -105,8 +108,14 @@ func (s *Store) AuthorizeGroupRecordWrites(
 				return plan, err
 			}
 			plan.ChangedRoles = true
-			if write.Action == spaces.WriteDelete {
-				plan.deletedRoles = append(plan.deletedRoles, write.Rkey.String())
+			id := write.Rkey.String()
+			switch write.Action {
+			case spaces.WriteDelete:
+				plan.deletedRoles = append(plan.deletedRoles, id)
+			case spaces.WriteCreate:
+				if _, ok := check.policyWrites[id]; !ok {
+					plan.unpolicedRoles = append(plan.unpolicedRoles, id)
+				}
 			}
 		case CredentialRolePolicyCollection:
 			if err := check.rolePolicy(ctx, write); err != nil {
@@ -443,7 +452,9 @@ func (c recordWriteCheck) canDefaultCredentialPolicy(ctx context.Context, id str
 			}
 			permissions = policy.Permissions
 		}
-	} else {
+	} else if !c.createdRoles[id] {
+		// A role created here starts with no policy: an orphan stored under
+		// its ID is deleted with the batch.
 		var err error
 		permissions, err = c.store.storedCredentialPolicy(ctx, c.group, id)
 		if err != nil {

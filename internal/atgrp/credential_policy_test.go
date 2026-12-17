@@ -494,3 +494,54 @@ func TestCredentialPolicyDefaultRoleNeedsHeldPolicy(t *testing.T) {
 		fresh, policyWrite(t, spaces.WriteCreate, "fresh", "credential:openai.com?action=proxy"),
 	))
 }
+
+// A policy left at a role ID with no role, as a group-authored write could
+// leave one, does not come back to life when a role is made under that ID.
+func TestCredentialPolicyOrphanClearedWhenRoleCreated(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	putTestPolicy(t, repo, "finance", "credential:*")
+	role := roleWrite(t, "finance", atgrp_api.OrgAtgrpRole{DisplayName: "Finance"})
+	role.Action = spaces.WriteCreate
+
+	require.NoError(t, applyPolicyWrites(t, s, creator, []string{memberAdminScope}, role))
+	_, ok := storedPolicy(t, repo, "finance")
+	require.False(t, ok)
+	admit(t, s, financier, MemberRole, "finance")
+	require.False(t, allowsCredential(t, s, financier, "adp.com", "c1", scope.CredentialProxy))
+
+	// Nor does an orphan stop a member making a new default role there,
+	// since it will not be delegated.
+	putTestRole(t, repo, "manager", atgrp_api.OrgAtgrpRole{
+		Permissions: []string{memberAdminScope}, CanAssign: []string{"helper"},
+	})
+	admit(t, s, member, "manager")
+	putTestPolicy(t, repo, "helper", "credential:*")
+	helper := roleWrite(t, "helper", atgrp_api.OrgAtgrpRole{Default: true})
+	helper.Action = spaces.WriteCreate
+	require.NoError(t, applyPolicyWrites(t, s, member, []string{memberAdminScope}, helper))
+	_, ok = storedPolicy(t, repo, "helper")
+	require.False(t, ok)
+}
+
+// Adding to the policy of a role that is already a default, the implicit
+// member role included, needs what is added to be held, as any policy edit.
+func TestCredentialPolicyDefaultRolePolicyEditNeedsHeld(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	putTestRole(t, repo, "manager", atgrp_api.OrgAtgrpRole{
+		Permissions: []string{policyAdminScope}, CanAssign: []string{"helper", MemberRole},
+	})
+	putTestPolicy(t, repo, "manager", "credential:openai.com?action=proxy")
+	putTestRole(t, repo, "helper", atgrp_api.OrgAtgrpRole{Default: true})
+	admit(t, s, member, "manager")
+	token := []string{policyAdminScope}
+
+	for _, role := range []string{"helper", MemberRole} {
+		t.Run(role, func(t *testing.T) {
+			require.ErrorIs(t, applyPolicyWrites(t, s, member, token,
+				policyWrite(t, spaces.WritePut, role, "credential:github.com"),
+			), ErrWriteForbidden)
+			_, ok := storedPolicy(t, repo, role)
+			require.False(t, ok)
+		})
+	}
+}
