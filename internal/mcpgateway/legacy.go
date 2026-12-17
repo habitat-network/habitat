@@ -11,6 +11,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"golang.org/x/oauth2"
+	"gorm.io/gorm/clause"
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
@@ -21,6 +22,14 @@ import (
 // Legacy: legacyTokensNamespace is the keyval namespace the token vault kept
 // members' tokens in, keyed "org|server|did", before the credentials store.
 const legacyTokensNamespace = "mcp_oauth_tokens"
+
+// legacyMovedNamespace is the keyval namespace marking, under the same key,
+// each vault entry already moved, so a member who disconnects afterwards
+// isn't reconnected by the next move from the entry left behind.
+const legacyMovedNamespace = "mcp_oauth_tokens_moved"
+
+// legacyMovedNever is the expires_at of a moved marker: keyval's NoExpiry.
+var legacyMovedNever = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 
 // Legacy: legacyToken is a member's tokens for a server as the token vault
 // stored them, CBOR-encoded and encrypted with encrypt.EncryptCBOR.
@@ -45,7 +54,9 @@ type legacyEntry struct {
 // integration, and every member's vault token for a server whose row it was
 // issued for becomes their connection. It only copies, leaving the legacy
 // columns and vault entries for the previous revision. Rows already moved,
-// and members already connected, are skipped, so it's idempotent. A server or
+// and vault entries already moved (marked in legacyMovedNamespace), are
+// skipped, so it's idempotent and never reconnects a member who disconnected
+// after their entry moved. A server or
 // token that fails to move is logged and skipped, so one bad legacy row can't
 // block every migration: its members sign in again. It returns an error only
 // when the move can't run at all.
@@ -80,9 +91,19 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 		Find(&entries).Error; err != nil {
 		return fmt.Errorf("list legacy mcp tokens: %w", err)
 	}
+	var movedKeys []string
+	if err := s.db.WithContext(ctx).Table("key_values").
+		Where("namespace = ? AND expires_at > ?", legacyMovedNamespace, time.Now()).
+		Pluck("key", &movedKeys).Error; err != nil {
+		return fmt.Errorf("list moved legacy mcp tokens: %w", err)
+	}
+	moved := make(map[string]bool, len(movedKeys))
+	for _, k := range movedKeys {
+		moved[k] = true
+	}
 	for _, e := range entries {
 		orgServer, did, ok := splitLegacyKey(e.Key)
-		if !ok {
+		if !ok || moved[e.Key] {
 			continue
 		}
 		row := byKey[orgServer]
@@ -91,7 +112,11 @@ func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) err
 			(row.AuthType == AuthTypeOAuth && row.IntegrationID == "") {
 			continue
 		}
-		if err := s.moveLegacyToken(ctx, row, did, e.Value, legacyKey); err != nil {
+		done, err := s.moveLegacyToken(ctx, row, did, e.Value, legacyKey)
+		if err == nil && done {
+			err = s.markLegacyTokenMoved(ctx, e.Key)
+		}
+		if err != nil {
 			skip(row, err)
 		}
 	}
@@ -162,33 +187,52 @@ func (s *store) presetApp(clientID string) credentials.PresetID {
 	return ""
 }
 
+// markLegacyTokenMoved records that the vault entry under key has moved. It
+// writes the marker row itself rather than through keyval, whose store sweeps
+// expired rows on SQLite, legacy ones included.
+func (s *store) markLegacyTokenMoved(ctx context.Context, key string) error {
+	if err := s.db.WithContext(ctx).Table("key_values").
+		Clauses(clause.OnConflict{DoNothing: true}).
+		Create(map[string]any{
+			"namespace":  legacyMovedNamespace,
+			"key":        key,
+			"value":      []byte("true"),
+			"expires_at": legacyMovedNever,
+		}).Error; err != nil {
+		return fmt.Errorf("mark legacy member token moved: %w", err)
+	}
+	return nil
+}
+
 // moveLegacyToken imports did's vault entry value for row as their
 // connection to it, unless it was issued for another generation of row or
-// did already has a connection named for row.
+// did already has a connection named for row. done reports whether the entry
+// is now in the credentials store, imported or there already, so it never
+// needs moving again.
 func (s *store) moveLegacyToken(
 	ctx context.Context,
 	row *serverRow,
 	did syntax.DID,
 	value []byte,
 	legacyKey []byte,
-) error {
+) (done bool, err error) {
 	var sealed string
 	if err := json.Unmarshal(value, &sealed); err != nil {
-		return errors.New("decode legacy member token")
+		return false, errors.New("decode legacy member token")
 	}
 	var t legacyToken
 	if err := encrypt.DecryptCBOR(sealed, legacyKey, &t); err != nil {
-		return errors.New("decrypt legacy member token")
+		return false, errors.New("decrypt legacy member token")
 	}
 	if t.Generation != row.Generation {
-		return nil
+		return false, nil
 	}
 	conns, err := s.creds.ListConnections(ctx, row.OrgDID, did)
 	if err != nil {
-		return fmt.Errorf("list mcp connections: %w", err)
+		return false, fmt.Errorf("list mcp connections: %w", err)
 	}
 	if _, ok := memberConnection(row, conns); ok {
-		return nil
+		return true, nil
 	}
 	cred, err := helpers.OAuth2Credential(&oauth2.Token{
 		AccessToken:  t.AccessToken,
@@ -197,7 +241,7 @@ func (s *store) moveLegacyToken(
 		Expiry:       t.Expiry,
 	}, "")
 	if err != nil {
-		return fmt.Errorf("encode member token: %w", err)
+		return false, fmt.Errorf("encode member token: %w", err)
 	}
 	if _, err := s.creds.ImportConnection(ctx, credentials.ConnectInput{
 		Org:         row.OrgDID,
@@ -207,7 +251,7 @@ func (s *store) moveLegacyToken(
 		Name:        connectionName(row.Name),
 		Params:      credentials.Params{"url": row.URL},
 	}, cred); err != nil {
-		return fmt.Errorf("import member token: %w", err)
+		return false, fmt.Errorf("import member token: %w", err)
 	}
-	return nil
+	return true, nil
 }

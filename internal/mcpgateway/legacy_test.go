@@ -166,10 +166,12 @@ func integrationByID(
 	return credentials.Integration{}
 }
 
-func countRows(t *testing.T, db *gorm.DB, table string) int64 {
+// countLegacyTokens counts the old vault's entries.
+func countLegacyTokens(t *testing.T, db *gorm.DB) int64 {
 	t.Helper()
 	var n int64
-	require.NoError(t, db.Table(table).Count(&n).Error)
+	require.NoError(t, db.Table("key_values").
+		Where("namespace = ?", legacyTokensNamespace).Count(&n).Error)
 	return n
 }
 
@@ -222,7 +224,7 @@ func TestMoveLegacyCredentialsCopiesClientAndTokens(t *testing.T) {
 	require.Equal(t, oauthRow.OAuth, moved.OAuth)
 	require.Equal(t, oauthRow.OAuthClientSecretEnc, moved.OAuthClientSecretEnc)
 	require.Equal(t, oauthRow.Generation, moved.Generation)
-	require.EqualValues(t, 2, countRows(t, db, "key_values"))
+	require.EqualValues(t, 2, countLegacyTokens(t, db))
 }
 
 func TestMoveLegacyCredentialsIsIdempotent(t *testing.T) {
@@ -248,6 +250,28 @@ func TestMoveLegacyCredentialsIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, conns, 1)
 	require.NoError(t, echoAs(t, s, legacyAlice, "linear"))
+}
+
+// A member who disconnects after their token moved stays disconnected,
+// though the vault entry it moved from is left behind.
+func TestMoveLegacyCredentialsDoesNotUndoDisconnect(t *testing.T) {
+	fake := mcpgatewaytest.New(t)
+	s, db := newTestStore(t, nil)
+	row := legacyOAuthRow(t, fake, "linear", "", "")
+	require.NoError(t, db.Create(&row).Error)
+	putLegacyToken(t, db, &row, legacyAlice, row.Generation,
+		fakeToken(t, fake, row.OAuth.ClientID), keyval.NoExpiry)
+	require.NoError(t, s.MoveLegacyCredentials(t.Context(), encrypt.TestKey))
+	require.True(t, isConnected(t, s, legacyAlice, "linear"))
+
+	require.NoError(t, s.DisconnectServer(t.Context(), legacyAlice, legacyOrg, "linear"))
+	require.NoError(t, s.MoveLegacyCredentials(t.Context(), encrypt.TestKey))
+
+	require.False(t, isConnected(t, s, legacyAlice, "linear"))
+	conns, err := s.creds.ListConnections(t.Context(), legacyOrg, legacyAlice)
+	require.NoError(t, err)
+	require.Empty(t, conns)
+	require.EqualValues(t, 1, countLegacyTokens(t, db))
 }
 
 // A member who already signed in through the credentials store keeps that
@@ -363,5 +387,5 @@ func TestMoveLegacyCredentialsSkipsFailures(t *testing.T) {
 	require.Equal(t, broken.OAuth, stillBroken.OAuth)
 	require.Equal(t, broken.OAuthClientSecretEnc, stillBroken.OAuthClientSecretEnc)
 	require.False(t, isConnected(t, s, legacyBob, "linear"))
-	require.EqualValues(t, 3, countRows(t, db, "key_values"))
+	require.EqualValues(t, 3, countLegacyTokens(t, db))
 }
