@@ -231,7 +231,9 @@ func TestCredentialEntriesStates(t *testing.T) {
 
 	t.Run("a ready provider with no integration offers no connect", func(t *testing.T) {
 		creds := creds
-		creds.optionErrs = map[credentials.ProviderID]error{"ready.com": credentials.ErrNoIntegration}
+		creds.optionErrs = map[credentials.ProviderID]error{
+			"ready.com": credentials.ErrNoIntegration,
+		}
 		o := &OAuthServer{groups: fakeGroups{manage: true}, credentials: creds}
 		got, err := o.credentialEntries(t.Context(), testGroup, testMember,
 			grantable{Granted: []string{"credential:ready.com?action=proxy"}})

@@ -73,7 +73,11 @@ func TestRolePolicyPutRejectsUnknownProvider(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, put(t, ts, org, "member", "credential:nosuch.example"))
 	// mcp is registered, but only Habitat's own MCP gateway uses it.
-	status, got := putRaw(t, ts, `{"org":"`+org+`","role":"member","permissions":["credential:mcp"]}`)
+	status, got := putRaw(
+		t,
+		ts,
+		`{"org":"`+org+`","role":"member","permissions":["credential:mcp"]}`,
+	)
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Equal(t, `credential provider "mcp" cannot be granted to apps`, got.Message)
 	require.Equal(t, http.StatusOK, put(t, ts, org, "member", "credential:*"))

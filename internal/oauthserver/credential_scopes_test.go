@@ -177,5 +177,10 @@ func TestMCPAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
 	require.Equal(t, f.app.redirectURI(), loc.Scheme+"://"+loc.Host+loc.Path)
 	require.Equal(t, "invalid_scope", loc.Query().Get("error"))
 
-	require.Equal(t, MCPAuthorizePagePath, authorize("atproto").Path, "the same client otherwise proceeds")
+	require.Equal(
+		t,
+		MCPAuthorizePagePath,
+		authorize("atproto").Path,
+		"the same client otherwise proceeds",
+	)
 }

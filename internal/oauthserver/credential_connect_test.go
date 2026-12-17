@@ -94,7 +94,9 @@ func TestCredentialConnectForm(t *testing.T) {
 
 func TestCredentialConnectAnotherWhenReady(t *testing.T) {
 	ready := func(manage bool) (credentialConsent, *fakeConnectState) {
-		st := &fakeConnectState{added: []credentials.Connection{conn(testGroup, "c1", "openai.com")}}
+		st := &fakeConnectState{
+			added: []credentials.Connection{conn(testGroup, "c1", "openai.com")},
+		}
 		return newConnectConsent(t, manage, st, apiKeyOption), st
 	}
 	add := func(c credentialConsent) landing {
