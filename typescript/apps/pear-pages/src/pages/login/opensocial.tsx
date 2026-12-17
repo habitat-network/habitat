@@ -94,7 +94,6 @@ export default function OpensocialLoginPage({
               placeholder="handle"
               autoFocus={!member}
               name="handle"
-              required
               value={form.data.handle}
               onChange={(e) => form.setData("handle", e.target.value)}
               readOnly={form.processing || memberFixed}

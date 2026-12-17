@@ -21,7 +21,10 @@ describe("login/mcp", () => {
     render(<McpLogin request="req-1" clientName="Claude" loginHint="" />);
 
     expect(screen.getByText(message)).toBeTruthy();
-    expect(screen.getByPlaceholderText("alice.example.com")).toBeTruthy();
+    // Not required in the browser: an empty submit must reach pear, whose
+    // "Enter your handle." message shows beside the field.
+    const handle = screen.getByPlaceholderText("alice.example.com");
+    expect(handle.hasAttribute("required")).toBe(false);
     expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 });

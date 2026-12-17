@@ -61,7 +61,6 @@ export default function McpLoginPage({
               placeholder="alice.example.com"
               autoFocus
               autoCapitalize="none"
-              required
               value={form.data.handle}
               onChange={(e) => form.setData("handle", e.target.value)}
               aria-invalid={!!errors.handle}

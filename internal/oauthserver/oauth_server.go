@@ -943,6 +943,12 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	// The client named the member signing in: that's who signs in.
 	memberID := o.flows.hint(ctx, requestKey, browser).DID
 	if memberID == "" {
+		// The page leaves the field optional in the browser so an empty
+		// submit lands here and gets a message beside the field, rather than
+		// the Error page requireGroupAuthorizer would show.
+		if strings.TrimSpace(form.Handle) == "" {
+			return web.Invalid("handle", "Enter your handle.")
+		}
 		memberID, err = o.resolveLoginHint(ctx, form.Handle)
 		if err != nil {
 			return web.Invalid("handle", msgHandleNotFound)

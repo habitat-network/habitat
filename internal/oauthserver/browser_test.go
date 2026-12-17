@@ -599,6 +599,14 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 			"&handle=" + url.QueryEscape(orgDID.String()))
 		require.Equal(t, opensocialPath, landed.url.Path, landed.body)
 
+		// An empty handle is sent back to the field, not to the Error page.
+		empty := b.inertiaPost("/oauth/opensocial", url.Values{"request": {requestOf(t, landed.url)}})
+		require.Equal(t, http.StatusFound, empty.status, empty.body)
+		back, err := url.Parse(empty.header.Get("Location"))
+		require.NoError(t, err)
+		require.Equal(t, opensocialPath, back.Path)
+		require.Equal(t, map[string]string{"handle": "Enter your handle."}, b.visit(back.String()).errors(t))
+
 		res := b.inertiaPostJSON("/oauth/opensocial", map[string]string{
 			"request": requestOf(t, landed.url),
 			"handle":  "admin.example.com",
