@@ -1,77 +1,52 @@
-import { tracing } from "cloudflare:workers";
-import { afterEach, describe, expect, it } from "vitest";
-import { nameServerFnSpan, withServerFnRoot } from "@/server/serverFnSpan";
+import { describe, expect, it } from "vitest";
+import { nameServerFnSpan } from "@/server/serverFnSpan";
 
 // A server function call's trace is named after the function: the root span
-// of a /_serverFn/ request takes the first runEffect's name, and no other
+// of a /_serverFn/ request takes the first function's name, and no other
 // request's root span is touched.
 
 const fakeSpan = () => {
   const span = {
     name: "GET https://app.example/_serverFn/abc123",
-    attributes: {} as Record<string, unknown>,
+    attributes: {} as Record<string, string>,
     updateName(name: string) {
       span.name = name;
-      return span;
     },
-    setAttribute(key: string, value: unknown) {
+    setAttribute(key: string, value: string) {
       span.attributes[key] = value;
-      return span;
     },
   };
   return span;
 };
 
-// The test pool's `tracing` has no getActiveSpan; each test gives it one
-// returning its root span.
-const original = Object.getOwnPropertyDescriptor(tracing, "getActiveSpan");
-const root = (span: ReturnType<typeof fakeSpan>) =>
-  Object.defineProperty(tracing, "getActiveSpan", {
-    configurable: true,
-    value: () => span as unknown as Span,
-  });
-
-afterEach(() => {
-  if (original) Object.defineProperty(tracing, "getActiveSpan", original);
-  else delete (tracing as Partial<Tracing>).getActiveSpan;
-});
-
-const call = (url: string, method: string, body: () => void) => {
-  const request = new Request(url, { method });
-  withServerFnRoot(request, new URL(request.url), body);
-};
-
 describe("naming server function spans", () => {
   it("names a server function request's root span after the function", () => {
     const span = fakeSpan();
-    root(span);
-    call("https://app.example/_serverFn/abc123?payload=x", "GET", () =>
-      nameServerFnSpan("mcp.list"),
-    );
-    expect(span.name).toBe("GET /_serverFn/mcp.list");
-    expect(span.attributes["server_fn.name"]).toBe("mcp.list");
+    const request = new Request("https://app.example/_serverFn/abc?payload=x");
+    nameServerFnSpan(request, span, "listMcpServers");
+    expect(span.name).toBe("GET /_serverFn/listMcpServers");
+    expect(span.attributes["server_fn.name"]).toBe("listMcpServers");
   });
 
-  it("keeps the first name when runEffect runs again in the request", () => {
+  it("keeps the first name when the function calls another", () => {
     const span = fakeSpan();
-    root(span);
-    call("https://app.example/_serverFn/abc123", "POST", () => {
-      nameServerFnSpan("docs.create");
-      nameServerFnSpan("docs.list");
+    const request = new Request("https://app.example/_serverFn/abc", {
+      method: "POST",
     });
-    expect(span.name).toBe("POST /_serverFn/docs.create");
+    nameServerFnSpan(request, span, "createDoc");
+    nameServerFnSpan(request, span, "listDocs");
+    expect(span.name).toBe("POST /_serverFn/createDoc");
   });
 
   it("leaves a page request's root span alone (SSR loaders)", () => {
     const span = fakeSpan();
-    root(span);
-    call("https://app.example/g/did:web:org/docs", "GET", () =>
-      nameServerFnSpan("docs.list"),
-    );
+    const request = new Request("https://app.example/g/did:web:org/docs");
+    nameServerFnSpan(request, span, "listDocs");
     expect(span.name).toBe("GET https://app.example/_serverFn/abc123");
   });
 
-  it("does nothing outside a request", () => {
-    expect(() => nameServerFnSpan("mcp.list")).not.toThrow();
+  it("does nothing without a root span", () => {
+    const request = new Request("https://app.example/_serverFn/abc");
+    expect(() => nameServerFnSpan(request, undefined, "x")).not.toThrow();
   });
 });
