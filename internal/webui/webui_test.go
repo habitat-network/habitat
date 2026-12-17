@@ -317,3 +317,45 @@ func TestNewRejectsInvalidDevServer(t *testing.T) {
 
 	require.Error(t, err)
 }
+
+// Behind a TLS-terminating proxy the request reaches pear over plain HTTP with
+// X-Forwarded-Proto: https. A validation error's redirect must stay on https,
+// or Inertia's XHR from the https page is blocked as mixed content.
+func TestKernelInvalidRedirectKeepsForwardedScheme(t *testing.T) {
+	proxies, err := web.ParseProxies("*")
+	require.NoError(t, err)
+	u := newTestUI(t, Options{PublicDir: builtPublicDir(t), Proxies: proxies, Routes: func(rt *routing.Router) {
+		rt.Get("/ui/login/form", func(*web.Request) *web.Response {
+			return inertia.Render("login/form", inertia.Props{})
+		})
+		rt.Post("/ui/login/form", func(*web.Request) *web.Response {
+			return web.Invalid("handle", "Enter your handle.")
+		})
+	}})
+	get := httptest.NewRequest(http.MethodGet, "http://pear.example/ui/login/form?request=k", http.NoBody)
+	get.Header.Set("X-Forwarded-Proto", "https")
+	c := cookieNamed(serve(u, get), "pear_session")
+	require.NotNil(t, c)
+
+	post := httptest.NewRequest(http.MethodPost, "http://pear.example/ui/login/form", strings.NewReader(`{"handle":""}`))
+	post.Header.Set("Content-Type", "application/json")
+	post.Header.Set("X-Inertia", "true")
+	post.Header.Set("X-Requested-With", "XMLHttpRequest")
+	post.Header.Set("Accept", "text/html, application/xhtml+xml")
+	post.Header.Set("Sec-Fetch-Site", "same-origin")
+	post.Header.Set("X-Forwarded-Proto", "https")
+	post.Header.Set("Referer", "https://pear.example/ui/login/form?request=k")
+	post.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	res := serve(u, post)
+
+	require.Equal(t, http.StatusFound, res.StatusCode)
+	loc := res.Header.Get("Location")
+	require.NotEmpty(t, loc)
+	require.False(t, strings.HasPrefix(loc, "http://"), "redirect %q left https", loc)
+}
+
+func TestNewRequiresSessions(t *testing.T) {
+	_, err := New(Options{PublicDir: builtPublicDir(t), Routes: testRoutes})
+
+	require.Error(t, err)
+}

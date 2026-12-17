@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"go.laravel.com/web"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -241,12 +242,17 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	// stay on this router. They are mounted ahead of the /mcp/ prefix below:
 	// gorilla/mux takes the first match, and /mcp/oauth/authorize would
 	// otherwise reach the MCP server.
+	proxies, err := web.ParseProxies(cmd.StringSlice(fTrustedProxies)...)
+	if err != nil {
+		return fmt.Errorf("parsing --%s: %w", fTrustedProxies, err)
+	}
 	ui, err := webui.New(webui.Options{
 		DevServer:  cmd.String(fUiDevProxy),
 		PublicDir:  cmd.String(fUiPublicDir),
 		Sessions:   app.UISessions,
 		Routes:     app.OAuthServer.BrowserRoutes,
 		CSRFExcept: oauthserver.BrowserCSRFExcept,
+		Proxies:    proxies,
 	})
 	if err != nil {
 		return fmt.Errorf("setup UI: %w", err)

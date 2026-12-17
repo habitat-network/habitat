@@ -58,6 +58,12 @@ type Options struct {
 	// OAuth authorization endpoint that other sites may POST to. Patterns are
 	// those of middleware.ValidateCSRFToken.Except.
 	CSRFExcept []string
+	// Proxies lists the reverse proxies trusted for X-Forwarded-* headers.
+	// Behind a TLS-terminating proxy the Kernel otherwise sees plain HTTP, so
+	// the redirects it builds (such as web.Invalid's back to the form) would
+	// point at http:// and the https page's Inertia request would be blocked
+	// as mixed content.
+	Proxies web.Proxies
 }
 
 // UI serves the Kernel's routes and the pear-pages assets.
@@ -68,10 +74,16 @@ type UI struct {
 	routed map[string]bool
 }
 
-// New builds the Kernel and the asset handler. It fails if the production
-// build's manifest can't be read, so a missing build surfaces at startup
+// New builds the Kernel and the asset handler. It fails if opts.Sessions is
+// nil or the production build's manifest can't be read, so a missing build surfaces at startup
 // rather than on the first page load.
 func New(opts Options) (*UI, error) {
+	// A nil Store makes middleware.StartSession fall back to cookie sessions,
+	// which this Kernel doesn't configure, so every request would fail. Refuse
+	// at startup instead.
+	if opts.Sessions == nil {
+		return nil, errors.New("ui sessions store is required")
+	}
 	v, version, err := newVite(opts.PublicDir, opts.DevServer)
 	if err != nil {
 		return nil, err
@@ -110,7 +122,12 @@ func New(opts Options) (*UI, error) {
 	}
 
 	u := &UI{
-		kernel: &web.Kernel{Config: kernelConfig(), Handler: h, Views: newRootView()},
+		kernel: &web.Kernel{
+			Config:  kernelConfig(),
+			Handler: h,
+			Views:   newRootView(),
+			Proxies: opts.Proxies,
+		},
 		assets: assets,
 		routed: map[string]bool{},
 	}

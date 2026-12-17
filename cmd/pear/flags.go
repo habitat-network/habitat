@@ -24,6 +24,7 @@ var (
 	fPdsOauthClientUri     = "pds_oauth_client_uri"
 	fUiDevProxy            = "ui_dev_proxy"
 	fUiPublicDir           = "ui_public_dir"
+	fTrustedProxies        = "trusted_proxies"
 	fPlcURL                = "plc_url"
 	fAllowPrivateNets      = "allow_private_networks"
 	fBuiltinApps           = "builtin_app"
@@ -152,6 +153,16 @@ func getFlags() []cli.Flag {
 			Usage:   "Directory whose ui/ subdirectory holds the pear-pages production build, including Vite's manifest. Ignored when --ui_dev_proxy is set.",
 			Value:   "/app/public",
 			Sources: getSources(fUiPublicDir),
+		},
+		&cli.StringSliceFlag{
+			Name:  fTrustedProxies,
+			Usage: "IP addresses or CIDR networks of the reverse proxies trusted for X-Forwarded-* headers on the /ui/ pages and browser OAuth routes, or * to trust any.",
+			// Trust every proxy by default: pear is always deployed behind a
+			// TLS-terminating proxy (Cloud Run, or Caddy in dev and e2e), and
+			// without the forwarded scheme the Kernel builds http:// redirects
+			// from https pages. This only affects the Kernel's routes.
+			Value:   []string{"*"},
+			Sources: getSources(fTrustedProxies),
 		},
 		&cli.StringSliceFlag{
 			Name:    fBuiltinApps,
