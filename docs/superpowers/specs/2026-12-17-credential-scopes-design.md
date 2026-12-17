@@ -91,7 +91,9 @@ credential:<domain>?action=<action>[&action=â€¦][&connection=<id>[&connection=â€
   the old IDs, so the rename needs no data migration.
 - The scope names the provider and nothing else: there is no matching against
   connection hosts and no domain validation beyond "is this a registered
-  provider ID". A request or role policy naming an unknown provider is refused.
+  provider ID". A request naming an unknown provider is refused at PAR. A
+  role policy may name one: it grants nothing until such a provider exists,
+  and an app still cannot request it.
 - `*` is valid only in role policies, not in an app's request. **(call)**
 - Providers that front no single service (`mcp`, `genericapikey`, `ollama`)
   keep their current non-domain IDs and cannot be requested by apps: a
@@ -115,9 +117,8 @@ covers any provider, otherwise providers compare by equality; actions must
 match; no connection covers any, a named connection covers only itself.
 `scope.Set` gains `AllowsCredential(provider, connectionID, action)`.
 `internal/scope` keeps no provider list: any domain parses, and whether it is
-a registered provider is checked where the registry is at hand, at PAR and
-when a role policy is written. A scope naming an unknown provider matches no
-connection.
+a registered provider is checked where the registry is at hand, at PAR. A
+scope naming an unknown provider matches no connection.
 `scope.All()`, which the group account itself holds, covers every credential
 permission including `manage`. **(call)**
 
@@ -132,12 +133,31 @@ New lexicon `network.habitat.credential.rolePolicy`:
 - A record in the org's members space, keyed by role ID (the same key as the
   `org.atgrp.role` record it extends).
 - One field, `permissions`: an array of `credential:` strings in the grammar
-  above, at most 100. Other scope kinds are rejected on write.
+  above, at most 100 of at most 2000 characters each. The field is
+  required; an empty array is a policy that grants nothing. Other scope
+  kinds are rejected on write.
 - A policy whose role record does not exist is ignored; the role-delete
-  write path deletes the policy with it.
-- Only pear writes it, as the group, through the methods below, as it does
-  role records. The members-space write guard refuses the collection to
-  every other writer.
+  write path deletes the policy with it, in the same transaction.
+- It is managed exactly as `org.atgrp.role` records are: written and deleted
+  by members through the ordinary space record writes (`putRecord`,
+  `applyWrites`, `deleteRecord` as the group, from a group session the
+  member authorized), and read with `listRecords`. There are no XRPC methods
+  for it. The collection is not reserved.
+- The atgrp write guard checks each write as it checks a role write. The
+  record may live only in the members space. The key must be a valid role
+  ID, and the writer must be able to assign that role (`canAssign`), or the
+  write is forbidden. A put needs the role to exist, in the store or created
+  earlier in the same batch; a delete does not, so a policy left behind can
+  be cleared. Every entry must parse as a `credential:` permission. Each
+  entry the policy did not already have must expand only to scopes the
+  writer holds, or that the policy already covered: a member can grant what
+  they hold, narrow what is there, and keep entries they lack, but never add
+  one. The session itself needs write access to the collection in the
+  members space, which the admin role's `space:*?collection=*` gives.
+- Providers are not checked on write. A policy naming a provider
+  the host does not know is stored and grants nothing; an app's request for
+  it is still refused at PAR. This keeps atgrp free of the provider
+  registry.
 - Policies are loaded with the role records wherever roles are loaded; no
   separate cache.
 
@@ -146,19 +166,21 @@ Meaning of a permission held by a role:
 - `proxy`, `token`, `verify`: a member with the role may grant an app that
   use of matching org connections.
 - `manage`: a member with the role may connect, reconnect and disconnect
-  matching org connections, during consent or through the XRPC methods
-  below. A role usually holds both.
+  matching org connections, during consent or through the credential XRPC
+  methods. A role usually holds both.
 
 `atgrp.LoadAccess` adds the role policies of the member's roles to
 `access.Permissions`, so `AuthorizeGroupScopes` (consent) and
 `SessionPermissions` (every request) cover credentials through the existing
 path.
 
-Defaults: `GrantBuiltinMethods` gives the admin role a policy of
+Defaults: group creation (`Bootstrap`) and `GrantBuiltinMethods` give the
+admin role a policy of
 `credential:*?action=proxy&action=token&action=verify&action=manage` where it
-has none. The member role gets no policy. Editing policies is a
-configure-level method, `network.habitat.credential.putRolePolicy` /
-`deleteRolePolicy`, added to `atgrp.ConfigureMethods`. **(call)**
+has none, written as the group rather than through the write guard. The
+member role gets no policy. Deleting the admin role's policy record is not
+durable: a later builtin-methods migration seeds it again when none is
+stored. Writing it with `permissions: []` opts the admin role out for good.
 
 ## Authorization flow
 
@@ -327,7 +349,7 @@ check 3 are audited with detail `scope_or_role_missing`.
 ## Rollout
 
 1. Provider IDs renamed to domains; grammar, `Describe`, role policy record
-   and methods, admin default.
+   and its write guard, admin default.
 2. Consent: props, narrowing, form and redirect connect.
 3. Use and management methods, and the store's scope-authorized use path.
 
@@ -352,6 +374,10 @@ apps can hold credential scopes they cannot yet use.
   moves still pass.
 - `atgrp`: role policy in `LoadAccess`; a member without the role gets the
   scope narrowed away at consent and refused at request time after losing it.
+  Policy record writes: refused outside the members space, for a missing
+  role, a role the writer cannot assign, a non-credential entry, a missing
+  `permissions`, and an entry the writer lacks; allowed to keep or narrow an
+  existing entry; a role and its policy written and deleted in one batch.
 - `oauthserver`: each consent state; all-ticked versus subset grants; form
   connect; redirect connect round trip; a member without `manage` cannot post
   a connect; an ID outside the entry cannot be granted; a provider without a
