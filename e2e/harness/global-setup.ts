@@ -1,4 +1,4 @@
-import { startPear } from "./pear";
+import { PEAR_DOMAIN, startPear } from "./pear";
 import { seedLexiconAuthority } from "./lexicons";
 import { seedPdsAccounts } from "./pds";
 
@@ -18,6 +18,7 @@ import { seedPdsAccounts } from "./pds";
  * test bed, so they are seeded idempotently instead.
  */
 export default async function globalSetup() {
+  bypassProxyForTestBed();
   const pear = await startPear();
   try {
     if (pear.plcAddress && pear.pdsAddress)
@@ -37,4 +38,18 @@ export default async function globalSetup() {
   if (pear.jetstreamSpacesAddress)
     process.env.E2E_JETSTREAM_SPACES_ADDRESS = pear.jetstreamSpacesAddress;
   return () => pear.stop();
+}
+
+/**
+ * Keeps browsers from sending the test bed's domain to an HTTP(S) proxy set in
+ * the environment (as in Claude Code cloud sessions): a proxy resolves the
+ * name itself, so the host resolver rule that maps it to the test bed never
+ * applies. Workers, and the browsers they launch, inherit this.
+ */
+function bypassProxyForTestBed() {
+  if (!process.env.HTTPS_PROXY && !process.env.https_proxy) return;
+  for (const key of ["NO_PROXY", "no_proxy"]) {
+    const entries = (process.env[key] ?? "").split(",").filter(Boolean);
+    process.env[key] = [...entries, PEAR_DOMAIN, `.${PEAR_DOMAIN}`].join(",");
+  }
 }

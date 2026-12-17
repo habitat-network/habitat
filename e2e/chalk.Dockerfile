@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # The Habitat app (typescript/apps/app, the unified chalk/drop/frontend app) for
 # the e2e test bed (see compose.yaml). It is a Cloudflare Worker, so the image
 # builds it and serves the build with `vite preview`, which runs the worker in
