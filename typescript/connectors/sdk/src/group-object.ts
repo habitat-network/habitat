@@ -28,6 +28,7 @@ import {
   type PearApi,
   type RecordKey,
   type RecordPut,
+  type ReadRelations,
   type SpaceUri,
 } from "./pear.ts";
 import { GroupState, type Sql } from "./state.ts";
@@ -134,6 +135,8 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
     const p = () => this.pear();
     return {
       createClosedSpace: async (t, k) => (await p()).createClosedSpace(t, k),
+      createRelationSpace: async (t, k) => (await p()).createRelationSpace(t, k),
+      setReadRelations: async (s, r) => (await p()).setReadRelations(s, r),
       deleteSpace: async (s) => (await p()).deleteSpace(s),
       putRecords: async (s, r) => (await p()).putRecords(s, r),
       deleteRecords: async (s, k) => (await p()).deleteRecords(s, k),
@@ -147,6 +150,9 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
 
   async createClosedSpace(spaceType: string, skey: string): Promise<SpaceUri> {
     return rpcErrors(async () => (await this.pear()).createClosedSpace(spaceType, skey));
+  }
+  async createRelationSpace(spaceType: string, skey: string): Promise<SpaceUri> {
+    return rpcErrors(async () => (await this.pear()).createRelationSpace(spaceType, skey));
   }
   async deleteSpace(space: SpaceUri): Promise<void> {
     return rpcErrors(async () => (await this.pear()).deleteSpace(space));
@@ -171,6 +177,15 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
    */
   async setMembersGuarded(space: SpaceUri, readers: Did[], guard?: Guard): Promise<boolean> {
     return rpcErrors(() => this.guarded.setMembers(space, readers, guard));
+  }
+
+  /** setReadRelations on a relationspace, guarded as setMembersGuarded. */
+  async setReadRelationsGuarded(
+    space: SpaceUri,
+    readers: ReadRelations,
+    guard?: Guard,
+  ): Promise<boolean> {
+    return rpcErrors(() => this.guarded.setReadRelations(space, readers, guard));
   }
 
   /** The group's spaces of one type, as pear lists them (for read-back). */

@@ -97,6 +97,8 @@ function sharedPear(stub: GroupStub) {
   return {
     createClosedSpace: (spaceType: string, skey: string) =>
       rpc(stub.createClosedSpace(spaceType, skey)),
+    createRelationSpace: (spaceType: string, skey: string) =>
+      rpc(stub.createRelationSpace(spaceType, skey)),
     deleteSpace: async (space: string) => {
       await rpc(stub.deleteSpace(space));
     },
@@ -118,6 +120,8 @@ export function stubPear<L extends Lane>(
           ...shared,
           setMembers: (space, readers, guard) =>
             rpc(stub.setMembersGuarded(space, readers, guard)),
+          setReadRelations: (space, readers, guard) =>
+            rpc(stub.setReadRelationsGuarded(space, readers, guard)),
         }
       : {
           ...shared,

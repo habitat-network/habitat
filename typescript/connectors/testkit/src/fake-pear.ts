@@ -7,7 +7,11 @@
 //   does, and setMembers never adds or removes it (the SDK skips it too);
 // - putRecords creates or replaces; deleteRecords and deleteSpace of
 //   something missing are not errors;
-// - writes to, and member calls on, a missing space fail with SpaceNotFound.
+// - writes to, and member calls on, a missing space fail with SpaceNotFound;
+// - createRelationSpace makes a relationspace: its readers are its read
+//   relations, users directly and, through a space relation, every reader
+//   of the subject space. Member calls on it, and relation calls on a
+//   memberspace, are violations.
 // Rule breaches are recorded in `violations`, not thrown, so a test sees
 // every one; the call still takes effect, as it would on a real pear.
 
@@ -16,6 +20,7 @@ import {
   type Did,
   type Lane,
   type PearApi,
+  type ReadRelations,
   type RecordKey,
   type RecordPut,
   type SpaceUri,
@@ -24,6 +29,10 @@ import {
 export interface FakeSpace {
   type: string;
   skey: string;
+  /** Who decides the readers: members, or relations. */
+  policy: "member" | "relation";
+  /** A relationspace's read relations; empty on a memberspace. */
+  relations: { users: Set<Did>; spaces: Set<SpaceUri> };
   /** Every member, the authority (the group) included, as pear lists them. */
   members: Set<Did>;
   /** Keyed `<collection>/<rkey>`. */
@@ -70,6 +79,24 @@ export class FakePear implements PearApi {
     return [...s.members].filter((d) => d !== this.group).sort();
   }
 
+  /**
+   * Everyone who reads the space, the authority aside, sorted: a
+   * memberspace's members, or a relationspace's related users plus the
+   * readers of each related space.
+   */
+  effectiveReaders(space: SpaceUri, seen = new Set<SpaceUri>()): Did[] {
+    const s = this.spaces.get(space);
+    if (!s || seen.has(space)) return [];
+    if (s.policy === "member") return this.readers(space);
+    seen.add(space);
+    const out = new Set<Did>(s.relations.users);
+    for (const sub of s.relations.spaces) {
+      for (const d of this.effectiveReaders(sub, seen)) out.add(d);
+    }
+    out.delete(this.group);
+    return [...out].sort();
+  }
+
   /** The space's records of one collection, by rkey. */
   records(space: SpaceUri, collection: string): Map<string, Record<string, unknown>> {
     const out = new Map<string, Record<string, unknown>>();
@@ -100,6 +127,9 @@ export class FakePear implements PearApi {
   createClosedSpace(spaceType: string, skey: string): Promise<SpaceUri> {
     return this.api().createClosedSpace(spaceType, skey);
   }
+  createRelationSpace(spaceType: string, skey: string): Promise<SpaceUri> {
+    return this.api().createRelationSpace(spaceType, skey);
+  }
   deleteSpace(space: SpaceUri): Promise<void> {
     return this.api().deleteSpace(space);
   }
@@ -114,6 +144,9 @@ export class FakePear implements PearApi {
   }
   setMembers(space: SpaceUri, readers: Did[]): Promise<void> {
     return this.api().setMembers(space, readers);
+  }
+  setReadRelations(space: SpaceUri, readers: ReadRelations): Promise<void> {
+    return this.api().setReadRelations(space, readers);
   }
   listRecords(space: SpaceUri, collection: string): Promise<{ rkey: string; value: unknown }[]> {
     return this.api().listRecords(space, collection);
@@ -135,24 +168,48 @@ export class FakePear implements PearApi {
     const record = (method: keyof PearApi, space?: SpaceUri) => {
       this.calls.push({ lane, method, space });
     };
+    const create = (
+      method: "createClosedSpace" | "createRelationSpace",
+      policy: FakeSpace["policy"],
+      spaceType: string,
+      skey: string,
+      extra: unknown[],
+    ) => {
+      record(method);
+      // The typed API cannot pass readers; a cast or plain-JS caller can.
+      if (extra.some((x) => x !== undefined)) {
+        this.violation(lane, `space ${spaceType}/${skey} created with readers or a policy`);
+      }
+      const uri = this.spaceUri(spaceType, skey);
+      const existing = this.spaces.get(uri);
+      if (existing && existing.policy !== policy) {
+        this.violation(lane, `space ${spaceType}/${skey} exists with a ${existing.policy} policy`);
+      }
+      if (!existing) {
+        this.spaces.set(uri, {
+          type: spaceType,
+          skey,
+          policy,
+          relations: { users: new Set(), spaces: new Set() },
+          members: new Set([this.group]),
+          records: new Map(),
+        });
+      }
+      return uri;
+    };
+    const checkReaders = (space: SpaceUri, readers: Iterable<Did>) => {
+      const allowed = this.allowedReaders?.();
+      if (!allowed) return;
+      for (const d of readers) {
+        if (!allowed.has(d)) this.violation(lane, `reader ${d} on ${space} is not a mapped identity`);
+      }
+    };
     return {
-      createClosedSpace: async (spaceType: string, skey: string, ...extra: unknown[]) => {
-        record("createClosedSpace");
-        // The typed API cannot pass readers; a cast or plain-JS caller can.
-        if (extra.some((x) => x !== undefined)) {
-          this.violation(lane, `space ${spaceType}/${skey} created with readers or a policy`);
-        }
-        const uri = this.spaceUri(spaceType, skey);
-        if (!this.spaces.has(uri)) {
-          this.spaces.set(uri, {
-            type: spaceType,
-            skey,
-            members: new Set([this.group]),
-            records: new Map(),
-          });
-        }
-        return uri;
-      },
+      createClosedSpace: async (spaceType: string, skey: string, ...extra: unknown[]) =>
+        create("createClosedSpace", "member", spaceType, skey, extra),
+
+      createRelationSpace: async (spaceType: string, skey: string, ...extra: unknown[]) =>
+        create("createRelationSpace", "relation", spaceType, skey, extra),
 
       deleteSpace: async (space) => {
         record("deleteSpace", space);
@@ -183,21 +240,33 @@ export class FakePear implements PearApi {
 
       listMembers: async (space) => {
         record("listMembers", space);
-        return [...this.space(space).members];
+        const s = this.space(space);
+        if (s.policy !== "member") this.violation(lane, `listMembers on relationspace ${space}`);
+        return [...s.members];
       },
 
       setMembers: async (space, readers) => {
         record("setMembers", space);
         if (lane === "content") this.violation(lane, `setMembers on ${space} from the content lane`);
         const s = this.space(space);
-        const allowed = this.allowedReaders?.();
+        if (s.policy !== "member") this.violation(lane, `setMembers on relationspace ${space}`);
         const want = new Set(readers.filter((d) => d !== this.group));
-        if (allowed) {
-          for (const d of want) {
-            if (!allowed.has(d)) this.violation(lane, `reader ${d} on ${space} is not a mapped identity`);
-          }
-        }
+        checkReaders(space, want);
         s.members = new Set([this.group, ...want]);
+      },
+
+      setReadRelations: async (space, readers) => {
+        record("setReadRelations", space);
+        if (lane === "content") {
+          this.violation(lane, `setReadRelations on ${space} from the content lane`);
+        }
+        const s = this.space(space);
+        if (s.policy !== "relation") this.violation(lane, `setReadRelations on memberspace ${space}`);
+        checkReaders(space, readers.users);
+        for (const sub of readers.spaces) {
+          if (!this.spaces.has(sub)) this.violation(lane, `space relation on ${space} to missing ${sub}`);
+        }
+        s.relations = { users: new Set(readers.users), spaces: new Set(readers.spaces) };
       },
 
       listRecords: async (space, collection) => {

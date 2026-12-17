@@ -16,9 +16,24 @@ export interface RecordKey {
   rkey: string;
 }
 
+/**
+ * Who reads a relationspace: users by DID (user relations), and everyone
+ * who reads each of `spaces` (space relations), such as a source group's
+ * own memberspace.
+ */
+export interface ReadRelations {
+  users: Did[];
+  spaces: SpaceUri[];
+}
+
 export interface PearApi {
   /** Creates a memberspace with no members; an existing one is not an error. */
   createClosedSpace(spaceType: string, skey: string): Promise<SpaceUri>;
+  /**
+   * Creates a relationspace with no relations, so only the group reads it;
+   * an existing one is not an error.
+   */
+  createRelationSpace(spaceType: string, skey: string): Promise<SpaceUri>;
   /** Deletes a space; one that does not exist is not an error. */
   deleteSpace(space: SpaceUri): Promise<void>;
   /** Creates or replaces each record, in applyWrites batches of PUT_BATCH. */
@@ -29,6 +44,12 @@ export interface PearApi {
   listMembers(space: SpaceUri): Promise<Did[]>;
   /** Makes the space's readers exactly `readers` (the authority aside). */
   setMembers(space: SpaceUri, readers: Did[]): Promise<void>;
+  /**
+   * Makes a relationspace's relations exactly read relations for
+   * `readers`: missing ones are written first, then every other relation is
+   * deleted, so a reader kept throughout never loses access.
+   */
+  setReadRelations(space: SpaceUri, readers: ReadRelations): Promise<void>;
   /** The group's records of one collection in the space, every page. */
   listRecords(
     space: SpaceUri,
@@ -52,6 +73,19 @@ export class PearError extends Error {
 }
 
 export const MEMBERSPACE_POLICY = "com.atproto.memberspace.policy";
+export const RELATIONSPACE_POLICY = "network.habitat.relationspace.policy";
+
+const RELATIONSHIP = "network.habitat.relationship";
+
+/** A relation as listRelations answers it: a user's or a space's. */
+interface RelationView {
+  uri: string;
+  subject: string;
+  subjectAccess?: string;
+  access: string[];
+}
+
+const readOnly = (access: string[]) => access.length === 1 && access[0] === "read";
 
 /**
  * Writes per applyWrites call. Pear sets no limit of its own
@@ -214,18 +248,62 @@ export function createPearApi(fetchHandler: FetchHandler, group: Did): PearApi {
     return out;
   }
 
+  async function createSpace(spaceType: string, skey: string, policy: string) {
+    try {
+      const out = await call<{ space: SpaceUri }>("com.atproto.space.createSpace", {
+        body: { spaceType, skey, policy: { $type: policy } },
+      });
+      return out.space;
+    } catch (err) {
+      if (isError(err, "SpaceAlreadyExists")) {
+        return `at:space/${group}/${spaceType}/${skey}`;
+      }
+      throw err;
+    }
+  }
+
   return {
-    async createClosedSpace(spaceType, skey) {
-      try {
-        const out = await call<{ space: SpaceUri }>("com.atproto.space.createSpace", {
-          body: { spaceType, skey, policy: { $type: MEMBERSPACE_POLICY } },
+    createClosedSpace(spaceType, skey) {
+      return createSpace(spaceType, skey, MEMBERSPACE_POLICY);
+    },
+
+    createRelationSpace(spaceType, skey) {
+      return createSpace(spaceType, skey, RELATIONSPACE_POLICY);
+    },
+
+    async setReadRelations(space, readers) {
+      const { relations } = await call<{ relations: RelationView[] }>(
+        `${RELATIONSHIP}.listRelations`,
+        { query: { space } },
+      );
+      const users = new Set<string>(readers.users);
+      const spaces = new Set<string>(readers.spaces);
+      const keep = (r: RelationView) =>
+        readOnly(r.access) &&
+        (r.subjectAccess === undefined
+          ? users.has(r.subject)
+          : r.subjectAccess === "read" && spaces.has(r.subject));
+      const kept = relations.filter(keep);
+      const has = new Set(kept.map((r) => `${r.subjectAccess !== undefined}:${r.subject}`));
+      for (const subject of users) {
+        if (has.has(`false:${subject}`)) continue;
+        await call(`${RELATIONSHIP}.setUserRelation`, {
+          body: { space, subject, access: ["read"] },
         });
-        return out.space;
-      } catch (err) {
-        if (isError(err, "SpaceAlreadyExists")) {
-          return `at:space/${group}/${spaceType}/${skey}`;
-        }
-        throw err;
+      }
+      for (const subject of spaces) {
+        if (has.has(`true:${subject}`)) continue;
+        await call(`${RELATIONSHIP}.setSpaceRelation`, {
+          body: { space, subject, subjectAccess: "read", access: ["read"] },
+        });
+      }
+      // Setting a relation replaces the subject's earlier one, so only
+      // subjects no longer wanted are deleted.
+      const wanted = (r: RelationView) =>
+        r.subjectAccess === undefined ? users.has(r.subject) : spaces.has(r.subject);
+      for (const r of relations) {
+        if (wanted(r)) continue;
+        await call(`${RELATIONSHIP}.deleteRelation`, { body: { uri: r.uri } });
       }
     },
 

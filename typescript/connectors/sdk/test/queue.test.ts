@@ -43,6 +43,8 @@ function fakePear() {
     };
   const pear: PearApi = {
     createClosedSpace: record("createClosedSpace"),
+    createRelationSpace: record("createRelationSpace"),
+    setReadRelations: record("setReadRelations"),
     deleteSpace: record("deleteSpace"),
     putRecords: record("putRecords"),
     deleteRecords: record("deleteRecords"),
@@ -180,6 +182,7 @@ describe("pearForLane", () => {
     const content = pearForLane(pear, "content");
     const access = pearForLane(pear, "access");
     expect("setMembers" in content).toBe(false);
+    expect("setReadRelations" in content).toBe(false);
     expect("putRecords" in access).toBe(false);
     expect("deleteRecords" in access).toBe(false);
     await content.putRecords("s", []);

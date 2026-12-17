@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { createPearApi, MEMBERSPACE_POLICY, PearError, PUT_BATCH } from "../src/pear.ts";
+import {
+  createPearApi,
+  MEMBERSPACE_POLICY,
+  PearError,
+  PUT_BATCH,
+  RELATIONSPACE_POLICY,
+} from "../src/pear.ts";
 
 const GROUP = "did:plc:group" as const;
 const SPACE = `at:space/${GROUP}/network.habitat.connector.reference.channel/c1`;
@@ -250,5 +256,61 @@ describe("listRecords and listMembers", () => {
       json: { members: [{ did: "did:plc:a", read: true, write: false }] },
     }));
     expect(await createPearApi(fetchHandler, GROUP).listMembers(SPACE)).toEqual(["did:plc:a"]);
+  });
+});
+
+describe("createRelationSpace", () => {
+  it("sends a relationspace policy; an existing space is not an error", async () => {
+    const { calls, fetchHandler } = recordingFetch(() => xrpcError("SpaceAlreadyExists"));
+    const pear = createPearApi(fetchHandler, GROUP);
+    const uri = await pear.createRelationSpace("network.habitat.connector.github.repo", "r1");
+    expect(uri).toBe(`at:space/${GROUP}/network.habitat.connector.github.repo/r1`);
+    expect(calls[0]!.body).toEqual({
+      spaceType: "network.habitat.connector.github.repo",
+      skey: "r1",
+      policy: { $type: RELATIONSPACE_POLICY },
+    });
+  });
+});
+
+describe("setReadRelations", () => {
+  const did = (i: number) => `did:plc:u${i}` as const;
+  const REPO = `at:space/${GROUP}/network.habitat.connector.github.repo/r1`;
+  const TEAM = (n: number) => `at:space/${GROUP}/network.habitat.connector.github.team/t${n}`;
+
+  it("adds missing read relations, then removes every other relation", async () => {
+    const { calls, fetchHandler } = recordingFetch((call) => {
+      if (call.method !== "network.habitat.relationship.listRelations") return undefined;
+      return {
+        json: {
+          relations: [
+            // kept: wanted, read only
+            { uri: "at://u2", subject: did(2), access: ["read"], object: REPO },
+            { uri: "at://t1", subject: TEAM(1), subjectAccess: "read", access: ["read"], object: REPO },
+            // removed: not wanted
+            { uri: "at://u9", subject: did(9), access: ["read"], object: REPO },
+            { uri: "at://t9", subject: TEAM(9), subjectAccess: "read", access: ["read"], object: REPO },
+            // removed: wanted, but grants more than read
+            { uri: "at://u3", subject: did(3), access: ["read", "update"], object: REPO },
+          ],
+        },
+      };
+    });
+    await createPearApi(fetchHandler, GROUP).setReadRelations(REPO, {
+      users: [did(2), did(3), did(4)],
+      spaces: [TEAM(1), TEAM(2)],
+    });
+    expect(calls[0]!.query.get("space")).toBe(REPO);
+    const writes = calls.slice(1).map((c) => [c.method.split(".").pop(), c.body]);
+    expect(writes).toEqual([
+      ["setUserRelation", { space: REPO, subject: did(3), access: ["read"] }],
+      ["setUserRelation", { space: REPO, subject: did(4), access: ["read"] }],
+      [
+        "setSpaceRelation",
+        { space: REPO, subject: TEAM(2), subjectAccess: "read", access: ["read"] },
+      ],
+      ["deleteRelation", { uri: "at://u9" }],
+      ["deleteRelation", { uri: "at://t9" }],
+    ]);
   });
 });

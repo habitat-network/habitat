@@ -1,7 +1,7 @@
 // What a connector's handlers see: the group, its lane, pear limited to what
 // the lane may do, the group's state, and a way to enqueue follow-up work.
 
-import type { Did, PearApi, SpaceUri } from "./pear.ts";
+import type { Did, PearApi, ReadRelations, SpaceUri } from "./pear.ts";
 import type { SourceFetch } from "./credentials.ts";
 import type { AsyncGroupState } from "./state.ts";
 
@@ -16,7 +16,7 @@ export interface Envelope<B = unknown> {
 }
 
 /** Content work never sets readers. */
-export type ContentPear = Omit<PearApi, "setMembers">;
+export type ContentPear = Omit<PearApi, "setMembers" | "setReadRelations">;
 /**
  * Names an access result: `key` is what it is about (say, one channel) and
  * `gen` the generation taken from GroupState.nextGeneration before reading the
@@ -28,11 +28,16 @@ export interface Guard {
 }
 
 /**
- * Access work never writes records. Its setMembers takes a guard and returns
- * false, changing nothing, when a newer result for the same key was applied.
+ * Access work never writes records. Its setMembers and setReadRelations take
+ * a guard and return false, changing nothing, when a newer result for the
+ * same key was applied.
  */
-export type AccessPear = Omit<PearApi, "putRecords" | "deleteRecords" | "setMembers"> & {
+export type AccessPear = Omit<
+  PearApi,
+  "putRecords" | "deleteRecords" | "setMembers" | "setReadRelations"
+> & {
   setMembers(space: SpaceUri, readers: Did[], guard?: Guard): Promise<boolean>;
+  setReadRelations(space: SpaceUri, readers: ReadRelations, guard?: Guard): Promise<boolean>;
 };
 
 export interface GroupContext<L extends Lane = Lane> {
@@ -88,17 +93,21 @@ export function pearForLane<L extends Lane>(
   pear: PearApi,
   lane: L,
 ): L extends "access" ? AccessPear : ContentPear {
-  const { setMembers, putRecords, deleteRecords, ...common } = pear;
+  const { setMembers, setReadRelations, putRecords, deleteRecords, ...common } = pear;
   const bind = <F extends (...args: never[]) => unknown>(f: F) => f.bind(pear) as F;
   const shared = Object.fromEntries(
     Object.entries(common).map(([k, f]) => [k, bind(f as (...a: never[]) => unknown)]),
-  ) as Omit<PearApi, "setMembers" | "putRecords" | "deleteRecords">;
+  ) as Omit<PearApi, "setMembers" | "setReadRelations" | "putRecords" | "deleteRecords">;
   const narrowed =
     lane === "access"
       ? {
           ...shared,
           setMembers: async (space: SpaceUri, readers: Did[]) => {
             await setMembers.call(pear, space, readers);
+            return true;
+          },
+          setReadRelations: async (space: SpaceUri, readers: ReadRelations) => {
+            await setReadRelations.call(pear, space, readers);
             return true;
           },
         }
@@ -116,24 +125,31 @@ export function pearForLane<L extends Lane>(
 export function guardedAccessPear(pear: PearApi, state: AsyncGroupState): AccessPear {
   const base = pearForLane(pear, "access");
   const tails = new Map<string, Promise<unknown>>();
+  async function guarded(guard: Guard, write: () => Promise<void>): Promise<boolean> {
+    const prev = tails.get(guard.key) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (!(await state.claimGeneration(guard.key, guard.gen))) return false;
+        await write();
+        return true;
+      });
+    tails.set(guard.key, run);
+    try {
+      return await run;
+    } finally {
+      if (tails.get(guard.key) === run) tails.delete(guard.key);
+    }
+  }
   return {
     ...base,
     async setMembers(space, readers, guard) {
       if (!guard) return base.setMembers(space, readers);
-      const prev = tails.get(guard.key) ?? Promise.resolve();
-      const run = prev
-        .catch(() => {})
-        .then(async () => {
-          if (!(await state.claimGeneration(guard.key, guard.gen))) return false;
-          await pear.setMembers(space, readers);
-          return true;
-        });
-      tails.set(guard.key, run);
-      try {
-        return await run;
-      } finally {
-        if (tails.get(guard.key) === run) tails.delete(guard.key);
-      }
+      return guarded(guard, () => pear.setMembers(space, readers));
+    },
+    async setReadRelations(space, readers, guard) {
+      if (!guard) return base.setReadRelations(space, readers);
+      return guarded(guard, () => pear.setReadRelations(space, readers));
     },
   };
 }
