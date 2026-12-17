@@ -6,14 +6,16 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 	"go.opentelemetry.io/otel"
 	"gocloud.dev/blob"
 	"gorm.io/gorm"
@@ -22,12 +24,13 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/decisions"
 	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/fedsearch"
-	"github.com/habitat-network/habitat/internal/fgastore"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -42,7 +45,6 @@ import (
 	"github.com/habitat-network/habitat/internal/notify"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
-	"github.com/habitat-network/habitat/internal/perms"
 	"github.com/habitat-network/habitat/internal/remotesync"
 	"github.com/habitat-network/habitat/internal/repoupdate"
 	"github.com/habitat-network/habitat/internal/reranker"
@@ -55,6 +57,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace/manager"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	"github.com/habitat-network/habitat/internal/spacestream"
 	"github.com/habitat-network/habitat/internal/webui"
@@ -117,7 +120,8 @@ type Services struct {
 	// tables.
 	AccessQueries *access.Queries
 	Provisioner   *atgrp.Provisioner
-	PermStore     perms.Store
+	// Relations writes relationspace's relation records.
+	Relations relationspace.Policy
 	// Enforcer decides access to every space under the space's policy.
 	Enforcer      *spacepolicy.Enforcer
 	MemberManager *manager.Manager
@@ -170,6 +174,10 @@ type Services struct {
 	// MCPServer is pear's own MCP server.
 	MCPServer *mcpserver.Server
 	LLMStore  *llmgateway.Store
+	// Credentials holds third-party credentials: providers, connections,
+	// grants and their audit trail. Nothing uses it yet; the MCP and LLM
+	// gateways move onto it.
+	Credentials *credentials.Store
 
 	// WebUI serves pear's embedded pages under /ui/.
 	WebUI http.Handler
@@ -204,10 +212,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	s.DB, err = db.New(cfg.DB)
 	if err != nil {
 		return nil, fmt.Errorf("setup database: %w", err)
-	}
-	fga, err := openFGA(ctx, cfg.DB)
-	if err != nil {
-		return nil, fmt.Errorf("setup fga store: %w", err)
 	}
 	// Requires the migrations (run by `pear migrate`) to have created the
 	// table, so a store that would fail every Put fails here instead.
@@ -283,7 +287,21 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// SpaceEvents, in the change's transaction; every listener below runs
 	// from a job once the change is committed. Each job's worker is added
 	// at the end, once what it uses is built.
-	s.Jobs, err = jobs.New(s.DB, jobs.WithListenPool(s.ListenPool))
+	s.Jobs, err = jobs.New(s.DB,
+		jobs.WithListenPool(s.ListenPool),
+		// The credential store's upkeep; its workers are added below.
+		jobs.WithPeriodicJob(10*time.Minute, func() river.JobArgs {
+			return credentials.RefreshIdleArgs{}
+		}),
+		// Daily, and also when an instance starts leading, once per day,
+		// so restarts more frequent than daily cannot starve them.
+		jobs.WithPeriodicJobOnStart(24*time.Hour, func() river.JobArgs {
+			return credentials.ReencryptArgs{}
+		}),
+		jobs.WithPeriodicJobOnStart(24*time.Hour, func() river.JobArgs {
+			return credentials.PruneEventsArgs{}
+		}),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("setup job queue: %w", err)
 	}
@@ -306,10 +324,14 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// Groups, permissions and space policies
 	s.Groups = atgrp.NewStore(s.DB, s.SpacesStore)
 	s.Provisioner = atgrp.NewProvisioner(s.DB, s.SpacesStore, s.Hive)
-	s.PermStore = perms.NewStore(s.DB, s.SpacesStore, fga, s.Groups)
+	s.AccessQueries = access.NewQueries(s.DB)
+	accessIn := func(tx *gorm.DB) relationspace.AccessChecker {
+		return s.AccessQueries.WithTx(tx)
+	}
+	s.Relations = relationspace.New(accessIn, s.SpacesStore)
 	memberStore := memberspace.NewStore(s.DB, s.SpaceEvents)
 	policyRegistry, enforcer, err := policies.NewHosted(
-		s.SpacesStore, memberStore, s.PermStore,
+		s.SpacesStore, memberStore, accessIn,
 		managedspace.NewClient(s.DefaultDir, s.Hive, httpx.NewPublicClient()),
 		s.Groups,
 		cfg.HostDID(),
@@ -324,14 +346,11 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// Services.Access.
 	s.Access = access.NewProjector(s.SpacesStore, policyRegistry,
 		func(tx *gorm.DB) access.GroupRoles { return s.Groups.WithTx(tx) }, s.SpaceEvents)
-	s.AccessQueries = access.NewQueries(s.DB)
 	s.MemberManager = manager.NewManager(
-		s.DB, s.SpacesStore, s.PermStore, memberStore,
+		s.DB, s.SpacesStore, memberStore,
 		memberspace.NewPublisher(s.SpacesStore, memberStore),
 	)
-	s.SpaceLifecycle = spacepolicy.NewLifecycle(
-		s.DB, s.SpacesStore, policyRegistry, perms.SpaceCleanup(s.PermStore),
-	)
+	s.SpaceLifecycle = spacepolicy.NewLifecycle(s.DB, s.SpacesStore, policyRegistry)
 	s.SpaceStream = spacestream.NewServer(s.SpacesStore, s.Enforcer, s.SpacesStore.Events())
 
 	// Sign-in: pear's OAuth client to members' PDSes, the login providers,
@@ -420,7 +439,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		kv.Namespace("space_credential_revoked"),
 	)
 	s.Authenticator = authn.NewAuthenticator(
-		authn.NewAccess(s.Enforcer, s.PermStore, s.Groups),
+		authn.NewAccess(s.Enforcer, s.AccessQueries, s.Groups),
 		s.OAuthServer,
 		authn.NewServiceAuthMethod(s.HiveDir, cfg.HostDID(), cfg.Origin()),
 		authn.NewSpaceCredentialAuthMethod(s.HiveDir, s.CredentialRevocations),
@@ -513,6 +532,24 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup llm gateway store: %w", err)
 	}
+	// The store for third-party credentials. Member connections need the
+	// member to still be in the org, which Groups answers. Sources are
+	// public hosts, except for pear's own consumers, which use outbound.
+	credentialRegistry, err := credentials.NewRegistry(genericapikey.New())
+	if err != nil {
+		return nil, fmt.Errorf("setup credential providers: %w", err)
+	}
+	s.Credentials, err = credentials.NewStore(
+		s.DB,
+		cfg.CredentialSealer,
+		secretKV,
+		credentialRegistry,
+		credentials.WithMembership(s.Groups),
+		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("setup credential store: %w", err)
+	}
 
 	// Federated search over Habitat records (when search is on) and members'
 	// connected MCP servers, reranked with Cohere when configured.
@@ -571,47 +608,31 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 	jobs.AddWorker(s.Jobs, remoteSync)
 	jobs.AddWorker(s.Jobs, repoupdate.New(s.SpacesStore, s.DefaultDir, s.Hive, outbound))
+	refreshIdle, reencrypt, pruneEvents := s.Credentials.Workers()
+	jobs.AddWorker(s.Jobs, refreshIdle)
+	jobs.AddWorker(s.Jobs, reencrypt)
+	jobs.AddWorker(s.Jobs, pruneEvents)
 
 	return s, nil
 }
 
 // Close releases the connections and bucket s holds.
 func (s *Services) Close() error {
+	var errs []error
+	if s.Credentials != nil {
+		// Writes the audit events it still buffers.
+		errs = append(errs, s.Credentials.Close())
+	}
 	if s.ListenPool != nil {
 		s.ListenPool.Close()
 	}
 	if s.BlobBucket != nil {
-		return s.BlobBucket.Close()
+		errs = append(errs, s.BlobBucket.Close())
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // fedSearchSnippetLength is about how many words of context each record
 // result of a federated search carries: plenty for an agent, as connected
 // apps' results carry up to 2000 characters.
 const fedSearchSnippetLength = 300
-
-// openFGA opens the FGA store on the main Postgres database, or, when the
-// main store is SQLite, on a separate SQLite file beside it.
-func openFGA(ctx context.Context, dsn string) (fgastore.Store, error) {
-	if db.ParseDialect(dsn) == db.Postgres {
-		dsn, err := db.EnsureUTF8ClientEncoding(dsn)
-		if err != nil {
-			return nil, err
-		}
-		fga, err := fgastore.NewPostgres(ctx, dsn)
-		if err != nil {
-			return nil, fmt.Errorf("setup fga store with postgres: %w", err)
-		}
-		return fga, nil
-	}
-	// A separate file avoids lock conflicts between mattn/go-sqlite3 (used
-	// by GORM) and modernc.org/sqlite (used by OpenFGA). OpenFGA takes a
-	// plain path, not the sqlite:// URL internal/db does.
-	fgaPath := strings.TrimPrefix(dsn, "sqlite://") + ".fga.db"
-	fga, err := fgastore.NewSQLite(ctx, fgaPath)
-	if err != nil {
-		return nil, fmt.Errorf("setup fga sqlite store %q: %w", fgaPath, err)
-	}
-	return fga, nil
-}

@@ -5,39 +5,48 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/services"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// parseSpaceRole validates a role string against the roles known to the
-// lexicon (owner|manager|writer|reader) and converts it to
-// habitat_syntax.SpaceRole.
-func parseSpaceRole(role string) (habitat_syntax.SpaceRole, error) {
-	switch habitat_syntax.SpaceRole(role) {
-	case habitat_syntax.SpaceRoleOwner,
-		habitat_syntax.SpaceRoleManager,
-		habitat_syntax.SpaceRoleWriter,
-		habitat_syntax.SpaceRoleReader:
-		return habitat_syntax.SpaceRole(role), nil
-	default:
-		return "", fmt.Errorf("invalid role: %s", role)
+// The relationship methods still name roles (owner|manager|writer|reader) on
+// the wire. Each role grants a set of access, and is held by whoever holds
+// the access only it and the roles above it grant.
+
+// roleGrants returns the access role grants.
+func roleGrants(role string) ([]habitat_syntax.Access, error) {
+	access, ok := relationspace.LegacyRoleGrants(role)
+	if !ok {
+		return nil, fmt.Errorf("invalid role: %s", role)
 	}
+	return access, nil
 }
 
-// roleHolder authenticates a relationship method's request with one of
-// methods and asks whether the caller holds role on space. It answers
-// failures on w.
-func roleHolder(
+// roleCheck returns the access that holders of role hold.
+func roleCheck(role string) (habitat_syntax.Access, error) {
+	access, ok := relationspace.LegacyRoleCheck(role)
+	if !ok {
+		return "", fmt.Errorf("invalid role: %s", role)
+	}
+	return access, nil
+}
+
+// accessHolder authenticates a relationship method's request with one of
+// methods and asks whether the caller holds a on space. It answers failures
+// on w.
+func accessHolder(
 	s *services.Services,
 	w http.ResponseWriter,
 	r *http.Request,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 	methods ...authn.ValidatorMethod,
 ) (authn.Caller, bool) {
 	caller, err := s.Authenticator.Authenticate(r, methods...)
@@ -45,22 +54,22 @@ func roleHolder(
 		handlers.Fail(w, r, err)
 		return nil, false
 	}
-	if err := caller.HoldRole(r.Context(), space, role); err != nil {
+	if err := caller.HoldAccess(r.Context(), space, a); err != nil {
 		handlers.Fail(w, r, err)
 		return nil, false
 	}
 	return caller, true
 }
 
-// holdsRole reports whether caller holds role on space. A refusal, or a
-// space that is gone, is false; err is only what could not be decided.
-func holdsRole(
+// holdsAccess reports whether caller holds a on space. A refusal, or a space
+// that is gone, is false; err is only what could not be decided.
+func holdsAccess(
 	ctx context.Context,
 	caller authn.Caller,
 	space habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
+	a habitat_syntax.Access,
 ) (bool, error) {
-	err := caller.HoldRole(ctx, space, role)
+	err := caller.HoldAccess(ctx, space, a)
 	switch {
 	case err == nil:
 		return true, nil
@@ -72,10 +81,11 @@ func holdsRole(
 	}
 }
 
-// authorizeOwnerChange reports whether caller, a manager of space, may make
-// a change that touches ownership, writing an error response and returning
-// false if not. Owners may make any change; anyone else may neither grant or
-// remove ownership (touchesOwner names which) nor change an owner's role.
+// authorizeOwnerChange reports whether caller, who holds manage:update on
+// space, may make a change that touches ownership, writing an error response
+// and returning false if not. Holders of manage:delete may make any change;
+// anyone else may neither grant nor remove manage:delete (touchesOwner names
+// which) nor change the relation of a subject who holds it.
 func authorizeOwnerChange(
 	s *services.Services,
 	ctx context.Context,
@@ -84,7 +94,7 @@ func authorizeOwnerChange(
 	space habitat_syntax.SpaceURI,
 	touchesOwner string,
 ) bool {
-	isCallerOwner, err := holdsRole(ctx, caller, space, habitat_syntax.SpaceRoleOwner)
+	isCallerOwner, err := holdsAccess(ctx, caller, space, habitat_syntax.AccessManageDelete)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check owner: %w", err))
 		return false
@@ -96,12 +106,12 @@ func authorizeOwnerChange(
 	return false
 }
 
-// ownerChange is the refusal a non-owner gets for granting role to a subject
-// that currently is or isn't an owner, or "" when the grant touches no
-// ownership.
-func ownerChange(role habitat_syntax.SpaceRole, isSubjectCurrentlyOwner bool) string {
+// ownerChange is the refusal a non-owner gets for granting access to a
+// subject that currently is or isn't an owner, or "" when the grant touches
+// no ownership.
+func ownerChange(access []habitat_syntax.Access, isSubjectCurrentlyOwner bool) string {
 	switch {
-	case role == habitat_syntax.SpaceRoleOwner:
+	case slices.Contains(access, habitat_syntax.AccessManageDelete):
 		return "caller must be owner to grant ownership to others"
 	case isSubjectCurrentlyOwner:
 		return "caller must be owner to change other owners"

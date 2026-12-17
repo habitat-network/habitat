@@ -26,9 +26,9 @@ permissions:
   contents: read
 
 env:
-  # Apply order: ci first (it grants the others' access), meilisearch before pear and
-  # demo (both read its state).
-  MODULES: ci meilisearch pear cloudflare demo
+  # Apply order: ci first (it grants the others' access), meilisearch before pear
+  # (it reads its state).
+  MODULES: ci meilisearch pear cloudflare
   TF_IN_AUTOMATION: "1"
   TF_INPUT: "0"
   TF_VAR_riverui_accessors: ${{ vars.RIVERUI_ACCESSORS }}

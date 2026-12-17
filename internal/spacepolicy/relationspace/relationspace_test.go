@@ -3,11 +3,11 @@ package relationspace_test
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
@@ -16,25 +16,49 @@ import (
 
 var space = habitat_syntax.ConstructSpaceURI("did:plc:owner", "com.example.docs", "self")
 
-// fakeRoles grants each DID exactly the listed roles.
-type fakeRoles map[syntax.DID][]habitat_syntax.SpaceRole
+// fakeAccess grants each DID exactly the listed access, and records what it
+// was asked.
+type fakeAccess struct {
+	held  map[syntax.DID][]habitat_syntax.Access
+	asked []string
+}
 
-func (f fakeRoles) CheckUserHasSpaceRole(
+func (f *fakeAccess) Check(
 	_ context.Context,
-	did syntax.DID,
+	user syntax.DID,
+	a habitat_syntax.Access,
 	_ habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
 ) (bool, error) {
-	for _, r := range f[did] {
-		if r == role {
+	f.asked = append(f.asked, string(a))
+	for _, h := range f.held[user] {
+		if h == a {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
+func (f *fakeAccess) CheckWrite(
+	_ context.Context,
+	user syntax.DID,
+	_ habitat_syntax.SpaceURI,
+) (bool, error) {
+	f.asked = append(f.asked, "write")
+	for _, h := range f.held[user] {
+		if h == habitat_syntax.AccessCreate {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeAccess) checker(*gorm.DB) relationspace.AccessChecker { return f }
+
+// noAccess grants nothing.
+func noAccess(*gorm.DB) relationspace.AccessChecker { return &fakeAccess{} }
+
 func TestParseDropsConfiguration(t *testing.T) {
-	cfg, err := relationspace.New(fakeRoles{}, nil).Parse(json.RawMessage(
+	cfg, err := relationspace.New(noAccess, nil).Parse(json.RawMessage(
 		`{"$type":"network.habitat.relationspace.policy","publicRead":true}`))
 	require.NoError(t, err)
 	raw, err := json.Marshal(cfg)
@@ -42,57 +66,42 @@ func TestParseDropsConfiguration(t *testing.T) {
 	require.JSONEq(t, `{"$type":"network.habitat.relationspace.policy"}`, string(raw))
 }
 
-func (f fakeRoles) ListUserSubjects(
-	_ context.Context,
-	_ habitat_syntax.SpaceURI,
-	role habitat_syntax.SpaceRole,
-) ([]syntax.DID, error) {
-	var dids []syntax.DID
-	for did, roles := range f {
-		if slices.Contains(roles, role) {
-			dids = append(dids, did)
-		}
-	}
-	slices.Sort(dids)
-	return dids, nil
-}
-
-func TestCheckMapsActionsToRoles(t *testing.T) {
+func TestConfigCheckMapsActions(t *testing.T) {
 	alice := syntax.DID("did:plc:alice")
-	owner := syntax.DID("did:plc:owner-role")
-	roles := fakeRoles{
-		alice: {
-			habitat_syntax.SpaceRoleReader,
-			habitat_syntax.SpaceRoleWriter,
-			habitat_syntax.SpaceRoleManager,
-		},
-		owner: {habitat_syntax.SpaceRoleOwner},
-	}
-	cfg, err := relationspace.New(roles, nil).Parse(nil)
+	access := &fakeAccess{held: map[syntax.DID][]habitat_syntax.Access{
+		alice: {habitat_syntax.AccessRead, habitat_syntax.AccessCreate},
+	}}
+	cfg, err := relationspace.New(access.checker, nil).Parse(nil)
 	require.NoError(t, err)
 	tests := []struct {
 		actor  spacepolicy.Actor
 		action spacepolicy.Action
 		want   bool
+		asked  string
 	}{
-		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionRead, true},
-		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionWrite, true},
-		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionManage, false},
-		{spacepolicy.UserActor{DID: owner}, spacepolicy.ActionManage, true},
-		{spacepolicy.UserActor{DID: "did:plc:bob"}, spacepolicy.ActionRead, false},
-		{spacepolicy.AnonymousActor{}, spacepolicy.ActionRead, false},
+		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionRead, true, "read"},
+		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionWrite, true, "write"},
+		{spacepolicy.UserActor{DID: alice}, spacepolicy.ActionManage, false, "manage:update"},
+		{spacepolicy.UserActor{DID: "did:plc:bob"}, spacepolicy.ActionRead, false, "read"},
+		{spacepolicy.AnonymousActor{}, spacepolicy.ActionRead, false, ""},
 	}
 	for _, tt := range tests {
+		access.asked = nil
 		got, err := cfg.Check(t.Context(), spacepolicy.Request{
 			Space: space, Actor: tt.actor, Action: tt.action,
 		})
 		require.NoError(t, err)
 		require.Equal(t, tt.want, got.Allowed, "%v %s", tt.actor, tt.action)
+		if tt.asked == "" {
+			require.Empty(t, access.asked)
+		} else {
+			require.Equal(t, []string{tt.asked}, access.asked)
+		}
 	}
 }
 
 func TestType(t *testing.T) {
-	p := relationspace.New(fakeRoles{}, nil)
+	p := relationspace.New(noAccess, nil)
 	require.Equal(t, relationspace.Type, p.Type())
 	cfg, err := p.Parse(nil)
 	require.NoError(t, err)

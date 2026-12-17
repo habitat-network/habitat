@@ -15,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/spacepolicy/managedspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spacepolicy/policies"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -47,20 +48,20 @@ func (f fakeSource) IsSpaceDeleted(context.Context, habitat_syntax.SpaceURI) (bo
 	return false, nil
 }
 
-// noRoles holds no relationships.
-type noRoles struct{}
+// noAccess holds nothing on any space.
+type noAccess struct{}
 
-func (noRoles) CheckUserHasSpaceRole(
-	_ context.Context, _ syntax.DID, _ habitat_syntax.SpaceURI, _ habitat_syntax.SpaceRole,
+func (noAccess) Check(
+	context.Context, syntax.DID, habitat_syntax.Access, habitat_syntax.SpaceURI,
 ) (bool, error) {
 	return false, nil
 }
 
-func (noRoles) ListUserSubjects(
-	context.Context, habitat_syntax.SpaceURI, habitat_syntax.SpaceRole,
-) ([]syntax.DID, error) {
-	return nil, nil
+func (noAccess) CheckWrite(context.Context, syntax.DID, habitat_syntax.SpaceURI) (bool, error) {
+	return false, nil
 }
+
+func noAccessIn(*gorm.DB) relationspace.AccessChecker { return noAccess{} }
 
 func enforcerFor(t *testing.T, source fakeSource) *spacepolicy.Enforcer {
 	t.Helper()
@@ -72,12 +73,12 @@ func enforcerWith(t *testing.T, source fakeSource, groups groupRoles) *spacepoli
 	registry, err := policies.NewRegistry(policies.Deps{
 		Members:     noMembers{},
 		MemberHooks: spacepolicy.NoHooks{},
-		Roles:       noRoles{},
+		Access:      noAccessIn,
 		Managing:    managedspace.Disabled{},
 		Groups:      groups,
 	})
 	require.NoError(t, err)
-	return policies.NewEnforcer(registry, source, noRoles{}, host)
+	return policies.NewEnforcer(registry, source, noAccess{}, host)
 }
 
 func TestNewEnforcerRegistersTheHostedPolicies(t *testing.T) {
@@ -160,7 +161,7 @@ func TestNewHostedEnforcesStoredPolicies(t *testing.T) {
 	registry, enforcer, err := policies.NewHosted(
 		store,
 		memberspace.NewStore(db, nil),
-		noRoles{},
+		noAccessIn,
 		managedspace.Disabled{},
 		groupRoles{},
 		host,

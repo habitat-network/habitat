@@ -45,13 +45,13 @@ docker compose up -d
 curl http://localhost:8000/health   # -> ok
 ```
 
-On first run, the server automatically generates the four keys it needs and saves them to the persistent volume at `/data/.secrets.env`. You will see log lines like:
+On first run, the server automatically generates the five keys it needs and saves them to the persistent volume at `/data/.secrets.env`. You will see log lines like:
 
 ```
 [pear] generated HABITAT_PDS_CRED_ENCRYPT_KEY and saved to /data/.secrets.env
 ```
 
-These keys are reloaded from the volume on every restart and are never regenerated unless you delete the volume. **Back them up**: without them, stored PDS credentials cannot be decrypted, and your server's DID document changes.
+These keys are reloaded from the volume on every restart and are never regenerated unless you delete the volume. **Back them up**: without them, stored PDS and third-party credentials cannot be decrypted, and your server's DID document changes.
 
 ## Updates
 
@@ -78,11 +78,12 @@ All settings are environment variables in your `.env` file. Each corresponds to 
 | `HABITAT_DEBUG` | no | `false` | Enable verbose request logging |
 | `PEAR_TAG` | no | the release version | Image tag to run (see [Updates](#updates)) |
 | `HABITAT_PDS_CRED_ENCRYPT_KEY` | auto-generated | — | 32-byte base64 encryption key for stored PDS credentials |
+| `HABITAT_CREDENTIAL_KEYSET` | auto-generated | — | Base64 Tink keyset that encrypts stored third-party credentials. Rotate with `go run ./cmd/keygen -rotate-keyset <current>`, which adds a key and makes it primary in one step: deploy the rotated keyset to every pear instance before relying on the new key, since an instance still on the old keyset cannot open what the new key seals. Pear re-encrypts stored values with the new key daily; keep the old key in the keyset until that has run |
 | `HABITAT_OAUTH_SERVER_SECRET` | auto-generated | — | 32-byte base64 secret for the OAuth server |
 | `HABITAT_OAUTH_CLIENT_SECRET` | auto-generated | — | 32-byte base64 secret for the OAuth client |
 | `HABITAT_SPACE_SIGNING_KEY` | auto-generated | — | Multibase-encoded P-256 private key this server signs space commits with; published in its DID document |
 
-You can override the auto-generated keys by setting them in `.env`, e.g. when migrating an existing installation. To generate them yourself, run `go run ./cmd/keygen` (secrets) or `go run ./cmd/keygen -p256` (signing key) from a checkout of this repo.
+You can override the auto-generated keys by setting them in `.env`, e.g. when migrating an existing installation. To generate them yourself, run `go run ./cmd/keygen` (secrets) `go run ./cmd/keygen -keyset` (credential keyset) or `go run ./cmd/keygen -p256` (signing key) from a checkout of this repo.
 
 The image also accepts every other `pear` flag as an environment variable; run `docker compose run --rm pear --help` to list them.
 
@@ -94,7 +95,6 @@ SQLite on the persistent volume is fine for small installations. To use Postgres
 HABITAT_DB=postgres://pear:<password>@db.example.com:5432/pear?sslmode=require
 ```
 
-- The authorization store (OpenFGA) shares the same database; no extra setup is needed.
 - Create the database with `UTF8` encoding (`CREATE DATABASE pear ENCODING 'UTF8'`) if you can. Pear always connects with `client_encoding=UTF8`, so other encodings work too, but UTF8 avoids surprises with non-ASCII data.
 - If you connect through PgBouncer or another transaction-mode pooler, add `default_query_exec_mode=simple_protocol` to the connection string.
 
@@ -104,7 +104,7 @@ With the defaults, all persistent data lives in the `pear_data` Docker volume:
 
 | Path | Contents |
 |---|---|
-| `/data/repo.db`, `/data/repo.db.fga.db` | SQLite databases (app data and authorization store) |
+| `/data/repo.db` | SQLite database (older installs also have `/data/repo.db.fga.db`, read once by `pear migrate` and unused after) |
 | `/data/blobs/` | Uploaded blobs |
 | `/data/.secrets.env` | Auto-generated keys |
 

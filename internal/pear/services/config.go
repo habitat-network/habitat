@@ -4,6 +4,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/search"
 )
 
@@ -47,6 +48,9 @@ type Config struct {
 	// CredentialKey encrypts stored credentials (PDS sessions, members' MCP
 	// tokens, LLM API keys).
 	CredentialKey []byte
+	// CredentialSealer seals the third-party credentials Credentials stores.
+	// Its keyset can be rotated; pear re-seals stored values daily.
+	CredentialSealer *encrypt.Sealer
 
 	// Google is the OAuth app members sign in with Google through; empty
 	// turns that sign-in off.

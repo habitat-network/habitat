@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/services"
-	"github.com/habitat-network/habitat/internal/perms"
+	"github.com/habitat-network/habitat/internal/spacepolicy/relationspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
@@ -29,12 +30,12 @@ func DeleteRelation(s *services.Services, w http.ResponseWriter, r *http.Request
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse uri", err)
 		return
 	}
-	caller, ok := roleHolder(
+	caller, ok := accessHolder(
 		s,
 		w,
 		r,
 		uri.SpaceURI(),
-		habitat_syntax.SpaceRoleManager,
+		habitat_syntax.AccessManageUpdate,
 		handlers.AccountMethods...)
 	if !ok {
 		return
@@ -52,15 +53,15 @@ func DeleteRelation(s *services.Services, w http.ResponseWriter, r *http.Request
 		return
 	}
 	refusal := ""
-	if relation, _ := record.Value["relation"].(string); relation ==
-		string(habitat_syntax.SpaceRoleOwner) {
+	if grant, ok := relationspace.ParseRelation(uri.Collection(), record.Value); ok &&
+		slices.Contains(grant.Access, habitat_syntax.AccessManageDelete) {
 		refusal = "caller must be owner to remove an owner"
 	}
 	if !authorizeOwnerChange(s, ctx, w, caller, space, refusal) {
 		return
 	}
-	err = s.PermStore.DeleteRelation(ctx, uri)
-	if errors.Is(err, perms.ErrRelationNotFound) {
+	err = s.Relations.DeleteRelation(ctx, uri)
+	if errors.Is(err, relationspace.ErrRelationNotFound) {
 		slog.WarnContext(ctx, "relation not found", "err", err)
 		httpx.WriteError(ctx, w, "RelationNotFound", "", http.StatusBadRequest)
 		return

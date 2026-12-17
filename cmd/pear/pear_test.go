@@ -18,6 +18,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/pear/services"
 )
 
 func TestStartup_Sqlite(t *testing.T) {
@@ -89,20 +90,7 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	// The secret flags are base64-decoded by encrypt.ParseKey, so pass the
-	// encoded form of the 32-byte test key rather than the raw bytes.
-	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
-	signingKey, err := atcrypto.GeneratePrivateKeyK256()
-	require.NoError(t, err)
-	flags := []string{
-		"--domain=localhost",
-		"--db=" + dbDSN,
-		"--port=" + port,
-		"--pds_cred_encrypt_key=" + key,
-		"--oauth_server_secret=" + key,
-		"--oauth_client_secret=" + key,
-		"--space_signing_key=" + signingKey.Multibase(),
-	}
+	flags := append(testFlags(t, dbDSN), "--port="+port)
 
 	// Deploys run pear migrate before pear serve, which doesn't migrate.
 	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
@@ -132,6 +120,84 @@ func requireStartupHealthy(t *testing.T, dbDSN string) {
 
 	cancel()
 	<-errCh
+}
+
+// testFlags returns the flags pear needs to start on dbDSN, with throwaway
+// secrets.
+func testFlags(t *testing.T, dbDSN string) []string {
+	t.Helper()
+	// The secret flags are base64-decoded by encrypt.ParseKey, so pass the
+	// encoded form of the 32-byte test key rather than the raw bytes.
+	key := base64.StdEncoding.EncodeToString(encrypt.TestKey)
+	keyset, err := encrypt.GenerateKeyset()
+	require.NoError(t, err)
+	signingKey, err := atcrypto.GeneratePrivateKeyK256()
+	require.NoError(t, err)
+	return []string{
+		"--domain=localhost",
+		"--db=" + dbDSN,
+		"--pds_cred_encrypt_key=" + key,
+		"--credential_keyset=" + base64.StdEncoding.EncodeToString(keyset),
+		"--oauth_server_secret=" + key,
+		"--oauth_client_secret=" + key,
+		"--space_signing_key=" + signingKey.Multibase(),
+	}
+}
+
+// buildServices builds pear's services from flags and passes them to use.
+func buildServices(t *testing.T, flags []string, use func(*services.Services)) error {
+	t.Helper()
+	cmd := &cli.Command{
+		Flags: getFlags(),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			cfg, err := configFromFlags(cmd)
+			if err != nil {
+				return err
+			}
+			s, err := services.New(ctx, cfg)
+			if err != nil {
+				return err
+			}
+			defer func() { require.NoError(t, s.Close()) }()
+			use(s)
+			return nil
+		},
+	}
+	return cmd.Run(t.Context(), append([]string{"pear"}, flags...))
+}
+
+func TestServicesBuildCredentialStore(t *testing.T) {
+	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
+	flags := testFlags(t, dsn)
+	// services.New needs the schema pear migrate creates.
+	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, migrate.Run(t.Context(), append([]string{"pear", "migrate"}, flags...)))
+	require.NoError(t, buildServices(t, flags, func(s *services.Services) {
+		require.NotNil(t, s.Credentials)
+	}))
+}
+
+func TestConfigInvalidCredentialKeyset(t *testing.T) {
+	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
+	for name, value := range map[string]string{
+		"not base64":     "n0t-base64-5ecret!!",
+		"not a keyset":   base64.StdEncoding.EncodeToString([]byte(`{"5ecret":"value"}`)),
+		"empty":          "",
+		"32-byte secret": base64.StdEncoding.EncodeToString(encrypt.TestKey),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The last value of a repeated flag wins.
+			flags := append(testFlags(t, dsn), "--credential_keyset="+value)
+			err := buildServices(t, flags, func(*services.Services) {
+				t.Fatal("services built with an invalid keyset")
+			})
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "credential_keyset")
+			if value != "" {
+				require.NotContains(t, err.Error(), value)
+			}
+		})
+	}
 }
 
 // freePort reserves an ephemeral port and returns it, so the test server binds
