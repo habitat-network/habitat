@@ -24,7 +24,7 @@ func newStore(
 	opts ...credentials.Option,
 ) (*credentials.Store, *gorm.DB, *credtest.FakeProvider) {
 	t.Helper()
-	fake := credtest.NewFake("fake", "api.example.com")
+	fake := credtest.NewFake("fake.example", "api.example.com")
 	reg, err := credentials.NewRegistry(fake)
 	require.NoError(t, err)
 	s, db := newStoreOn(t, reg, opts...)
@@ -62,7 +62,7 @@ func newStoreOn(
 func TestPutIntegrationHidesSecret(t *testing.T) {
 	s, db, _ := newStore(t)
 	in, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake",
+		Provider: "fake.example",
 		Name:     "app",
 		ClientID: "cid",
 		Scopes:   []string{"a", "b"},
@@ -91,11 +91,11 @@ func TestPutIntegrationHidesSecret(t *testing.T) {
 func TestPutIntegrationKeepsSecretWhenEmpty(t *testing.T) {
 	s, db, _ := newStore(t)
 	first, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "app", ClientID: "one", Secret: credentials.IntegrationSecret("s"),
+		Provider: "fake.example", Name: "app", ClientID: "one", Secret: credentials.IntegrationSecret("s"),
 	})
 	require.NoError(t, err)
 	second, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "app", ClientID: "two",
+		Provider: "fake.example", Name: "app", ClientID: "two",
 	})
 	require.NoError(t, err)
 	require.Equal(t, first.ID, second.ID)
@@ -106,7 +106,7 @@ func TestPutIntegrationKeepsSecretWhenEmpty(t *testing.T) {
 	require.NoError(t, db.Table("credential_integrations").Count(&n).Error)
 	require.EqualValues(t, 1, n)
 
-	id, err := s.InsertConnection(t.Context(), orgA, "", "fake", second.ID, "c", nil,
+	id, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", second.ID, "c", nil,
 		credentials.Credential{Data: []byte("tok")})
 	require.NoError(t, err)
 	_, src, err := s.LoadSource(t.Context(), orgA, id)
@@ -126,7 +126,7 @@ func TestIntegrationUnknownProvider(t *testing.T) {
 
 func TestConnectionOrgIsolation(t *testing.T) {
 	s, _, _ := newStore(t)
-	id, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "c", nil,
+	id, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "c", nil,
 		credentials.Credential{Data: []byte("tok")})
 	require.NoError(t, err)
 
@@ -150,7 +150,7 @@ func TestListConnectionsByMember(t *testing.T) {
 		t.Context(),
 		orgA,
 		"",
-		"fake",
+		"fake.example",
 		"",
 		"org",
 		nil,
@@ -161,7 +161,7 @@ func TestListConnectionsByMember(t *testing.T) {
 		t.Context(),
 		orgA,
 		member,
-		"fake",
+		"fake.example",
 		"",
 		"mine",
 		nil,
@@ -172,7 +172,7 @@ func TestListConnectionsByMember(t *testing.T) {
 		t.Context(),
 		orgA,
 		member,
-		"fake",
+		"fake.example",
 		"",
 		"mine",
 		nil,
@@ -192,10 +192,10 @@ func TestListConnectionsByMember(t *testing.T) {
 
 func TestCiphertextBoundToRow(t *testing.T) {
 	s, db, _ := newStore(t)
-	a, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "a", nil,
+	a, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "a", nil,
 		credentials.Credential{Data: []byte("tok-a")})
 	require.NoError(t, err)
-	b, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "b", nil,
+	b, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "b", nil,
 		credentials.Credential{Data: []byte("tok-b")})
 	require.NoError(t, err)
 
@@ -216,14 +216,14 @@ func TestDeleteIntegrationInUse(t *testing.T) {
 	in, err := s.PutIntegration(
 		t.Context(),
 		orgA,
-		credentials.NewIntegration{Provider: "fake", Name: "app"},
+		credentials.NewIntegration{Provider: "fake.example", Name: "app"},
 	)
 	require.NoError(t, err)
 	id, err := s.InsertConnection(
 		t.Context(),
 		orgA,
 		"",
-		"fake",
+		"fake.example",
 		in.ID,
 		"c",
 		nil,
@@ -250,14 +250,14 @@ func TestPresetUsedWithoutIntegration(t *testing.T) {
 	s, _, _ := newStore(
 		t,
 		credentials.WithPresets(map[credentials.ProviderID]credentials.IntegrationConfig{
-			"fake": {ClientID: "preset", Secret: credentials.IntegrationSecret("ps")},
+			"fake.example": {ClientID: "preset", Secret: credentials.IntegrationSecret("ps")},
 		}),
 	)
 	id, err := s.InsertConnection(
 		t.Context(),
 		orgA,
 		"",
-		"fake",
+		"fake.example",
 		"",
 		"c",
 		nil,
@@ -269,27 +269,20 @@ func TestPresetUsedWithoutIntegration(t *testing.T) {
 	require.Equal(t, "preset", src.Integration.ClientID)
 }
 
-func TestDeleteConnectionRemovesGrants(t *testing.T) {
-	s, db, _ := newStore(t)
+func TestDeleteConnection(t *testing.T) {
+	s, _, _ := newStore(t)
 	id, err := s.InsertConnection(
 		t.Context(),
 		orgA,
 		"",
-		"fake",
+		"fake.example",
 		"",
 		"c",
 		nil,
 		credentials.Credential{},
 	)
 	require.NoError(t, err)
-	require.NoError(t, db.Exec(
-		"INSERT INTO credential_grants (connection_id, consumer, actions, granted_by, created_at) VALUES (?, 'pear:mcp-gateway', '[]', '', CURRENT_TIMESTAMP)",
-		id,
-	).Error)
 	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
-	var n int64
-	require.NoError(t, db.Table("credential_grants").Count(&n).Error)
-	require.EqualValues(t, 0, n)
 	_, err = s.GetConnection(t.Context(), orgA, id)
 	require.ErrorIs(t, err, credentials.ErrNotFound)
 }
@@ -305,11 +298,11 @@ func (configHosts) Hosts(
 }
 
 func TestPutIntegrationRefusesHostChange(t *testing.T) {
-	reg, err := credentials.NewRegistry(configHosts{credtest.NewFake("fake", "")})
+	reg, err := credentials.NewRegistry(configHosts{credtest.NewFake("fake.example", "")})
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	in := credentials.NewIntegration{
-		Provider: "fake", Name: "app", Actor: alice,
+		Provider: "fake.example", Name: "app", Actor: alice,
 		Config: credentials.Params{"host": "api.example.com"},
 	}
 	integ, err := s.PutIntegration(t.Context(), orgA, in)
@@ -324,7 +317,7 @@ func TestPutIntegrationRefusesHostChange(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "integration_update", lastEvent(t, s, orgA).Action)
 
-	_, err = s.InsertConnection(t.Context(), orgA, "", "fake", integ.ID, "c", nil,
+	_, err = s.InsertConnection(t.Context(), orgA, "", "fake.example", integ.ID, "c", nil,
 		credentials.Credential{Data: []byte("t")})
 	require.NoError(t, err)
 	in.Config = credentials.Params{"host": "evil.example.com"}
@@ -338,15 +331,4 @@ func TestPutIntegrationRefusesHostChange(t *testing.T) {
 	in.Config = credentials.Params{"host": "api2.example.com", "header": "X-Key"}
 	_, err = s.PutIntegration(t.Context(), orgA, in)
 	require.NoError(t, err)
-}
-
-func TestGrantStoresActionsOnce(t *testing.T) {
-	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy, credentials.ActionProxy}, alice))
-	grants, err := s.ListGrants(t.Context(), orgA, id)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
-	require.Equal(t, []credentials.Action{credentials.ActionProxy}, grants[0].Actions)
 }

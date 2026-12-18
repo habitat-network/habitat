@@ -50,7 +50,7 @@ func newRefreshEnv(t *testing.T) *refreshEnv {
 
 func newRefreshEnvOn(t *testing.T, db *gorm.DB) *refreshEnv {
 	t.Helper()
-	fake := credtest.NewFake("fake", "api.example.com")
+	fake := credtest.NewFake("fake.example", "api.example.com")
 	reg, err := credentials.NewRegistry(fake)
 	require.NoError(t, err)
 	return &refreshEnv{
@@ -96,7 +96,7 @@ func (e *refreshEnv) conn(s *credentials.Store, expiresIn time.Duration) credent
 	}
 	e.conns++
 	name := fmt.Sprintf("c%d", e.conns)
-	id, err := s.InsertConnection(e.t.Context(), orgA, "", "fake", "", name, nil, c)
+	id, err := s.InsertConnection(e.t.Context(), orgA, "", "fake.example", "", name, nil, c)
 	require.NoError(e.t, err)
 	return id
 }
@@ -360,8 +360,6 @@ func TestInvalidGrantSetsNeedsReauth(t *testing.T) {
 	}
 	s := e.store(t)
 	id := e.conn(s, time.Minute)
-	require.NoError(t, s.Grant(t.Context(), orgA, id, credentials.ConsumerMCPGateway,
-		[]credentials.Action{credentials.ActionProxy}, alice))
 
 	_, _, err := s.Fresh(t.Context(), orgA, id, false)
 	require.ErrorIs(t, err, credentials.ErrDenied)
@@ -369,9 +367,6 @@ func TestInvalidGrantSetsNeedsReauth(t *testing.T) {
 	c, err := s.GetConnection(t.Context(), orgA, id)
 	require.NoError(t, err)
 	require.Equal(t, credentials.StatusNeedsReauth, c.Status)
-	grants, err := s.ListGrants(t.Context(), orgA, id)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
 
 	require.Equal(t, "invalid_grant", refreshFailedEvent(t, s, id).Detail)
 }

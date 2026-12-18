@@ -31,7 +31,7 @@ func TestRefreshIdle(t *testing.T) {
 	reauth := e.conn(s, 2*time.Minute)
 	require.NoError(t, e.db.Table("credential_connections").Where("id = ?", reauth).
 		Update("status", string(credentials.StatusNeedsReauth)).Error)
-	failing, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "failing", nil,
+	failing, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "failing", nil,
 		credentials.Credential{Data: []byte("fails"), ExpiresAt: refreshNow.Add(time.Minute)})
 	require.NoError(t, err)
 
@@ -61,7 +61,7 @@ func TestReencrypt(t *testing.T) {
 	ctx := t.Context()
 	db := testutil.NewDB(t, credentials.Models())
 	flows := kvtestutil.NewEncrypted(t)
-	fake := credtest.NewFake("fake", "api.example.com")
+	fake := credtest.NewFake("fake.example", "api.example.com")
 	reg, err := credentials.NewRegistry(fake)
 	require.NoError(t, err)
 
@@ -74,13 +74,13 @@ func TestReencrypt(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, old.Close()) })
 
 	in, err := old.PutIntegration(ctx, orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "app", ClientID: "cid",
+		Provider: "fake.example", Name: "app", ClientID: "cid",
 		Secret: credentials.IntegrationSecret("client-5ecret"),
 	})
 	require.NoError(t, err)
 	var conns []credentials.ConnectionID
 	for _, name := range []string{"a", "b", "c"} {
-		id, err := old.InsertConnection(ctx, orgA, "", "fake", in.ID, name, nil,
+		id, err := old.InsertConnection(ctx, orgA, "", "fake.example", in.ID, name, nil,
 			credentials.Credential{Data: []byte("token-" + name)})
 		require.NoError(t, err)
 		conns = append(conns, id)
@@ -89,7 +89,7 @@ func TestReencrypt(t *testing.T) {
 	var donor string
 	require.NoError(t, db.Table("credential_connections").Where("id = ?", conns[0]).
 		Pluck("credential_enc", &donor).Error)
-	broken, err := old.InsertConnection(ctx, orgA, "", "fake", "", "broken", nil,
+	broken, err := old.InsertConnection(ctx, orgA, "", "fake.example", "", "broken", nil,
 		credentials.Credential{Data: []byte("x")})
 	require.NoError(t, err)
 	require.NoError(t, db.Table("credential_connections").Where("id = ?", broken).

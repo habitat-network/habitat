@@ -11,7 +11,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 )
 
-func TestStoreImportConnectionGrantsMemberToMCPGateway(t *testing.T) {
+func TestStoreImportConnection(t *testing.T) {
 	s, _, _ := newStore(t)
 	conn, err := s.ImportConnection(
 		t.Context(),
@@ -21,12 +21,6 @@ func TestStoreImportConnectionGrantsMemberToMCPGateway(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, conn.HasCredential)
 	require.Equal(t, credentials.StatusActive, conn.Status)
-
-	grants, err := s.ListGrants(t.Context(), orgA, conn.ID)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
-	require.Equal(t, credentials.ConsumerMCPGateway, grants[0].Consumer)
-	require.Equal(t, []credentials.Action{credentials.ActionProxy}, grants[0].Actions)
 
 	_, src, err := s.LoadSource(t.Context(), orgA, conn.ID)
 	require.NoError(t, err)
@@ -95,7 +89,7 @@ func TestStorePresetIntegrationUsesFlagSecret(t *testing.T) {
 		}),
 	)
 	integ, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "google", Preset: "google",
+		Provider: "fake.example", Name: "google", Preset: "google",
 	})
 	require.NoError(t, err)
 	require.Equal(t, credentials.PresetID("google"), integ.Preset)
@@ -131,7 +125,7 @@ func TestStorePresetIntegrationKeepsRowClientID(t *testing.T) {
 		}),
 	)
 	integ, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "google", Preset: "google", ClientID: "mine",
+		Provider: "fake.example", Name: "google", Preset: "google", ClientID: "mine",
 	})
 	require.NoError(t, err)
 	in := formInput()
@@ -151,12 +145,12 @@ func TestStorePresetIntegrationRejectsSecretAndUnknownPreset(t *testing.T) {
 		}),
 	)
 	_, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "both", Preset: "google",
+		Provider: "fake.example", Name: "both", Preset: "google",
 		Secret: credentials.IntegrationSecret("s"),
 	})
 	require.Error(t, err)
 	_, err = s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "unknown", Preset: "nope",
+		Provider: "fake.example", Name: "unknown", Preset: "nope",
 	})
 	require.Error(t, err)
 	listed, err := s.ListIntegrations(t.Context(), orgA)
@@ -167,10 +161,10 @@ func TestStorePresetIntegrationRejectsSecretAndUnknownPreset(t *testing.T) {
 func TestStoreListIntegrationConnections(t *testing.T) {
 	s, _, _ := newStore(t)
 	x, err := s.PutIntegration(t.Context(), orgA,
-		credentials.NewIntegration{Provider: "fake", Name: "x"})
+		credentials.NewIntegration{Provider: "fake.example", Name: "x"})
 	require.NoError(t, err)
 	y, err := s.PutIntegration(t.Context(), orgA,
-		credentials.NewIntegration{Provider: "fake", Name: "y"})
+		credentials.NewIntegration{Provider: "fake.example", Name: "y"})
 	require.NoError(t, err)
 
 	add := func(m, name string, integ credentials.IntegrationID) {

@@ -55,17 +55,6 @@ type connectionRow struct {
 
 func (connectionRow) TableName() string { return "credential_connections" }
 
-// grantRow lets a consumer use a connection for some actions.
-type grantRow struct {
-	ConnectionID string         `gorm:"column:connection_id;primaryKey;size:36"`
-	Consumer     string         `gorm:"column:consumer;primaryKey;size:255"`
-	Actions      datatypes.JSON `gorm:"column:actions"`
-	GrantedBy    string         `gorm:"column:granted_by;not null;default:'';size:255"`
-	CreatedAt    time.Time      `gorm:"column:created_at;not null"`
-}
-
-func (grantRow) TableName() string { return "credential_grants" }
-
 // eventRow is one audit event. It never holds a secret.
 type eventRow struct {
 	ID           string    `gorm:"column:id;primaryKey;size:36"`
@@ -86,5 +75,5 @@ func (eventRow) TableName() string { return "credential_events" }
 
 // Models returns the GORM models this package persists, for db.Migrate.
 func Models() []any {
-	return []any{&integrationRow{}, &connectionRow{}, &grantRow{}, &eventRow{}}
+	return []any{&integrationRow{}, &connectionRow{}, &eventRow{}}
 }

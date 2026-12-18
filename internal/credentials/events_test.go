@@ -15,7 +15,7 @@ import (
 
 func TestDenialRecordedSynchronously(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
+	id := newConn(t, s, orgA, alice, "fake.example") // no membership: not_member
 	_, err := s.Authorize(t.Context(), use(orgA, id, credentials.ConsumerMCPGateway),
 		credentials.ActionProxy)
 	require.ErrorIs(t, err, credentials.ErrDenied)
@@ -29,7 +29,7 @@ func TestDenialRecordedSynchronously(t *testing.T) {
 
 func TestInternalProxyEventsBuffered(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
+	id := newConn(t, s, orgA, "", "fake.example")
 	ev := credentials.Event{
 		Org: orgA, Connection: id, Consumer: credentials.ConsumerMCPGateway,
 		Action: "proxy", Outcome: "ok", Method: "GET", Host: "api.example.com", Path: "/v1",

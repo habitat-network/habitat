@@ -41,8 +41,7 @@ type ConnectInput struct {
 	Integration IntegrationID // "" uses the provider's preset
 	Name        string
 	Params      Params
-	// Reconnect, when set, replaces the credential on that connection and
-	// keeps its grants.
+	// Reconnect, when set, replaces the credential on that connection.
 	Reconnect ConnectionID
 	Actor     syntax.DID
 }
@@ -276,14 +275,7 @@ func (s *Store) finishConnect(
 		UpdatedAt:     now,
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.createConnection(tx, row, cred); err != nil {
-			return err
-		}
-		if in.Member == "" {
-			return nil
-		}
-		return s.insertGrant(
-			tx, ConnectionID(row.ID), ConsumerMCPGateway, []Action{ActionProxy}, in.Actor)
+		return s.createConnection(tx, row, cred)
 	})
 	if err != nil {
 		return Connection{}, err
@@ -382,26 +374,4 @@ func (s *Store) reconnect(
 		Action: "reconnect", Outcome: outcomeOK,
 	})
 	return s.GetConnection(ctx, in.Org, in.Reconnect)
-}
-
-// insertGrant lets consumer use the connection for actions, within tx. It
-// replaces the actions of an existing grant.
-func (s *Store) insertGrant(
-	tx *gorm.DB,
-	conn ConnectionID,
-	consumer ConsumerID,
-	actions []Action,
-	by syntax.DID,
-) error {
-	aj, err := marshalJSON(actions)
-	if err != nil {
-		return err
-	}
-	return tx.Save(&grantRow{
-		ConnectionID: string(conn),
-		Consumer:     string(consumer),
-		Actions:      aj,
-		GrantedBy:    string(by),
-		CreatedAt:    s.now(),
-	}).Error
 }

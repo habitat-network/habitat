@@ -65,10 +65,10 @@ func (o *oauthSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// TestOAuth2ConnectGrantUseAudit runs a real helper provider through
-// connect, grant, use through the transport, the audit trail, and a failed
+// TestOAuth2ConnectUseAudit runs a real helper provider through
+// connect, use through the transport, the audit trail, and a failed
 // refresh whose OAuth code reaches the connection.
-func TestOAuth2ConnectGrantUseAudit(t *testing.T) {
+func TestOAuth2ConnectUseAudit(t *testing.T) {
 	source := &oauthSource{}
 	ts, _ := newServer(t, source.ServeHTTP)
 	reg, err := credentials.NewRegistry(oauthProvider{helpers.OAuth2{
@@ -98,8 +98,6 @@ func TestOAuth2ConnectGrantUseAudit(t *testing.T) {
 	require.Equal(t, credentials.Params{"host": "127.0.0.1"}, conn.Params)
 	require.False(t, conn.ExpiresAt.IsZero())
 
-	require.NoError(t, s.Grant(ctx, orgA, conn.ID, credentials.ConsumerLLMGateway,
-		[]credentials.Action{credentials.ActionProxy}, alice))
 	rt, err := s.Transport(ctx, use(orgA, conn.ID, credentials.ConsumerLLMGateway))
 	require.NoError(t, err)
 	resp, err := roundTrip(t, rt, newRequest(t, http.MethodGet, ts.URL+"/api", nil))
@@ -115,7 +113,7 @@ func TestOAuth2ConnectGrantUseAudit(t *testing.T) {
 		actions = append(actions, ev.Action)
 	}
 	require.ElementsMatch(t,
-		[]string{"integration_create", "connect", "grant", "proxy"}, actions)
+		[]string{"integration_create", "connect", "proxy"}, actions)
 
 	// The source rejects the client on refresh: its code is recorded, its
 	// text is not.

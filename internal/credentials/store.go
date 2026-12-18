@@ -107,7 +107,7 @@ func (neverPaused) Paused(context.Context, syntax.DID, ConsumerID) (bool, error)
 	return false, nil
 }
 
-// Store persists integrations, connections, grants and audit events, and
+// Store persists integrations, connections and audit events, and
 // holds the credentials sealed.
 type Store struct {
 	db       *gorm.DB
@@ -533,7 +533,7 @@ func (s *Store) ListConnections(
 }
 
 // DeleteConnection runs the provider's Disconnecter best-effort, deletes the
-// connection and its grants, and records a "disconnect" event by actor.
+// connection, and records a "disconnect" event by actor.
 func (s *Store) DeleteConnection(
 	ctx context.Context,
 	org syntax.DID,
@@ -553,9 +553,6 @@ func (s *Store) DeleteConnection(
 		}
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("connection_id = ?", id).Delete(&grantRow{}).Error; err != nil {
-			return err
-		}
 		return tx.Where("org_did = ? AND id = ?", org, id).Delete(&connectionRow{}).Error
 	})
 	if err != nil {
@@ -683,7 +680,7 @@ func utcOrNil(t time.Time) *time.Time {
 // than a consumer: connect, its hook, disconnect and idle refresh. Member
 // connections use the private client, since only pear's internal consumers,
 // which may reach private hosts, can use them; org connections the public
-// one, since any consumer may be granted them.
+// one, since any consumer may use them.
 func (s *Store) ownerClient(member syntax.DID) *http.Client {
 	if member != "" {
 		return s.private

@@ -13,7 +13,7 @@ import (
 
 // MoveLegacyKeys copies the API keys pear stored before the credential store:
 // every connection that names no credential gets one, holding the key of its
-// legacy api_key_enc (decrypted with legacyKey), granted to the LLM gateway.
+// legacy api_key_enc (decrypted with legacyKey).
 // It only copies, leaving api_key_enc for the previous revision.
 //
 // Rows already moved are skipped, so it's idempotent. A row whose provider
@@ -82,13 +82,6 @@ func (s *Store) moveLegacyKey(
 	id, err := s.legacyCredential(ctx, row, apiKey)
 	if err != nil {
 		return false, err
-	}
-	err = s.creds.Grant(
-		ctx, row.OrgDID, id, credentials.ConsumerLLMGateway,
-		[]credentials.Action{credentials.ActionProxy}, "",
-	)
-	if err != nil {
-		return false, fmt.Errorf("grant llm connection credential: %w", err)
 	}
 	err = s.db.WithContext(ctx).Model(&connectionRow{}).
 		Where("org_did = ? AND name = ? AND credential_id = ''", row.OrgDID, row.Name).

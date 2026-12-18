@@ -8,9 +8,8 @@ import (
 const detailImport = "import"
 
 // ImportConnection creates a connection from a credential obtained elsewhere,
-// for moving data from an older store. It validates hosts and grants a
-// member connection to the MCP gateway like a connect, and records a
-// "connect" event with detail "import". in.Reconnect must be empty.
+// for moving data from an older store. It validates hosts like a connect,
+// and records a "connect" event with detail "import". in.Reconnect must be empty.
 func (s *Store) ImportConnection(
 	ctx context.Context,
 	in ConnectInput,

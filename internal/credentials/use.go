@@ -85,7 +85,7 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 
 // Transport returns a RoundTripper that sends requests with the connection's
 // credential applied, for u. It authorizes u for ActionProxy now and again on
-// every RoundTrip, so a revoked grant takes effect on the next request.
+// every RoundTrip, so a deleted or paused connection takes effect on the next request.
 //
 // RoundTrip refuses URLs outside the provider's hosts (ErrHostNotAllowed) and
 // requests carrying their own credentials (ErrHeaderNotAllowed). It never
@@ -595,7 +595,7 @@ func providerError(op string, err error) error {
 
 // ownerTransport sends requests with a credential not yet stored, for the
 // provider's ConnectHook: as a consumer's transport does, only to the
-// provider's hosts, never following redirects, but with no grant check.
+// provider's hosts, never following redirects, but with no authorization check.
 type ownerTransport struct{ cs credSender }
 
 func (t ownerTransport) RoundTrip(req *http.Request) (*http.Response, error) {

@@ -260,11 +260,6 @@ func TestStoreKeepsAPIKeyInCredentialStore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "llm:gpt", cred.Name)
 	require.Empty(t, cred.Member)
-	grants, err := s.creds.ListGrants(t.Context(), org, cred.ID)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
-	require.Equal(t, credentials.ConsumerLLMGateway, grants[0].Consumer)
-	require.Equal(t, []credentials.Action{credentials.ActionProxy}, grants[0].Actions)
 }
 
 // The model authenticates with the connection's key, applied by the
@@ -337,17 +332,14 @@ func TestStoreUpdateKeyTakesEffect(t *testing.T) {
 	require.NoError(t, chat(t, s, org, "gpt"))
 	require.Equal(t, "Bearer sk-new", up.lastAuth())
 
-	// Still one credential, still granted.
+	// Still one credential.
 	conns, err := s.creds.ListConnections(t.Context(), org, "")
 	require.NoError(t, err)
 	require.Len(t, conns, 1)
-	grants, err := s.creds.ListGrants(t.Context(), org, conns[0].ID)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
 }
 
 // Moving a connection to another host replaces its credential: the old key
-// is deleted, and the new one is granted and used.
+// is deleted, and the new one is used.
 func TestStoreUpdateBaseURLReplacesCredential(t *testing.T) {
 	org := syntax.DID("did:web:a.example.com")
 	s := newHTTPStore(t)
@@ -375,10 +367,6 @@ func TestStoreUpdateBaseURLReplacesCredential(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, conns, 1)
 	require.Equal(t, "llm:gpt", conns[0].Name)
-	grants, err := s.creds.ListGrants(t.Context(), org, conns[0].ID)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
-	require.Equal(t, credentials.ConsumerLLMGateway, grants[0].Consumer)
 
 	require.NoError(t, chat(t, s, org, "gpt"))
 	require.Equal(t, "Bearer sk-second", second.lastAuth())
@@ -400,9 +388,6 @@ func TestStoreRemoveDeletesCredential(t *testing.T) {
 
 	_, err = s.creds.GetConnection(t.Context(), org, credentials.ConnectionID(credID))
 	require.ErrorIs(t, err, credentials.ErrNotFound)
-	var grants int64
-	require.NoError(t, s.db.Raw("SELECT COUNT(*) FROM credential_grants").Scan(&grants).Error)
-	require.Zero(t, grants)
 }
 
 // A connection whose name another already holds is refused, and leaves no
@@ -692,7 +677,4 @@ func TestStoreUpdateKeyReplacesMissingCredential(t *testing.T) {
 	conns, err := s.creds.ListConnections(t.Context(), org, "")
 	require.NoError(t, err)
 	require.Len(t, conns, 1)
-	grants, err := s.creds.ListGrants(t.Context(), org, conns[0].ID)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
 }
