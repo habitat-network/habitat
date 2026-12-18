@@ -40,6 +40,7 @@ func TestDropLegacyFGAPostgres(t *testing.T) {
 func TestDropLegacyFGASqlite(t *testing.T) {
 	ctx := t.Context()
 	main := db_testutil.NewDB(t)
+	require.NoError(t, Run(ctx, PearMigrationContext{DB: main}))
 	path := filepath.Join(t.TempDir(), "pear.db")
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	require.NoError(t, os.WriteFile(path+".fga.db", nil, 0o600))
@@ -49,4 +50,21 @@ func TestDropLegacyFGASqlite(t *testing.T) {
 	require.FileExists(t, path)
 
 	require.NoError(t, DropLegacyFGA(ctx, "sqlite://"+path, main))
+}
+
+// Until pear has migrated past completing the member lists, OpenFGA's tuples
+// are the only copy of some members: the drop refuses and deletes nothing.
+func TestDropLegacyFGARefusesBeforeMemberListsComplete(t *testing.T) {
+	ctx := t.Context()
+
+	pg := keyvaltest.NewDB(t)
+	seedLegacyFGA(t, pg, nil)
+	require.ErrorIs(t, DropLegacyFGA(ctx, "postgres://example/pear", pg), ErrLegacyFGAStillNeeded)
+	require.True(t, pg.Migrator().HasTable("tuple"))
+
+	main := db_testutil.NewDB(t)
+	path := filepath.Join(t.TempDir(), "pear.db")
+	require.NoError(t, os.WriteFile(path+".fga.db", nil, 0o600))
+	require.ErrorIs(t, DropLegacyFGA(ctx, "sqlite://"+path, main), ErrLegacyFGAStillNeeded)
+	require.FileExists(t, path+".fga.db")
 }

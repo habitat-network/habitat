@@ -29,9 +29,17 @@
 //
 // So the tables answer "who may reach this space" and "which spaces may this
 // user reach" for every policy but managedspace, and for a request from any
-// app. Enforcement is unchanged by them, except for relationspace:
-// relationspace checks a request against these tables, and every other
-// policy still decides in its own [spacepolicy.Config.Check].
+// app.
+//
+// # What reads them when enforcing
+//
+//   - relationspace checks every request against them.
+//   - For a space whose authority is the host, whatever its policy, whoever
+//     holds manage:delete here is an authority of the space
+//     ([spacepolicy.HostedAuthorities]), and is allowed before the policy is
+//     asked.
+//
+// Beyond those, each policy decides in its own [spacepolicy.Config.Check].
 //
 // # Rebuilding
 //

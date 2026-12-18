@@ -68,4 +68,5 @@ release has migrated:
 2. Then run `pear run drop-legacy-fga`. It drops OpenFGA's tables from pear's
    Postgres database (on SQLite, deletes the `<db>.fga.db` file beside it).
    `pear migrate` never does this: Atlas doesn't know those tables, and Go
-   migrations must not change schema. Running it again does nothing.
+   migrations must not change schema. It refuses to run until `pear migrate`
+   has completed the member lists, and running it again does nothing.
