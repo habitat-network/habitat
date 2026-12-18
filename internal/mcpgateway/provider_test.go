@@ -214,11 +214,11 @@ func TestProviderConnectNameTaken(t *testing.T) {
 	s.addSlack(t)
 	_, err = s.creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
 		Org: org, Member: alice, Provider: github.ID, Name: "Fake", Actor: alice,
-	}, map[string]string{"token": "ghp"})
+	}, map[string]string{"apiKey": "ghp"})
 	require.NoError(t, err)
 	_, err = s.creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
 		Org: org, Member: alice, Provider: github.ID, Name: "Slack", Actor: alice,
-	}, map[string]string{"token": "ghp"})
+	}, map[string]string{"apiKey": "ghp"})
 	require.NoError(t, err)
 
 	err = s.ConnectWithToken(t.Context(), alice, org, "fake", "secret")

@@ -19,7 +19,7 @@ func TestProviderFields(t *testing.T) {
 	require.Nil(t, p.Redirect)
 	require.Equal(
 		t,
-		[]credentials.Field{{Name: "token", Label: "Personal access token", Secret: true}},
+		[]credentials.Field{{Name: "apiKey", Label: "API key", Secret: true}},
 		p.Form.Fields(),
 	)
 	hosts, err := p.Hosts(nil)
@@ -34,7 +34,7 @@ func TestProviderSubmitAndAuthorize(t *testing.T) {
 	_, _, err := p.Form.Submit(t.Context(), map[string]string{}, credentials.Client{})
 	require.Error(t, err)
 	cred, params, err := p.Form.Submit(
-		t.Context(), map[string]string{"token": "ghp_1"}, credentials.Client{},
+		t.Context(), map[string]string{"apiKey": "ghp_1"}, credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Empty(t, params)

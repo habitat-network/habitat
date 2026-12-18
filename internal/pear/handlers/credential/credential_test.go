@@ -46,7 +46,7 @@ func connectGitHub(
 		Client:   client,
 		Name:     name,
 		Actor:    admin,
-	}, map[string]string{"token": "ghp_secret"})
+	}, map[string]string{"apiKey": "ghp_secret"})
 	require.NoError(t, err)
 	return conn
 }
