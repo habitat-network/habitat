@@ -201,7 +201,7 @@ export class ChalkApp {
    * The PDS's own sign-in and consent pages. A browser already signed in to
    * the PDS skips the password and goes straight to consent.
    */
-  private async pdsSignIn(account: PdsAccount) {
+  async pdsSignIn(account: PdsAccount) {
     const { page } = this;
     await page.waitForURL(`${PDS_ORIGIN}/**`);
     const password = page.locator('input[type="password"]');

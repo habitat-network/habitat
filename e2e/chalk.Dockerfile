@@ -23,6 +23,7 @@ COPY --parents pnpm-lock.yaml pnpm-workspace.yaml package.json \
 	typescript/connectors/slack/package.json \
 	typescript/connectors/github/package.json \
 	typescript/connectors/drive/package.json \
+	typescript/connectors/notion/package.json \
 	typescript/connectors/fake-source/package.json \
 	typescript/connectors/testkit/package.json ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
@@ -32,7 +33,7 @@ COPY --parents tsconfig.options.json typescript/globals.d.ts \
 	typescript/apps/app typescript/internal typescript/api typescript/habitat \
 	typescript/jetstream typescript/connectors/sdk \
 	typescript/connectors/reference typescript/connectors/slack \
-	typescript/connectors/github typescript/connectors/drive ./
+	typescript/connectors/github typescript/connectors/drive typescript/connectors/notion ./
 
 WORKDIR /app/typescript/apps/app
 # The browser resolves handles of DIDs bsky doesn't know through this pear.

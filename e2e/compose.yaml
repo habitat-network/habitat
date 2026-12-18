@@ -53,6 +53,9 @@ services:
       # The Drive provider's consent page, token endpoint and APIs are the
       # fake Google's (`fake-drive`).
       HABITAT_GOOGLE_HOST: fakedrive.habitat-e2e.dev
+      # The Notion provider's OAuth pages and API are the fake Notion's
+      # (`fake-notion`).
+      HABITAT_NOTION_HOST: fakenotion.habitat-e2e.dev
       # Habitat's own clients for those sources (harness/pear.ts), the ones
       # the fakes accept.
       HABITAT_CREDENTIAL_SLACK_CLIENT_ID: ${HABITAT_CREDENTIAL_SLACK_CLIENT_ID:?}
@@ -64,6 +67,8 @@ services:
       HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY: ${HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY:?}
       HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID:?}
       HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET:?}
+      HABITAT_CREDENTIAL_NOTION_CLIENT_ID: ${HABITAT_CREDENTIAL_NOTION_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET: ${HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET:?}
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -98,7 +103,7 @@ services:
       APP_PLC_URL: https://plc.habitat-e2e.dev
       # Both connectors: pear offers the reference connector's fake source
       # (fakechat.test) only in the test bed.
-      APP_CONNECTORS: slack,github,drive,reference
+      APP_CONNECTORS: slack,github,drive,notion,reference
       # The worker (workerd) and node trust the test bed's self-signed certificate,
       # which serves pear, the PDS and the PLC directory.
       SSL_CERT_FILE: /certs/cert.pem
@@ -199,6 +204,24 @@ services:
     volumes:
       - ../typescript/connectors/drive/src:/src:ro
 
+  # A fake Notion (typescript/connectors/notion/src/testing/server.ts) for
+  # the Notion connector: the OAuth authorize page, token endpoint and API
+  # at https://fakenotion.habitat-e2e.dev, and an admin API (this port,
+  # published) that adds users and pages and picks pages in a user's page
+  # picker. The OAuth client is Habitat's own (harness/pear.ts).
+  fake-notion:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4310"
+      NOTION_CLIENT_ID: ${HABITAT_CREDENTIAL_NOTION_CLIENT_ID:?}
+      NOTION_CLIENT_SECRET: ${HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET:?}
+    ports: ["4310"]
+    volumes:
+      - ../typescript/connectors/notion/src:/src:ro
+
   caddy:
     image: caddy:2-alpine
     ports: ["443"]
@@ -222,6 +245,7 @@ services:
           - fakeslack.habitat-e2e.dev
           - fakegithub.habitat-e2e.dev
           - fakedrive.habitat-e2e.dev
+          - fakenotion.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev

@@ -55,6 +55,8 @@ export const PEAR_ENV = {
     .toString(),
   HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID: "e2e-client.apps.googleusercontent.com",
   HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET: "e2e-google-client-secret",
+  HABITAT_CREDENTIAL_NOTION_CLIENT_ID: "e2e-notion-client",
+  HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET: "e2e-notion-client-secret",
 };
 
 /**
@@ -118,6 +120,10 @@ export interface PearInstance {
    * host:port of the fake Google's admin API (compose test bed only).
    */
   fakeDriveAddress?: string;
+  /**
+   * host:port of the fake Notion's admin API (compose test bed only).
+   */
+  fakeNotionAddress?: string;
   stop(): Promise<void>;
 }
 
@@ -177,6 +183,7 @@ export async function startPear(): Promise<PearInstance> {
       fakeSlackAddress: process.env.FAKE_SLACK_ADDRESS,
       fakeGitHubAddress: process.env.FAKE_GITHUB_ADDRESS,
       fakeDriveAddress: process.env.FAKE_DRIVE_ADDRESS,
+      fakeNotionAddress: process.env.FAKE_NOTION_ADDRESS,
       stop: async () => {},
     };
   }
@@ -217,6 +224,7 @@ async function startCompose(): Promise<PearInstance> {
     .withWaitStrategy("fake-slack-1", Wait.forListeningPorts())
     .withWaitStrategy("fake-github-1", Wait.forListeningPorts())
     .withWaitStrategy("fake-drive-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-notion-1", Wait.forListeningPorts())
     .withWaitStrategy(
       "jetstream-spaces-1",
       Wait.forHttp("/xrpc/network.bsky.jetstream.spaces.getStatus", 3002),
@@ -233,6 +241,7 @@ async function startCompose(): Promise<PearInstance> {
       "fake-slack",
       "fake-github",
       "fake-drive",
+      "fake-notion",
     ]);
   } catch (err) {
     // `up` leaves what it started behind when it fails.
@@ -256,6 +265,7 @@ async function startCompose(): Promise<PearInstance> {
   const fakeSlack = started.getContainer("fake-slack-1");
   const fakeGitHub = started.getContainer("fake-github-1");
   const fakeDrive = started.getContainer("fake-drive-1");
+  const fakeNotion = started.getContainer("fake-notion-1");
   return {
     address: `${pear.getHost()}:${pear.getMappedPort(8000)}`,
     tlsAddress: `${caddy.getHost()}:${caddy.getMappedPort(443)}`,
@@ -267,6 +277,7 @@ async function startCompose(): Promise<PearInstance> {
     fakeSlackAddress: `${fakeSlack.getHost()}:${fakeSlack.getMappedPort(4100)}`,
     fakeGitHubAddress: `${fakeGitHub.getHost()}:${fakeGitHub.getMappedPort(4200)}`,
     fakeDriveAddress: `${fakeDrive.getHost()}:${fakeDrive.getMappedPort(4300)}`,
+    fakeNotionAddress: `${fakeNotion.getHost()}:${fakeNotion.getMappedPort(4310)}`,
     stop: async () => {
       // E2E_PEAR_LOGS=1 prints pear's logs; a comma-separated list of service
       // names (e.g. "pear,pds,plc") prints those. (Container.logs() follows the

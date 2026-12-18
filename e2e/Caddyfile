@@ -48,6 +48,14 @@ https://fakedrive.habitat-e2e.dev {
 	reverse_proxy fake-drive:4300
 }
 
+# The fake Notion (compose.yaml `fake-notion`): the OAuth authorize page,
+# which the browser visits, and the token endpoint and API, which pear
+# calls.
+https://fakenotion.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-notion:4310
+}
+
 # Apps deployed in the Habitat app, each on its own subdomain; the app's
 # worker runs them (APP_RUN_DOMAIN in compose.yaml).
 https://*.apps.habitat-e2e.dev {

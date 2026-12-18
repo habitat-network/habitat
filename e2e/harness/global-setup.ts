@@ -44,5 +44,7 @@ export default async function globalSetup() {
     process.env.E2E_FAKE_GITHUB_ADDRESS = pear.fakeGitHubAddress;
   if (pear.fakeDriveAddress)
     process.env.E2E_FAKE_DRIVE_ADDRESS = pear.fakeDriveAddress;
+  if (pear.fakeNotionAddress)
+    process.env.E2E_FAKE_NOTION_ADDRESS = pear.fakeNotionAddress;
   return () => pear.stop();
 }
