@@ -250,10 +250,22 @@ function record(collection: string, rkey: string, value: unknown): RecordPut {
   };
 }
 
+/**
+ * The record key of a Drive user's identity record. Drive users are keyed by
+ * email, and a record key cannot hold "@", so each character outside the
+ * record key alphabet, and "~" itself, becomes "~" and its hex code.
+ */
+export function identityRkey(sourceId: string): string {
+  return sourceId.replace(
+    /[^A-Za-z0-9._:-]/g,
+    (c) => `~${c.codePointAt(0)!.toString(16)}~`,
+  );
+}
+
 function identityRecord(sourceId: string, did: Did): RecordPut {
   return {
     collection: IDENTITY_COLLECTION,
-    rkey: sourceId,
+    rkey: identityRkey(sourceId),
     value: { $type: IDENTITY_COLLECTION, sourceId, did },
   };
 }
@@ -663,7 +675,8 @@ export function createDriveConnector(): Connector<DriveBody> {
       identityRecord(sourceId, did),
     );
     if (puts.length) await ctx.pear.putRecords(space, puts);
-    const stale = existing.filter((r) => !Object.hasOwn(mapping, r.rkey));
+    const keep = new Set(Object.keys(mapping).map(identityRkey));
+    const stale = existing.filter((r) => !keep.has(r.rkey));
     if (stale.length) {
       await ctx.pear.deleteRecords(
         space,

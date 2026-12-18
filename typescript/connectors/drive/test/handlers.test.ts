@@ -21,6 +21,7 @@ import {
   identitiesMatch,
   identitiesSet,
   identitiesSpace,
+  identityRkey,
   IDENTITY_COLLECTION,
   MEMBER_EMAIL_COLLECTION,
   METADATA_SPACE_TYPE,
@@ -533,7 +534,8 @@ describe("drive connector: identities", () => {
       identitiesSpace(GROUP),
       IDENTITY_COLLECTION,
     );
-    expect(published.get(emailOf("alice"))).toMatchObject({
+    expect(published.get(identityRkey(emailOf("alice")))).toMatchObject({
+      sourceId: emailOf("alice"),
       did: did("alice"),
     });
     expect(h.pear.readers(identitiesSpace(GROUP))).toEqual(sorted(MEMBERS));

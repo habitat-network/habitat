@@ -55,6 +55,10 @@ export interface FakePearOptions {
 
 const recordKey = (collection: string, rkey: string) => `${collection}/${rkey}`;
 
+/** Atproto's record key syntax, as pear checks it. */
+const isRecordKey = (rkey: string) =>
+  rkey !== "." && rkey !== ".." && /^[A-Za-z0-9._~:-]{1,512}$/.test(rkey);
+
 export class FakePear implements PearApi {
   readonly group: Did;
   readonly spaces = new Map<SpaceUri, FakeSpace>();
@@ -222,6 +226,7 @@ export class FakePear implements PearApi {
         const s = this.space(space);
         for (const r of records) {
           if (!r.collection || !r.rkey) throw new PearError(400, "InvalidRequest", "collection and rkey required");
+          if (!isRecordKey(r.rkey)) throw new PearError(400, "InvalidRequest", `invalid rkey: ${r.rkey}`);
           s.records.set(recordKey(r.collection, r.rkey), {
             collection: r.collection,
             rkey: r.rkey,
