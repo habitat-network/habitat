@@ -84,6 +84,21 @@ function EntryBody({
 }) {
   switch (entry.state) {
     case "ready":
+      if (entry.membersShare) {
+        return (
+          <>
+            <span className="text-xs">
+              Members' own accounts, as each member shares theirs with the
+              organization
+              {entry.connections.length > 0 &&
+                `, and ${entry.connections.map(connectionLabel).join(", ")}`}
+            </span>
+            {entry.connect && (
+              <ConnectAnother request={request} entry={entry} />
+            )}
+          </>
+        );
+      }
       return (
         <>
           <Connections entry={entry} ticked={ticked} onTick={onTick} />

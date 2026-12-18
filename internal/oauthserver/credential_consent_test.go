@@ -718,3 +718,52 @@ func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {
 	scope, _ := tok.Extra("scope").(string)
 	require.NotContains(t, scope, credentialScopePrefix)
 }
+
+// shareableProviders is a CredentialProviders whose listed providers are
+// requestable and shareable.
+type shareableProviders map[credentials.ProviderID]bool
+
+func (f shareableProviders) Requestable(id credentials.ProviderID) bool { return f[id] }
+
+func (f shareableProviders) Get(id credentials.ProviderID) (credentials.Provider, bool) {
+	return credentials.Provider{ID: id, Shareable: true}, f[id]
+}
+
+func TestCredentialEntriesShareableIsReadyWithoutOrgConnection(t *testing.T) {
+	creds := fakeCredentials{
+		options: map[credentials.ProviderID]credentials.ConnectOption{
+			"share.com": {Kind: credentials.ConnectRedirect},
+		},
+	}
+	o := &OAuthServer{
+		groups:              fakeGroups{manage: false},
+		credentials:         creds,
+		credentialProviders: shareableProviders{"share.com": true},
+	}
+	got, err := o.credentialEntries(t.Context(), testGroup, testMember, grantable{
+		Granted: []string{"credential:share.com?action=proxy"},
+	})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, entryReady, got[0].State)
+	require.True(t, got[0].MembersShare)
+	require.Empty(t, got[0].Connections)
+}
+
+func TestNarrowCredentialsKeepsMembersShareScope(t *testing.T) {
+	entry := credentialEntry{
+		Provider: "share.com", Actions: []string{"proxy"}, State: entryReady,
+		MembersShare: true, Connections: []credentialConnection{{ID: "c1"}},
+	}
+	for name, chosen := range map[string]map[string][]string{
+		"nothing chosen":     nil,
+		"no org connection":  {"share.com": {}},
+		"one org connection": {"share.com": {"c1"}},
+	} {
+		got, err := narrowCredentials(
+			[]string{"atproto", "credential:share.com?action=proxy"},
+			[]credentialEntry{entry}, chosen)
+		require.NoError(t, err, name)
+		require.Equal(t, []string{"atproto", "credential:share.com?action=proxy"}, got, name)
+	}
+}
