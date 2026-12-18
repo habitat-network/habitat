@@ -174,6 +174,17 @@ const itemWork = (repo: number, kind: ItemKind, key: number): Work => ({
 });
 
 /**
+ * The installation a delivery is about (installation.id), by which the
+ * app routes deliveries of Habitat's shared GitHub App to the groups that
+ * installed it.
+ */
+export function webhookAccountOf(payload: unknown): string | undefined {
+  const id = (payload as { installation?: { id?: unknown } } | null)
+    ?.installation?.id;
+  return typeof id === "number" ? String(id) : undefined;
+}
+
+/**
  * Classifies one webhook delivery into queue work: `event` is its
  * X-GitHub-Event header. Verify the signature first
  * (network.habitat.credential.verifyWebhook).

@@ -24,6 +24,10 @@ export interface GitHubConnectorView {
   connection: string | null;
   // Where the GitHub App sends the organization's webhooks.
   webhookUrl: string;
+  // The group connected through Habitat's GitHub App, whose events arrive at
+  // the one URL Habitat set it up with and are routed to the group by the
+  // installation: the org has no URL to set.
+  sharedApp: boolean;
   users: SourceUserView[];
   usersError: string | null;
   identities: Record<string, string>;
@@ -68,6 +72,14 @@ export const getGitHubConnector = createServerFn({ method: "GET" })
         connected,
         connection: source?.connection ?? null,
         webhookUrl: `${env.APP_BASE_URL}/connectors/github/webhook/${org}`,
+        sharedApp: connected
+          ? yield* reach("reading the connector", () =>
+              group.sharedWebhookAccount(),
+            ).pipe(
+              Effect.map((account) => account !== null),
+              Effect.orElseSucceed(() => false),
+            )
+          : false,
         users: [],
         usersError: null,
         identities: connected

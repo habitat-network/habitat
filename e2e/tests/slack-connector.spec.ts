@@ -114,17 +114,19 @@ test("an admin connects Slack and its channels show up in the org", async ({
 
   const section = page.getByTestId("slack-connector");
 
-  await test.step("point the Slack app's events at the group", async () => {
+  await test.step("Habitat's Slack app sends every workspace's events to one URL", async () => {
     await chalk.openGroup(org.did, "connectors");
     await expect(section.getByTestId("slack-status")).toHaveText("Not running");
-    // Where the Slack app sends the workspace's events.
-    const requestUrl = await section
-      .getByTestId("slack-request-url")
-      .textContent();
-    expect(requestUrl).toBe(
+    // Where an org's own Slack app would send the workspace's events.
+    await expect(section.getByTestId("slack-request-url")).toHaveText(
       `${CHALK_ORIGIN}/connectors/slack/webhook/${org.did}`,
     );
-    await slack("PUT", "/admin/events-url", { url: requestUrl });
+    // The group connects through Habitat's app (the bed's pear has its
+    // client), whose Request URL is the app's shared one: the app routes
+    // each event by its workspace.
+    await slack("PUT", "/admin/events-url", {
+      url: `${CHALK_ORIGIN}/connectors/slack/webhook`,
+    });
 
     await expect(section.getByTestId("slack-next-step")).toContainText(
       "install the Slack app",
@@ -151,6 +153,9 @@ test("an admin connects Slack and its channels show up in the org", async ({
     await expect(section.getByTestId("slack-status")).toHaveText("Running", {
       timeout: 15_000,
     });
+    await expect(section.getByTestId("slack-shared-app")).toContainText(
+      "Habitat's Slack app delivers",
+    );
     // The app lists the workspace's users through pear's proxy.
     await expect(
       section.getByRole("cell", { name: "Olive Slack", exact: true }),

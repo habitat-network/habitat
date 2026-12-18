@@ -22,7 +22,8 @@ test.skip(
 //   shaped like GitHub's, and the organization's teams as memberspaces;
 // - linking a GitHub user to a member gives the member the repositories
 //   GitHub lets that user read: here through a team, so a space relation;
-// - an issue opened afterwards arrives as a signed webhook.
+// - an issue opened afterwards arrives as a signed webhook, at the one URL
+//   of Habitat's App, which routes it to the group by its installation.
 
 const SPACE_TYPE = "network.habitat.connector.github.repo";
 const ISSUE = "network.habitat.connector.github.issue";
@@ -108,19 +109,21 @@ test("an admin connects GitHub and its repositories show up in the org", async (
 
   const section = page.getByTestId("github-connector");
 
-  await test.step("point the GitHub App's webhooks at the group", async () => {
+  await test.step("Habitat's GitHub App sends every installation's webhooks to one URL", async () => {
     await chalk.openGroup(org.did, "connectors");
     await expect(section.getByTestId("github-status")).toHaveText(
       "Not running",
     );
-    // Where the App sends the organization's webhooks.
-    const webhookUrl = await section
-      .getByTestId("github-webhook-url")
-      .textContent();
-    expect(webhookUrl).toBe(
+    // Where an org's own App would send the organization's webhooks.
+    await expect(section.getByTestId("github-webhook-url")).toHaveText(
       `${CHALK_ORIGIN}/connectors/github/webhook/${org.did}`,
     );
-    await github("PUT", "/admin/webhook-url", { url: webhookUrl });
+    // The group installs Habitat's App (the bed's pear has its client),
+    // whose webhook URL is the app's shared one: the app routes each
+    // delivery by its installation.
+    await github("PUT", "/admin/webhook-url", {
+      url: `${CHALK_ORIGIN}/connectors/github/webhook`,
+    });
 
     await expect(section.getByTestId("github-next-step")).toContainText(
       "install the GitHub App",
@@ -147,6 +150,9 @@ test("an admin connects GitHub and its repositories show up in the org", async (
     await expect(section.getByTestId("github-status")).toHaveText("Running", {
       timeout: 15_000,
     });
+    await expect(section.getByTestId("github-shared-app")).toContainText(
+      "Habitat's GitHub App delivers",
+    );
     // The app lists the organization's members through pear's proxy, once
     // the first crawl has seen the organization.
     await expect(async () => {

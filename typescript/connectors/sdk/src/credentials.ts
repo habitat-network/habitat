@@ -6,7 +6,7 @@
 // signing secret. See docs/superpowers/specs/2026-12-15-external-connectors-design.md,
 // "Source credentials".
 
-import { PearError, type FetchHandler } from "./pear.ts";
+import { PearError, type Did, type FetchHandler } from "./pear.ts";
 
 /**
  * A request to the source, by path on the connection's host. Responses are
@@ -126,4 +126,80 @@ export function sourceFetch(send: (req: SourceRequest) => Promise<SourceResponse
     const empty = res.status === 204 || res.status === 304;
     return new Response(empty ? null : res.body, { status: res.status, headers: res.headers });
   };
+}
+
+/**
+ * A connection the group's session may use, as listUsable answers it.
+ * `member` and `account` are on a member's connection its member shared
+ * with the org's connectors.
+ */
+export interface UsableConnection {
+  id: string;
+  provider: string;
+  name?: string;
+  status?: string;
+  /** What the group's session may do with it: proxy, token, verify. */
+  actions?: string[];
+  /** The member whose connection it is, when a member shared it. */
+  member?: Did;
+  /** The vendor account it signed in as, when the provider reports one. */
+  account?: string;
+  /** The source's ID for its account, as the source's webhooks name it. */
+  webhookAccount?: string;
+  /** It signed in through Habitat's own app, which every org shares. */
+  habitatApp?: boolean;
+}
+
+/** The connections in a listUsable answer, read defensively. */
+export function parseUsableConnections(body: unknown): UsableConnection[] {
+  const list = (body as { connections?: unknown } | undefined)?.connections;
+  if (!Array.isArray(list)) return [];
+  const out: UsableConnection[] = [];
+  for (const c of list as Record<string, unknown>[]) {
+    if (typeof c?.id !== "string" || typeof c.provider !== "string") continue;
+    out.push({
+      id: c.id,
+      provider: c.provider,
+      ...(typeof c.name === "string" ? { name: c.name } : {}),
+      ...(typeof c.status === "string" ? { status: c.status } : {}),
+      ...(Array.isArray(c.actions)
+        ? { actions: c.actions.filter((a): a is string => typeof a === "string") }
+        : {}),
+      ...(typeof c.member === "string" && c.member.startsWith("did:")
+        ? { member: c.member as Did }
+        : {}),
+      ...(typeof c.account === "string" ? { account: c.account } : {}),
+      ...(typeof c.webhookAccount === "string" ? { webhookAccount: c.webhookAccount } : {}),
+      ...(c.habitatApp === true ? { habitatApp: true } : {}),
+    });
+  }
+  return out;
+}
+
+/** The group's connections its session may use (network.habitat.credential.listUsable). */
+export async function listUsableConnections(pear: FetchHandler): Promise<UsableConnection[]> {
+  const res = await pear("/xrpc/network.habitat.credential.listUsable", { method: "GET" });
+  const text = await res.text();
+  let body: { error?: string; message?: string } & Record<string, unknown> = {};
+  try {
+    body = text ? (JSON.parse(text) as typeof body) : {};
+  } catch {
+    // A non-JSON answer is reported by status below.
+  }
+  if (!res.ok) throw new PearError(res.status, body.error ?? `HTTP${res.status}`, body.message);
+  return parseUsableConnections(body);
+}
+
+/**
+ * The account by which webhooks of Habitat's shared app reach a group that
+ * uses `connection`: the connection's webhook account, when it signed in
+ * through Habitat's app. Null otherwise: an org's own app sends its
+ * webhooks to the group's own URL.
+ */
+export function sharedWebhookAccount(
+  connections: UsableConnection[],
+  connection: string,
+): string | null {
+  const c = connections.find((c) => c.id === connection);
+  return c?.habitatApp && c.webhookAccount ? c.webhookAccount : null;
 }

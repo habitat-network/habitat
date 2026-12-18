@@ -151,6 +151,16 @@ interface SlackEvent {
 }
 
 /**
+ * The workspace an Events API request is about (its team_id), by which
+ * the app routes events of Habitat's shared Slack app to the groups
+ * connected to that workspace.
+ */
+export function webhookAccountOf(payload: unknown): string | undefined {
+  const team = (payload as { team_id?: unknown } | null)?.team_id;
+  return typeof team === "string" && team ? team : undefined;
+}
+
+/**
  * The challenge to answer a `url_verification` request with, or undefined
  * for any other payload. Answer it only after the request's signature
  * verified (network.habitat.credential.verifyWebhook): it is not work.

@@ -25,6 +25,10 @@ export interface SlackConnectorView {
   connection: string | null;
   // Where the Slack app sends the org's events (its Request URL).
   requestUrl: string;
+  // The group connected through Habitat's Slack app, whose events arrive at
+  // the one URL Habitat set it up with and are routed to the group by the
+  // workspace: the org has no URL to set.
+  sharedApp: boolean;
   users: SourceUserView[];
   usersError: string | null;
   identities: Record<string, string>;
@@ -69,6 +73,14 @@ export const getSlackConnector = createServerFn({ method: "GET" })
         connected,
         connection: source?.connection ?? null,
         requestUrl: `${env.APP_BASE_URL}/connectors/slack/webhook/${org}`,
+        sharedApp: connected
+          ? yield* reach("reading the connector", () =>
+              group.sharedWebhookAccount(),
+            ).pipe(
+              Effect.map((account) => account !== null),
+              Effect.orElseSucceed(() => false),
+            )
+          : false,
         users: [],
         usersError: null,
         identities: connected

@@ -21,6 +21,7 @@ export * from "./oauth.ts";
 export * from "./oauth-group.ts";
 export * from "./credentials.ts";
 export * from "./webhook.ts";
+export * from "./shared-webhook.ts";
 
 /** The connector's two queues, by lane. */
 export type LaneQueues<B = unknown> = Record<Lane, Queue<Envelope<B>>>;

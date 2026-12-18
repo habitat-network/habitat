@@ -108,6 +108,7 @@ const runnerFor = (env: Env, id: ConnectorId) =>
         start: async (org, connection) => {
           await m.slackGroup(env, org).setSetting("source", { connection });
           await m.slackRegistry(env).addGroup(org);
+          await m.refreshSlackWebhookAccount(env, org);
           await m.enqueueSlack(env, org, m.slackCrawlStart());
         },
       };
@@ -124,6 +125,7 @@ const runnerFor = (env: Env, id: ConnectorId) =>
         start: async (org, connection) => {
           await m.githubGroup(env, org).setSetting("source", { connection });
           await m.githubRegistry(env).addGroup(org);
+          await m.refreshGitHubWebhookAccount(env, org);
           await m.enqueueGitHub(env, org, m.githubCrawlStart());
         },
       };

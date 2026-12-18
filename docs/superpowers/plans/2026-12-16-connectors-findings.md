@@ -734,8 +734,7 @@ the code; 82 onward come from building it.
      there. Something must route them by Slack `team_id` or GitHub
      `installation.id` to the group whose connection has that account, and
      verify them with Habitat's signing secret. The e2e bed sidesteps this,
-     because each fake's event URL is set per test. Not done; the natural
-     place is pear, which knows each connection's account (`Connection.Account`).
+     because each fake's event URL is set per test. Done: see 131–133.
 122. **#1880's providers list their MCP host beside the API host**, and the
      proxy refused any provider with more than one host. Slack and GitHub
      broke as a result. `proxy` now takes an optional `host`, which must be
@@ -783,3 +782,31 @@ the code; 82 onward come from building it.
      polling is the only option for Habitat's shared integration.
      Notion's search is also not a full inventory: it leaves out linked
      duplicate databases.
+
+### Webhooks of Habitat's shared apps
+
+131. **Habitat's Slack app and GitHub App post to one URL each**:
+     `/connectors/slack/webhook` and `/connectors/github/webhook`. The
+     app routes each event by the account it names (Slack's `team_id`,
+     GitHub's `installation.id`) to the groups whose connection holds that
+     account. An org's own app keeps its per-group URL. Pear's `listUsable`
+     tells the app each connection's `webhookAccount` and whether it is
+     `habitatApp`. The connector registry keeps an account → groups index,
+     set when the connector starts and refreshed at each periodic crawl, so
+     a group that was already running gets its route at its next crawl.
+132. **A signature alone no longer says whose event it is.** Habitat's app
+     signs every org's events with one secret, so any group's connection
+     would have verified any workspace's event. Slack's and GitHub's
+     verifiers now also require the event's account to be the
+     connection's own, for org-owned apps too. GitHub's `ping` and Slack's
+     `url_verification` name no account and are answered before
+     verification, as before.
+133. **The shared URL answers 200 to events for no connected group**, and
+     drops them. A source turns off an app's webhooks after enough failed
+     deliveries, which would cut off every org. It answers 401 only when
+     no candidate group's connection verifies the event, and 503 (so the
+     source retries) when verification was unavailable and nothing was
+     delivered. Not handled: Slack Enterprise Grid org-wide installs,
+     whose events can name a different `team_id` than the installing
+     workspace; they would need routing by `enterprise_id` or
+     `authorizations[]`.

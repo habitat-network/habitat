@@ -21,13 +21,15 @@
 
 import {
   ConnectionUnavailable,
-  PearError,
+  listUsableConnections,
+  parseUsableConnections,
   proxySource,
   RateLimited,
   sourceFetch,
   type Did,
   type FetchHandler,
   type SourceFetch,
+  type UsableConnection,
 } from "@habitat-network/connector-sdk";
 
 /** The Notion API version the connector speaks. */
@@ -46,18 +48,7 @@ export interface NotionSettings {
  * `member` and `account` are on a member's connection that its member
  * shared with the org's connectors; an org connection has neither.
  */
-export interface NotionConnection {
-  id: string;
-  provider: string;
-  name?: string;
-  status?: string;
-  /** What the group's session may do with it: proxy, token, verify. */
-  actions?: string[];
-  /** The member whose Notion account it is. */
-  member?: Did;
-  /** The member's Notion email. */
-  account?: string;
-}
+export type NotionConnection = UsableConnection;
 
 /** Where the connector reads Notion: the connections, and requests through each. */
 export interface NotionSources {
@@ -290,42 +281,9 @@ function plainText(rich: RichText[] | undefined): string {
 // ---- Sources, through pear ----------------------------------------------------
 
 /** The connections in a listUsable answer, read defensively. */
-export function parseConnections(body: unknown): NotionConnection[] {
-  const list = (body as { connections?: unknown } | undefined)?.connections;
-  if (!Array.isArray(list)) return [];
-  const out: NotionConnection[] = [];
-  for (const c of list as Record<string, unknown>[]) {
-    if (typeof c?.id !== "string" || typeof c.provider !== "string") continue;
-    out.push({
-      id: c.id,
-      provider: c.provider,
-      ...(typeof c.name === "string" ? { name: c.name } : {}),
-      ...(typeof c.status === "string" ? { status: c.status } : {}),
-      ...(Array.isArray(c.actions)
-        ? { actions: c.actions.filter((a): a is string => typeof a === "string") }
-        : {}),
-      ...(typeof c.member === "string" && c.member.startsWith("did:")
-        ? { member: c.member as Did }
-        : {}),
-      ...(typeof c.account === "string" ? { account: c.account } : {}),
-    });
-  }
-  return out;
-}
+export const parseConnections = parseUsableConnections;
 
-/** The group's connections its session may use (network.habitat.credential.listUsable). */
-export async function listUsableConnections(pear: FetchHandler): Promise<NotionConnection[]> {
-  const res = await pear("/xrpc/network.habitat.credential.listUsable", { method: "GET" });
-  const text = await res.text();
-  let body: { error?: string; message?: string } & Record<string, unknown> = {};
-  try {
-    body = text ? (JSON.parse(text) as typeof body) : {};
-  } catch {
-    // A non-JSON answer is reported by status below.
-  }
-  if (!res.ok) throw new PearError(res.status, body.error ?? `HTTP${res.status}`, body.message);
-  return parseConnections(body);
-}
+export { listUsableConnections };
 
 /** NotionSources over a fetch to pear as the group (in the group's Durable Object, or in process). */
 export function pearNotionSources(pear: FetchHandler): NotionSources {

@@ -29,10 +29,23 @@ export function SlackConnector({ org }: { org: string }) {
         )}
       </div>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
-        <dt className="text-muted-foreground">Events Request URL</dt>
-        <dd className="font-mono break-all" data-testid="slack-request-url">
-          {data.requestUrl}
-        </dd>
+        {data.sharedApp ? (
+          <>
+            <dt className="text-muted-foreground">Events</dt>
+            <dd data-testid="slack-shared-app">
+              Habitat's Slack app delivers this workspace's events.
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt className="text-muted-foreground">
+              Events Request URL, for your own Slack app
+            </dt>
+            <dd className="font-mono break-all" data-testid="slack-request-url">
+              {data.requestUrl}
+            </dd>
+          </>
+        )}
       </dl>
       {data.connected ? (
         <ConnectedSlack org={org} view={data} />

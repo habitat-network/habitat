@@ -30,10 +30,26 @@ export function GitHubConnector({ org }: { org: string }) {
         )}
       </div>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
-        <dt className="text-muted-foreground">Webhook URL</dt>
-        <dd className="font-mono break-all" data-testid="github-webhook-url">
-          {data.webhookUrl}
-        </dd>
+        {data.sharedApp ? (
+          <>
+            <dt className="text-muted-foreground">Events</dt>
+            <dd data-testid="github-shared-app">
+              Habitat's GitHub App delivers this organization's webhooks.
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt className="text-muted-foreground">
+              Webhook URL, for your own GitHub App
+            </dt>
+            <dd
+              className="font-mono break-all"
+              data-testid="github-webhook-url"
+            >
+              {data.webhookUrl}
+            </dd>
+          </>
+        )}
       </dl>
       {data.connected ? (
         <ConnectedGitHub org={org} view={data} />

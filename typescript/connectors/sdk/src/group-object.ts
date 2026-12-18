@@ -15,7 +15,9 @@ import { DurableObject } from "cloudflare:workers";
 import { guardedAccessPear, type AccessPear, type Guard } from "./context.ts";
 import {
   ConnectionUnavailable,
+  listUsableConnections,
   proxySource,
+  sharedWebhookAccount,
   verifySourceWebhook,
   type SourceRequest,
   type SourceResponse,
@@ -308,6 +310,17 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
     return rpcErrors(() => proxySource(this.pearFetch(), this.sourceConnection(), req));
   }
 
+  /**
+   * The account by which webhooks of Habitat's shared app reach this group
+   * (sharedWebhookAccount), or null: the group's connection signed in
+   * through the org's own app, or the source's webhooks name no account.
+   */
+  async sharedWebhookAccount(): Promise<string | null> {
+    return rpcErrors(async () =>
+      sharedWebhookAccount(await listUsableConnections(this.pearFetch()), this.sourceConnection()),
+    );
+  }
+
   /** Whether pear finds the webhook signed by the group's source. */
   async verifyWebhook(rawBody: string, headers: Record<string, string>): Promise<boolean> {
     return rpcErrors(() =>
@@ -334,6 +347,15 @@ export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
       did TEXT PRIMARY KEY,
       connected_at INTEGER NOT NULL
     )`);
+    // The source account each group's connection holds, for the groups that
+    // connected through Habitat's shared app, whose webhooks name it.
+    sql.exec(`CREATE TABLE IF NOT EXISTS connector_webhook_accounts (
+      did TEXT PRIMARY KEY,
+      account TEXT NOT NULL
+    )`);
+    sql.exec(
+      "CREATE INDEX IF NOT EXISTS connector_webhook_accounts_account ON connector_webhook_accounts (account)",
+    );
   }
 
   stateGet(key: string): string | null {
@@ -383,6 +405,38 @@ export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
 
   removeGroup(did: string): void {
     this.ctx.storage.sql.exec("DELETE FROM connector_groups WHERE did = ?", did);
+    this.ctx.storage.sql.exec("DELETE FROM connector_webhook_accounts WHERE did = ?", did);
+  }
+
+  /**
+   * Records the account by which webhooks of Habitat's shared app reach the
+   * group (ConnectorGroup.sharedWebhookAccount); null forgets it.
+   */
+  setWebhookAccount(did: string, account: string | null): void {
+    const sql = this.ctx.storage.sql;
+    if (account === null) {
+      sql.exec("DELETE FROM connector_webhook_accounts WHERE did = ?", did);
+      return;
+    }
+    sql.exec(
+      `INSERT INTO connector_webhook_accounts (did, account) VALUES (?, ?)
+       ON CONFLICT (did) DO UPDATE SET account = excluded.account`,
+      did,
+      account,
+    );
+  }
+
+  /** The connected groups whose shared-app webhooks name account. */
+  groupsForWebhookAccount(account: string): Did[] {
+    return this.ctx.storage.sql
+      .exec<{ did: string }>(
+        `SELECT w.did FROM connector_webhook_accounts w
+         JOIN connector_groups g ON g.did = w.did
+         WHERE w.account = ? ORDER BY w.did`,
+        account,
+      )
+      .toArray()
+      .map((r) => r.did as Did);
   }
 
   listGroups(): Did[] {

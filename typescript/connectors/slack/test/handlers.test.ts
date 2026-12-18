@@ -25,6 +25,7 @@ import {
   SPACE_TYPE,
   suggestIdentities,
   urlVerificationChallenge,
+  webhookAccountOf,
   type SlackBody,
   type Work,
 } from "../src/handlers.ts";
@@ -512,6 +513,17 @@ describe("eventToWork", () => {
       { lane: "access", body: { t: "identities.match" } },
       { lane: "access", body: { t: "identities.access" } },
     ]);
+  });
+});
+
+describe("webhookAccountOf", () => {
+  it("is the workspace an event is about, by which Habitat's shared app routes it", () => {
+    expect(webhookAccountOf({ type: "event_callback", team_id: "T1" })).toBe(
+      "T1",
+    );
+    expect(webhookAccountOf({ type: "event_callback" })).toBeUndefined();
+    expect(webhookAccountOf({ team_id: 7 })).toBeUndefined();
+    expect(webhookAccountOf(null)).toBeUndefined();
   });
 });
 

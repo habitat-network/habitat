@@ -5,6 +5,7 @@ import {
   fromRpcError,
   groupStubIn,
   registryStubIn,
+  routeSharedWebhook,
   sendEnvelopes,
   workerContext,
   type LaneQueues,
@@ -21,6 +22,7 @@ import {
   slackConnector,
   SlackClient,
   urlVerificationChallenge,
+  webhookAccountOf,
   type SlackBody,
   type SlackUser,
 } from "@habitat-network/connector-slack";
@@ -35,9 +37,11 @@ import { sessionHosts } from "@/server/xrpc/transport";
 // The Slack connector (typescript/connectors/slack), hosted in this Worker
 // like the reference connector (./reference.ts): it reaches pear with the
 // group's session, and the workspace's bot token and the Slack app's
-// signing secret stay in pear. Each group connects through its own Slack
-// app (a credential integration), whose Events API Request URL is this
-// Worker's /connectors/slack/webhook/<group DID>.
+// signing secret stay in pear. A group connects through Habitat's Slack app
+// or the org's own. Habitat's app sends every workspace's events to this
+// Worker's /connectors/slack/webhook, which routes each by its workspace to
+// the groups connected to it; an org's own app sends them to
+// /connectors/slack/webhook/<group DID>.
 
 export class SlackConnectorGroup extends ConnectorGroup<Env> {
   protected pearFetch(): FetchHandler {
@@ -114,9 +118,28 @@ export async function handleSlackQueue(
   return true;
 }
 
-// crawlSlackGroups enqueues every connected group's periodic crawl.
+// refreshSlackWebhookAccount records the workspace by which events of
+// Habitat's shared Slack app reach the group, or forgets it when the group
+// connected through the org's own app.
+export async function refreshSlackWebhookAccount(
+  env: Env,
+  org: DidString,
+): Promise<void> {
+  const account = await slackGroup(env, org).sharedWebhookAccount();
+  await slackRegistry(env).setWebhookAccount(org, account);
+}
+
+// crawlSlackGroups enqueues every connected group's periodic crawl, and
+// refreshes how Habitat's shared app's events reach it: an admin may have
+// reconnected the group to another workspace, or another app.
 export async function crawlSlackGroups(env: Env): Promise<void> {
   for (const org of await slackRegistry(env).listGroups()) {
+    await refreshSlackWebhookAccount(env, org as DidString).catch((err) =>
+      console.error("slack: refreshing the webhook account failed", {
+        org,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
     await enqueueSlack(env, org as DidString, crawlStart());
   }
 }
@@ -124,17 +147,34 @@ export async function crawlSlackGroups(env: Env): Promise<void> {
 const WEBHOOK_PATH =
   /^\/connectors\/slack\/webhook\/(did:[a-z]+:[a-zA-Z0-9._:%-]+)$/;
 
+// SLACK_SHARED_WEBHOOK_PATH is where Habitat's Slack app sends every workspace's
+// events: its Request URL, set once where the app is configured.
+export const SLACK_SHARED_WEBHOOK_PATH = "/connectors/slack/webhook";
+
 export function isSlackWebhook(url: URL): boolean {
-  return WEBHOOK_PATH.test(url.pathname);
+  return (
+    url.pathname === SLACK_SHARED_WEBHOOK_PATH ||
+    WEBHOOK_PATH.test(url.pathname)
+  );
 }
 
-// handleSlackWebhook takes one Events API request for a group.
+function headersOf(request: Request): Record<string, string> {
+  const headers: Record<string, string> = {};
+  request.headers.forEach((value, name) => {
+    headers[name] = value;
+  });
+  return headers;
+}
+
+// handleSlackWebhook takes one Events API request: for a group, at its own
+// URL, or from Habitat's app, for the groups connected to its workspace.
 //
 // Slack checks a Request URL with url_verification when an admin enters it
 // in the Slack app's settings, usually before the workspace is connected,
 // so there is no connection yet for pear to verify with. The challenge is
 // answered unverified: echoing it discloses nothing. Every event_callback
-// is verified by pear with the group's connection before it becomes work.
+// is verified by pear with the group's connection before it becomes work;
+// pear also checks the event is about the connection's own workspace.
 // Slack retries a request not answered in 3 s, and work is idempotent, so a
 // retry costs only a repeat read.
 export async function handleSlackWebhook(
@@ -144,8 +184,11 @@ export async function handleSlackWebhook(
   if (request.method !== "POST") {
     return new Response("method not allowed", { status: 405 });
   }
-  const org = WEBHOOK_PATH.exec(new URL(request.url).pathname)?.[1];
-  if (!org) return new Response("not found", { status: 404 });
+  const path = new URL(request.url).pathname;
+  const org = WEBHOOK_PATH.exec(path)?.[1];
+  if (!org && path !== SLACK_SHARED_WEBHOOK_PATH) {
+    return new Response("not found", { status: 404 });
+  }
   const raw = await request.text();
   let payload: unknown;
   try {
@@ -155,14 +198,25 @@ export async function handleSlackWebhook(
   }
   const challenge = urlVerificationChallenge(payload);
   if (challenge !== undefined) return Response.json({ challenge });
+  const headers = headersOf(request);
+
+  if (!org) {
+    // Habitat's app: to the groups connected to the event's workspace.
+    return routeSharedWebhook({
+      account: webhookAccountOf(payload),
+      groups: (account) => slackRegistry(env).groupsForWebhookAccount(account),
+      deliver: async (group) => {
+        const g = group as DidString;
+        const valid = await slackGroup(env, g).verifyWebhook(raw, headers);
+        if (valid) await enqueueSlack(env, g, eventToWork(payload));
+        return valid;
+      },
+    });
+  }
 
   if (!(await slackRegistry(env).hasGroup(org))) {
     return new Response("not found", { status: 404 });
   }
-  const headers: Record<string, string> = {};
-  request.headers.forEach((value, name) => {
-    headers[name] = value;
-  });
   let valid: boolean;
   try {
     valid = await slackGroup(env, org as DidString).verifyWebhook(raw, headers);

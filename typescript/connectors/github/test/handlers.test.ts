@@ -11,6 +11,7 @@ import {
   COMMENT_COLLECTION,
   crawlStart,
   eventToWork,
+  webhookAccountOf,
   githubConnector,
   identitiesMatch,
   identitiesSet,
@@ -499,5 +500,14 @@ describe("github connector: identities", () => {
     expect(identitiesMatch()).toEqual([
       { lane: "access", body: { t: "identities.match" } },
     ]);
+  });
+});
+
+describe("webhookAccountOf", () => {
+  it("is the installation a delivery is about, by which Habitat's shared App routes it", () => {
+    expect(webhookAccountOf({ installation: { id: 42 } })).toBe("42");
+    expect(webhookAccountOf({ zen: "hi" })).toBeUndefined();
+    expect(webhookAccountOf({ installation: { id: "42" } })).toBeUndefined();
+    expect(webhookAccountOf(null)).toBeUndefined();
   });
 });
