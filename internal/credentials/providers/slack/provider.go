@@ -160,31 +160,24 @@ func (c connector) tokenURL(k tokenKind) string {
 	return "https://" + c.host + "/api/oauth.v2.access"
 }
 
-func (c connector) Begin(ctx context.Context, in credentials.BeginInput) (string, []byte, error) {
-	k := kindBot
-	o := helpers.OAuth2{
-		AuthURL:   c.authURL(k),
-		TokenURL:  c.tokenURL(k),
-		AuthStyle: oauth2.AuthStyleInParams,
-		// Slack's bot flow takes comma-separated scopes.
-		AuthParams: map[string]string{"scope": strings.Join(BotScopes, ",")},
-	}
+// Begin sends the org to the bot flow, with comma-separated BotScopes, and
+// a member to the user flow, with space-separated MemberScopes.
+func (c connector) Begin(_ context.Context, in credentials.BeginInput) (string, []byte, error) {
+	k, scope := kindBot, strings.Join(BotScopes, ",")
 	if in.Member != "" {
-		k = kindUser
-		o.AuthURL, o.TokenURL = c.authURL(k), c.tokenURL(k)
-		// The member flow takes space-separated scopes.
-		o.AuthParams = nil
-		o.Scopes = MemberScopes
-	}
-	u, _, err := o.Begin(ctx, in)
-	if err != nil {
-		return "", nil, err
+		k, scope = kindUser, strings.Join(MemberScopes, " ")
 	}
 	f, err := cbor.Marshal(flow{Kind: k})
 	if err != nil {
 		return "", nil, fmt.Errorf("slack: encode flow: %w", err)
 	}
-	return u, f, nil
+	q := url.Values{
+		"client_id":    {in.Client.ID},
+		"redirect_uri": {in.RedirectURI},
+		"state":        {in.State},
+		"scope":        {scope},
+	}
+	return c.authURL(k) + "?" + q.Encode(), f, nil
 }
 
 // Complete exchanges the callback's code at the endpoint of the flow Begin
