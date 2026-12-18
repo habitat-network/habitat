@@ -430,16 +430,8 @@ func (s *store) providerServer(ctx context.Context, orgID syntax.DID, ns *NewSer
 	default:
 		return fmt.Errorf("mcp preset %q: unknown connect kind %q", ns.Provider, opt.Kind)
 	}
-	var n int64
-	err = s.db.WithContext(ctx).Model(&serverRow{}).
-		Where("org_did = ? AND provider = ?", orgID, p.ID).
-		Count(&n).Error
-	if err != nil {
-		return fmt.Errorf("find mcp preset server: %w", err)
-	}
-	if n > 0 {
-		return fmt.Errorf("%w: %q", ErrProviderServerExists, p.ID)
-	}
+	// A second server of the provider is refused by AddServer's insert,
+	// under the idx_mcp_servers_org_provider index.
 	return nil
 }
 
@@ -537,7 +529,7 @@ func (s *store) AddServer(ctx context.Context, orgID syntax.DID, ns NewServer) (
 		}
 	}
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		// Added since the checks above: under this name, or (by the
+		// Taken under this name since the check above, or (by the
 		// idx_mcp_servers_org_provider index) for this provider.
 		if _, getErr := s.getRow(ctx, orgID, name); ns.Provider != "" &&
 			errors.Is(getErr, ErrServerNotFound) {
