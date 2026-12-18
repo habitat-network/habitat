@@ -197,6 +197,15 @@
         {
           "type": "permission",
           "resource": "space",
+          "spaceType": "network.habitat.connector.notion.pages",
+          "authority": "*",
+          "collection": ["network.habitat.connector.notion.page"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
           "spaceType": "network.habitat.metadata",
           "authority": "*",
           "collection": ["network.habitat.member.email"],

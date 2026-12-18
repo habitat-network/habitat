@@ -1,6 +1,7 @@
 import { getConnectors, getReferenceConnector } from "@/server/fns/connectors";
 import { getDriveConnector } from "@/server/fns/driveConnector";
 import { getGitHubConnector } from "@/server/fns/githubConnector";
+import { getNotionConnector } from "@/server/fns/notionConnector";
 import { getSlackConnector } from "@/server/fns/slackConnector";
 import { serverFnQueryOptions } from "./serverFn";
 
@@ -30,4 +31,10 @@ export const githubConnectorQuery = serverFnQueryOptions(getGitHubConnector, {
 // The Google Drive connector's setup in a group.
 export const driveConnectorQuery = serverFnQueryOptions(getDriveConnector, {
   queryKey: ({ org }) => ["connectors", "drive", org],
+});
+
+// The Notion connector in a group, as one member sees it: whether it runs,
+// the member's own Notion connection, and who shared theirs.
+export const notionConnectorQuery = serverFnQueryOptions(getNotionConnector, {
+  queryKey: ({ org }) => ["connectors", "notion", org],
 });

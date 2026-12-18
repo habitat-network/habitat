@@ -12,6 +12,7 @@ export { DocRoom } from "./docs/rooms/docRoom";
 import * as reference from "./connectors/reference";
 import * as drive from "./connectors/drive";
 import * as github from "./connectors/github";
+import * as notion from "./connectors/notion";
 import * as slack from "./connectors/slack";
 
 export {
@@ -22,6 +23,10 @@ export {
   DriveConnectorGroup,
   DriveConnectorRegistry,
 } from "./connectors/drive";
+export {
+  NotionConnectorGroup,
+  NotionConnectorRegistry,
+} from "./connectors/notion";
 export {
   GitHubConnectorGroup,
   GitHubConnectorRegistry,
@@ -37,7 +42,8 @@ export { UserHost } from "./hosts/userHost";
 // the Habitat app: each app is answered by its own code, on its own origin.
 // Source webhooks for the connectors the app hosts (src/server/connectors/)
 // are answered before Start sees them: they carry no session.
-// The cron that polls Drive (wrangler.jsonc); the other is the periodic crawl.
+// The cron that polls Drive and re-reads Notion (wrangler.jsonc); the other
+// is the periodic crawl.
 const DRIVE_POLL_CRON = "*/5 * * * *";
 
 export default {
@@ -63,15 +69,17 @@ export default {
       !(await reference.handleReferenceQueue(batch, env)) &&
       !(await slack.handleSlackQueue(batch, env)) &&
       !(await github.handleGitHubQueue(batch, env)) &&
-      !(await drive.handleDriveQueue(batch, env))
+      !(await drive.handleDriveQueue(batch, env)) &&
+      !(await notion.handleNotionQueue(batch, env))
     ) {
       throw new Error(`no consumer for queue ${batch.queue}`);
     }
   },
   scheduled: async (controller, env) => {
-    // The short cron only reads Drive's changes feed: Drive sends the app
-    // no webhooks.
+    // The short cron only reads Drive's changes feed and syncs Notion:
+    // neither sends the app webhooks.
     await drive.pollDriveGroups(env);
+    await notion.pollNotionGroups(env);
     if (controller.cron === DRIVE_POLL_CRON) return;
     await reference.crawlReferenceGroups(env);
     await slack.crawlSlackGroups(env);

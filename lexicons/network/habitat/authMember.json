@@ -165,6 +165,14 @@
         {
           "type": "permission",
           "resource": "space",
+          "spaceType": "network.habitat.connector.notion.pages",
+          "authority": "*",
+          "collection": ["network.habitat.connector.notion.page"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
           "spaceType": "network.habitat.metadata",
           "authority": "*",
           "collection": ["network.habitat.member.email"],

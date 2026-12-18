@@ -12,7 +12,7 @@
 // pear refuses a sign-in that names a provider it doesn't offer, and the
 // reference connector's fake source exists only in the e2e test bed.
 
-export type ConnectorId = "slack" | "github" | "drive" | "reference";
+export type ConnectorId = "slack" | "github" | "drive" | "notion" | "reference";
 
 // Action is a credential action a connector uses: proxy calls to the
 // source, verify the source's webhooks.
@@ -24,6 +24,11 @@ export interface ConnectorSpec {
   // provider is pear's credential provider ID, a domain.
   readonly provider: string;
   readonly actions: readonly Action[];
+  // memberConnections: the connector reads with the members' own
+  // connections they shared with the org's connectors (listUsable's
+  // connections with a member), not one org connection. It runs once the
+  // group's session grants its scope, with however many members shared.
+  readonly memberConnections?: boolean;
 }
 
 const CATALOG: readonly ConnectorSpec[] = [
@@ -45,6 +50,15 @@ const CATALOG: readonly ConnectorSpec[] = [
     provider: "drive.google.com",
     // Drive's changes are polled: no webhooks to verify.
     actions: ["proxy"],
+  },
+  {
+    id: "notion",
+    name: "Notion",
+    provider: "notion.com",
+    // Polled with each member's shared connection: proxy only, which is
+    // all pear lets an app do with a member's connection.
+    actions: ["proxy"],
+    memberConnections: true,
   },
   {
     id: "reference",

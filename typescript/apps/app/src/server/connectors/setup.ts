@@ -89,7 +89,9 @@ export const settleGroupSession = Effect.fn("settleGroupSession")(function* (
 interface Runner {
   connection(org: DidString): Promise<string | undefined>;
   running(org: DidString): Promise<boolean>;
-  start(org: DidString, connection: string): Promise<void>;
+  // start's connection is undefined for a connector that reads with
+  // members' connections (ConnectorSpec.memberConnections).
+  start(org: DidString, connection: string | undefined): Promise<void>;
 }
 
 const runnerFor = (env: Env, id: ConnectorId) =>
@@ -142,6 +144,19 @@ const runnerFor = (env: Env, id: ConnectorId) =>
         },
       };
     }
+    if (id === "notion") {
+      // Notion reads with the members' shared connections, which its
+      // sources list at each sync: it keeps no connection of its own.
+      const m = await import("./notion");
+      return {
+        connection: async () => undefined,
+        running: (org) => m.notionRegistry(env).hasGroup(org),
+        start: async (org) => {
+          await m.notionRegistry(env).addGroup(org);
+          await m.enqueueNotion(env, org, m.notionSyncStart());
+        },
+      };
+    }
     const m = await import("./reference");
     return {
       connection: async (org) =>
@@ -159,7 +174,8 @@ const runnerFor = (env: Env, id: ConnectorId) =>
   });
 
 // ConnectorStatus is where one connector stands in a group:
-//   - "running": it has a connection and syncs;
+//   - "running": it has a connection and syncs (one that reads with
+//     members' connections runs once granted, with however many shared);
 //   - "noConnection": the session grants it, but no connection the session
 //     may use exists (the admin skipped connecting it at consent);
 //   - "notAuthorized": the group's session doesn't grant it, or there is
@@ -175,7 +191,8 @@ export interface ConnectorState {
 }
 
 // usableConnections is, per connector, the group's connections its session
-// may use for everything the connector does.
+// may use for everything the connector does: for one that reads with
+// members' connections, the members' shared ones.
 const usableConnections = Effect.fn("usableConnections")(function* (
   org: DidString,
   specs: readonly ConnectorSpec[],
@@ -191,6 +208,7 @@ const usableConnections = Effect.fn("usableConnections")(function* (
         .filter(
           (c) =>
             c.provider === s.provider &&
+            !!c.member === !!s.memberConnections &&
             s.actions.every((a) => (c.actions ?? []).includes(a)),
         )
         .map((c) => c.id),
@@ -221,6 +239,19 @@ export const startConnectors = Effect.fn("startConnectors")(function* (
     const choices = usable.get(spec.id);
     if (!choices) {
       out.push({ ...view(spec), status: "notAuthorized", connection: null });
+      continue;
+    }
+    if (spec.memberConnections) {
+      // Members share their connections whenever they like, before or
+      // after: the connector starts with none and reads with those its
+      // sources list at each sync.
+      yield* reach(`starting ${spec.name}`, () => runner.start(org, undefined));
+      yield* Effect.logInfo("started a connector", {
+        org,
+        connector: spec.id,
+        sharedConnections: choices.length,
+      });
+      out.push({ ...view(spec), status: "running", connection: null });
       continue;
     }
     const current = yield* reach("reading the connector", () =>
@@ -266,7 +297,10 @@ export const connectorStates = Effect.fn("connectorStates")(function* (
       : undefined;
     out.push({
       ...view(spec),
-      status: running && connection ? "running" : "noConnection",
+      status:
+        running && (connection || spec.memberConnections)
+          ? "running"
+          : "noConnection",
       connection: connection ?? null,
     });
   }

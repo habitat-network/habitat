@@ -13,6 +13,7 @@ import {
 } from "@/components/shell/PageHeader";
 import {
   connectorsQuery,
+  notionConnectorQuery,
   referenceConnectorQuery,
 } from "@/lib/queries/connectors";
 import type { ConnectorsNotice } from "@/server/fns/auth";
@@ -20,6 +21,10 @@ import { groupQuery } from "@/lib/queries/groups";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import { DriveConnector } from "@/components/connectors/DriveConnector";
 import { GitHubConnector } from "@/components/connectors/GitHubConnector";
+import {
+  NotionConnector,
+  type ConnectReturn,
+} from "@/components/connectors/NotionConnector";
 import { SlackConnector } from "@/components/connectors/SlackConnector";
 import { AuthorizeConnectors } from "@/components/connectors/AuthorizeConnectors";
 import {
@@ -34,11 +39,19 @@ import {
 // scopes (connecting the sources at pear's consent page), then links the
 // source's users to members. completeOAuth comes back here with what it
 // couldn't do (kept, missing).
+//
+// Notion reads with the members' own connections, so every member sees its
+// section, admin or not: they connect their Notion on pear's connection
+// page, which comes back here with the connection it made (connection,
+// provider) or why it couldn't (error). Only admins see the rest.
 
 export const Route = createFileRoute("/_member/g/$org/connectors")({
   validateSearch: z.object({
     kept: z.string().optional(),
     missing: z.string().optional(),
+    connection: z.string().optional(),
+    provider: z.string().optional(),
+    error: z.string().optional(),
   }),
   loader: ({ context, params }) =>
     context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
@@ -47,8 +60,23 @@ export const Route = createFileRoute("/_member/g/$org/connectors")({
 
 function ConnectorsPage() {
   const { org } = Route.useParams();
-  const notice = Route.useSearch();
+  const { connection, provider, error, ...notice } = Route.useSearch();
   const { data: group } = useSuspenseQuery(groupQuery({ org }));
+  const navigate = Route.useNavigate();
+  const returned: ConnectReturn = { connection, provider, error };
+  // Drop pear's answer from the URL once shown, so a reload doesn't show it
+  // again.
+  const onReturnHandled = () =>
+    void navigate({
+      search: (s) => ({
+        ...s,
+        connection: undefined,
+        provider: undefined,
+        error: undefined,
+      }),
+      replace: true,
+    });
+  const notionProps = { org, returned, onReturnHandled };
 
   return (
     <>
@@ -58,11 +86,9 @@ function ConnectorsPage() {
       />
       <PageBody>
         {group.can.configureConnectors ? (
-          <ConnectorSections org={org} notice={notice} />
+          <ConnectorSections org={org} notice={notice} notion={notionProps} />
         ) : (
-          <EmptyState title="Connectors are managed by admins">
-            Your roles don't let you configure this group's connectors.
-          </EmptyState>
+          <MemberConnectors notion={notionProps} />
         )}
       </PageBody>
     </>
@@ -70,12 +96,16 @@ function ConnectorsPage() {
 }
 
 // ConnectorSections shows the connectors this deployment runs.
+type NotionProps = Parameters<typeof NotionConnector>[0];
+
 function ConnectorSections({
   org,
   notice,
+  notion,
 }: {
   org: string;
   notice: ConnectorsNotice;
+  notion: NotionProps;
 }) {
   const { data } = useSuspenseQuery(connectorsQuery({ org }));
   const has = (id: string) => data.connectors.some((c) => c.id === id);
@@ -89,9 +119,25 @@ function ConnectorSections({
       {has("slack") && <SlackConnector org={org} />}
       {has("github") && <GitHubConnector org={org} />}
       {has("drive") && <DriveConnector org={org} />}
+      {has("notion") && <NotionConnector {...notion} />}
       {has("reference") && <ReferenceConnector org={org} />}
     </div>
   );
+}
+
+// MemberConnectors is what a member who can't configure connectors sees:
+// the connectors that read with members' own connections (Notion), when the
+// deployment runs them.
+function MemberConnectors({ notion }: { notion: NotionProps }) {
+  const { data } = useSuspenseQuery(notionConnectorQuery({ org: notion.org }));
+  if (!data.enabled) {
+    return (
+      <EmptyState title="Connectors are managed by admins">
+        Your roles don't let you configure this group's connectors.
+      </EmptyState>
+    );
+  }
+  return <NotionConnector {...notion} />;
 }
 
 function ReferenceConnector({ org }: { org: string }) {

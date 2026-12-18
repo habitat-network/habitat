@@ -46,6 +46,12 @@
         "name": "DRIVE_CONNECTOR_REGISTRY",
         "class_name": "DriveConnectorRegistry",
       },
+      // The Notion connector (src/server/connectors/notion.ts), likewise.
+      { "name": "NOTION_CONNECTOR", "class_name": "NotionConnectorGroup" },
+      {
+        "name": "NOTION_CONNECTOR_REGISTRY",
+        "class_name": "NotionConnectorRegistry",
+      },
     ],
   },
   // Each connector's two lanes: access work sets readers, content
@@ -84,6 +90,14 @@
       {
         "binding": "DRIVE_CONNECTOR_CONTENT",
         "queue": "connector-drive-content",
+      },
+      {
+        "binding": "NOTION_CONNECTOR_ACCESS",
+        "queue": "connector-notion-access",
+      },
+      {
+        "binding": "NOTION_CONNECTOR_CONTENT",
+        "queue": "connector-notion-content",
       },
     ],
     "consumers": [
@@ -143,10 +157,25 @@
         "max_retries": 10,
         "dead_letter_queue": "connector-drive-content-dlq",
       },
+      {
+        "queue": "connector-notion-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-notion-access-dlq",
+      },
+      {
+        "queue": "connector-notion-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-notion-content-dlq",
+      },
     ],
   },
   // The connectors' periodic crawl, which reconciles what webhooks missed,
-  // and the Drive connector's poll of Drive's changes feed (src/server/entry.ts).
+  // and the Drive connector's poll of Drive's changes feed and the Notion
+  // connector's sync (src/server/entry.ts).
   "triggers": { "crons": ["*/30 * * * *", "*/5 * * * *"] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DocRoom"] },
@@ -179,6 +208,10 @@
     {
       "tag": "v8",
       "new_sqlite_classes": ["DriveConnectorGroup", "DriveConnectorRegistry"],
+    },
+    {
+      "tag": "v9",
+      "new_sqlite_classes": ["NotionConnectorGroup", "NotionConnectorRegistry"],
     },
   ],
   "d1_databases": [
