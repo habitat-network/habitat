@@ -275,3 +275,20 @@ func TestRegisters(t *testing.T) {
 	_, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 }
+
+func TestUserFlowAcceptsResponseWithoutOK(t *testing.T) {
+	body := `{"access_token":"xoxp-1","token_type":"Bearer","user_id":"U1",
+	"team":{"id":"T1","name":"Acme"}}`
+	srv := tokenServer(t, "/api/oauth.v2.user.access", body)
+	_, _, params, err := connect(t, srv, "did:plc:member")
+	require.NoError(t, err)
+	require.Equal(t, "Acme", params[credentials.AccountParam])
+}
+
+func TestCompleteRefusesErrorWithoutOK(t *testing.T) {
+	srv := tokenServer(t, "/api/oauth.v2.user.access", `{"error":"invalid_grant"}`)
+	_, _, _, err := connect(t, srv, "did:plc:member")
+	var oe *credentials.OAuth2Error
+	require.ErrorAs(t, err, &oe)
+	require.Equal(t, "invalid_grant", oe.Code)
+}

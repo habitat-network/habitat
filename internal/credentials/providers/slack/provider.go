@@ -274,9 +274,11 @@ func (c connector) Refresh(
 var reauthCodes = map[string]bool{"invalid_refresh_token": true, "invalid_grant": true}
 
 // tokenResponse is the part of oauth.v2.access's and oauth.v2.user.access's
-// answer that pear keeps. Slack answers errors with HTTP 200 and ok false.
+// answer that pear keeps. Slack answers errors with HTTP 200 and ok false;
+// the member flow's endpoint may also answer as a standard RFC 6749 token
+// endpoint, with no ok field at all.
 type tokenResponse struct {
-	OK           bool   `json:"ok"`
+	OK           *bool  `json:"ok"`
 	Error        string `json:"error"`
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -328,7 +330,7 @@ func (c connector) exchange(
 	if err := json.NewDecoder(body).Decode(&tok); err != nil {
 		return tokenResponse{}, &credentials.OAuth2Error{StatusCode: resp.StatusCode}
 	}
-	if !tok.OK {
+	if tok.Error != "" || (tok.OK != nil && !*tok.OK) {
 		code := tok.Error
 		if !credentials.ValidOAuth2ErrorCode(code) {
 			code = ""
