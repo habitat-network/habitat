@@ -50,6 +50,9 @@ services:
       # (`fake-github`), both on one host.
       HABITAT_GITHUB_WEB_HOST: fakegithub.habitat-e2e.dev
       HABITAT_GITHUB_API_HOST: fakegithub.habitat-e2e.dev
+      # The Drive provider's consent page, token endpoint and APIs are the
+      # fake Google's (`fake-drive`).
+      HABITAT_DRIVE_HOST: fakedrive.habitat-e2e.dev
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -84,7 +87,7 @@ services:
       APP_PLC_URL: https://plc.habitat-e2e.dev
       # Both connectors: pear offers the reference connector's fake source
       # (fakechat.test) only in the test bed.
-      APP_CONNECTORS: slack,github,reference
+      APP_CONNECTORS: slack,github,drive,reference
       # The worker (workerd) and node trust the test bed's self-signed certificate,
       # which serves pear, the PDS and the PLC directory.
       SSL_CERT_FILE: /certs/cert.pem
@@ -164,6 +167,25 @@ services:
       - ../typescript/connectors/github/src:/src:ro
       - ./certs:/certs:ro
 
+  # A fake Google (typescript/connectors/drive/src/testing/server.ts) for
+  # the Drive connector: the consent page, token endpoint, Drive and the
+  # Directory API at https://fakedrive.habitat-e2e.dev, and an admin API
+  # (this port, published) that changes the domain. GET /admin/app gives
+  # the OAuth client's ID and secret, which the test saves as the org's.
+  fake-drive:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4300"
+      GOOGLE_CLIENT_ID: e2e-client.apps.googleusercontent.com
+      GOOGLE_CLIENT_SECRET: e2e-google-client-secret
+    ports: ["4300"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/drive/src:/src:ro
+
   caddy:
     image: caddy:2-alpine
     ports: ["443"]
@@ -186,6 +208,7 @@ services:
           - fakechat.habitat-e2e.dev
           - fakeslack.habitat-e2e.dev
           - fakegithub.habitat-e2e.dev
+          - fakedrive.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev

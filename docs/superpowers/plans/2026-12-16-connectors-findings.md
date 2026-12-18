@@ -589,3 +589,115 @@ the code; 82 onward come from building it.
      address** once the fake GitHub was added: Docker doesn't keep fixed
      addresses from the containers it numbers itself. The networks now
      number from the upper half of each subnet (`ip_range`).
+
+## Google Drive (2026-12-17)
+
+104. **`google.com` was taken,** by Gemini API keys, so Drive's provider is
+     `drive.google.com`. Domains name providers well until one company has
+     several; the subdomain names the product.
+105. **Pear's proxy needs a single host,** and Drive's APIs span
+     `www.googleapis.com` (Drive) and `admin.googleapis.com` (Directory).
+     `www.googleapis.com` still serves the Directory API under
+     `/admin/directory/v1`, so the provider uses that one host. If Google
+     drops the old path, the proxy will need the app to name the host.
+106. **The org registers its own Google OAuth client,** as an internal app
+     in its Google Cloud project. That avoids Google's verification of the
+     restricted `drive.readonly` scope, which a shared client would need.
+     The token is one Workspace admin's, so the connector sees what that
+     admin sees. Domain-wide delegation (a service account impersonating
+     each user) would see everything, but it needs a super admin to grant
+     it in the Admin console, and pear has no service-account provider. Not
+     done.
+107. **Scopes:** `openid email` (who the admin is, and their domain), plus
+     `drive.readonly`, `admin.directory.group.member.readonly` (group
+     members) and `admin.directory.user.readonly` (the domain's users, to
+     link to members). The two Directory scopes need the admin to be a
+     Workspace admin. A regular user's connection is refused with 403
+     there, which reads as "the connection needs an admin".
+108. **The admin's ID token isn't verified.** Pear reads it straight from
+     Google's token endpoint over TLS, which is how OpenID Connect allows
+     a confidential client to trust it.
+109. **One space per folder; a file joins its folder's space only when its
+     permission ids are exactly the folder's.** Drive gives a grantee the
+     same permission id wherever it appears, so equal id sets mean equal
+     readers. A file shared more widely, or more narrowly (in a
+     limited-access folder), or whose folder isn't mirrored (a file shared
+     with the admin out of someone else's folder), gets its own space.
+     Moving a file deletes its record from the old space. A content worker
+     decides where a file goes from the folder's ids it recorded, so
+     content work reads sharing too (ids only: it still sets no readers).
+110. **Inheritance is a space relation, used only when it's safe.** A space
+     relates to its parent's space when every permission on the parent is
+     also on the item. That holds for ordinary Drive inheritance. It fails
+     for a limited-access folder (`inheritedPermissionsDisabled`), which
+     gets no parent relation. The remaining permissions add user relations
+     (by email), relations to group memberspaces, and, for a share with the
+     org's domain or with anyone, a relation to the org's metadata space.
+     Every member reads that space, so this is "all members" without
+     listing them. A share with another domain adds nobody. The handler
+     tests check each mirrored space's effective readers against the fake's
+     own answer for every member, and mutation checks confirmed they catch
+     a dropped equality check, an unconditional parent relation and a
+     missed "anyone".
+111. **Google groups are memberspaces keyed by the group's id,** not its
+     email: an skey is a record key, and `@` and `'` aren't allowed. The
+     connector learns a group from a permission (by email), so its access
+     work asks content work to create the group's space and waits.
+     Content work then applies the waiting items again. Groups no longer
+     shared with anything are kept until the Directory API says they're
+     gone. Nested groups are flattened (`includeDerivedMembership`).
+112. **No webhooks: the changes feed is polled.** Drive's push channels
+     (`changes.watch`) expire within a week and need renewing, and they
+     only say "something changed", so the connector would read the feed
+     anyway. The app polls every five minutes on a second cron, and an
+     admin can press "Sync now". The first poll only records where the
+     feed starts: the full crawl covers what came before. A group's
+     membership changes aren't in the feed (no file changed); the 30-minute
+     sync picks them up.
+113. **The changes feed is assumed to list a folder's descendants when the
+     folder's sharing changes,** since their permission ids change. If it
+     doesn't, descendants with their own spaces keep stale readers until
+     the next full crawl. The fake models it the assumed way.
+114. **Domain and anyone shares are seen only on items the admin can
+     already see.** `corpora=allDrives` lists what is owned by, shared with,
+     or in a shared drive of the admin. A file shared with the whole domain
+     but never opened by the admin isn't listed; `corpora=domain` would
+     list it. Not done.
+115. **Identities are emails.** A member's verified email maps them
+     directly. There's no need to list Google users to match, and an email
+     two members claim maps neither. A user's email can change (renames in
+     Workspace); the stable `permissionId` would be a better key, but
+     permissions only carry it alongside the email for users who have one.
+116. **Each connector's permission entries grew the group's token until
+     requests failed.** Pear's access tokens are stateless JWTs that carry
+     the granted scopes. A group session's scopes were the authorizer's
+     roles intersected with the request, written out one operation per
+     scope, so `include:network.habitat.authGroup` alone became 138 scopes
+     (12.7 KB). With Drive's entries, first the authorize redirect passed
+     the 16 KB URL limit, then the `Authorization` header passed Caddy's
+     limit (431 on every call); Cloudflare's limits are similar. Fixed in
+     pear:
+     - The authorize redirect no longer echoes `scope`; the token response
+       carries it.
+     - `AuthorizeGroupScopes` keeps a requested scope as written when the
+       authorizer holds all of its space and credential operations in the
+       group's own spaces and pear offers every part to sessions. Only a
+       scope held in part is expanded. An admin's token is now as short as
+       the request, however many connectors there are.
+     This grants nothing more: every use of a group session's token
+     (writes, space create and delete, policies, RPCs, credential use)
+     intersects it with the authorizer's live roles. One change in
+     behavior: a kept `include:` expands from the lexicons pear bundles at
+     each request, so a set that gains a space type after a deploy covers
+     it in existing sessions too, still bounded by live roles.
+117. **The metadata space existed only once a member's email was
+     recorded.** Drive relates a domain-shared file's space to the
+     metadata space ("every member reads"), so in a group whose members
+     signed in through their PDS, the relation pointed at nothing and no
+     member could read the file. Pear now creates the metadata space
+     when it creates the group, unlisted like the members space. Groups
+     made earlier still get it when the first email is recorded; a
+     backfill would close that gap for them.
+118. **The pear provider adds `admin.directory.user.readonly`** so the
+     connectors page can list the domain's users for linking (finding
+     107).

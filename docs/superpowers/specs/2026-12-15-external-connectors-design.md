@@ -483,10 +483,13 @@ source's permissions correctly. Pause and removal are the remedy.
 1. **Platform:** access tables land (already planned), then P1 and P2.
 2. **SDK, test kit and a reference connector** against a fake source, on
    Workers, Queues and Durable Objects.
-3. **Slack**, then **GitHub**, then **Drive**, then **Notion**. Slack and
-   GitHub are built (findings 91–103 for GitHub). GitHub turned out to be
-   the first user of relations: a repository's space relates to its teams'
-   memberspaces.
+3. **Slack**, then **GitHub**, then **Drive**, then **Notion**. Slack,
+   GitHub and Drive are built (findings 91–103 for GitHub, 104–115 for
+   Drive). GitHub turned out to be the first user of relations: a
+   repository's space relates to its teams' memberspaces. Drive uses them
+   for inheritance: a folder's or file's space relates to its parent's, to
+   its groups' memberspaces and, when shared with the domain, to the org's
+   metadata space.
 4. **P3** before any connector is offered to a real group. **P4** as volume
    requires.
 5. **Credential store.** Its phase 4 (external proxy, token and verify)

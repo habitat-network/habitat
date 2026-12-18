@@ -40,6 +40,14 @@ https://fakegithub.habitat-e2e.dev {
 	reverse_proxy fake-github:4200
 }
 
+# The fake Google (compose.yaml `fake-drive`): the consent page, which the
+# browser visits, and the token endpoint, Drive and the Directory API, which
+# pear calls.
+https://fakedrive.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-drive:4300
+}
+
 # Apps deployed in the Habitat app, each on its own subdomain; the app's
 # worker runs them (APP_RUN_DOMAIN in compose.yaml).
 https://*.apps.habitat-e2e.dev {
