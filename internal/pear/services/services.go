@@ -33,6 +33,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/decisions"
 	"github.com/habitat-network/habitat/internal/did"
@@ -419,6 +420,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// the credential store serves.
 	credentialRegistry, err := credentials.NewRegistry(append(
 		google.Providers(),
+		slack.New(slack.Config{}),
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
 	)...)
