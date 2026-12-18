@@ -122,7 +122,7 @@ func TestListConnections(t *testing.T) {
 	ctx := t.Context()
 
 	orgClient, err := adminTS.Services.Credentials.PutClient(ctx, syntax.DID(org),
-		credentials.NewClient{App: "github", ClientID: "org-gh", Actor: admin})
+		credentials.NewClient{App: google.App, ClientID: "org-gh", Actor: admin})
 	require.NoError(t, err)
 	orgConn := connectGitHub(t, adminTS, org, "", "Org GitHub", orgClient.ID)
 	aliceConn := connectGitHub(t, adminTS, org, alice, "Alice GitHub", "")
@@ -249,7 +249,7 @@ func TestDeleteClientInUse(t *testing.T) {
 	ts := handlers_testutil.NewServiceAuthServer(t, admin)
 	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 	c, err := ts.Services.Credentials.PutClient(t.Context(), syntax.DID(org),
-		credentials.NewClient{App: "github", ClientID: "org-gh", Actor: admin})
+		credentials.NewClient{App: google.App, ClientID: "org-gh", Actor: admin})
 	require.NoError(t, err)
 	conn := connectGitHub(t, ts, org, "", "Org GitHub", c.ID)
 	del := func(id credentials.ClientID) int {
@@ -286,4 +286,28 @@ func TestMemberCannotListClients(t *testing.T) {
 	code = client.Procedure(aliceTS.Handler(credhandler.DeleteClient),
 		habitat.NetworkHabitatCredentialDeleteClientInput{Org: org, Id: "x"}, &map[string]any{})
 	require.Equal(t, http.StatusUnauthorized, code)
+}
+
+// A custom MCP server's client row (app "mcp") belongs to the gateway: the
+// client XRPCs neither list nor delete it.
+func TestClientsHideCustomMCPServerClient(t *testing.T) {
+	client := httpx_testutil.NewTestXRPCClient(t)
+	ts := handlers_testutil.NewServiceAuthServer(t, admin)
+	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
+	c, err := ts.Services.Credentials.PutClient(t.Context(), syntax.DID(org),
+		credentials.NewClient{App: "mcp", Name: "srv-1", ClientID: "mcp-client", Actor: admin})
+	require.NoError(t, err)
+
+	var out habitat.NetworkHabitatCredentialListClientsOutput
+	require.Equal(t, http.StatusOK,
+		client.Query(ts.Handler(credhandler.ListClients), orgQuery(org), &out))
+	require.Empty(t, out.Clients)
+
+	code := client.Procedure(ts.Handler(credhandler.DeleteClient),
+		habitat.NetworkHabitatCredentialDeleteClientInput{Org: org, Id: string(c.ID)},
+		&map[string]any{})
+	require.Equal(t, http.StatusNotFound, code)
+	clients, err := ts.Services.Credentials.ListClients(t.Context(), syntax.DID(org))
+	require.NoError(t, err)
+	require.Len(t, clients, 1)
 }

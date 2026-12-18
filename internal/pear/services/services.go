@@ -184,9 +184,9 @@ type Services struct {
 	// MCPServer is pear's own MCP server.
 	MCPServer *mcpserver.Server
 	LLMStore  *llmgateway.Store
-	// Credentials holds third-party credentials: providers, connections,
-	// grants and their audit trail. Nothing uses it yet; the MCP and LLM
-	// gateways move onto it.
+	// Credentials holds third-party credentials: connections, org clients and
+	// their audit trail. The MCP and LLM gateways and the credential XRPC
+	// methods use it.
 	Credentials *credentials.Store
 	// CredentialProviders are the providers Credentials serves.
 	CredentialProviders *credentials.Registry

@@ -289,3 +289,37 @@ func connectionIDs(conns []credentials.Connection) []credentials.ConnectionID {
 	}
 	return out
 }
+
+// A provider's server whose app's client was removed after it was added
+// answers ErrPresetNotConfigured when a member signs in.
+func TestStartAuthorizationProviderClientGone(t *testing.T) {
+	s := newStore(t)
+	secret, err := slack.EncodeSecret("slack-secret", "signing-secret")
+	require.NoError(t, err)
+	c, err := s.creds.PutClient(t.Context(), org, credentials.NewClient{
+		App: slack.App, ClientID: "org-slack", Secret: secret, Actor: alice,
+	})
+	require.NoError(t, err)
+	s.addSlack(t)
+	require.NoError(t, s.creds.DeleteClient(t.Context(), org, c.ID, alice))
+
+	_, err = s.StartAuthorization(t.Context(), alice, org, "slack")
+	require.ErrorIs(t, err, mcpgateway.ErrPresetNotConfigured)
+	require.True(t, mcpgateway.IsConfigError(err))
+}
+
+// A provider's server reaches its provider's current MCP URL, not the one
+// stored when it was added.
+func TestDownstreamUsesProviderMCPURL(t *testing.T) {
+	ping := newPingServer(t)
+	s := newStoreWith(t, setup{providers: []credentials.Provider{fakeProvider(t, ping.URL)}})
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{Name: "fake", Provider: fakeID})
+	require.NoError(t, err)
+	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "fake", "secret"))
+	require.NoError(t, s.db.Table("mcp_servers").Where("name = ?", "fake").
+		Update("url", "https://stale.example.com/mcp").Error)
+
+	d, err := s.Downstream(t.Context(), alice, org, "fake")
+	require.NoError(t, err)
+	require.Equal(t, ping.URL, d.URL)
+}

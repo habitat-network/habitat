@@ -164,15 +164,20 @@ func (c connector) tokenURL(k tokenKind) string {
 }
 
 func (c connector) Begin(ctx context.Context, in credentials.BeginInput) (string, []byte, error) {
-	k, scopes := kindBot, BotScopes
-	if in.Member != "" {
-		k, scopes = kindUser, MemberScopes
-	}
+	k := kindBot
 	o := helpers.OAuth2{
 		AuthURL:   c.authURL(k),
 		TokenURL:  c.tokenURL(k),
-		Scopes:    scopes,
 		AuthStyle: oauth2.AuthStyleInParams,
+		// Slack's bot flow takes comma-separated scopes.
+		AuthParams: map[string]string{"scope": strings.Join(BotScopes, ",")},
+	}
+	if in.Member != "" {
+		k = kindUser
+		o.AuthURL, o.TokenURL = c.authURL(k), c.tokenURL(k)
+		// The member flow takes space-separated scopes.
+		o.AuthParams = nil
+		o.Scopes = MemberScopes
 	}
 	u, _, err := o.Begin(ctx, in)
 	if err != nil {

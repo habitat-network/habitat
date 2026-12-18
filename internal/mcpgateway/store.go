@@ -714,7 +714,9 @@ func (s *store) StartAuthorization(
 		return "", err
 	}
 	authURL, err := s.creds.StartConnection(ctx, in, s.callbackURL)
-	if err != nil {
+	if errors.Is(err, credentials.ErrNoClient) && row.Provider != "" {
+		return "", fmt.Errorf("%w: %q", ErrPresetNotConfigured, row.Provider)
+	} else if err != nil {
 		return "", fmt.Errorf("start mcp authorization: %w", err)
 	}
 	return authURL, nil
@@ -900,8 +902,18 @@ func (s *store) Downstream(
 	} else if err != nil {
 		return nil, fmt.Errorf("reach mcp server: %w", err)
 	}
+	// A provider's server follows its provider's current MCP URL, not the
+	// one stored when it was added.
+	downstreamURL := row.URL
+	if row.Provider != "" {
+		p, ok := s.reg.Get(row.Provider)
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", ErrUnknownPreset, row.Provider)
+		}
+		downstreamURL = p.MCPURL
+	}
 	return &Downstream{
-		URL: row.URL,
+		URL: downstreamURL,
 		Client: &http.Client{
 			Transport: rt,
 			// The transport never follows a redirect, and neither may its

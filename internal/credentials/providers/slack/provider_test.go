@@ -95,7 +95,7 @@ func TestOrgConnectUsesBotFlow(t *testing.T) {
 	require.Equal(t, "C123", q.Get("client_id"))
 	require.Equal(t, "st", q.Get("state"))
 	require.Equal(t,
-		"channels:read channels:history groups:read groups:history users:read users:read.email",
+		"channels:read,channels:history,groups:read,groups:history,users:read,users:read.email",
 		q.Get("scope"))
 	require.Empty(t, q.Get("user_scope"))
 

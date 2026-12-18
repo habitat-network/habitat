@@ -138,12 +138,14 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.search.addCollection", search.AddCollection)
 	handle("/xrpc/network.habitat.search.removeCollection", search.RemoveCollection)
 
-	// MCP gateway
+	// Credentials
 	handle("/xrpc/network.habitat.credential.listProviders", credential.ListProviders)
 	handle("/xrpc/network.habitat.credential.listConnections", credential.ListConnections)
 	handle("/xrpc/network.habitat.credential.disconnect", credential.Disconnect)
 	handle("/xrpc/network.habitat.credential.listClients", credential.ListClients)
 	handle("/xrpc/network.habitat.credential.deleteClient", credential.DeleteClient)
+
+	// MCP gateway
 	handle("/xrpc/network.habitat.mcp.addServer", mcp.AddServer)
 	handle("/xrpc/network.habitat.mcp.updateServer", mcp.UpdateServer)
 	handle("/xrpc/network.habitat.mcp.removeServer", mcp.RemoveServer)

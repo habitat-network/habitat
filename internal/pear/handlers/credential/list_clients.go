@@ -38,21 +38,32 @@ func ListClients(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list clients: %w", err))
 		return
 	}
+	byApp := providersByApp(s)
+	out := make([]habitat.NetworkHabitatCredentialListClientsClient, 0, len(clients))
+	for _, c := range clients {
+		if _, ok := byApp[c.App]; !ok {
+			continue
+		}
+		out = append(out, habitat.NetworkHabitatCredentialListClientsClient{
+			Id:        string(c.ID),
+			App:       string(c.App),
+			ClientId:  c.ClientID,
+			Providers: append([]string{}, byApp[c.App]...),
+		})
+	}
+	httpx.WriteJSON(ctx, w, http.StatusOK,
+		habitat.NetworkHabitatCredentialListClientsOutput{Clients: out})
+}
+
+// providersByApp maps each app with a non-private provider to its providers.
+// A client of any other app (a custom MCP server's) belongs to the gateway,
+// not to these methods.
+func providersByApp(s *services.Services) map[credentials.AppID][]string {
 	byApp := map[credentials.AppID][]string{}
 	for _, p := range s.CredentialProviders.All() {
 		if p.App != "" && !p.Private {
 			byApp[p.App] = append(byApp[p.App], string(p.ID))
 		}
 	}
-	out := make([]habitat.NetworkHabitatCredentialListClientsClient, len(clients))
-	for i, c := range clients {
-		out[i] = habitat.NetworkHabitatCredentialListClientsClient{
-			Id:        string(c.ID),
-			App:       string(c.App),
-			ClientId:  c.ClientID,
-			Providers: append([]string{}, byApp[c.App]...),
-		}
-	}
-	httpx.WriteJSON(ctx, w, http.StatusOK,
-		habitat.NetworkHabitatCredentialListClientsOutput{Clients: out})
+	return byApp
 }

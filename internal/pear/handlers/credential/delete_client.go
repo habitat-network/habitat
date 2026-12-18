@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/credentials"
@@ -37,7 +38,22 @@ func DeleteClient(s *services.Services, w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	err := s.Credentials.DeleteClient(ctx, org, credentials.ClientID(input.Id), member)
+	clients, err := s.Credentials.ListClients(ctx, org)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("list clients: %w", err))
+		return
+	}
+	byApp := providersByApp(s)
+	managed := slices.ContainsFunc(clients, func(c credentials.OrgClient) bool {
+		_, ok := byApp[c.App]
+		return c.ID == credentials.ClientID(input.Id) && ok
+	})
+	if !managed {
+		httpx.WriteError(ctx, w, "ClientNotFound", "client not found", http.StatusNotFound)
+		return
+	}
+
+	err = s.Credentials.DeleteClient(ctx, org, credentials.ClientID(input.Id), member)
 	switch {
 	case errors.Is(err, credentials.ErrNotFound):
 		httpx.WriteError(ctx, w, "ClientNotFound", "client not found", http.StatusNotFound)
