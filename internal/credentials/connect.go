@@ -38,9 +38,11 @@ var (
 type ConnectInput struct {
 	Org, Member syntax.DID // Member "" for an org connection
 	Provider    ProviderID
-	Integration IntegrationID // "" uses the provider's preset
-	Name        string
-	Params      Params
+	// Client names the org's client row to connect with. "" picks the org's
+	// client for the provider's app, else Habitat's (see Store.connectClient).
+	Client ClientID
+	Name   string
+	Params Params
 	// Reconnect, when set, replaces the credential on that connection.
 	Reconnect ConnectionID
 	Actor     syntax.DID
@@ -62,18 +64,18 @@ func (s *Store) ConnectWithForm(
 	in ConnectInput,
 	values map[string]string,
 ) (Connection, error) {
-	p, cfg, err := s.connectTarget(ctx, in)
+	p, client, err := s.connectTarget(ctx, &in)
 	if err != nil {
 		return Connection{}, err
 	}
 	if p.Form == nil {
 		return Connection{}, ErrNotSupported
 	}
-	cred, params, err := p.Form.Submit(ctx, values, cfg)
+	cred, params, err := p.Form.Submit(ctx, values, client)
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: submit form: %w", err)
 	}
-	return s.finishConnect(ctx, p, cfg, in, cred, mergeParams(in.Params, params), "")
+	return s.finishConnect(ctx, p, client, in, cred, mergeParams(in.Params, params), "")
 }
 
 // StartConnection begins a redirect flow and returns the URL to send the
@@ -87,7 +89,7 @@ func (s *Store) StartConnection(
 	if in.Actor == "" {
 		return "", errors.New("credentials: a redirect flow needs an actor")
 	}
-	p, cfg, err := s.connectTarget(ctx, in)
+	p, client, err := s.connectTarget(ctx, &in)
 	if err != nil {
 		return "", err
 	}
@@ -102,8 +104,9 @@ func (s *Store) StartConnection(
 	authURL, flow, err := p.Redirect.Begin(ctx, BeginInput{
 		State:       state,
 		RedirectURI: redirectURI,
+		Member:      in.Member,
 		Params:      in.Params,
-		Integration: cfg,
+		Client:      client,
 	})
 	if err != nil {
 		return "", fmt.Errorf("credentials: begin connect: %w", err)
@@ -178,7 +181,12 @@ func (s *Store) completeConnection(
 		})
 		return Connection{}, fmt.Errorf("%w: %w", ErrDenied, ErrFlowCaller)
 	}
-	p, cfg, err := s.connectTarget(ctx, rec.In)
+	// The flow completes with the client it began with, which it recorded.
+	p, ok := s.reg.Get(rec.In.Provider)
+	if !ok {
+		return Connection{}, ErrUnknownProvider
+	}
+	client, err := s.usedClient(ctx, rec.In.Org, p, rec.In.Client)
 	if err != nil {
 		return Connection{}, err
 	}
@@ -190,14 +198,14 @@ func (s *Store) completeConnection(
 		RedirectURI: rec.RedirectURI,
 		Callback:    callback,
 		Params:      rec.In.Params,
-		Integration: cfg,
-		Client:      s.ownerClient(rec.In.Member),
+		Client:      client,
+		HTTPClient:  s.ownerClient(rec.In.Member),
 	})
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: complete connect: %w", err)
 	}
 	return s.finishConnect(
-		ctx, p, cfg, rec.In, cred, mergeParams(rec.In.Params, params), "")
+		ctx, p, client, rec.In, cred, mergeParams(rec.In.Params, params), "")
 }
 
 // mergeParams is base overlaid with over.
@@ -208,20 +216,19 @@ func mergeParams(base, over Params) Params {
 	return merged
 }
 
-// connectTarget resolves the provider and integration config of in.
-func (s *Store) connectTarget(
-	ctx context.Context,
-	in ConnectInput,
-) (Provider, IntegrationConfig, error) {
+// connectTarget resolves the provider of in and the client it connects
+// with, recording on in the client's row ID ("" for Habitat's or none).
+func (s *Store) connectTarget(ctx context.Context, in *ConnectInput) (Provider, Client, error) {
 	p, ok := s.reg.Get(in.Provider)
 	if !ok {
-		return Provider{}, IntegrationConfig{}, ErrUnknownProvider
+		return Provider{}, Client{}, ErrUnknownProvider
 	}
-	cfg, err := s.integrationConfig(ctx, s.db, in.Org, in.Integration, in.Provider)
+	client, id, err := s.connectClient(ctx, in.Org, p, in.Client)
 	if err != nil {
-		return Provider{}, IntegrationConfig{}, err
+		return Provider{}, Client{}, err
 	}
-	return p, cfg, nil
+	in.Client = id
+	return p, client, nil
 }
 
 // finishConnect validates and saves a freshly obtained credential, as a new
@@ -229,7 +236,7 @@ func (s *Store) connectTarget(
 func (s *Store) finishConnect(
 	ctx context.Context,
 	p Provider,
-	cfg IntegrationConfig,
+	client Client,
 	in ConnectInput,
 	cred Credential,
 	params Params,
@@ -240,7 +247,7 @@ func (s *Store) finishConnect(
 	}
 	if p.AfterConnect != nil {
 		var err error
-		if params, err = s.afterConnect(ctx, p, cfg, in.Member, cred, params); err != nil {
+		if params, err = s.afterConnect(ctx, p, client, in.Member, cred, params); err != nil {
 			return Connection{}, err
 		}
 	}
@@ -252,7 +259,7 @@ func (s *Store) finishConnect(
 		return Connection{}, errors.New("credentials: provider allows no hosts for this connection")
 	}
 	if in.Reconnect != "" {
-		return s.reconnect(ctx, p, cfg, in, cred, params, hosts)
+		return s.reconnect(ctx, p, in, cred, params, hosts)
 	}
 	pj, err := marshalJSON(params)
 	if err != nil {
@@ -260,16 +267,16 @@ func (s *Store) finishConnect(
 	}
 	now := s.now()
 	row := connectionRow{
-		ID:            newID(),
-		OrgDID:        string(in.Org),
-		MemberDID:     string(in.Member),
-		Provider:      string(in.Provider),
-		IntegrationID: string(in.Integration),
-		Name:          in.Name,
-		Params:        pj,
-		Status:        string(StatusActive),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:        newID(),
+		OrgDID:    string(in.Org),
+		MemberDID: string(in.Member),
+		Provider:  string(in.Provider),
+		ClientID:  string(in.Client),
+		Name:      in.Name,
+		Params:    pj,
+		Status:    string(StatusActive),
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return s.createConnection(tx, row, cred)
@@ -289,7 +296,7 @@ func (s *Store) finishConnect(
 func (s *Store) afterConnect(
 	ctx context.Context,
 	p Provider,
-	cfg IntegrationConfig,
+	oc Client,
 	member syntax.DID,
 	cred Credential,
 	params Params,
@@ -298,7 +305,7 @@ func (s *Store) afterConnect(
 	if err != nil {
 		return nil, fmt.Errorf("credentials: connection hosts: %w", err)
 	}
-	src := Source{Credential: cred, Params: params, Integration: cfg}
+	src := Source{Credential: cred, Params: params, Client: oc}
 	client, release, err := s.hookClient(p, member, src, rules)
 	if err != nil {
 		return nil, err
@@ -314,7 +321,6 @@ func (s *Store) afterConnect(
 func (s *Store) reconnect(
 	ctx context.Context,
 	p Provider,
-	cfg IntegrationConfig,
 	in ConnectInput,
 	cred Credential,
 	params Params,
@@ -327,7 +333,7 @@ func (s *Store) reconnect(
 	if row.MemberDID != string(in.Member) {
 		return Connection{}, ErrNotFound
 	}
-	if row.Provider != string(in.Provider) || row.IntegrationID != string(in.Integration) {
+	if row.Provider != string(in.Provider) {
 		return Connection{}, ErrHostChanged
 	}
 	var oldParams Params
@@ -353,6 +359,7 @@ func (s *Store) reconnect(
 			Where("org_did = ? AND id = ?", in.Org, in.Reconnect).
 			Updates(map[string]any{
 				"params":             pj,
+				"client_id":          string(in.Client),
 				"status":             string(StatusActive),
 				"refresh_failures":   0,
 				"refresh_retry_at":   nil,

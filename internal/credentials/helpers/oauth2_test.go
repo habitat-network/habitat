@@ -16,15 +16,11 @@ import (
 	"golang.org/x/oauth2"
 )
 
-func integration(t *testing.T) credentials.IntegrationConfig {
+func client(t *testing.T) credentials.Client {
 	t.Helper()
 	secret, err := cbor.Marshal(map[string]string{"client_secret": "shh"})
 	require.NoError(t, err)
-	return credentials.IntegrationConfig{
-		ClientID: "cid",
-		Scopes:   []string{"default.scope"},
-		Secret:   secret,
-	}
+	return credentials.Client{ID: "cid", Secret: secret}
 }
 
 func tokenServer(
@@ -56,9 +52,9 @@ func TestOAuth2CodeFlow(t *testing.T) {
 		AuthParams: map[string]string{"access_type": "offline"},
 		PKCE:       true,
 	}
-	in := integration(t)
+	in := client(t)
 	u, flow, err := o.Begin(context.Background(), credentials.BeginInput{
-		State: "st", RedirectURI: "https://pear/cb", Integration: in,
+		State: "st", RedirectURI: "https://pear/cb", Client: in,
 	})
 	require.NoError(t, err)
 	parsed, err := url.Parse(u)
@@ -74,8 +70,8 @@ func TestOAuth2CodeFlow(t *testing.T) {
 
 	cred, params, err := o.Complete(context.Background(), credentials.CompleteInput{
 		Flow: flow, RedirectURI: "https://pear/cb",
-		Callback:    url.Values{"code": {"thecode"}, "state": {"st"}},
-		Integration: in, Client: srv.Client(),
+		Callback: url.Values{"code": {"thecode"}, "state": {"st"}},
+		Client:   in, HTTPClient: srv.Client(),
 	})
 	require.NoError(t, err)
 	require.Nil(t, params)
@@ -95,10 +91,13 @@ func TestOAuth2CodeFlow(t *testing.T) {
 	require.Equal(t, "Bearer at", req.Header.Get("Authorization"))
 }
 
-func TestOAuth2NoPKCEUsesIntegrationScopes(t *testing.T) {
-	o := helpers.OAuth2{AuthURL: "https://auth.example.com/a", TokenURL: "https://t"}
+func TestOAuth2NoPKCE(t *testing.T) {
+	o := helpers.OAuth2{
+		AuthURL: "https://auth.example.com/a", TokenURL: "https://t",
+		Scopes: []string{"default.scope"},
+	}
 	u, flow, err := o.Begin(context.Background(), credentials.BeginInput{
-		State: "s", RedirectURI: "https://pear/cb", Integration: integration(t),
+		State: "s", RedirectURI: "https://pear/cb", Client: client(t),
 	})
 	require.NoError(t, err)
 	parsed, _ := url.Parse(u)
@@ -114,8 +113,8 @@ func refreshSource(t *testing.T, rt string) credentials.Source {
 	)
 	require.NoError(t, err)
 	return credentials.Source{
-		Credential:  credentials.Credential{Data: data},
-		Integration: integration(t),
+		Credential: credentials.Credential{Data: data},
+		Client:     client(t),
 	}
 }
 
@@ -165,8 +164,8 @@ func TestOAuth2CompleteProviderError(t *testing.T) {
 	srv := tokenServer(t, func(http.ResponseWriter, *http.Request) { called = true })
 	o := helpers.OAuth2{TokenURL: srv.URL}
 	_, _, err := o.Complete(context.Background(), credentials.CompleteInput{
-		Callback:    url.Values{"error": {"access_denied"}, "error_description": {"leak"}},
-		Integration: integration(t), Client: srv.Client(),
+		Callback: url.Values{"error": {"access_denied"}, "error_description": {"leak"}},
+		Client:   client(t), HTTPClient: srv.Client(),
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "access_denied")
@@ -174,14 +173,14 @@ func TestOAuth2CompleteProviderError(t *testing.T) {
 	require.False(t, called)
 
 	_, _, err = o.Complete(context.Background(), credentials.CompleteInput{
-		Callback:    url.Values{"error": {"bad value\nwith junk"}},
-		Integration: integration(t), Client: srv.Client(),
+		Callback: url.Values{"error": {"bad value\nwith junk"}},
+		Client:   client(t), HTTPClient: srv.Client(),
 	})
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "junk")
 
 	_, _, err = o.Complete(context.Background(), credentials.CompleteInput{
-		Callback: url.Values{}, Integration: integration(t), Client: srv.Client(),
+		Callback: url.Values{}, Client: client(t), HTTPClient: srv.Client(),
 	})
 	require.Error(t, err)
 	require.False(t, called)
@@ -192,7 +191,7 @@ var _ = oauth2.AuthStyleInParams
 func TestEncodeClientSecretRoundTrip(t *testing.T) {
 	secret, err := helpers.EncodeClientSecret("shh")
 	require.NoError(t, err)
-	got, err := helpers.ClientSecret(credentials.IntegrationConfig{Secret: secret})
+	got, err := helpers.ClientSecret(credentials.Client{Secret: secret})
 	require.NoError(t, err)
 	require.Equal(t, "shh", got)
 

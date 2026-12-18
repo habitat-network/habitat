@@ -14,7 +14,7 @@ const apiKeyField = "apiKey"
 
 // APIKey is a static API key sent in a header. Header defaults to
 // "Authorization" and Format, which must contain exactly one "%s", to
-// "Bearer %s". IntegrationConfig.Config keys "header" and "format" override
+// "Bearer %s". The connection's params "header" and "format" override
 // both. Credential.Data is the key itself.
 type APIKey struct{ Header, Format string }
 
@@ -27,7 +27,7 @@ func (APIKey) Fields() []credentials.Field {
 func (APIKey) Submit(
 	_ context.Context,
 	values map[string]string,
-	_ credentials.IntegrationConfig,
+	_ credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	key := values[apiKeyField]
 	if key == "" {
@@ -39,10 +39,10 @@ func (APIKey) Submit(
 // Authorize sets the configured header to the formatted key.
 func (a APIKey) Authorize(req *http.Request, src credentials.Source) error {
 	header, format := a.Header, a.Format
-	if v := src.Integration.Config["header"]; v != "" {
+	if v := src.Params["header"]; v != "" {
 		header = v
 	}
-	if v := src.Integration.Config["format"]; v != "" {
+	if v := src.Params["format"]; v != "" {
 		format = v
 	}
 	if header == "" {

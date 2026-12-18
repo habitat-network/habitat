@@ -80,7 +80,7 @@ func (e *refreshEnv) advance(d time.Duration) {
 // store makes a store over the shared database, closed when t ends.
 func (e *refreshEnv) store(t *testing.T, opts ...credentials.Option) *credentials.Store {
 	t.Helper()
-	opts = append([]credentials.Option{credentials.WithClock(e.now)}, opts...)
+	opts = append([]credentials.Option{credentials.WithClock(e.now), habitatClients()}, opts...)
 	s, err := credentials.NewStore(e.db, e.sealer, e.flows, e.reg, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })

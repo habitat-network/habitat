@@ -48,81 +48,17 @@ func newStoreOn(
 ) (*credentials.Store, *gorm.DB) {
 	t.Helper()
 	db := testutil.NewDB(t, credentials.Models())
+	// Habitat has a client for the fake provider's app unless opts say
+	// otherwise.
 	s, err := credentials.NewStore(
 		db,
 		encrypt.TestSealer(t),
 		kvtestutil.NewEncrypted(t),
 		reg,
-		opts...)
+		append([]credentials.Option{habitatClients()}, opts...)...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	return s, db
-}
-
-func TestPutIntegrationHidesSecret(t *testing.T) {
-	s, db, _ := newStore(t)
-	in, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example",
-		Name:     "app",
-		ClientID: "cid",
-		Scopes:   []string{"a", "b"},
-		Config: credentials.Params{
-			"k": "v",
-		},
-		Secret: credentials.IntegrationSecret("hunter2-secret"),
-	})
-	require.NoError(t, err)
-	require.True(t, in.HasSecret)
-	require.Equal(t, []string{"a", "b"}, in.Scopes)
-
-	list, err := s.ListIntegrations(t.Context(), orgA)
-	require.NoError(t, err)
-	require.Len(t, list, 1)
-	require.True(t, list[0].HasSecret)
-	require.Equal(t, credentials.Params{"k": "v"}, list[0].Config)
-
-	var enc string
-	require.NoError(t, db.Raw("SELECT secret_enc FROM credential_integrations WHERE id = ?", in.ID).
-		Scan(&enc).Error)
-	require.NotEmpty(t, enc)
-	require.NotContains(t, enc, "hunter2-secret")
-}
-
-func TestPutIntegrationKeepsSecretWhenEmpty(t *testing.T) {
-	s, db, _ := newStore(t)
-	first, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "app", ClientID: "one",
-		Secret: credentials.IntegrationSecret("s"),
-	})
-	require.NoError(t, err)
-	second, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "app", ClientID: "two",
-	})
-	require.NoError(t, err)
-	require.Equal(t, first.ID, second.ID)
-	require.Equal(t, "two", second.ClientID)
-	require.True(t, second.HasSecret)
-
-	var n int64
-	require.NoError(t, db.Table("credential_integrations").Count(&n).Error)
-	require.EqualValues(t, 1, n)
-
-	id, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", second.ID, "c", nil,
-		credentials.Credential{Data: []byte("tok")})
-	require.NoError(t, err)
-	_, src, err := s.LoadSource(t.Context(), orgA, id)
-	require.NoError(t, err)
-	require.Equal(t, credentials.IntegrationSecret("s"), src.Integration.Secret)
-	require.Equal(t, "two", src.Integration.ClientID)
-	require.Equal(t, []byte("tok"), src.Credential.Data)
-}
-
-func TestIntegrationUnknownProvider(t *testing.T) {
-	s, _, _ := newStore(t)
-	_, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "nope", Name: "app",
-	})
-	require.ErrorIs(t, err, credentials.ErrUnknownProvider)
 }
 
 func TestConnectionOrgIsolation(t *testing.T) {
@@ -212,64 +148,6 @@ func TestCiphertextBoundToRow(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestDeleteIntegrationInUse(t *testing.T) {
-	s, _, _ := newStore(t)
-	in, err := s.PutIntegration(
-		t.Context(),
-		orgA,
-		credentials.NewIntegration{Provider: "fake.example", Name: "app"},
-	)
-	require.NoError(t, err)
-	id, err := s.InsertConnection(
-		t.Context(),
-		orgA,
-		"",
-		"fake.example",
-		in.ID,
-		"c",
-		nil,
-		credentials.Credential{},
-	)
-	require.NoError(t, err)
-
-	require.ErrorIs(
-		t,
-		s.DeleteIntegration(t.Context(), orgA, in.ID, alice),
-		credentials.ErrIntegrationInUse,
-	)
-	require.ErrorIs(
-		t,
-		s.DeleteIntegration(t.Context(), orgB, in.ID, alice),
-		credentials.ErrNotFound,
-	)
-
-	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
-	require.NoError(t, s.DeleteIntegration(t.Context(), orgA, in.ID, alice))
-}
-
-func TestPresetUsedWithoutIntegration(t *testing.T) {
-	s, _, _ := newStore(
-		t,
-		credentials.WithPresets(map[credentials.ProviderID]credentials.IntegrationConfig{
-			"fake.example": {ClientID: "preset", Secret: credentials.IntegrationSecret("ps")},
-		}),
-	)
-	id, err := s.InsertConnection(
-		t.Context(),
-		orgA,
-		"",
-		"fake.example",
-		"",
-		"c",
-		nil,
-		credentials.Credential{},
-	)
-	require.NoError(t, err)
-	_, src, err := s.LoadSource(t.Context(), orgA, id)
-	require.NoError(t, err)
-	require.Equal(t, "preset", src.Integration.ClientID)
-}
-
 func TestDeleteConnection(t *testing.T) {
 	s, _, _ := newStore(t)
 	id, err := s.InsertConnection(
@@ -286,25 +164,4 @@ func TestDeleteConnection(t *testing.T) {
 	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
 	_, err = s.GetConnection(t.Context(), orgA, id)
 	require.ErrorIs(t, err, credentials.ErrNotFound)
-}
-
-func TestPutIntegrationEvents(t *testing.T) {
-	s, _, _ := newStore(t)
-	in := credentials.NewIntegration{
-		Provider: "fake.example", Name: "app", Actor: alice,
-		Config: credentials.Params{"host": "api.example.com"},
-	}
-	_, err := s.PutIntegration(t.Context(), orgA, in)
-	require.NoError(t, err)
-	ev := lastEvent(t, s, orgA)
-	require.Equal(t, "integration_create", ev.Action)
-	require.Equal(t, alice, ev.Actor)
-
-	in.Config = credentials.Params{"host": "api2.example.com"}
-	_, err = s.PutIntegration(t.Context(), orgA, in)
-	require.NoError(t, err)
-	require.Equal(t, "integration_update", lastEvent(t, s, orgA).Action)
-	list, err := s.ListIntegrations(t.Context(), orgA)
-	require.NoError(t, err)
-	require.Equal(t, "api2.example.com", list[0].Config["host"])
 }

@@ -17,7 +17,7 @@ import (
 // Credentials is what consent needs from the credential store.
 type Credentials interface {
 	ListConnections(ctx context.Context, org, member syntax.DID) ([]credentials.Connection, error)
-	ConnectOption(
+	ConnectOptionFor(
 		ctx context.Context, org syntax.DID, provider credentials.ProviderID,
 	) (credentials.ConnectOption, error)
 	Supports(provider credentials.ProviderID, action credentials.Action) bool
@@ -262,7 +262,7 @@ func (o *OAuthServer) grantedEntry(
 	}
 	// A member who manages the provider may connect it here: the first
 	// connection, or another one.
-	option, err := o.credentials.ConnectOption(ctx, org, credentials.ProviderID(provider))
+	option, err := o.credentials.ConnectOptionFor(ctx, org, credentials.ProviderID(provider))
 	switch {
 	case err == nil:
 		if !ready {
@@ -274,11 +274,11 @@ func (o *OAuthServer) grantedEntry(
 				Name: f.Name, Label: f.Label, Secret: f.Secret, Optional: f.Optional,
 			})
 		}
-	case errors.Is(err, credentials.ErrNoIntegration):
+	case errors.Is(err, credentials.ErrNoClient):
 		if !ready {
 			entry.Note = noteSetUpInSettings
 		}
-	case errors.Is(err, credentials.ErrNotSupported), errors.Is(err, credentials.ErrNotFound):
+	case errors.Is(err, credentials.ErrNotFound):
 	default:
 		return credentialEntry{}, fmt.Errorf("connect option for %s: %w", provider, err)
 	}

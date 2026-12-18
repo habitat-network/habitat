@@ -2,8 +2,6 @@ package mcpgateway
 
 import (
 	"errors"
-
-	"github.com/habitat-network/habitat/internal/credentials"
 )
 
 // Preset names a known MCP connector. Adding one uses the connector's fixed
@@ -20,46 +18,27 @@ const (
 	PresetGitHub         Preset = "github"
 )
 
-// The credentials store apps OAuth presets use: one Google client serves every
-// Google preset.
-const (
-	AppGoogle credentials.PresetID = "google"
-	AppSlack  credentials.PresetID = "slack"
-)
-
-// CredentialsApp is the credentials store app p's integration names, or "" for
-// a preset with none (a token preset, or an unknown one).
-func (p Preset) CredentialsApp() credentials.PresetID {
-	return presetServers[p].App
-}
-
 // presetServers are the fixed parts of each preset. None of these providers
 // support Dynamic Client Registration, so each OAuth preset needs a client
 // that pear's operator pre-registers (see PresetClient).
 var presetServers = map[Preset]struct {
 	URL      string
 	AuthType AuthType
-	// App is pear's app in the credentials store (credentials.PresetID) that
-	// an OAuth preset's integration names; "" for a token preset.
-	App credentials.PresetID
 }{
 	// https://developers.google.com/workspace/drive/api/guides/configure-mcp-server
 	PresetGoogleDrive: {
 		URL:      "https://drivemcp.googleapis.com/mcp/v1",
 		AuthType: AuthTypeOAuth,
-		App:      AppGoogle,
 	},
 	// https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
 	PresetGoogleCalendar: {
 		URL:      "https://calendarmcp.googleapis.com/mcp/v1",
 		AuthType: AuthTypeOAuth,
-		App:      AppGoogle,
 	},
 	// https://developers.google.com/workspace/gmail/api/reference/mcp
 	PresetGmail: {
 		URL:      "https://gmailmcp.googleapis.com/mcp/v1",
 		AuthType: AuthTypeOAuth,
-		App:      AppGoogle,
 	},
 	// https://docs.slack.dev/ai/slack-mcp-server/
 	// https://docs.cloud.google.com/sdk/use-gcloud-mcp. Its authorization
@@ -67,10 +46,9 @@ var presetServers = map[Preset]struct {
 	PresetGoogleCloud: {
 		URL:      "https://cloudcli.googleapis.com/mcp",
 		AuthType: AuthTypeOAuth,
-		App:      AppGoogle,
 	},
 	// https://docs.slack.dev/ai/slack-mcp-server/
-	PresetSlack: {URL: "https://mcp.slack.com/mcp", AuthType: AuthTypeOAuth, App: AppSlack},
+	PresetSlack: {URL: "https://mcp.slack.com/mcp", AuthType: AuthTypeOAuth},
 	// https://github.com/github/github-mcp-server. Each host app needs its
 	// own OAuth or GitHub App, so members use personal access tokens instead.
 	PresetGitHub: {URL: "https://api.githubcopilot.com/mcp/", AuthType: AuthTypeToken},
@@ -107,29 +85,29 @@ var (
 )
 
 // applyPreset fills ns's URL, auth type and client from its preset, if it
-// has one, and returns the credentials store app the preset's integration
-// names ("" for none).
-func (s *store) applyPreset(ns *NewServer) (credentials.PresetID, error) {
+// has one. The preset's client, pear's own from flags, is then stored in the
+// server's client row like an admin-supplied one.
+func (s *store) applyPreset(ns *NewServer) error {
 	if ns.Preset == "" {
-		return "", nil
+		return nil
 	}
 	if ns.URL != "" || ns.AuthType != "" || ns.ClientID != "" || ns.ClientSecret != "" {
-		return "", ErrPresetConflict
+		return ErrPresetConflict
 	}
 	fixed, ok := presetServers[ns.Preset]
 	if !ok {
-		return "", ErrUnknownPreset
+		return ErrUnknownPreset
 	}
 	ns.URL, ns.AuthType = fixed.URL, fixed.AuthType
 	if fixed.AuthType != AuthTypeOAuth {
-		return "", nil
+		return nil
 	}
 	client := s.presetClients[ns.Preset]
 	if client.ID == "" {
-		return "", ErrPresetNotConfigured
+		return ErrPresetNotConfigured
 	}
 	ns.ClientID, ns.ClientSecret = client.ID, client.Secret
-	return fixed.App, nil
+	return nil
 }
 
 // PresetURL returns the fixed URL of a known preset's server, or "" for an

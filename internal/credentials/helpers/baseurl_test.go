@@ -82,7 +82,7 @@ func TestBaseURLAPIKey(t *testing.T) {
 	cred, params, err := b.Submit(
 		ctx,
 		map[string]string{"apiKey": "k"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Equal(t, "k", string(cred.Data))
@@ -91,7 +91,7 @@ func TestBaseURLAPIKey(t *testing.T) {
 	_, params, err = b.Submit(
 		ctx,
 		map[string]string{"apiKey": "k", "baseUrl": "https://p.example.com"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Equal(t, credentials.Params{"baseUrl": "https://p.example.com"}, params)
@@ -99,13 +99,13 @@ func TestBaseURLAPIKey(t *testing.T) {
 	_, _, err = b.Submit(
 		ctx,
 		map[string]string{"apiKey": "k", "baseUrl": "nope"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 	_, _, err = b.Submit(
 		ctx,
 		map[string]string{"baseUrl": "https://p.example.com"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 }

@@ -13,7 +13,7 @@ type stubConn struct{}
 
 func (stubConn) Authorize(*http.Request, Source) error { return nil }
 func (stubConn) Fields() []Field                       { return nil }
-func (stubConn) Submit(context.Context, map[string]string, IntegrationConfig) (
+func (stubConn) Submit(context.Context, map[string]string, Client) (
 	Credential, Params, error,
 ) {
 	return Credential{}, nil, nil

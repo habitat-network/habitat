@@ -6,26 +6,23 @@ import (
 	"gorm.io/datatypes"
 )
 
-// integrationRow is the GORM model of an integration: an org's registered
-// application for a provider. SecretEnc is sealed with the Sealer, bound to
-// its table, id and column.
-type integrationRow struct {
+// clientRow is the GORM model of an org's own client for an app. A vendor
+// app has one per org, with Name empty; the mcp app has one per server, named
+// for it. SecretEnc is sealed with the Sealer, bound to its table, id and
+// column.
+type clientRow struct {
 	ID        string         `gorm:"column:id;primaryKey;size:36"`
-	OrgDID    string         `gorm:"column:org_did;not null;size:255;uniqueIndex:idx_credential_integrations_org_name"`
-	Provider  string         `gorm:"column:provider;not null;size:64"`
-	Name      string         `gorm:"column:name;not null;size:255;uniqueIndex:idx_credential_integrations_org_name"`
+	OrgDID    string         `gorm:"column:org_did;not null;size:255;uniqueIndex:idx_credential_clients_org_app_name"`
+	App       string         `gorm:"column:app;not null;size:64;uniqueIndex:idx_credential_clients_org_app_name"`
+	Name      string         `gorm:"column:name;not null;default:'';size:255;uniqueIndex:idx_credential_clients_org_app_name"`
 	ClientID  string         `gorm:"column:client_id;not null;default:''"`
-	Scopes    datatypes.JSON `gorm:"column:scopes"`
-	Config    datatypes.JSON `gorm:"column:config"`
 	SecretEnc string         `gorm:"column:secret_enc;not null;default:''"`
-	// Preset names a PresetApp whose secret (and client ID, if ClientID is
-	// empty) is used instead of a stored one; SecretEnc is then empty.
-	Preset    string    `gorm:"column:preset;size:64;not null;default:''"`
-	CreatedAt time.Time `gorm:"column:created_at;not null"`
-	UpdatedAt time.Time `gorm:"column:updated_at;not null"`
+	Config    datatypes.JSON `gorm:"column:config"`
+	CreatedAt time.Time      `gorm:"column:created_at;not null"`
+	UpdatedAt time.Time      `gorm:"column:updated_at;not null"`
 }
 
-func (integrationRow) TableName() string { return "credential_integrations" }
+func (clientRow) TableName() string { return "credential_clients" }
 
 // connectionRow is the GORM model of a connection. MemberDID is empty for an
 // org connection. CredentialEnc is sealed, bound to its table, id and column.
@@ -34,7 +31,7 @@ type connectionRow struct {
 	OrgDID           string         `gorm:"column:org_did;not null;size:255;index:idx_credential_connections_org;uniqueIndex:idx_credential_connections_owner_name"`
 	MemberDID        string         `gorm:"column:member_did;not null;default:'';size:255;uniqueIndex:idx_credential_connections_owner_name"`
 	Provider         string         `gorm:"column:provider;not null;size:64"`
-	IntegrationID    string         `gorm:"column:integration_id;not null;default:'';size:36"`
+	ClientID         string         `gorm:"column:client_id;not null;default:'';size:36"`
 	Name             string         `gorm:"column:name;not null;size:255;uniqueIndex:idx_credential_connections_owner_name"`
 	Params           datatypes.JSON `gorm:"column:params"`
 	CredentialEnc    string         `gorm:"column:credential_enc;not null;default:''"`
@@ -75,5 +72,5 @@ func (eventRow) TableName() string { return "credential_events" }
 
 // Models returns the GORM models this package persists, for db.Migrate.
 func Models() []any {
-	return []any{&integrationRow{}, &connectionRow{}, &eventRow{}}
+	return []any{&clientRow{}, &connectionRow{}, &eventRow{}}
 }

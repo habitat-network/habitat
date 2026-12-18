@@ -81,12 +81,12 @@ func TestOAuth2ConnectUseAudit(t *testing.T) {
 	s := newStoreWithRegistry(t, reg, credentials.WithHTTPClients(ts.Client(), ts.Client()))
 	ctx := t.Context()
 
-	integ, err := s.PutIntegration(ctx, orgA, credentials.NewIntegration{
-		Provider: "oauth", Name: "app", ClientID: "cid", Actor: alice,
+	_, err = s.PutClient(ctx, orgA, credentials.NewClient{
+		App: "oauth", ClientID: "cid", Actor: alice,
 	})
 	require.NoError(t, err)
 	authURL, err := s.StartConnection(ctx, credentials.ConnectInput{
-		Org: orgA, Provider: "oauth", Integration: integ.ID, Name: "src",
+		Org: orgA, Provider: "oauth", Name: "src",
 		Params: credentials.Params{"host": "127.0.0.1"}, Actor: alice,
 	}, "https://pear.example.com/callback")
 	require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestOAuth2ConnectUseAudit(t *testing.T) {
 		actions = append(actions, ev.Action)
 	}
 	require.ElementsMatch(t,
-		[]string{"integration_create", "connect", "proxy"}, actions)
+		[]string{"client_create", "connect", "proxy"}, actions)
 
 	// The source rejects the client on refresh: its code is recorded, its
 	// text is not.

@@ -12,15 +12,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
 type ProviderID string
 
 // Params is non-secret data, stored as JSON.
 type Params map[string]string
-
-// IntegrationSecret is provider-defined and opaque to the store.
-type IntegrationSecret []byte
 
 type Credential struct {
 	Data            []byte    // provider-defined, opaque to the store
@@ -53,18 +52,12 @@ func stripPort(host string) string {
 	return host
 }
 
-// Source is what every provider call receives.
+// Source is what every provider call receives. Client is the zero Client
+// for a provider with no app.
 type Source struct {
-	Credential  Credential
-	Params      Params
-	Integration IntegrationConfig
-}
-
-type IntegrationConfig struct {
-	ClientID string
-	Scopes   []string
-	Secret   IntegrationSecret
-	Config   Params // non-secret provider settings, e.g. header name
+	Credential Credential
+	Params     Params
+	Client     Client
 }
 
 // AppID names the OAuth app a provider signs in through.
@@ -112,8 +105,9 @@ type RedirectConnector interface {
 
 type BeginInput struct {
 	State, RedirectURI string
+	Member             syntax.DID // "" for an org connection
 	Params             Params
-	Integration        IntegrationConfig
+	Client             Client
 }
 
 type CompleteInput struct {
@@ -121,8 +115,9 @@ type CompleteInput struct {
 	RedirectURI string
 	Callback    url.Values
 	Params      Params
-	Integration IntegrationConfig
-	Client      *http.Client
+	Client      Client
+	// HTTPClient makes the provider's token requests.
+	HTTPClient *http.Client
 }
 
 type Field struct {
@@ -135,7 +130,7 @@ type FormConnector interface {
 	Submit(
 		ctx context.Context,
 		values map[string]string,
-		integration IntegrationConfig,
+		client Client,
 	) (Credential, Params, error)
 }
 

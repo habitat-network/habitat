@@ -28,7 +28,7 @@ func TestAPIKeyAuthorizeDefaultsAndOverrides(t *testing.T) {
 	cred, params, err := a.Submit(
 		context.Background(),
 		map[string]string{"apiKey": "k1"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Nil(t, params)
@@ -44,7 +44,7 @@ func TestAPIKeyAuthorizeDefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, "k1", r.Header.Get("X-Key"))
 
 	// config override beats struct
-	src.Integration.Config = credentials.Params{"header": "X-Api", "format": "Token %s"}
+	src.Params = credentials.Params{"header": "X-Api", "format": "Token %s"}
 	r = newReq()
 	require.NoError(t, helpers.APIKey{Header: "X-Key", Format: "%s"}.Authorize(r, src))
 	require.Equal(t, "Token k1", r.Header.Get("X-Api"))
@@ -53,7 +53,7 @@ func TestAPIKeyAuthorizeDefaultsAndOverrides(t *testing.T) {
 	_, _, err = a.Submit(
 		context.Background(),
 		map[string]string{"apiKey": ""},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 }
@@ -69,7 +69,7 @@ func TestAPIKeyRejectsInjection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := helpers.APIKey{}.Authorize(newReq(), credentials.Source{
-				Credential: cred, Integration: credentials.IntegrationConfig{Config: cfg},
+				Credential: cred, Params: cfg,
 			})
 			require.Error(t, err)
 		})
@@ -82,7 +82,7 @@ func TestBasicAuthorize(t *testing.T) {
 	cred, _, err := b.Submit(
 		context.Background(),
 		map[string]string{"username": "u", "password": "p:w"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	r := newReq()
@@ -95,7 +95,7 @@ func TestBasicAuthorize(t *testing.T) {
 	_, _, err = b.Submit(
 		context.Background(),
 		map[string]string{"username": "", "password": "x"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 }
@@ -111,7 +111,7 @@ func TestHMACWebhook(t *testing.T) {
 	mk := func(secret string) credentials.Source {
 		b, err := cbor.Marshal(map[string]string{"signing_secret": secret})
 		require.NoError(t, err)
-		return credentials.Source{Integration: credentials.IntegrationConfig{Secret: b}}
+		return credentials.Source{Client: credentials.Client{Secret: b}}
 	}
 	body := []byte(`{"a":1}`)
 	hdr := func(v string) http.Header { return http.Header{"X-Sig": {v}} }

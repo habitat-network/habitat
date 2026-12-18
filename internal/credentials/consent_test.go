@@ -33,83 +33,48 @@ func storeWith(
 
 func TestConnectOptionForm(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, formOnly(fake))
+	s := storeWith(t, formOnly(fake), credentials.WithClients(nil))
 
-	opt, err := s.ConnectOption(t.Context(), orgA, "fake.example")
+	opt, err := s.ConnectOptionFor(t.Context(), orgA, "fake.example")
 	require.NoError(t, err)
 	require.Equal(t, credentials.ConnectForm, opt.Kind)
 	require.Equal(t, fake.Fields(), opt.Fields)
-	require.Empty(t, opt.Integration)
-	require.Empty(t, opt.Preset)
 }
 
-func TestConnectOptionRedirectUsesOrgIntegration(t *testing.T) {
+func TestConnectOptionRedirectWithOrgClient(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, redirectOnly(fake))
-	_, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "first", ClientID: "c1",
-	})
-	require.NoError(t, err)
-	first, err := s.ListIntegrations(t.Context(), orgA)
-	require.NoError(t, err)
-	require.Len(t, first, 1)
-	// "a-later" sorts before "first" by name, so ordering must be by creation.
-	_, err = s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "a-later", ClientID: "c2",
-	})
-	require.NoError(t, err)
-	_, err = s.PutIntegration(t.Context(), orgB, credentials.NewIntegration{
-		Provider: "fake.example", Name: "other-org", ClientID: "c3",
-	})
+	s := storeWith(t, redirectOnly(fake), credentials.WithClients(nil))
+	_, err := s.PutClient(t.Context(), orgA, orgClient("c1"))
 	require.NoError(t, err)
 
-	opt, err := s.ConnectOption(t.Context(), orgA, "fake.example")
+	opt, err := s.ConnectOptionFor(t.Context(), orgA, "fake.example")
 	require.NoError(t, err)
 	require.Equal(t, credentials.ConnectRedirect, opt.Kind)
-	require.Equal(t, first[0].ID, opt.Integration)
-	require.Empty(t, opt.Preset)
 	require.Empty(t, opt.Fields)
+
+	// Another org's client is not orgB's.
+	_, err = s.ConnectOptionFor(t.Context(), orgB, "fake.example")
+	require.ErrorIs(t, err, credentials.ErrNoClient)
 }
 
-func TestConnectOptionRedirectFallsBackToPreset(t *testing.T) {
-	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, redirectOnly(fake),
-		credentials.WithPresets(map[credentials.ProviderID]credentials.IntegrationConfig{
-			"fake.example": {ClientID: "preset"},
-		}))
-
-	opt, err := s.ConnectOption(t.Context(), orgA, "fake.example")
-	require.NoError(t, err)
-	require.Equal(t, credentials.ConnectRedirect, opt.Kind)
-	require.Empty(t, opt.Integration)
-	require.Equal(t, credentials.PresetID("fake.example"), opt.Preset)
-}
-
-func TestConnectOptionRedirectWithoutIntegration(t *testing.T) {
+func TestConnectOptionRedirectWithHabitatClient(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
 	s := storeWith(t, redirectOnly(fake))
-	_, err := s.PutIntegration(t.Context(), orgB, credentials.NewIntegration{
-		Provider: "fake.example", Name: "other-org", ClientID: "c",
-	})
+	opt, err := s.ConnectOptionFor(t.Context(), orgA, "fake.example")
 	require.NoError(t, err)
-
-	_, err = s.ConnectOption(t.Context(), orgA, "fake.example")
-	require.ErrorIs(t, err, credentials.ErrNoIntegration)
+	require.Equal(t, credentials.ConnectRedirect, opt.Kind)
 }
 
 func TestConnectOptionBothConnectorsIsRedirect(t *testing.T) {
-	s, _, _ := newStore(t,
-		credentials.WithPresets(map[credentials.ProviderID]credentials.IntegrationConfig{
-			"fake.example": {ClientID: "preset"},
-		}))
-	opt, err := s.ConnectOption(t.Context(), orgA, "fake.example")
+	s, _, _ := newStore(t)
+	opt, err := s.ConnectOptionFor(t.Context(), orgA, "fake.example")
 	require.NoError(t, err)
 	require.Equal(t, credentials.ConnectRedirect, opt.Kind)
 }
 
 func TestConnectOptionUnknownProvider(t *testing.T) {
 	s, _, _ := newStore(t)
-	_, err := s.ConnectOption(t.Context(), orgA, "nope")
+	_, err := s.ConnectOptionFor(t.Context(), orgA, "nope")
 	require.ErrorIs(t, err, credentials.ErrNotFound)
 }
 

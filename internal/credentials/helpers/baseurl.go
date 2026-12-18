@@ -61,7 +61,7 @@ func (b BaseURLAPIKey) Fields() []credentials.Field {
 func (b BaseURLAPIKey) Submit(
 	ctx context.Context,
 	values map[string]string,
-	in credentials.IntegrationConfig,
+	in credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	var params credentials.Params
 	if v := values[BaseURLParam]; v != "" {

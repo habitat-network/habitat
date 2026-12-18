@@ -31,7 +31,7 @@ func (Basic) Fields() []credentials.Field {
 func (Basic) Submit(
 	_ context.Context,
 	values map[string]string,
-	_ credentials.IntegrationConfig,
+	_ credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	if values["username"] == "" || values["password"] == "" {
 		return credentials.Credential{}, nil, errors.New("username and password are required")

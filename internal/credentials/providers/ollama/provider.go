@@ -39,7 +39,7 @@ func (p provider) Fields() []credentials.Field {
 func (provider) Submit(
 	_ context.Context,
 	values map[string]string,
-	_ credentials.IntegrationConfig,
+	_ credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	params := credentials.Params{helpers.BaseURLParam: values[helpers.BaseURLParam]}
 	if _, err := helpers.BaseURLHosts(params, ""); err != nil {

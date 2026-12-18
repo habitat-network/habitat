@@ -70,9 +70,7 @@ func TestProviderAuthorizeConfigOverride(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "http://10.0.0.5", http.NoBody)
 	err := ollama.New().Authorizer.Authorize(r, credentials.Source{
 		Credential: credentials.Credential{Data: []byte("sk-1")},
-		Integration: credentials.IntegrationConfig{
-			Config: credentials.Params{"header": "X-Custom", "format": "Token %s"},
-		},
+		Params:     credentials.Params{"header": "X-Custom", "format": "Token %s"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Token sk-1", r.Header.Get("X-Custom"))
@@ -87,19 +85,19 @@ func TestProviderSubmit(t *testing.T) {
 	cred, params, err := fc.Submit(
 		ctx,
 		map[string]string{"baseUrl": "http://localhost:11434"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Empty(t, cred.Data)
 	require.Equal(t, credentials.Params{"baseUrl": "http://localhost:11434"}, params)
 
-	_, _, err = fc.Submit(ctx, map[string]string{"apiKey": "k"}, credentials.IntegrationConfig{})
+	_, _, err = fc.Submit(ctx, map[string]string{"apiKey": "k"}, credentials.Client{})
 	require.Error(t, err)
 
 	_, _, err = fc.Submit(
 		ctx,
 		map[string]string{"baseUrl": "nope"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 }

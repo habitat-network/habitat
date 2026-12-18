@@ -37,7 +37,7 @@ func (provider) Hosts(params credentials.Params) ([]credentials.HostRule, error)
 func (p provider) Submit(
 	ctx context.Context,
 	values map[string]string,
-	in credentials.IntegrationConfig,
+	in credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	if values[helpers.BaseURLParam] != "" {
 		return credentials.Credential{}, nil, errors.New("google: base URL is not supported")

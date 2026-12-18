@@ -1,5 +1,6 @@
 // Package genericapikey is the admin-configurable API key provider: one host
-// per connection, key sent in a header named by the integration's config.
+// per connection, key sent in the header its params "header" and "format"
+// name (see helpers.APIKey).
 package genericapikey
 
 import (
@@ -34,7 +35,7 @@ func (p provider) Fields() []credentials.Field {
 func (p provider) Submit(
 	ctx context.Context,
 	values map[string]string,
-	in credentials.IntegrationConfig,
+	in credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	host := values["host"]
 	if err := validateHost(host); err != nil {

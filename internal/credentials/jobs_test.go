@@ -73,9 +73,8 @@ func TestReencrypt(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, old.Close()) })
 
-	in, err := old.PutIntegration(ctx, orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "app", ClientID: "cid",
-		Secret: credentials.IntegrationSecret("client-5ecret"),
+	in, err := old.PutClient(ctx, orgA, credentials.NewClient{
+		App: "fake", ClientID: "cid", Secret: credentials.ClientSecret("client-5ecret"),
 	})
 	require.NoError(t, err)
 	var conns []credentials.ConnectionID
@@ -105,12 +104,12 @@ func TestReencrypt(t *testing.T) {
 
 	rewritten, err := s.Reencrypt(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 4, rewritten, "three connections and one integration")
+	require.Equal(t, 4, rewritten, "three connections and one client")
 
 	var connEncs, secretEncs []string
 	require.NoError(t, db.Table("credential_connections").Where("id <> ?", broken).
 		Pluck("credential_enc", &connEncs).Error)
-	require.NoError(t, db.Table("credential_integrations").
+	require.NoError(t, db.Table("credential_clients").
 		Pluck("secret_enc", &secretEncs).Error)
 	for _, enc := range append(connEncs, secretEncs...) {
 		require.True(t, sealer.SealedWithPrimary(enc))
@@ -119,7 +118,7 @@ func TestReencrypt(t *testing.T) {
 		_, src, err := s.LoadSource(ctx, orgA, id)
 		require.NoError(t, err)
 		require.Equal(t, "token-"+[]string{"a", "b", "c"}[i], string(src.Credential.Data))
-		require.Equal(t, credentials.IntegrationSecret("client-5ecret"), src.Integration.Secret)
+		require.Equal(t, credentials.ClientSecret("client-5ecret"), src.Client.Secret)
 	}
 
 	rewritten, err = s.Reencrypt(ctx)

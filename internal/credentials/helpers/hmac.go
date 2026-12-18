@@ -13,7 +13,7 @@ import (
 
 // HMACWebhook verifies webhooks signed with HMAC-SHA256, hex encoded, in
 // Header, after Prefix (for example "sha256="). The secret is read from the
-// CBOR map in IntegrationConfig.Secret under SecretField. An empty secret
+// CBOR map in Client.Secret under SecretField. An empty secret
 // never verifies.
 type HMACWebhook struct {
 	Header, Prefix string
@@ -24,7 +24,7 @@ type HMACWebhook struct {
 // carries a valid signature of body.
 func (h HMACWebhook) VerifyWebhook(src credentials.Source, body []byte, headers http.Header) error {
 	var m map[string]string
-	if err := cbor.Unmarshal(src.Integration.Secret, &m); err != nil {
+	if err := cbor.Unmarshal(src.Client.Secret, &m); err != nil {
 		return credentials.ErrInvalidSignature
 	}
 	secret := m[h.SecretField]

@@ -70,7 +70,7 @@ func (f fakeCredentials) ListConnections(
 	return out, nil
 }
 
-func (f fakeCredentials) ConnectOption(
+func (f fakeCredentials) ConnectOptionFor(
 	_ context.Context, _ syntax.DID, provider credentials.ProviderID,
 ) (credentials.ConnectOption, error) {
 	if err := f.optionErrs[provider]; err != nil {
@@ -153,15 +153,15 @@ func TestCredentialEntriesStates(t *testing.T) {
 			"ready.com": form,
 		},
 		optionErrs: map[credentials.ProviderID]error{
-			"nointegration.com": credentials.ErrNoIntegration,
-			"nothing.com":       credentials.ErrNotSupported,
+			"noclient.com": credentials.ErrNoClient,
+			"nothing.com":  credentials.ErrNotFound,
 		},
 	}
 	g := grantable{
 		Granted: []string{
 			"credential:ready.com?action=proxy",
 			"credential:setup.com?action=proxy",
-			"credential:nointegration.com?action=proxy",
+			"credential:noclient.com?action=proxy",
 			"credential:nothing.com?action=proxy",
 		},
 		Withheld: []string{"credential:withheld.com?action=proxy"},
@@ -177,7 +177,7 @@ func TestCredentialEntriesStates(t *testing.T) {
 		order = append(order, e.Provider)
 	}
 	require.Equal(t, []string{
-		"nointegration.com", "nothing.com", "ready.com", "setup.com", "withheld.com",
+		"noclient.com", "nothing.com", "ready.com", "setup.com", "withheld.com",
 	}, order)
 
 	ready := byProvider["ready.com"]
@@ -199,7 +199,7 @@ func TestCredentialEntriesStates(t *testing.T) {
 		Fields: []credentialField{{Name: "apiKey", Label: "API key", Secret: true}},
 	}, setup.Connect)
 
-	none := byProvider["nointegration.com"]
+	none := byProvider["noclient.com"]
 	require.Equal(t, entryNeedsManager, none.State)
 	require.Equal(t, "Set this provider up in settings first.", none.Note)
 	require.Nil(t, none.Connect)
@@ -228,10 +228,10 @@ func TestCredentialEntriesStates(t *testing.T) {
 		}
 	})
 
-	t.Run("a ready provider with no integration offers no connect", func(t *testing.T) {
+	t.Run("a ready provider with no client offers no connect", func(t *testing.T) {
 		creds := creds
 		creds.optionErrs = map[credentials.ProviderID]error{
-			"ready.com": credentials.ErrNoIntegration,
+			"ready.com": credentials.ErrNoClient,
 		}
 		o := &OAuthServer{groups: fakeGroups{manage: true}, credentials: creds}
 		got, err := o.credentialEntries(t.Context(), testGroup, testMember,

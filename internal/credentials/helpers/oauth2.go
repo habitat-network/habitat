@@ -18,11 +18,10 @@ import (
 // building block. It implements credentials.RedirectConnector, Refresher and
 // TokenExporter, plus an Authorize method for Provider.
 //
-// The client ID comes from IntegrationConfig.ClientID. The client secret comes
-// from IntegrationConfig.Secret, which must be a CBOR map with the key
-// "client_secret" (the same map HMACWebhook reads under its SecretField). An
-// absent secret means a public client. If Scopes is empty,
-// IntegrationConfig.Scopes is used.
+// The client ID comes from Client.ID. The client secret comes from
+// Client.Secret, which must be a CBOR map with the key "client_secret" (the
+// same map HMACWebhook reads under its SecretField). An absent secret means a
+// public client.
 //
 // Credential.Data is the CBOR encoding of OAuth2Token.
 type OAuth2 struct {
@@ -40,7 +39,7 @@ type OAuth2Token struct {
 	RefreshToken string `cbor:"refresh_token"`
 }
 
-// clientSecretKey is the key of the client secret in IntegrationConfig.Secret.
+// clientSecretKey is the key of the client secret in Client.Secret.
 const clientSecretKey = "client_secret"
 
 // OAuth2Error is a failure from the provider's authorization or token
@@ -52,22 +51,22 @@ type oauth2Flow struct {
 	Verifier string `cbor:"verifier"`
 }
 
-// ClientSecret reads the client secret from an integration's Secret, a CBOR
-// map with the key "client_secret". An absent secret is a public client: "".
-func ClientSecret(in credentials.IntegrationConfig) (string, error) {
+// ClientSecret reads the client secret from a client's Secret, a CBOR map
+// with the key "client_secret". An absent secret is a public client: "".
+func ClientSecret(in credentials.Client) (string, error) {
 	if len(in.Secret) == 0 {
 		return "", nil
 	}
 	var m map[string]string
 	if err := cbor.Unmarshal(in.Secret, &m); err != nil {
-		return "", errors.New("oauth2: integration secret is not a CBOR map")
+		return "", errors.New("oauth2: client secret is not a CBOR map")
 	}
 	return m[clientSecretKey], nil
 }
 
-// EncodeClientSecret is the integration Secret holding secret as ClientSecret
+// EncodeClientSecret is the client Secret holding secret as ClientSecret
 // reads it. An empty secret is a public client: nil.
-func EncodeClientSecret(secret string) (credentials.IntegrationSecret, error) {
+func EncodeClientSecret(secret string) (credentials.ClientSecret, error) {
 	if secret == "" {
 		return nil, nil
 	}
@@ -79,17 +78,13 @@ func EncodeClientSecret(secret string) (credentials.IntegrationSecret, error) {
 }
 
 func (o OAuth2) config(
-	in credentials.IntegrationConfig,
+	in credentials.Client,
 	redirectURI string,
 ) (*oauth2.Config, error) {
-	scopes := o.Scopes
-	if len(scopes) == 0 {
-		scopes = in.Scopes
-	}
 	cfg := &oauth2.Config{
-		ClientID:    in.ClientID,
+		ClientID:    in.ID,
 		RedirectURL: redirectURI,
-		Scopes:      scopes,
+		Scopes:      o.Scopes,
 		Endpoint: oauth2.Endpoint{
 			AuthURL:   o.AuthURL,
 			TokenURL:  o.TokenURL,
@@ -107,7 +102,7 @@ func (o OAuth2) config(
 // Begin returns the provider's authorization URL. With PKCE the flow bytes hold
 // the code verifier for Complete.
 func (o OAuth2) Begin(_ context.Context, in credentials.BeginInput) (string, []byte, error) {
-	cfg, err := o.config(in.Integration, in.RedirectURI)
+	cfg, err := o.config(in.Client, in.RedirectURI)
 	if err != nil {
 		return "", nil, err
 	}
@@ -143,7 +138,7 @@ func (o OAuth2) Complete(
 	if code == "" {
 		return credentials.Credential{}, nil, errors.New("oauth2: callback has no code")
 	}
-	cfg, err := o.config(in.Integration, in.RedirectURI)
+	cfg, err := o.config(in.Client, in.RedirectURI)
 	if err != nil {
 		return credentials.Credential{}, nil, err
 	}
@@ -155,7 +150,7 @@ func (o OAuth2) Complete(
 		}
 		opts = append(opts, oauth2.VerifierOption(flow.Verifier))
 	}
-	tok, err := cfg.Exchange(withClient(ctx, in.Client), code, opts...)
+	tok, err := cfg.Exchange(withClient(ctx, in.HTTPClient), code, opts...)
 	if err != nil {
 		return credentials.Credential{}, nil, ScrubOAuth2Error(err)
 	}
@@ -178,7 +173,7 @@ func (o OAuth2) Refresh(
 		return credentials.Credential{}, fmt.Errorf(
 			"oauth2: no refresh token: %w", credentials.ErrReauthRequired)
 	}
-	cfg, err := o.config(src.Integration, "")
+	cfg, err := o.config(src.Client, "")
 	if err != nil {
 		return credentials.Credential{}, err
 	}

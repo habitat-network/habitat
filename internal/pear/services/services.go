@@ -26,7 +26,6 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
-	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
@@ -424,28 +423,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}
-	// pear's own OAuth clients, from flags: the MCP gateway's presets, whose
-	// integrations name them instead of storing a secret. One Google client
-	// serves every Google preset.
-	mcpGoogleSecret, err := helpers.EncodeClientSecret(cfg.MCPGoogle.Secret)
-	if err != nil {
-		return nil, fmt.Errorf("setup mcp google client: %w", err)
-	}
-	mcpSlackSecret, err := helpers.EncodeClientSecret(cfg.MCPSlack.Secret)
-	if err != nil {
-		return nil, fmt.Errorf("setup mcp slack client: %w", err)
-	}
-	presetApps := map[credentials.PresetID]credentials.PresetApp{}
-	if cfg.MCPGoogle.ClientID != "" {
-		presetApps[mcpgateway.AppGoogle] = credentials.PresetApp{
-			ClientID: cfg.MCPGoogle.ClientID, Secret: mcpGoogleSecret,
-		}
-	}
-	if cfg.MCPSlack.ClientID != "" {
-		presetApps[mcpgateway.AppSlack] = credentials.PresetApp{
-			ClientID: cfg.MCPSlack.ClientID, Secret: mcpSlackSecret,
-		}
-	}
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound.
@@ -456,7 +433,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		credentialRegistry,
 		credentials.WithMembership(s.Groups),
 		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
-		credentials.WithPresetSecrets(presetApps),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential store: %w", err)
@@ -544,7 +520,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		)
 	}
 
-	// Org-configured MCP servers, their OAuth clients as integrations, and
+	// Org-configured MCP servers, their OAuth clients as org clients, and
 	// members' sign-ins to them as connections. Org admins choose the
 	// servers' URLs, so OAuth discovery and requests to them only reach
 	// public addresses unless allowed for development.

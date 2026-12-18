@@ -13,8 +13,8 @@
 //     Adding the server discovers its authorization server and registers pear
 //     as a client of it, by Dynamic Client Registration unless the admin
 //     supplies a pre-registered client; the client and the discovered
-//     endpoints are stored as an integration of the credentials store's mcp
-//     provider, named "mcp:" + the server's name. Each member then connects with
+//     endpoints are stored as the org's credentials store client of app
+//     "mcp", named for the server. Each member then connects with
 //     StartAuthorization, which returns the authorization URL to send their
 //     browser to, and CompleteAuthorization, called from pear's OAuth callback.
 //   - AuthTypeToken: each member supplies their own bearer token (for example

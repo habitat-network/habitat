@@ -80,101 +80,23 @@ func TestStoreCompleteConnectionByStateRejectsOrgFlow(t *testing.T) {
 	require.Empty(t, conns)
 }
 
-func TestStorePresetIntegrationUsesFlagSecret(t *testing.T) {
-	secret := credentials.IntegrationSecret("flag-secret")
-	s, db, _ := newStore(
-		t,
-		credentials.WithPresetSecrets(map[credentials.PresetID]credentials.PresetApp{
-			"google": {ClientID: "cid", Secret: secret},
-		}),
-	)
-	integ, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "google", Preset: "google",
-	})
-	require.NoError(t, err)
-	require.Equal(t, credentials.PresetID("google"), integ.Preset)
-	require.True(t, integ.HasSecret)
-
-	var enc string
-	require.NoError(t, db.Raw(
-		"SELECT secret_enc FROM credential_integrations WHERE id = ?", integ.ID,
-	).Scan(&enc).Error)
-	require.Empty(t, enc)
-
-	in := formInput()
-	in.Integration = integ.ID
-	conn, err := s.ImportConnection(t.Context(), in, credentials.Credential{Data: []byte("t")})
-	require.NoError(t, err)
-	_, src, err := s.LoadSource(t.Context(), orgA, conn.ID)
-	require.NoError(t, err)
-	require.Equal(t, "cid", src.Integration.ClientID)
-	require.Equal(t, secret, src.Integration.Secret)
-
-	listed, err := s.ListIntegrations(t.Context(), orgA)
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
-	require.Equal(t, credentials.PresetID("google"), listed[0].Preset)
-	require.True(t, listed[0].HasSecret)
-}
-
-func TestStorePresetIntegrationKeepsRowClientID(t *testing.T) {
-	s, _, _ := newStore(
-		t,
-		credentials.WithPresetSecrets(map[credentials.PresetID]credentials.PresetApp{
-			"google": {ClientID: "cid", Secret: credentials.IntegrationSecret("s")},
-		}),
-	)
-	integ, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "google", Preset: "google", ClientID: "mine",
-	})
-	require.NoError(t, err)
-	in := formInput()
-	in.Integration = integ.ID
-	conn, err := s.ImportConnection(t.Context(), in, credentials.Credential{Data: []byte("t")})
-	require.NoError(t, err)
-	_, src, err := s.LoadSource(t.Context(), orgA, conn.ID)
-	require.NoError(t, err)
-	require.Equal(t, "mine", src.Integration.ClientID)
-}
-
-func TestStorePresetIntegrationRejectsSecretAndUnknownPreset(t *testing.T) {
-	s, _, _ := newStore(
-		t,
-		credentials.WithPresetSecrets(map[credentials.PresetID]credentials.PresetApp{
-			"google": {ClientID: "cid"},
-		}),
-	)
-	_, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "both", Preset: "google",
-		Secret: credentials.IntegrationSecret("s"),
-	})
-	require.Error(t, err)
-	_, err = s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "unknown", Preset: "nope",
-	})
-	require.Error(t, err)
-	listed, err := s.ListIntegrations(t.Context(), orgA)
-	require.NoError(t, err)
-	require.Empty(t, listed)
-}
-
-func TestStoreListIntegrationConnections(t *testing.T) {
+func TestStoreListClientConnections(t *testing.T) {
 	s, _, _ := newStore(t)
-	x, err := s.PutIntegration(t.Context(), orgA,
-		credentials.NewIntegration{Provider: "fake.example", Name: "x"})
+	x, err := s.PutClient(t.Context(), orgA,
+		credentials.NewClient{App: "fake", Name: "x", ClientID: "x"})
 	require.NoError(t, err)
-	y, err := s.PutIntegration(t.Context(), orgA,
-		credentials.NewIntegration{Provider: "fake.example", Name: "y"})
+	y, err := s.PutClient(t.Context(), orgA,
+		credentials.NewClient{App: "fake", Name: "y", ClientID: "y"})
 	require.NoError(t, err)
 
-	add := func(m, name string, integ credentials.IntegrationID) {
+	add := func(m, name string, client credentials.ClientID) {
 		in := formInput()
 		in.Member = syntax.DID("did:plc:" + m)
 		if m == "" {
 			in.Member = ""
 		}
 		in.Name = name
-		in.Integration = integ
+		in.Client = client
 		_, err := s.ImportConnection(t.Context(), in, credentials.Credential{Data: []byte("t")})
 		require.NoError(t, err)
 	}
@@ -183,14 +105,14 @@ func TestStoreListIntegrationConnections(t *testing.T) {
 	add("a", "other", y.ID)
 	add("", "org", x.ID)
 
-	got, err := s.ListIntegrationConnections(t.Context(), orgA, x.ID)
+	got, err := s.ListClientConnections(t.Context(), orgA, x.ID)
 	require.NoError(t, err)
 	require.Len(t, got, 3)
 	require.Equal(t, "org", got[0].Name)
 	require.Equal(t, "did:plc:a", string(got[1].Member))
 	require.Equal(t, "did:plc:b", string(got[2].Member))
 
-	got, err = s.ListIntegrationConnections(t.Context(), orgB, x.ID)
+	got, err = s.ListClientConnections(t.Context(), orgB, x.ID)
 	require.NoError(t, err)
 	require.Empty(t, got)
 }

@@ -34,9 +34,7 @@ func TestProviderAuthorizeConfigOverride(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "https://x.example.com", http.NoBody)
 	err := anthropic.New().Authorizer.Authorize(r, credentials.Source{
 		Credential: credentials.Credential{Data: []byte("sk-1")},
-		Integration: credentials.IntegrationConfig{
-			Config: credentials.Params{"header": "X-Custom", "format": "Token %s"},
-		},
+		Params:     credentials.Params{"header": "X-Custom", "format": "Token %s"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Token sk-1", r.Header.Get("X-Custom"))
@@ -49,13 +47,13 @@ func TestProviderSubmit(t *testing.T) {
 	require.NotNil(t, fc)
 	ctx := context.Background()
 
-	_, _, err := fc.Submit(ctx, map[string]string{}, credentials.IntegrationConfig{})
+	_, _, err := fc.Submit(ctx, map[string]string{}, credentials.Client{})
 	require.Error(t, err)
 
 	cred, params, err := fc.Submit(
 		ctx,
 		map[string]string{"apiKey": "k"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Equal(t, "k", string(cred.Data))
@@ -64,7 +62,7 @@ func TestProviderSubmit(t *testing.T) {
 	_, params, err = fc.Submit(
 		ctx,
 		map[string]string{"apiKey": "k", "baseUrl": "https://p.example.com"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Equal(t, credentials.Params{"baseUrl": "https://p.example.com"}, params)
@@ -72,7 +70,7 @@ func TestProviderSubmit(t *testing.T) {
 	_, _, err = fc.Submit(
 		ctx,
 		map[string]string{"apiKey": "k", "baseUrl": "nope"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 }

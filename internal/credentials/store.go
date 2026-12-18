@@ -22,8 +22,7 @@ import (
 )
 
 type (
-	ConnectionID  string
-	IntegrationID string
+	ConnectionID string
 	// ConsumerID names a consumer of connections, such as "pear:mcp-gateway".
 	ConsumerID string
 )
@@ -37,50 +36,20 @@ const (
 )
 
 var (
-	ErrNotFound         = errors.New("credentials: not found")
-	ErrIntegrationInUse = errors.New("credentials: integration in use by a connection")
-	ErrUnknownProvider  = errors.New("credentials: unknown provider")
-	ErrNameTaken        = errors.New("credentials: name taken")
+	ErrNotFound        = errors.New("credentials: not found")
+	ErrUnknownProvider = errors.New("credentials: unknown provider")
+	ErrNameTaken       = errors.New("credentials: name taken")
 )
-
-// Integration is an org's registered application for a provider. The client
-// secret is never returned: HasSecret says whether one is stored.
-type Integration struct {
-	ID       IntegrationID
-	Org      syntax.DID
-	Provider ProviderID
-	Name     string
-	ClientID string
-	Scopes   []string
-	Config   Params
-	// Preset, when set, names the PresetApp supplying the secret; none is stored.
-	Preset    PresetID
-	HasSecret bool
-}
-
-// NewIntegration is an integration to create or update, by name.
-type NewIntegration struct {
-	Provider ProviderID
-	Name     string
-	ClientID string
-	Scopes   []string
-	Config   Params
-	// Secret is stored sealed. Empty keeps the stored secret on an update.
-	Secret IntegrationSecret
-	// Preset uses pear's own app of that name for the secret (and the client
-	// ID, if ClientID is empty). It excludes Secret.
-	Preset PresetID
-	// Actor is who makes the change, for the audit event.
-	Actor syntax.DID
-}
 
 // Connection is a credential held for an org or one of its members. The
 // credential is never returned: HasCredential says whether one is stored.
 type Connection struct {
-	ID               ConnectionID
-	Org, Member      syntax.DID
-	Provider         ProviderID
-	Integration      IntegrationID
+	ID          ConnectionID
+	Org, Member syntax.DID
+	Provider    ProviderID
+	// Client is the org's client the connection was made with; "" for
+	// Habitat's, or for a provider with no app.
+	Client           ClientID
 	Name             string
 	Params           Params
 	Status           Status
@@ -107,7 +76,7 @@ func (neverPaused) Paused(context.Context, syntax.DID, ConsumerID) (bool, error)
 	return false, nil
 }
 
-// Store persists integrations, connections and audit events, and
+// Store persists org clients, connections and audit events, and
 // holds the credentials sealed.
 type Store struct {
 	db       *gorm.DB
@@ -119,8 +88,7 @@ type Store struct {
 	public   *http.Client
 	private  *http.Client
 	now      func() time.Time
-	presets  map[ProviderID]IntegrationConfig
-	apps     map[PresetID]PresetApp
+	clients  map[AppID]Client
 	events   *eventBuffer
 	// margin is how long before expiry an access token is refreshed.
 	margin time.Duration
@@ -145,26 +113,6 @@ func WithHTTPClients(public, private *http.Client) Option {
 }
 
 func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = now } }
-
-// WithPresets sets pear's own apps, used by connections with no integration.
-func WithPresets(p map[ProviderID]IntegrationConfig) Option {
-	return func(s *Store) { s.presets = p }
-}
-
-// PresetID names one of pear's own apps, configured with WithPresetSecrets.
-type PresetID string
-
-// PresetApp is pear's own OAuth client. Secret has the format the provider
-// reads from an integration secret; the store treats it as opaque.
-type PresetApp struct {
-	ClientID string
-	Secret   IntegrationSecret
-}
-
-// WithPresetSecrets sets the apps that integrations may name with Preset.
-func WithPresetSecrets(m map[PresetID]PresetApp) Option {
-	return func(s *Store) { s.apps = m }
-}
 
 func NewStore(
 	db *gorm.DB,
@@ -202,8 +150,7 @@ func NewStore(
 	return s, nil
 }
 
-func integrationAAD(id string) string { return "credential_integrations|" + id + "|secret_enc" }
-func connectionAAD(id string) string  { return "credential_connections|" + id + "|credential_enc" }
+func connectionAAD(id string) string { return "credential_connections|" + id + "|credential_enc" }
 
 func marshalJSON(v any) (datatypes.JSON, error) {
 	b, err := json.Marshal(v)
@@ -223,32 +170,13 @@ func unmarshalJSON(b datatypes.JSON, dst any) error {
 	return nil
 }
 
-func (s *Store) integration(r integrationRow) (Integration, error) {
-	in := Integration{
-		ID:        IntegrationID(r.ID),
-		Org:       syntax.DID(r.OrgDID),
-		Provider:  ProviderID(r.Provider),
-		Name:      r.Name,
-		ClientID:  r.ClientID,
-		Preset:    PresetID(r.Preset),
-		HasSecret: r.SecretEnc != "" || len(s.apps[PresetID(r.Preset)].Secret) > 0,
-	}
-	if err := unmarshalJSON(r.Scopes, &in.Scopes); err != nil {
-		return Integration{}, err
-	}
-	if err := unmarshalJSON(r.Config, &in.Config); err != nil {
-		return Integration{}, err
-	}
-	return in, nil
-}
-
 func (r connectionRow) connection() (Connection, error) {
 	c := Connection{
 		ID:               ConnectionID(r.ID),
 		Org:              syntax.DID(r.OrgDID),
 		Member:           syntax.DID(r.MemberDID),
 		Provider:         ProviderID(r.Provider),
-		Integration:      IntegrationID(r.IntegrationID),
+		Client:           ClientID(r.ClientID),
 		Name:             r.Name,
 		Status:           Status(r.Status),
 		HasCredential:    r.CredentialEnc != "",
@@ -269,129 +197,9 @@ func (r connectionRow) connection() (Connection, error) {
 	return c, nil
 }
 
-// PutIntegration creates the org's integration called in.Name, or updates it.
-// An empty in.Secret keeps the stored one.
-func (s *Store) PutIntegration(
-	ctx context.Context,
-	org syntax.DID,
-	in NewIntegration,
-) (Integration, error) {
-	if _, ok := s.reg.Get(in.Provider); !ok {
-		return Integration{}, ErrUnknownProvider
-	}
-	if in.Name == "" {
-		return Integration{}, errors.New("credentials: integration name is required")
-	}
-	if in.Preset != "" {
-		if len(in.Secret) > 0 {
-			return Integration{}, errors.New("credentials: a preset integration stores no secret")
-		}
-		if _, ok := s.apps[in.Preset]; !ok {
-			return Integration{}, fmt.Errorf("credentials: unknown preset %q", in.Preset)
-		}
-	}
-	scopes, err := marshalJSON(in.Scopes)
-	if err != nil {
-		return Integration{}, err
-	}
-	config, err := marshalJSON(in.Config)
-	if err != nil {
-		return Integration{}, err
-	}
-	var out integrationRow
-	created := false
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row integrationRow
-		err := tx.Where("org_did = ? AND name = ?", org, in.Name).Take(&row).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			created = true
-			row = integrationRow{
-				ID:        uuid.NewString(),
-				OrgDID:    string(org),
-				Name:      in.Name,
-				CreatedAt: s.now(),
-			}
-		case err != nil:
-			return err
-		case ProviderID(row.Provider) != in.Provider:
-			return ErrNameTaken
-		}
-		row.Provider = string(in.Provider)
-		row.ClientID = in.ClientID
-		row.Scopes = scopes
-		row.Config = config
-		row.Preset = string(in.Preset)
-		row.UpdatedAt = s.now()
-		if in.Preset != "" {
-			row.SecretEnc = ""
-		}
-		if len(in.Secret) > 0 {
-			enc, err := s.sealer.Seal(integrationAAD(row.ID), in.Secret)
-			if err != nil {
-				return fmt.Errorf("credentials: seal integration secret: %w", err)
-			}
-			row.SecretEnc = enc
-		}
-		if err := tx.Save(&row).Error; err != nil {
-			return err
-		}
-		out = row
-		return nil
-	})
-	if err != nil {
-		return Integration{}, err
-	}
-	action := actionIntegrationUpdate
-	if created {
-		action = actionIntegrationCreate
-	}
-	s.record(
-		ctx,
-		Event{Org: org, Actor: in.Actor, Action: action, Outcome: outcomeOK, Detail: out.ID},
-	)
-	return s.integration(out)
-}
-
 // sameHosts reports whether a and b hold the same rules, in any order.
 func sameHosts(a, b []HostRule) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
-}
-
-// DeleteIntegration fails with ErrIntegrationInUse while a connection uses
-// it. by is who deletes it, for the audit event.
-func (s *Store) DeleteIntegration(
-	ctx context.Context,
-	org syntax.DID,
-	id IntegrationID,
-	by syntax.DID,
-) error {
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row integrationRow
-		if err := tx.Where("org_did = ? AND id = ?", org, id).Take(&row).Error; err != nil {
-			return notFound(err)
-		}
-		var n int64
-		if err := tx.Model(&connectionRow{}).
-			Where("integration_id = ?", id).Count(&n).Error; err != nil {
-			return err
-		}
-		if n > 0 {
-			return ErrIntegrationInUse
-		}
-		return tx.Delete(&row).Error
-	})
-	if err != nil {
-		return err
-	}
-	s.record(ctx, Event{
-		Org:     org,
-		Actor:   by,
-		Action:  actionIntegrationDelete,
-		Outcome: outcomeOK,
-		Detail:  string(id),
-	})
-	return nil
 }
 
 func notFound(err error) error {
@@ -399,47 +207,6 @@ func notFound(err error) error {
 		return ErrNotFound
 	}
 	return err
-}
-
-func (s *Store) ListIntegrations(ctx context.Context, org syntax.DID) ([]Integration, error) {
-	var rows []integrationRow
-	if err := s.db.WithContext(ctx).Where("org_did = ?", org).
-		Order("name").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make([]Integration, 0, len(rows))
-	for _, r := range rows {
-		in, err := s.integration(r)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, in)
-	}
-	return out, nil
-}
-
-// ListIntegrationConnections lists every connection, the org's and its
-// members', on the org's integration id, ordered by member then name.
-func (s *Store) ListIntegrationConnections(
-	ctx context.Context,
-	org syntax.DID,
-	id IntegrationID,
-) ([]Connection, error) {
-	var rows []connectionRow
-	if err := s.db.WithContext(ctx).
-		Where("org_did = ? AND integration_id = ?", org, id).
-		Order("member_did, name").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make([]Connection, 0, len(rows))
-	for _, r := range rows {
-		c, err := r.connection()
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, nil
 }
 
 func (s *Store) getRow(
@@ -524,8 +291,8 @@ func (s *Store) DeleteConnection(
 	return nil
 }
 
-// loadSource decrypts a connection's credential and its integration's
-// secret. A connection with no integration uses the provider's preset, if any.
+// loadSource decrypts a connection's credential and opens the client it was
+// made with.
 func (s *Store) loadSource(ctx context.Context, row connectionRow) (Provider, Source, error) {
 	p, ok := s.reg.Get(ProviderID(row.Provider))
 	if !ok {
@@ -544,63 +311,12 @@ func (s *Store) loadSource(ctx context.Context, row connectionRow) (Provider, So
 			return Provider{}, Source{}, fmt.Errorf("credentials: open credential: %w", err)
 		}
 	}
-	cfg, err := s.integrationConfig(
-		ctx,
-		s.db,
-		syntax.DID(row.OrgDID),
-		IntegrationID(row.IntegrationID),
-		p.ID,
-	)
+	client, err := s.usedClient(ctx, syntax.DID(row.OrgDID), p, ClientID(row.ClientID))
 	if err != nil {
 		return Provider{}, Source{}, err
 	}
-	src.Integration = cfg
+	src.Client = client
 	return p, src, nil
-}
-
-// integrationConfig loads the config of the org's integration id for provider,
-// opening its secret. An empty id uses the provider's preset, if any.
-func (s *Store) integrationConfig(
-	ctx context.Context,
-	db *gorm.DB,
-	org syntax.DID,
-	id IntegrationID,
-	provider ProviderID,
-) (IntegrationConfig, error) {
-	if id == "" {
-		return s.presets[provider], nil
-	}
-	var ir integrationRow
-	if err := db.WithContext(ctx).Where("org_did = ? AND id = ?", org, id).
-		Take(&ir).Error; err != nil {
-		return IntegrationConfig{}, notFound(err)
-	}
-	if ProviderID(ir.Provider) != provider {
-		return IntegrationConfig{}, ErrNotFound
-	}
-	cfg := IntegrationConfig{ClientID: ir.ClientID}
-	if err := unmarshalJSON(ir.Scopes, &cfg.Scopes); err != nil {
-		return IntegrationConfig{}, err
-	}
-	if err := unmarshalJSON(ir.Config, &cfg.Config); err != nil {
-		return IntegrationConfig{}, err
-	}
-	if ir.Preset != "" {
-		app, ok := s.apps[PresetID(ir.Preset)]
-		if !ok {
-			return IntegrationConfig{}, fmt.Errorf("credentials: unknown preset %q", ir.Preset)
-		}
-		cfg.Secret = app.Secret
-		if cfg.ClientID == "" {
-			cfg.ClientID = app.ClientID
-		}
-	}
-	if ir.SecretEnc != "" {
-		if err := s.sealer.Open(integrationAAD(ir.ID), ir.SecretEnc, &cfg.Secret); err != nil {
-			return IntegrationConfig{}, fmt.Errorf("credentials: open integration secret: %w", err)
-		}
-	}
-	return cfg, nil
 }
 
 // saveCredential seals c into the connection's row within tx.
@@ -653,7 +369,7 @@ func (s *Store) insertConnection(
 	ctx context.Context,
 	org, member syntax.DID,
 	provider ProviderID,
-	integration IntegrationID,
+	client ClientID,
 	name string,
 	params Params,
 	c Credential,
@@ -665,16 +381,16 @@ func (s *Store) insertConnection(
 	id := ConnectionID(uuid.NewString())
 	now := s.now()
 	row := connectionRow{
-		ID:            string(id),
-		OrgDID:        string(org),
-		MemberDID:     string(member),
-		Provider:      string(provider),
-		IntegrationID: string(integration),
-		Name:          name,
-		Params:        pj,
-		Status:        string(StatusActive),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:        string(id),
+		OrgDID:    string(org),
+		MemberDID: string(member),
+		Provider:  string(provider),
+		ClientID:  string(client),
+		Name:      name,
+		Params:    pj,
+		Status:    string(StatusActive),
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return s.createConnection(tx, row, c)

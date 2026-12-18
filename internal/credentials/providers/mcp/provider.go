@@ -3,10 +3,11 @@
 // https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
 // or a personal access token they paste.
 //
-// An integration holds the server's discovered OAuth endpoints in its Config
-// (see helpers.MCPOAuthEndpoints), the OAuth client ID, and the client secret
-// in Secret as the CBOR map {"client_secret": ...} that helpers.OAuth2 reads;
-// no secret means a public client. A connection's params name the server in
+// Each server's client, a row of the org's named for the server, holds the
+// server's discovered OAuth endpoints and scopes in its Config (see
+// helpers.MCPOAuthEndpoints), the OAuth client ID, and the client secret in
+// Secret as the CBOR map {"client_secret": ...} that helpers.OAuth2 reads; no
+// secret means a public client. A connection's params name the server in
 // "url". Credential.Data is the CBOR encoding of helpers.OAuth2Token.
 package mcp
 
@@ -83,31 +84,27 @@ func tokenType(t string) string {
 	return (&oauth2.Token{TokenType: t}).Type()
 }
 
-// settings is an integration's OAuth endpoints and client.
+// settings is a server client's OAuth endpoints and client.
 type settings struct {
 	ep  helpers.MCPOAuthEndpoints
 	cfg *oauth2.Config
 }
 
-func newSettings(in credentials.IntegrationConfig, redirectURI string) (settings, error) {
+func newSettings(in credentials.Client, redirectURI string) (settings, error) {
 	ep, err := helpers.MCPOAuthEndpointsFrom(in.Config)
 	if err != nil {
 		return settings{}, err
 	}
 	if ep.AuthURL == "" || ep.TokenURL == "" {
-		return settings{}, errors.New("mcp: integration has no oauth endpoints")
-	}
-	scopes := in.Scopes
-	if len(scopes) == 0 {
-		scopes = ep.Scopes
+		return settings{}, errors.New("mcp: client has no oauth endpoints")
 	}
 	cfg := &oauth2.Config{
-		ClientID: in.ClientID,
+		ClientID: in.ID,
 		Endpoint: oauth2.Endpoint{
 			AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, AuthStyle: ep.AuthStyle,
 		},
 		RedirectURL: redirectURI,
-		Scopes:      scopes,
+		Scopes:      ep.Scopes,
 	}
 	if cfg.ClientSecret, err = helpers.ClientSecret(in); err != nil {
 		return settings{}, err
@@ -127,7 +124,7 @@ type flow struct {
 // on the first consent, or when consent is forced. Servers that don't know
 // these parameters ignore them.
 func (provider) Begin(_ context.Context, in credentials.BeginInput) (string, []byte, error) {
-	st, err := newSettings(in.Integration, in.RedirectURI)
+	st, err := newSettings(in.Client, in.RedirectURI)
 	if err != nil {
 		return "", nil, err
 	}
@@ -152,7 +149,7 @@ func (provider) Complete(
 	ctx context.Context,
 	in credentials.CompleteInput,
 ) (credentials.Credential, credentials.Params, error) {
-	st, err := newSettings(in.Integration, in.RedirectURI)
+	st, err := newSettings(in.Client, in.RedirectURI)
 	if err != nil {
 		return credentials.Credential{}, nil, err
 	}
@@ -173,8 +170,8 @@ func (provider) Complete(
 	if err := cbor.Unmarshal(in.Flow, &f); err != nil || f.Verifier == "" {
 		return credentials.Credential{}, nil, errors.New("mcp: flow has no PKCE verifier")
 	}
-	if in.Client != nil {
-		ctx = context.WithValue(ctx, oauth2.HTTPClient, in.Client)
+	if in.HTTPClient != nil {
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, in.HTTPClient)
 	}
 	tok, err := st.cfg.Exchange(ctx, code,
 		oauth2.VerifierOption(f.Verifier),
@@ -220,7 +217,7 @@ func (provider) Refresh(
 		return credentials.Credential{}, fmt.Errorf(
 			"mcp: no refresh token: %w", credentials.ErrReauthRequired)
 	}
-	st, err := newSettings(src.Integration, "")
+	st, err := newSettings(src.Client, "")
 	if err != nil {
 		return credentials.Credential{}, err
 	}
@@ -301,7 +298,7 @@ func (provider) Fields() []credentials.Field {
 func (provider) Submit(
 	_ context.Context,
 	values map[string]string,
-	_ credentials.IntegrationConfig,
+	_ credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	token := values[tokenField]
 	if token == "" {

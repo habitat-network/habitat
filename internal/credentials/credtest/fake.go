@@ -29,6 +29,8 @@ type FakeProvider struct {
 	AuthorizeFunc func(*http.Request, credentials.Source) error
 	// TLSConfigFunc scripts TLSConfig; nil returns no config.
 	TLSConfigFunc func(credentials.Source) (*tls.Config, error)
+	// BeginFunc, if set, sees each Begin's input.
+	BeginFunc func(credentials.BeginInput)
 }
 
 func NewFake(id credentials.ProviderID, host string) *FakeProvider {
@@ -78,6 +80,9 @@ func (f *FakeProvider) Authorize(req *http.Request, src credentials.Source) erro
 
 // Begin returns "https://<Host>/authorize?state=<State>" and the state as the flow.
 func (f *FakeProvider) Begin(_ context.Context, in credentials.BeginInput) (string, []byte, error) {
+	if f.BeginFunc != nil {
+		f.BeginFunc(in)
+	}
 	u := url.URL{
 		Scheme:   "https",
 		Host:     f.Host,
@@ -104,7 +109,7 @@ func (f *FakeProvider) Fields() []credentials.Field {
 func (f *FakeProvider) Submit(
 	_ context.Context,
 	values map[string]string,
-	_ credentials.IntegrationConfig,
+	_ credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	return credentials.Credential{Data: []byte(values["token"])}, nil, nil
 }

@@ -384,7 +384,7 @@ type tlsKey struct {
 }
 
 type tlsEntry struct {
-	// fingerprint identifies the credential and integration secret the
+	// fingerprint identifies the credential and client secret the
 	// transport was built from; a change drops the transport.
 	fingerprint [sha256.Size]byte
 	rt          http.RoundTripper
@@ -444,12 +444,12 @@ func tlsTransport(
 }
 
 // tlsFingerprint digests what a provider's TLS config may derive from: the
-// sealed credential and the integration secret. It is kept in memory only.
+// sealed credential and the client secret. It is kept in memory only.
 func tlsFingerprint(row connectionRow, src Source) [sha256.Size]byte {
 	h := sha256.New()
 	h.Write([]byte(row.CredentialEnc))
 	h.Write([]byte{0})
-	h.Write(src.Integration.Secret)
+	h.Write(src.Client.Secret)
 	var out [sha256.Size]byte
 	h.Sum(out[:0])
 	return out

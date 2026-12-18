@@ -171,15 +171,15 @@ var sealedColumns = []sealedColumn{
 		newValue: func() any { return &Credential{} },
 	},
 	{
-		table:    integrationRow{}.TableName(),
+		table:    clientRow{}.TableName(),
 		column:   "secret_enc",
-		aad:      integrationAAD,
-		newValue: func() any { return &IntegrationSecret{} },
+		aad:      clientAAD,
+		newValue: func() any { return &ClientSecret{} },
 	},
 }
 
 // Reencrypt re-seals, with the keyset's primary key, every connection
-// credential and integration secret sealed with another key, so a retired
+// credential and client secret sealed with another key, so a retired
 // key can be removed from the keyset once a run has finished. It returns how
 // many values it rewrote. A value that cannot be opened is skipped and
 // logged by its row's ID. A value written meanwhile is left as written.

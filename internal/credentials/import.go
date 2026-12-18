@@ -18,9 +18,9 @@ func (s *Store) ImportConnection(
 	if in.Reconnect != "" {
 		return Connection{}, errors.New("credentials: an import cannot reconnect")
 	}
-	p, cfg, err := s.connectTarget(ctx, in)
+	p, client, err := s.connectTarget(ctx, &in)
 	if err != nil {
 		return Connection{}, err
 	}
-	return s.finishConnect(ctx, p, cfg, in, cred, in.Params, detailImport)
+	return s.finishConnect(ctx, p, client, in, cred, in.Params, detailImport)
 }

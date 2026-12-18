@@ -35,7 +35,7 @@ func TestGenericAPIKeyHostValidation(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.host, func(t *testing.T) {
 			cred, params, err := fc.Submit(context.Background(),
-				map[string]string{"host": c.host, "apiKey": "k"}, credentials.IntegrationConfig{})
+				map[string]string{"host": c.host, "apiKey": "k"}, credentials.Client{})
 			if !c.ok {
 				require.Error(t, err)
 				return
