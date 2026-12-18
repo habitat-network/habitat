@@ -435,17 +435,13 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound.
-	habitatClients, err := habitatCredentialClients(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("setup credential clients: %w", err)
-	}
 	s.Credentials, err = credentials.NewStore(
 		s.DB,
 		cfg.CredentialSealer,
 		secretKV,
 		credentialRegistry,
 		credentials.WithMembership(s.Groups),
-		credentials.WithClients(habitatClients),
+		credentials.WithClients(habitatCredentialClients(cfg)),
 		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
 	)
 	if err != nil {
@@ -644,21 +640,18 @@ const fedSearchSnippetLength = 300
 
 // habitatCredentialClients is Habitat's shared OAuth client for each app whose
 // client ID is configured.
-func habitatCredentialClients(cfg Config) (map[credentials.AppID]credentials.Client, error) {
+func habitatCredentialClients(cfg Config) map[credentials.AppID]credentials.Client {
 	clients := map[credentials.AppID]credentials.Client{}
 	if g := cfg.CredentialGoogle; g.ClientID != "" {
-		secret, err := helpers.EncodeClientSecret(g.Secret)
-		if err != nil {
-			return nil, fmt.Errorf("google: %w", err)
-		}
-		clients[google.App] = credentials.Client{ID: g.ClientID, Secret: secret}
+		clients[google.App] = credentials.Client{ID: g.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: g.Secret,
+		}}
 	}
 	if sl := cfg.CredentialSlack; sl.ClientID != "" {
-		secret, err := slack.EncodeSecret(sl.Secret, sl.SigningSecret)
-		if err != nil {
-			return nil, fmt.Errorf("slack: %w", err)
-		}
-		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secret: secret}
+		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: sl.Secret,
+			slack.SigningSecretKey:  sl.SigningSecret,
+		}}
 	}
-	return clients, nil
+	return clients
 }

@@ -74,7 +74,7 @@ func TestReencrypt(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, old.Close()) })
 
 	in, err := old.PutClient(ctx, orgA, credentials.NewClient{
-		App: "fake", ClientID: "cid", Secret: credentials.ClientSecret("client-5ecret"),
+		App: "fake", ClientID: "cid", Secrets: map[string]string{"client_secret": "client-5ecret"},
 	})
 	require.NoError(t, err)
 	var conns []credentials.ConnectionID
@@ -118,7 +118,7 @@ func TestReencrypt(t *testing.T) {
 		_, src, err := s.LoadSource(ctx, orgA, id)
 		require.NoError(t, err)
 		require.Equal(t, "token-"+[]string{"a", "b", "c"}[i], string(src.Credential.Data))
-		require.Equal(t, credentials.ClientSecret("client-5ecret"), src.Client.Secret)
+		require.Equal(t, map[string]string{"client_secret": "client-5ecret"}, src.Client.Secrets)
 	}
 
 	rewritten, err = s.Reencrypt(ctx)

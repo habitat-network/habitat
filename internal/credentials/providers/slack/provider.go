@@ -7,7 +7,7 @@
 // is what Slack's MCP server takes. Either is sent as a bearer token. A
 // connection's Account is the workspace's name.
 //
-// The client secret is a CBOR map with "client_secret" and "signing_secret":
+// The client's Secrets hold helpers.ClientSecretKey and SigningSecretKey:
 // the signing secret belongs to the Slack app, not to a workspace, so it
 // lives with the client.
 package slack
@@ -70,12 +70,9 @@ var MemberScopes = []string{
 	"lists:read", "lists:write", "todos:read", "todos:write", "files:write",
 }
 
-// Keys of the client secret's CBOR map. clientSecretKey is the one
-// helpers.ClientSecret reads.
-const (
-	clientSecretKey  = "client_secret"
-	signingSecretKey = "signing_secret"
-)
+// SigningSecretKey is the key of the app's signing secret in Client.Secrets,
+// beside helpers.ClientSecretKey.
+const SigningSecretKey = "signing_secret"
 
 // Params a connection keeps, besides credentials.AccountParam.
 const (
@@ -300,12 +297,8 @@ func (c connector) exchange(
 	client credentials.Client,
 	form url.Values,
 ) (tokenResponse, error) {
-	secret, err := helpers.ClientSecret(client)
-	if err != nil {
-		return tokenResponse{}, err
-	}
 	form.Set("client_id", client.ID)
-	if secret != "" {
+	if secret := client.Secrets[helpers.ClientSecretKey]; secret != "" {
 		form.Set("client_secret", secret)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL(k),
@@ -382,11 +375,7 @@ type verifier struct{ now func() time.Time }
 // app's signing secret of "v0:<timestamp>:<body>", with the timestamp
 // within five minutes of now.
 func (v verifier) VerifyWebhook(src credentials.Source, body []byte, headers http.Header) error {
-	var secrets map[string]string
-	if err := cbor.Unmarshal(src.Client.Secret, &secrets); err != nil {
-		return credentials.ErrInvalidSignature
-	}
-	secret := secrets[signingSecretKey]
+	secret := src.Client.Secrets[SigningSecretKey]
 	if secret == "" {
 		return credentials.ErrInvalidSignature
 	}
@@ -412,17 +401,4 @@ func (v verifier) VerifyWebhook(src credentials.Source, body []byte, headers htt
 		return credentials.ErrInvalidSignature
 	}
 	return nil
-}
-
-// EncodeSecret builds the client secret blob Habitat's and an org's client
-// use: the app's client secret, which helpers.ClientSecret reads, and its
-// signing secret.
-func EncodeSecret(clientSecret, signingSecret string) (credentials.ClientSecret, error) {
-	b, err := cbor.Marshal(map[string]string{
-		clientSecretKey: clientSecret, signingSecretKey: signingSecret,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("slack: encode client secret: %w", err)
-	}
-	return b, nil
 }

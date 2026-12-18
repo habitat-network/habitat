@@ -294,10 +294,8 @@ func connectionIDs(conns []credentials.Connection) []credentials.ConnectionID {
 // answers ErrPresetNotConfigured when a member signs in.
 func TestStartAuthorizationProviderClientGone(t *testing.T) {
 	s := newStore(t)
-	secret, err := slack.EncodeSecret("slack-secret", "signing-secret")
-	require.NoError(t, err)
 	c, err := s.creds.PutClient(t.Context(), org, credentials.NewClient{
-		App: slack.App, ClientID: "org-slack", Secret: secret, Actor: alice,
+		App: slack.App, ClientID: "org-slack", Secrets: slackSecrets(), Actor: alice,
 	})
 	require.NoError(t, err)
 	s.addSlack(t)

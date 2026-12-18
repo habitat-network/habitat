@@ -478,15 +478,15 @@ func (s *store) putClient(
 	}
 	config := ep.Config()
 	config["url"] = ns.URL
-	secret, err := helpers.EncodeClientSecret(client.Secret)
-	if err != nil {
-		return "", err
+	var secrets map[string]string
+	if client.Secret != "" {
+		secrets = map[string]string{helpers.ClientSecretKey: client.Secret}
 	}
 	oc, err := s.creds.PutClient(ctx, orgID, credentials.NewClient{
 		App:      mcpApp,
 		Name:     string(name),
 		ClientID: client.ID,
-		Secret:   secret,
+		Secrets:  secrets,
 		Config:   config,
 		Actor:    ns.Actor,
 	})

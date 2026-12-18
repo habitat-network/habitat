@@ -79,10 +79,15 @@ type setup struct {
 // habitatSlack is Habitat's Slack client.
 func habitatSlack(t *testing.T) map[credentials.AppID]credentials.Client {
 	t.Helper()
-	secret, err := slack.EncodeSecret("slack-secret", "signing-secret")
-	require.NoError(t, err)
 	return map[credentials.AppID]credentials.Client{
-		slack.App: {ID: "habitat-slack", Secret: secret},
+		slack.App: {ID: "habitat-slack", Secrets: slackSecrets()},
+	}
+}
+
+// slackSecrets are a Slack client's secrets.
+func slackSecrets() map[string]string {
+	return map[string]string{
+		"client_secret": "slack-secret", slack.SigningSecretKey: "signing-secret",
 	}
 }
 

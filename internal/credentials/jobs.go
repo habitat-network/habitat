@@ -174,7 +174,7 @@ var sealedColumns = []sealedColumn{
 		table:    clientRow{}.TableName(),
 		column:   "secret_enc",
 		aad:      clientAAD,
-		newValue: func() any { return &ClientSecret{} },
+		newValue: func() any { return &map[string]string{} },
 	},
 }
 

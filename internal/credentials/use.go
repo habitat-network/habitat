@@ -5,10 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -444,15 +447,25 @@ func tlsTransport(
 }
 
 // tlsFingerprint digests what a provider's TLS config may derive from: the
-// sealed credential and the client secret. It is kept in memory only.
+// sealed credential and the client's secrets, in key order, each key and
+// value length-prefixed. It is kept in memory only.
 func tlsFingerprint(row connectionRow, src Source) [sha256.Size]byte {
 	h := sha256.New()
-	h.Write([]byte(row.CredentialEnc))
-	h.Write([]byte{0})
-	h.Write(src.Client.Secret)
+	writeField(h, row.CredentialEnc)
+	for _, k := range slices.Sorted(maps.Keys(src.Client.Secrets)) {
+		writeField(h, k)
+		writeField(h, src.Client.Secrets[k])
+	}
 	var out [sha256.Size]byte
 	h.Sum(out[:0])
 	return out
+}
+
+// writeField writes v to h prefixed with its length, so fields cannot run
+// into one another.
+func writeField(h hash.Hash, v string) {
+	_ = binary.Write(h, binary.BigEndian, uint64(len(v)))
+	_, _ = io.WriteString(h, v)
 }
 
 // clientCertTransport clones base and overlays only cfg's client certificate

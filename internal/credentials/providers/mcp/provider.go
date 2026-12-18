@@ -6,8 +6,7 @@
 // Each server's client, a row of the org's named for the server, holds the
 // server's discovered OAuth endpoints and scopes in its Config (see
 // helpers.MCPOAuthEndpoints), the OAuth client ID, and the client secret in
-// Secret as the CBOR map {"client_secret": ...} that helpers.OAuth2 reads; no
-// secret means a public client. A connection's params name the server in
+// Secrets under helpers.ClientSecretKey; no secret means a public client. A connection's params name the server in
 // "url". Credential.Data is the CBOR encoding of helpers.OAuth2Token.
 package mcp
 
@@ -99,15 +98,13 @@ func newSettings(in credentials.Client, redirectURI string) (settings, error) {
 		return settings{}, errors.New("mcp: client has no oauth endpoints")
 	}
 	cfg := &oauth2.Config{
-		ClientID: in.ID,
+		ClientID:     in.ID,
+		ClientSecret: in.Secrets[helpers.ClientSecretKey],
 		Endpoint: oauth2.Endpoint{
 			AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, AuthStyle: ep.AuthStyle,
 		},
 		RedirectURL: redirectURI,
 		Scopes:      ep.Scopes,
-	}
-	if cfg.ClientSecret, err = helpers.ClientSecret(in); err != nil {
-		return settings{}, err
 	}
 	return settings{ep: ep, cfg: cfg}, nil
 }

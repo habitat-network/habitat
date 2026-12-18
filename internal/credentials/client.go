@@ -13,14 +13,13 @@ import (
 // ClientID names an org's client row.
 type ClientID string
 
-// ClientSecret is provider-defined and opaque to the store.
-type ClientSecret []byte
-
 // Client is the credentials of an App at its vendor.
 type Client struct {
-	ID     string // the OAuth client ID
-	Secret ClientSecret
-	Config Params // non-secret, provider-defined
+	ID string // the OAuth client ID
+	// Secrets are provider-defined, keyed by name (for example
+	// "client_secret" or "signing_secret"). The store seals them.
+	Secrets map[string]string
+	Config  Params // non-secret, provider-defined
 }
 
 // OrgClient is an org's own client for an app. The secret is never returned:
@@ -40,7 +39,7 @@ type NewClient struct {
 	App      AppID
 	Name     string // "" for a vendor app's one client
 	ClientID string
-	Secret   ClientSecret // empty keeps the stored secret on update
+	Secrets  map[string]string // empty keeps the stored secrets on update
 	Config   Params
 	// Actor is who makes the change, for the audit event.
 	Actor syntax.DID
@@ -116,8 +115,8 @@ func (s *Store) PutClient(ctx context.Context, org syntax.DID, in NewClient) (Or
 		row.ClientID = in.ClientID
 		row.Config = config
 		row.UpdatedAt = s.now()
-		if len(in.Secret) > 0 {
-			enc, err := s.sealer.Seal(clientAAD(row.ID), in.Secret)
+		if len(in.Secrets) > 0 {
+			enc, err := s.sealer.Seal(clientAAD(row.ID), in.Secrets)
 			if err != nil {
 				return fmt.Errorf("credentials: seal client secret: %w", err)
 			}
@@ -297,7 +296,7 @@ func (s *Store) openClient(row clientRow) (Client, error) {
 		return Client{}, err
 	}
 	if row.SecretEnc != "" {
-		if err := s.sealer.Open(clientAAD(row.ID), row.SecretEnc, &c.Secret); err != nil {
+		if err := s.sealer.Open(clientAAD(row.ID), row.SecretEnc, &c.Secrets); err != nil {
 			return Client{}, fmt.Errorf("credentials: open client secret: %w", err)
 		}
 	}

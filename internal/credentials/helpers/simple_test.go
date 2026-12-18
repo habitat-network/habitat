@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/stretchr/testify/require"
@@ -109,9 +108,9 @@ func sign(secret, body string) string {
 func TestHMACWebhook(t *testing.T) {
 	h := helpers.HMACWebhook{Header: "X-Sig", Prefix: "sha256=", SecretField: "signing_secret"}
 	mk := func(secret string) credentials.Source {
-		b, err := cbor.Marshal(map[string]string{"signing_secret": secret})
-		require.NoError(t, err)
-		return credentials.Source{Client: credentials.Client{Secret: b}}
+		return credentials.Source{Client: credentials.Client{
+			Secrets: map[string]string{"signing_secret": secret},
+		}}
 	}
 	body := []byte(`{"a":1}`)
 	hdr := func(v string) http.Header { return http.Header{"X-Sig": {v}} }

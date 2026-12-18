@@ -258,8 +258,6 @@ func newStore(t *testing.T, g *fakeGoogle) *credentials.Store {
 	t.Helper()
 	reg, err := credentials.NewRegistry(google.Providers()...)
 	require.NoError(t, err)
-	secret, err := helpers.EncodeClientSecret("habitat-5ecret")
-	require.NoError(t, err)
 	hc := &http.Client{Transport: g}
 	s, err := credentials.NewStore(
 		testutil.NewDB(t, credentials.Models()),
@@ -267,7 +265,9 @@ func newStore(t *testing.T, g *fakeGoogle) *credentials.Store {
 		kvtestutil.NewEncrypted(t),
 		reg,
 		credentials.WithClients(map[credentials.AppID]credentials.Client{
-			google.App: {ID: client, Secret: secret},
+			google.App: {ID: client, Secrets: map[string]string{
+				helpers.ClientSecretKey: "habitat-5ecret",
+			}},
 		}),
 		credentials.WithHTTPClients(hc, hc),
 	)

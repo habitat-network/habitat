@@ -28,9 +28,9 @@ func newProvider(host string) credentials.Provider {
 
 func client(t *testing.T) credentials.Client {
 	t.Helper()
-	secret, err := EncodeSecret("cs", "sign")
-	require.NoError(t, err)
-	return credentials.Client{ID: "C123", Secret: secret}
+	return credentials.Client{ID: "C123", Secrets: map[string]string{
+		"client_secret": "cs", SigningSecretKey: "sign",
+	}}
 }
 
 // tokenServer answers path with body, checking the code exchange's form.
@@ -251,10 +251,9 @@ func TestVerifyWebhook(t *testing.T) {
 	require.ErrorIs(t, p.VerifyWebhook(src, []byte("tampered"), tampered),
 		credentials.ErrInvalidSignature)
 
-	noSigning, err := EncodeSecret("cs", "")
-	require.NoError(t, err)
+	noSigning := credentials.Client{Secrets: map[string]string{"client_secret": "cs"}}
 	require.ErrorIs(t,
-		p.VerifyWebhook(credentials.Source{Client: credentials.Client{Secret: noSigning}},
+		p.VerifyWebhook(credentials.Source{Client: noSigning},
 			body, headers(ts, sign("", ts, body))),
 		credentials.ErrInvalidSignature)
 }

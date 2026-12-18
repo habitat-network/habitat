@@ -18,9 +18,7 @@ import (
 
 func client(t *testing.T) credentials.Client {
 	t.Helper()
-	secret, err := cbor.Marshal(map[string]string{"client_secret": "shh"})
-	require.NoError(t, err)
-	return credentials.Client{ID: "cid", Secret: secret}
+	return credentials.Client{ID: "cid", Secrets: map[string]string{"client_secret": "shh"}}
 }
 
 func tokenServer(
@@ -187,16 +185,3 @@ func TestOAuth2CompleteProviderError(t *testing.T) {
 }
 
 var _ = oauth2.AuthStyleInParams
-
-func TestEncodeClientSecretRoundTrip(t *testing.T) {
-	secret, err := helpers.EncodeClientSecret("shh")
-	require.NoError(t, err)
-	got, err := helpers.ClientSecret(credentials.Client{Secret: secret})
-	require.NoError(t, err)
-	require.Equal(t, "shh", got)
-
-	// A public client has no secret.
-	secret, err = helpers.EncodeClientSecret("")
-	require.NoError(t, err)
-	require.Nil(t, secret)
-}
