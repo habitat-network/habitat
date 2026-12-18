@@ -9501,6 +9501,10 @@
             "type": "string",
             "description": "The server's streamable HTTP endpoint.",
             "format": "uri"
+          },
+          "provider": {
+            "type": "string",
+            "description": "The ID of the credential provider whose server this is, such as slack.com. Absent for a custom server."
           }
         }
       },
