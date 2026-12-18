@@ -116,7 +116,7 @@ func ValidRoleID(role string) bool {
 }
 
 // Bootstrap writes the default role records and initial group-authored
-// membership. Provisioning calls this after creating the members space, on
+// membership, and creates the group's metadata space. Provisioning calls this after creating the members space, on
 // the transaction that creates the group. Only the creator can confirm. An
 // empty creator writes no membership: the group's first admitted member
 // becomes its admin (see Admit).
@@ -176,7 +176,12 @@ func (s *Store) bootstrap(ctx context.Context, group, creator syntax.DID) error 
 		Action: spaces.WriteCreate, Collection: CredentialRolePolicyCollection,
 		Rkey: syntax.RecordKey(AdminRole), Value: policy,
 	})
-	_, err = s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes)
+	if _, err := s.spaces.ApplyWrites(ctx, MembersSpace(group), group, writes); err != nil {
+		return err
+	}
+	// Spaces relate to the metadata space to reach every member, so it is
+	// there before any member's email is.
+	_, err = s.ensureMetadataSpace(ctx, group)
 	return err
 }
 
@@ -337,9 +342,11 @@ func MetadataSpace(group syntax.DID) habitat_syntax.SpaceURI {
 }
 
 // metadataPolicy lets every member read the metadata space; only the group,
-// its authority, writes there.
+// its authority, writes there. Like the members space it is configuration,
+// read by its address, so the group's space index leaves it out.
 var metadataPolicy = spaces.Policy{
-	Type: spaces.PolicyAtgrp,
+	Type:     spaces.PolicyAtgrp,
+	Unlisted: true,
 	Grants: []spaces.AtgrpGrant{
 		{Role: AdminRole, Read: true},
 		{Role: MemberRole, Read: true},

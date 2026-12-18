@@ -190,7 +190,10 @@ func TestCreateMembershipIsCreateOnlyAndTransactional(t *testing.T) {
 	notifications := &notify_testutil.TestNotifier{}
 	s, _ := testGroupStoreWithNotifications(t, notifications)
 	ctx := t.Context()
-	require.Len(t, notifications.Writes, 1, "bootstrap is one committed write")
+	require.Len(
+		t, notifications.Writes, 2,
+		"bootstrap commits one write to the members space and one to the metadata space",
+	)
 	wantRollback := errors.New("reject later redemption write")
 	err := s.WithGroupTx(ctx, testGroup, func(tx *gorm.DB) error {
 		transaction := s.WithTx(tx)
@@ -389,4 +392,52 @@ func TestStoreMembersListsMembershipRecords(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []syntax.DID{creator, member}, members,
 		"unconfirmed memberships count")
+}
+
+func TestScopeNarrowingKeepsFullyHeldScopesAsRequested(t *testing.T) {
+	s, _ := testGroupStore(t)
+	ctx := t.Context()
+	admin := syntax.DID("did:plc:admin")
+	admit(t, s, admin, AdminRole)
+
+	// A session's token carries its scopes, so a permission set an admin
+	// holds in full stays one scope rather than every operation it names.
+	requested := []string{
+		"atproto",
+		"include:network.habitat.authGroup",
+		"space:*?authority=*&action=read",
+	}
+	scopes, err := s.AuthorizeGroupScopes(ctx, testGroup, admin, requested)
+	require.NoError(t, err)
+	require.Equal(t, requested, scopes)
+}
+
+func TestScopeNarrowingExpandsScopesWithPartsNotOffered(t *testing.T) {
+	s, _ := testGroupStore(t)
+	ctx := t.Context()
+	admin := syntax.DID("did:plc:admin")
+	admit(t, s, admin, AdminRole)
+
+	// Group sessions write no labeler records, so the scope narrows to its
+	// other collection.
+	requested := []string{
+		"space:org.example.forum?collection=org.atgrp.labeler&collection=org.example.post&action=create",
+	}
+	scopes, err := s.AuthorizeGroupScopes(ctx, testGroup, admin, requested)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		[]string{"space:org.example.forum?action=create&collection=org.example.post"},
+		scopes,
+	)
+}
+
+func TestBootstrapCreatesMetadataSpace(t *testing.T) {
+	_, repo := testGroupStore(t)
+
+	// Spaces relate to the metadata space to reach every member, so it is
+	// there from the start, before any member's email is recorded.
+	policy, err := repo.GetSpacePolicy(t.Context(), MetadataSpace(testGroup))
+	require.NoError(t, err)
+	require.Equal(t, metadataPolicy, policy)
 }

@@ -250,11 +250,66 @@ func (s *Store) AuthorizeGroupScopes(
 			held = append(held, access.spacePermissions(uri, policy)...)
 		}
 	}
-	scopes := narrowScopes(group, scope.Intersect(wanted, held))
-	if slices.Contains(requested, "atproto") {
-		scopes = append([]string{"atproto"}, scopes...)
+	var scopes []string
+	for _, raw := range requested {
+		if raw == "atproto" {
+			scopes = append(scopes, raw)
+			continue
+		}
+		parts := groupPermissions(group, []string{raw}).Scopes()
+		if len(parts) == 0 {
+			continue
+		}
+		if fullyOffered(group, parts, held) {
+			// The token carries its scopes, so a scope held in full stays as
+			// requested: a permission set expands to hundreds of operations.
+			// A session acts only where the token and the authorizer's live
+			// roles both allow, so keeping any authority grants nothing more.
+			scopes = append(scopes, raw)
+			continue
+		}
+		scopes = append(scopes, narrowScopes(group, scope.Intersect(parts, held))...)
 	}
-	return scopes, nil
+	return dedupe(scopes), nil
+}
+
+// fullyOffered reports whether this host offers every one of parts to a
+// group session and held covers each of them but its methods, space
+// operations in group's own spaces. RPC parts need no role here: a session calls a method only
+// when its authorizer's live roles allow it too (see [Store.SessionPermissions]).
+func fullyOffered(group syntax.DID, parts, held []scope.Scope) bool {
+	set := scope.NewSet(held...)
+	for _, p := range parts {
+		if !offeredToSessions(p) {
+			return false
+		}
+		switch sp := p.(type) {
+		case scope.RPC:
+			continue
+		case scope.Space:
+			if sp.Authority == scope.Any {
+				sp.Authority = scope.Selector(group)
+				p = sp
+			}
+		}
+		if !set.Allows(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// dedupe drops repeats from scopes, keeping the first of each.
+func dedupe(scopes []string) []string {
+	seen := map[string]bool{}
+	out := scopes[:0]
+	for _, s := range scopes {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // SessionPermissions returns what a group session may do right now: the

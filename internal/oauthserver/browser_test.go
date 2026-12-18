@@ -733,3 +733,21 @@ func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
 	require.Contains(t, page.body, `"component":"Error"`)
 	require.Contains(t, page.body, msgAccountNotFound)
 }
+
+// The redirect back to the app leaves the granted scopes out: the token
+// response carries them, and a group's expanded permission sets would push
+// the URL past what servers accept (16 KB at Node and Cloudflare).
+func TestAuthorizeRedirectOmitsScope(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	consent := b.get(f.par(t, f.newFlow("client-state")))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	res := b.inertiaPostJSON("/oauth/consent", map[string]string{
+		"request": requestOf(t, consent.url),
+	})
+	loc, err := url.Parse(res.header.Get("X-Inertia-Location"))
+	require.NoError(t, err)
+	require.NotEmpty(t, loc.Query().Get("code"))
+	require.Equal(t, "client-state", loc.Query().Get("state"))
+	require.False(t, loc.Query().Has("scope"), loc.String())
+}

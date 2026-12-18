@@ -781,6 +781,10 @@ func (o *OAuthServer) finishAuthorize(
 		return web.Abortf(http.StatusInternalServerError, "failed to create response: %w", err)
 	}
 	resp.AddParameter("iss", issuer)
+	// fosite echoes the granted scopes; the token response carries them
+	// too, and a group's expanded permission sets can push the redirect
+	// past the 16 KB URL servers accept.
+	resp.GetParameters().Del("scope")
 	o.metrics.callbackSuccess()
 	loc, res := authorizeRedirect(requester, resp)
 	return leave(r, loc, res)
