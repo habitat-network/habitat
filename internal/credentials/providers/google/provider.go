@@ -32,6 +32,14 @@ const (
 	Cloud    credentials.ProviderID = "cloud.google.com"
 )
 
+// The products' MCP servers.
+const (
+	DriveMCPURL    = "https://drivemcp.googleapis.com/mcp/v1"
+	CalendarMCPURL = "https://calendarmcp.googleapis.com/mcp/v1"
+	MailMCPURL     = "https://gmailmcp.googleapis.com/mcp/v1"
+	CloudMCPURL    = "https://cloudcli.googleapis.com/mcp"
+)
+
 // Google's OAuth 2 endpoints
 // (https://developers.google.com/identity/protocols/oauth2/web-server).
 const (
@@ -78,7 +86,7 @@ var products = []product{
 			"https://www.googleapis.com/auth/drive.file",
 		},
 		hosts:  []credentials.HostRule{"www.googleapis.com", "drivemcp.googleapis.com"},
-		mcpURL: "https://drivemcp.googleapis.com/mcp/v1",
+		mcpURL: DriveMCPURL,
 	},
 	// https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
 	{
@@ -91,7 +99,7 @@ var products = []product{
 			"https://www.googleapis.com/auth/calendar.events",
 		},
 		hosts:  []credentials.HostRule{"www.googleapis.com", "calendarmcp.googleapis.com"},
-		mcpURL: "https://calendarmcp.googleapis.com/mcp/v1",
+		mcpURL: CalendarMCPURL,
 	},
 	// https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server
 	// gmail.settings.basic, which only its create_filter tool needs, is left
@@ -105,7 +113,7 @@ var products = []product{
 			"https://www.googleapis.com/auth/gmail.modify",
 		},
 		hosts:  []credentials.HostRule{"gmail.googleapis.com", "gmailmcp.googleapis.com"},
-		mcpURL: "https://gmailmcp.googleapis.com/mcp/v1",
+		mcpURL: MailMCPURL,
 	},
 	// https://docs.cloud.google.com/sdk/use-gcloud-mcp: the server's one
 	// scope, and its one host.
@@ -114,7 +122,7 @@ var products = []product{
 		name:      "Google Cloud",
 		orgScopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
 		hosts:     []credentials.HostRule{"cloudcli.googleapis.com"},
-		mcpURL:    "https://cloudcli.googleapis.com/mcp",
+		mcpURL:    CloudMCPURL,
 	},
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/pear/handlers"
@@ -42,7 +43,7 @@ func AddServer(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		Description:  input.Description,
 		URL:          input.Url,
 		AuthType:     mcpgateway.AuthType(input.AuthType),
-		Preset:       mcpgateway.Preset(input.Preset),
+		Provider:     credentials.ProviderID(input.Preset),
 		ClientID:     input.ClientId,
 		ClientSecret: input.ClientSecret,
 		Actor:        member,
@@ -58,5 +59,4 @@ func AddServer(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatMcpAddServerOutput{
 		Server: mcpServerToAPI(server),
 	})
-
 }

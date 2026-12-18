@@ -30,6 +30,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
 	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
@@ -421,7 +422,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// the credential store serves.
 	credentialRegistry, err := credentials.NewRegistry(append(
 		google.Providers(),
-		slack.New(slack.Config{}),
+		slack.New(slack.Config{}), github.New(),
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
 	)...)
@@ -530,38 +531,19 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		)
 	}
 
-	// Org-configured MCP servers, their OAuth clients as org clients, and
-	// members' sign-ins to them as connections. Org admins choose the
-	// servers' URLs, so OAuth discovery and requests to them only reach
-	// public addresses unless allowed for development.
+	// Org-configured MCP servers: custom servers, with their OAuth clients
+	// as org clients and members' sign-ins to them as connections, and the
+	// servers of credential providers, which members reach with their own
+	// connections of the provider. Org admins choose custom servers' URLs,
+	// so OAuth discovery and requests to them only reach public addresses
+	// unless allowed for development.
 	s.MCPGatewayStore, err = mcpgateway.NewStore(
 		s.DB,
 		s.Credentials,
+		credentialRegistry,
 		s.Groups,
 		outbound,
 		cfg.Origin()+mcpgateway.OAuthCallbackPath,
-		mcpgateway.WithPresetClients(map[mcpgateway.Preset]mcpgateway.PresetClient{
-			mcpgateway.PresetGoogleDrive: {
-				ID:     cfg.CredentialGoogle.ClientID,
-				Secret: cfg.CredentialGoogle.Secret,
-			},
-			mcpgateway.PresetGoogleCloud: {
-				ID:     cfg.CredentialGoogle.ClientID,
-				Secret: cfg.CredentialGoogle.Secret,
-			},
-			mcpgateway.PresetGoogleCalendar: {
-				ID:     cfg.CredentialGoogle.ClientID,
-				Secret: cfg.CredentialGoogle.Secret,
-			},
-			mcpgateway.PresetGmail: {
-				ID:     cfg.CredentialGoogle.ClientID,
-				Secret: cfg.CredentialGoogle.Secret,
-			},
-			mcpgateway.PresetSlack: {
-				ID:     cfg.CredentialSlack.ClientID,
-				Secret: cfg.CredentialSlack.Secret,
-			},
-		}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup mcp gateway store: %w", err)

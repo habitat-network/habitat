@@ -61,6 +61,7 @@ type Connection struct {
 	SecretExpiresAt  time.Time
 	LastUsedAt       time.Time
 	LastRefreshError string
+	CreatedAt        time.Time
 }
 
 // Membership says whether a DID is a member of an org. atgrp.Store satisfies it.
@@ -185,6 +186,7 @@ func (r connectionRow) connection() (Connection, error) {
 		Status:           Status(r.Status),
 		HasCredential:    r.CredentialEnc != "",
 		LastRefreshError: r.LastRefreshError,
+		CreatedAt:        r.CreatedAt,
 	}
 	if r.ExpiresAt != nil {
 		c.ExpiresAt = *r.ExpiresAt

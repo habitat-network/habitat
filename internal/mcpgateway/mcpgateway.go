@@ -20,13 +20,22 @@
 //   - AuthTypeToken: each member supplies their own bearer token (for example
 //     a personal access token) with ConnectWithToken. Pear never refreshes it.
 //
-// Either way, a member's sign-in is their connection of the credentials
-// store's mcp provider, named "mcp:" + the server's name and granted to
-// credentials.ConsumerMCPGateway. The credentials store holds the tokens,
+// Either way, for a custom server a member's sign-in is their connection of
+// the credentials store's mcp provider, named "mcp:" + the server's name and
+// used by credentials.ConsumerMCPGateway. The credentials store holds the tokens,
 // refreshes them, and applies them to the gateway's requests (see
 // Downstream); none leaves it.
 //   - AuthTypeManual: the server needs no auth, and every member is connected
 //     automatically.
+//
+// A provider's server is the MCP server of a credentials provider with an
+// MCPURL (Slack, Google Drive, GitHub). The admin names the provider, and a
+// member's connection to the server is their own connection of that provider,
+// the oldest if they have several: the one they sign in with on pear's
+// connection pages works here too, with no sign-in. Its auth type follows
+// the provider's connect flow (a redirect is AuthTypeOAuth, a form
+// AuthTypeToken). Removing the server leaves members' connections alone;
+// disconnecting from it deletes the member's connection.
 //
 // A server's name doubles as its ID and, in internal/mcpserver, the namespace
 // its tools are exposed under, so it's restricted to a limited character set
@@ -40,6 +49,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 )
 
@@ -113,6 +123,21 @@ var (
 	// ErrAuthorizationFailed is returned when the authorization server refused
 	// an authorization, or its response couldn't be verified.
 	ErrAuthorizationFailed = errors.New("mcp authorization failed")
+	// ErrUnknownPreset is returned when adding a server of a provider that
+	// isn't registered or has no MCP server.
+	ErrUnknownPreset = errors.New("unknown mcp preset")
+	// ErrPresetNotConfigured is returned when adding a provider's server
+	// whose connect flow can't run: it needs a client for its app, and
+	// neither the org nor Habitat has one.
+	ErrPresetNotConfigured = errors.New("this mcp preset isn't configured on this server")
+	// ErrPresetConflict is returned when a provider's server is given fields
+	// the provider sets itself.
+	ErrPresetConflict = errors.New(
+		"a preset can't be combined with url, auth type, client id or client secret",
+	)
+	// ErrProviderServerExists is returned when adding a provider's server to
+	// an org that already has one: an org has at most one per provider.
+	ErrProviderServerExists = errors.New("this org already has this preset's server")
 )
 
 // IsConfigError reports whether err is a validation error the caller should
@@ -130,7 +155,8 @@ func IsConfigError(err error) bool {
 		errors.Is(err, ErrTokenNotSupported) ||
 		errors.Is(err, ErrUnknownPreset) ||
 		errors.Is(err, ErrPresetNotConfigured) ||
-		errors.Is(err, ErrPresetConflict)
+		errors.Is(err, ErrPresetConflict) ||
+		errors.Is(err, ErrProviderServerExists)
 }
 
 // serverNamePattern restricts MCP server names to a limited, predictable
@@ -169,6 +195,9 @@ type Server struct {
 	AuthType    AuthType
 	// URL is the server's streamable HTTP endpoint.
 	URL string
+	// Provider is the credential provider whose server this is, or "" for a
+	// custom server.
+	Provider credentials.ProviderID
 }
 
 // ServerWithStatus is an org's MCP server, along with whether a particular
@@ -185,10 +214,10 @@ type NewServer struct {
 	// URL is the server's streamable HTTP endpoint.
 	URL      string
 	AuthType AuthType
-	// Preset adds a known connector instead: its URL, auth type and OAuth
-	// client are filled in, so URL, AuthType, ClientID and ClientSecret must
-	// be empty.
-	Preset Preset
+	// Provider adds the MCP server of a credential provider instead: its
+	// URL is the provider's MCPURL and members connect through the provider,
+	// so URL, AuthType, ClientID and ClientSecret must be empty.
+	Provider credentials.ProviderID
 	// ClientID and ClientSecret are an OAuth client pre-registered with the
 	// server's authorization server, for OAuth servers that don't support
 	// Dynamic Client Registration. Empty registers one dynamically. The

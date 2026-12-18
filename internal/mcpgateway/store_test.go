@@ -13,7 +13,10 @@ import (
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -23,6 +26,9 @@ import (
 )
 
 const callbackURL = "https://pear.example.com/mcp-oauth/callback"
+
+// tokenServerURL is a custom token server's URL.
+const tokenServerURL = "https://api.githubcopilot.com/mcp/"
 
 var (
 	org    = syntax.DID("did:web:org.example.com")
@@ -59,26 +65,62 @@ type testStore struct {
 	creds *credentials.Store
 }
 
-func newStore(t *testing.T, opts ...mcpgateway.Option) testStore {
+// setup is what a test store is built with, besides its fixed providers.
+type setup struct {
+	// providers are registered besides mcp, slack.com, github.com and the
+	// Google products.
+	providers []credentials.Provider
+	// clients are Habitat's own clients.
+	clients map[credentials.AppID]credentials.Client
+	// now is the credential store's clock.
+	now func() time.Time
+}
+
+// habitatSlack is Habitat's Slack client.
+func habitatSlack(t *testing.T) map[credentials.AppID]credentials.Client {
+	t.Helper()
+	secret, err := slack.EncodeSecret("slack-secret", "signing-secret")
+	require.NoError(t, err)
+	return map[credentials.AppID]credentials.Client{
+		slack.App: {ID: "habitat-slack", Secret: secret},
+	}
+}
+
+func newStore(t *testing.T) testStore {
+	t.Helper()
+	return newStoreWith(t, setup{})
+}
+
+func newStoreWith(t *testing.T, su setup) testStore {
 	t.Helper()
 	db := db_testutil.NewDB(t, append(mcpgateway.Models(), credentials.Models()...))
-	creds := newCredentials(t, db)
-	s, err := mcpgateway.NewStore(db, creds, fakeOrgs{}, http.DefaultClient, callbackURL, opts...)
+	reg, creds := newCredentials(t, db, su)
+	s, err := mcpgateway.NewStore(db, creds, reg, fakeOrgs{}, http.DefaultClient, callbackURL)
 	require.NoError(t, err)
 	return testStore{Store: s, db: db, creds: creds}
 }
 
-func newCredentials(t *testing.T, db *gorm.DB) *credentials.Store {
+func newCredentials(
+	t *testing.T,
+	db *gorm.DB,
+	su setup,
+) (*credentials.Registry, *credentials.Store) {
 	t.Helper()
-	reg, err := credentials.NewRegistry(mcp.New())
+	providers := append(google.Providers(), mcp.New(), slack.New(slack.Config{}), github.New())
+	reg, err := credentials.NewRegistry(append(providers, su.providers...)...)
 	require.NoError(t, err)
+	opts := []credentials.Option{
+		credentials.WithMembership(fakeMembers{}), credentials.WithClients(su.clients),
+	}
+	if su.now != nil {
+		opts = append(opts, credentials.WithClock(su.now))
+	}
 	creds, err := credentials.NewStore(
-		db, encrypt.TestSealer(t), keyval_testutil.NewEncrypted(t), reg,
-		credentials.WithMembership(fakeMembers{}),
+		db, encrypt.TestSealer(t), keyval_testutil.NewEncrypted(t), reg, opts...,
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, creds.Close()) })
-	return creds
+	return reg, creds
 }
 
 // connect runs did through authorizing with server's OAuth server name.
@@ -136,14 +178,16 @@ func connected(t *testing.T, s mcpgateway.Store, did syntax.DID, name mcpgateway
 
 func TestNewStoreValidation(t *testing.T) {
 	db := db_testutil.NewDB(t, append(mcpgateway.Models(), credentials.Models()...))
-	creds := newCredentials(t, db)
-	_, err := mcpgateway.NewStore(db, nil, fakeOrgs{}, http.DefaultClient, callbackURL)
+	reg, creds := newCredentials(t, db, setup{})
+	_, err := mcpgateway.NewStore(db, nil, reg, fakeOrgs{}, http.DefaultClient, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(db, creds, nil, http.DefaultClient, callbackURL)
+	_, err = mcpgateway.NewStore(db, creds, nil, fakeOrgs{}, http.DefaultClient, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(db, creds, fakeOrgs{}, nil, callbackURL)
+	_, err = mcpgateway.NewStore(db, creds, reg, nil, http.DefaultClient, callbackURL)
 	require.Error(t, err)
-	_, err = mcpgateway.NewStore(db, creds, fakeOrgs{}, http.DefaultClient, "/cb")
+	_, err = mcpgateway.NewStore(db, creds, reg, fakeOrgs{}, nil, callbackURL)
+	require.Error(t, err)
+	_, err = mcpgateway.NewStore(db, creds, reg, fakeOrgs{}, http.DefaultClient, "/cb")
 	require.Error(t, err)
 }
 
@@ -190,23 +234,13 @@ func TestAddServerValidation(t *testing.T) {
 			},
 			mcpgateway.ErrClientNotSupported,
 		},
-		"preset with url": {
-			mcpgateway.NewServer{
-				Name: "x", Preset: mcpgateway.PresetSlack, URL: "https://x.example.com",
-			},
-			mcpgateway.ErrPresetConflict,
-		},
-		"preset with client": {
-			mcpgateway.NewServer{Name: "x", Preset: mcpgateway.PresetSlack, ClientID: "c"},
-			mcpgateway.ErrPresetConflict,
-		},
-		"unknown preset": {
-			mcpgateway.NewServer{Name: "x", Preset: "nope"},
+		"unknown provider": {
+			mcpgateway.NewServer{Name: "x", Provider: "nope.example.com"},
 			mcpgateway.ErrUnknownPreset,
 		},
-		"preset without a client": {
-			mcpgateway.NewServer{Name: "x", Preset: mcpgateway.PresetSlack},
-			mcpgateway.ErrPresetNotConfigured,
+		"provider without an mcp server": {
+			mcpgateway.NewServer{Name: "x", Provider: mcp.ID},
+			mcpgateway.ErrUnknownPreset,
 		},
 		"unreachable oauth": {
 			mcpgateway.NewServer{Name: "x", URL: "http://127.0.0.1:1/mcp", AuthType: "oauth"},
@@ -283,7 +317,9 @@ func TestManualServer(t *testing.T) {
 	require.ErrorIs(t, err, mcpgateway.ErrServerNotFound)
 }
 
-func TestOAuthServerConnectFlow(t *testing.T) {
+// A custom OAuth server still discovers its authorization server, registers
+// with it, and connects its members.
+func TestCustomServerStillDiscovers(t *testing.T) {
 	fake := mcpgatewaytest.New(t)
 	s := newStore(t)
 	added, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
@@ -416,18 +452,18 @@ func TestRemovedServerTokensAreNotReused(t *testing.T) {
 	require.True(t, connected(t, s, alice, "linear"))
 	require.NoError(t, echo(t, s, alice, "linear"))
 
-	// Removing a token server removes its members' connections too.
-	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
-		Name: "github", Preset: mcpgateway.PresetGitHub,
-	})
-	require.NoError(t, err)
-	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "github", "ghp_alice"))
-	require.NoError(t, s.RemoveServer(t.Context(), org, "github", ""))
-	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
-		Name: "github", Preset: mcpgateway.PresetGitHub,
-	})
-	require.NoError(t, err)
-	require.False(t, connected(t, s, alice, "github"))
+	// Removing a custom token server removes its members' connections too.
+	addToken := func() {
+		_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+			Name: "tracker", URL: tokenServerURL, AuthType: mcpgateway.AuthTypeToken,
+		})
+		require.NoError(t, err)
+	}
+	addToken()
+	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "tracker", "tok_alice"))
+	require.NoError(t, s.RemoveServer(t.Context(), org, "tracker", ""))
+	addToken()
+	require.False(t, connected(t, s, alice, "tracker"))
 	// The OAuth server's connection is untouched.
 	require.True(t, connected(t, s, alice, "linear"))
 }
@@ -487,7 +523,7 @@ func TestStoreInvalidGrantShowsDisconnected(t *testing.T) {
 func TestStoreDownstreamDeniedIsNotConnected(t *testing.T) {
 	s := newStore(t)
 	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
-		Name: "github", Preset: mcpgateway.PresetGitHub,
+		Name: "github", URL: tokenServerURL, AuthType: mcpgateway.AuthTypeToken,
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.ConnectWithToken(t.Context(), nobody, org, "github", "ghp_nobody"))
@@ -534,9 +570,9 @@ func TestPreregisteredClient(t *testing.T) {
 
 func TestTokenServer(t *testing.T) {
 	s := newStore(t)
-	// The GitHub preset is a token server, so it needs no OAuth client.
+	// A custom token server needs no OAuth client.
 	added, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
-		Name: "github", Preset: mcpgateway.PresetGitHub,
+		Name: "github", URL: tokenServerURL, AuthType: mcpgateway.AuthTypeToken,
 	})
 	require.NoError(t, err)
 	require.Equal(t, mcpgateway.AuthTypeToken, added.AuthType)
@@ -722,9 +758,9 @@ func TestStoreAddServerStoresClient(t *testing.T) {
 	require.NotEmpty(t, s.client(t, "dcr").ClientID)
 	require.False(t, s.client(t, "dcr").HasSecret)
 
-	// Token and manual servers have no client.
+	// Provider, token and manual servers have no client.
 	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
-		Name: "github", Preset: mcpgateway.PresetGitHub,
+		Name: "github", Provider: github.ID,
 	})
 	require.NoError(t, err)
 	rowClientID, _, _ = s.rowColumns(t, "github")
@@ -793,7 +829,7 @@ func TestStoreStaleConnectionIsReplaced(t *testing.T) {
 	}, credentials.Credential{Data: []byte("x")})
 	require.NoError(t, err)
 	_, err = s.AddServer(t.Context(), org, mcpgateway.NewServer{
-		Name: "github", Preset: mcpgateway.PresetGitHub,
+		Name: "github", URL: tokenServerURL, AuthType: mcpgateway.AuthTypeToken,
 	})
 	require.NoError(t, err)
 
