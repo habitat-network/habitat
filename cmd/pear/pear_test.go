@@ -9,16 +9,21 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	tc "github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/urfave/cli/v3"
 
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/pear/services"
 )
@@ -180,6 +185,49 @@ func TestServicesBuildCredentialStore(t *testing.T) {
 	require.NoError(t, buildServices(t, flags, func(s *services.Services) {
 		require.NotNil(t, s.Credentials)
 	}))
+}
+
+func TestServicesHabitatCredentialClients(t *testing.T) {
+	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
+	flags := testFlags(t, dsn)
+	migrate := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, migrate.Run(t.Context(), append([]string{"pear", "migrate"}, flags...)))
+	org := syntax.DID("did:plc:org")
+
+	t.Run("set", func(t *testing.T) {
+		set := append(slices.Clone(flags),
+			"--credential_google_client_id=google-id",
+			"--credential_google_client_secret=google-secret",
+		)
+		require.NoError(t, buildServices(t, set, func(s *services.Services) {
+			opt, err := s.Credentials.ConnectOptionFor(t.Context(), org, google.Drive)
+			require.NoError(t, err)
+			require.Equal(t, credentials.ConnectRedirect, opt.Kind)
+			// Slack's client is not set.
+			_, err = s.Credentials.ConnectOptionFor(t.Context(), org, slack.ID)
+			require.ErrorIs(t, err, credentials.ErrNoClient)
+		}))
+	})
+
+	t.Run("slack", func(t *testing.T) {
+		set := append(slices.Clone(flags),
+			"--credential_slack_client_id=slack-id",
+			"--credential_slack_client_secret=slack-secret",
+			"--credential_slack_signing_secret=signing",
+		)
+		require.NoError(t, buildServices(t, set, func(s *services.Services) {
+			opt, err := s.Credentials.ConnectOptionFor(t.Context(), org, slack.ID)
+			require.NoError(t, err)
+			require.Equal(t, credentials.ConnectRedirect, opt.Kind)
+		}))
+	})
+
+	t.Run("unset", func(t *testing.T) {
+		require.NoError(t, buildServices(t, flags, func(s *services.Services) {
+			_, err := s.Credentials.ConnectOptionFor(t.Context(), org, google.Drive)
+			require.ErrorIs(t, err, credentials.ErrNoClient)
+		}))
+	})
 }
 
 func TestConfigInvalidCredentialKeyset(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
 	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
@@ -430,12 +431,17 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound.
+	habitatClients, err := habitatCredentialClients(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("setup credential clients: %w", err)
+	}
 	s.Credentials, err = credentials.NewStore(
 		s.DB,
 		cfg.CredentialSealer,
 		secretKV,
 		credentialRegistry,
 		credentials.WithMembership(s.Groups),
+		credentials.WithClients(habitatClients),
 		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
 	)
 	if err != nil {
@@ -536,24 +542,24 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		cfg.Origin()+mcpgateway.OAuthCallbackPath,
 		mcpgateway.WithPresetClients(map[mcpgateway.Preset]mcpgateway.PresetClient{
 			mcpgateway.PresetGoogleDrive: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
+				ID:     cfg.CredentialGoogle.ClientID,
+				Secret: cfg.CredentialGoogle.Secret,
 			},
 			mcpgateway.PresetGoogleCloud: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
+				ID:     cfg.CredentialGoogle.ClientID,
+				Secret: cfg.CredentialGoogle.Secret,
 			},
 			mcpgateway.PresetGoogleCalendar: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
+				ID:     cfg.CredentialGoogle.ClientID,
+				Secret: cfg.CredentialGoogle.Secret,
 			},
 			mcpgateway.PresetGmail: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
+				ID:     cfg.CredentialGoogle.ClientID,
+				Secret: cfg.CredentialGoogle.Secret,
 			},
 			mcpgateway.PresetSlack: {
-				ID:     cfg.MCPSlack.ClientID,
-				Secret: cfg.MCPSlack.Secret,
+				ID:     cfg.CredentialSlack.ClientID,
+				Secret: cfg.CredentialSlack.Secret,
 			},
 		}),
 	)
@@ -650,3 +656,24 @@ func (s *Services) Close() error {
 // result of a federated search carries: plenty for an agent, as connected
 // apps' results carry up to 2000 characters.
 const fedSearchSnippetLength = 300
+
+// habitatCredentialClients is Habitat's shared OAuth client for each app whose
+// client ID is configured.
+func habitatCredentialClients(cfg Config) (map[credentials.AppID]credentials.Client, error) {
+	clients := map[credentials.AppID]credentials.Client{}
+	if g := cfg.CredentialGoogle; g.ClientID != "" {
+		secret, err := helpers.EncodeClientSecret(g.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("google: %w", err)
+		}
+		clients[google.App] = credentials.Client{ID: g.ClientID, Secret: secret}
+	}
+	if sl := cfg.CredentialSlack; sl.ClientID != "" {
+		secret, err := slack.EncodeSecret(sl.Secret, sl.SigningSecret)
+		if err != nil {
+			return nil, fmt.Errorf("slack: %w", err)
+		}
+		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secret: secret}
+	}
+	return clients, nil
+}

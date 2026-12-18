@@ -17,47 +17,48 @@ import (
 )
 
 var (
-	fDebug                 = "debug"
-	fDomain                = "domain"
-	fDB                    = "db"
-	fPort                  = "port"
-	fPdsCredEncryptKey     = "pds_cred_encrypt_key"
-	fCredentialKeyset      = "credential_keyset"
-	fSpaceSigningKey       = "space_signing_key"
-	fOauthServerSecret     = "oauth_server_secret"
-	fOauthClientSecret     = "oauth_client_secret"
-	fHiveDomain            = "hive_domain"
-	fGoogleClientID        = "google_client_id"
-	fGoogleClientSecret    = "google_client_secret"
-	fPdsOauthClientUri     = "pds_oauth_client_uri"
-	fUiDevProxy            = "ui_dev_proxy"
-	fUiPublicDir           = "ui_public_dir"
-	fTrustedProxies        = "trusted_proxies"
-	fPlcURL                = "plc_url"
-	fAllowPrivateNets      = "allow_private_networks"
-	fBuiltinApps           = "builtin_app"
-	fBlobBucket            = "blob_bucket"
-	fMeilisearchURL        = "meilisearch_url"
-	fMeilisearchAPIKey     = "meilisearch_api_key"
-	fSearchIndex           = "search_index"
-	fEmbedderURL           = "embedder_url"
-	fEmbedderAPIKey        = "embedder_api_key"
-	fEmbedderModel         = "embedder_model"
-	fEmbedderDimensions    = "embedder_dimensions"
-	fSemanticRatio         = "search_semantic_ratio"
-	fSearchMinScore        = "search_min_score"
-	fMCPTextOverrides      = "mcp_text_overrides"
-	fLoginHintCookieDomain = "login_hint_cookie_domain"
-	fMCPGoogleID           = "mcp_google_client_id"
-	fMCPGoogleSecret       = "mcp_google_client_secret"
-	fMCPSlackID            = "mcp_slack_client_id"
-	fMCPSlackSecret        = "mcp_slack_client_secret"
-	fDecisionsURL          = "decisions_url"
-	fDecisionsAPIKey       = "decisions_api_key"
-	fDecisionsModel        = "decisions_model"
-	fRerankURL             = "rerank_url"
-	fRerankAPIKey          = "rerank_api_key"
-	fRerankModel           = "rerank_model"
+	fDebug                  = "debug"
+	fDomain                 = "domain"
+	fDB                     = "db"
+	fPort                   = "port"
+	fPdsCredEncryptKey      = "pds_cred_encrypt_key"
+	fCredentialKeyset       = "credential_keyset"
+	fSpaceSigningKey        = "space_signing_key"
+	fOauthServerSecret      = "oauth_server_secret"
+	fOauthClientSecret      = "oauth_client_secret"
+	fHiveDomain             = "hive_domain"
+	fGoogleClientID         = "google_client_id"
+	fGoogleClientSecret     = "google_client_secret"
+	fPdsOauthClientUri      = "pds_oauth_client_uri"
+	fUiDevProxy             = "ui_dev_proxy"
+	fUiPublicDir            = "ui_public_dir"
+	fTrustedProxies         = "trusted_proxies"
+	fPlcURL                 = "plc_url"
+	fAllowPrivateNets       = "allow_private_networks"
+	fBuiltinApps            = "builtin_app"
+	fBlobBucket             = "blob_bucket"
+	fMeilisearchURL         = "meilisearch_url"
+	fMeilisearchAPIKey      = "meilisearch_api_key"
+	fSearchIndex            = "search_index"
+	fEmbedderURL            = "embedder_url"
+	fEmbedderAPIKey         = "embedder_api_key"
+	fEmbedderModel          = "embedder_model"
+	fEmbedderDimensions     = "embedder_dimensions"
+	fSemanticRatio          = "search_semantic_ratio"
+	fSearchMinScore         = "search_min_score"
+	fMCPTextOverrides       = "mcp_text_overrides"
+	fLoginHintCookieDomain  = "login_hint_cookie_domain"
+	fCredentialGoogleID     = "credential_google_client_id"
+	fCredentialGoogleSecret = "credential_google_client_secret"
+	fCredentialSlackID      = "credential_slack_client_id"
+	fCredentialSlackSecret  = "credential_slack_client_secret"
+	fCredentialSlackSigning = "credential_slack_signing_secret"
+	fDecisionsURL           = "decisions_url"
+	fDecisionsAPIKey        = "decisions_api_key"
+	fDecisionsModel         = "decisions_model"
+	fRerankURL              = "rerank_url"
+	fRerankAPIKey           = "rerank_api_key"
+	fRerankModel            = "rerank_model"
 )
 
 func getFlags() []cli.Flag {
@@ -236,24 +237,29 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fLoginHintCookieDomain),
 		},
 		&cli.StringFlag{
-			Name:    fMCPGoogleID,
-			Usage:   "OAuth client ID pear uses for the Google Workspace and Google Cloud MCP presets, shared by all orgs. Register it with pear's /mcp-oauth/callback as a redirect URI. Unset disables the preset",
-			Sources: getSources(fMCPGoogleID),
+			Name:    fCredentialGoogleID,
+			Usage:   "OAuth client ID Habitat uses to connect Google Drive, Calendar, Gmail and Cloud, shared by all orgs; an org can register its own client instead. Register it with pear's /mcp-oauth/callback and /oauth/credential-callback as redirect URIs. Unset leaves Google to orgs' own clients",
+			Sources: getSources(fCredentialGoogleID),
 		},
 		&cli.StringFlag{
-			Name:    fMCPGoogleSecret,
-			Usage:   "OAuth client secret for the Google Workspace and Google Cloud MCP presets",
-			Sources: getSources(fMCPGoogleSecret),
+			Name:    fCredentialGoogleSecret,
+			Usage:   "OAuth client secret for --" + fCredentialGoogleID,
+			Sources: getSources(fCredentialGoogleSecret),
 		},
 		&cli.StringFlag{
-			Name:    fMCPSlackID,
-			Usage:   "OAuth client ID pear uses for the Slack MCP preset, shared by all orgs. Unset disables the preset",
-			Sources: getSources(fMCPSlackID),
+			Name:    fCredentialSlackID,
+			Usage:   "OAuth client ID Habitat uses to connect Slack, shared by all orgs; an org can register its own client instead. Register it with pear's /mcp-oauth/callback and /oauth/credential-callback as redirect URIs. Unset leaves Slack to orgs' own clients",
+			Sources: getSources(fCredentialSlackID),
 		},
 		&cli.StringFlag{
-			Name:    fMCPSlackSecret,
-			Usage:   "OAuth client secret for the Slack MCP preset",
-			Sources: getSources(fMCPSlackSecret),
+			Name:    fCredentialSlackSecret,
+			Usage:   "OAuth client secret for --" + fCredentialSlackID,
+			Sources: getSources(fCredentialSlackSecret),
+		},
+		&cli.StringFlag{
+			Name:    fCredentialSlackSigning,
+			Usage:   "Signing secret of Habitat's Slack app (--" + fCredentialSlackID + "), which verifies Slack's webhooks",
+			Sources: getSources(fCredentialSlackSigning),
 		},
 		&cli.StringFlag{
 			Name:    fDecisionsURL,
@@ -352,13 +358,14 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			ClientID: cmd.String(fGoogleClientID),
 			Secret:   cmd.String(fGoogleClientSecret),
 		},
-		MCPGoogle: services.OAuthApp{
-			ClientID: cmd.String(fMCPGoogleID),
-			Secret:   cmd.String(fMCPGoogleSecret),
+		CredentialGoogle: services.OAuthApp{
+			ClientID: cmd.String(fCredentialGoogleID),
+			Secret:   cmd.String(fCredentialGoogleSecret),
 		},
-		MCPSlack: services.OAuthApp{
-			ClientID: cmd.String(fMCPSlackID),
-			Secret:   cmd.String(fMCPSlackSecret),
+		CredentialSlack: services.SlackApp{
+			ClientID:      cmd.String(fCredentialSlackID),
+			Secret:        cmd.String(fCredentialSlackSecret),
+			SigningSecret: cmd.String(fCredentialSlackSigning),
 		},
 		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
 		Decisions: services.Decisions{

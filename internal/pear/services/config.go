@@ -62,10 +62,11 @@ type Config struct {
 	// Google is the OAuth app members sign in with Google through; empty
 	// turns that sign-in off.
 	Google OAuthApp
-	// MCPGoogle and MCPSlack are the OAuth apps pear connects the Google and
-	// Slack MCP server presets with.
-	MCPGoogle OAuthApp
-	MCPSlack  OAuthApp
+	// CredentialGoogle and CredentialSlack are Habitat's shared OAuth clients
+	// for the Google and Slack providers; orgs may register their own. An
+	// empty ClientID leaves that app to orgs' own clients.
+	CredentialGoogle OAuthApp
+	CredentialSlack  SlackApp
 	// MCPTextOverrides serves the MCP server's tool text overrides.
 	MCPTextOverrides bool
 	// Decisions picks MCP tools with a model when URL is set.
@@ -80,6 +81,14 @@ type Config struct {
 type OAuthApp struct {
 	ClientID string
 	Secret   string
+}
+
+// SlackApp is Habitat's Slack app: its OAuth client and the signing secret
+// that verifies Slack's webhooks.
+type SlackApp struct {
+	ClientID      string
+	Secret        string
+	SigningSecret string
 }
 
 // Decisions configures the model that picks which MCP tools a call sees.
