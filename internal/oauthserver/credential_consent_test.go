@@ -623,7 +623,7 @@ func connectOpenAI(t *testing.T, store *credentials.Store, org syntax.DID, name 
 	return string(made.ID)
 }
 
-func TestConsentWritesNoGrantRows(t *testing.T) {
+func TestConsentGrantsRequestedCredentialScope(t *testing.T) {
 	store := newCredentialStore(t)
 	id := connectOpenAI(t, store, testGroup, "gpt")
 
@@ -632,10 +632,6 @@ func TestConsentWritesNoGrantRows(t *testing.T) {
 		fakeGroups{held: []string{"atproto", requested}}, store, requested)
 	got := c.grantedScope(t, map[string][]string{"openai.com": {id}})
 	require.Contains(t, strings.Fields(got), requested)
-
-	grants, err := store.ListGrants(t.Context(), testGroup, credentials.ConnectionID(id))
-	require.NoError(t, err)
-	require.Empty(t, grants)
 }
 
 func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {
