@@ -1,0 +1,254 @@
+import { describe, expect, it } from "vitest";
+
+import { ConnectionUnavailable, type Did } from "@habitat-network/connector-sdk";
+import { Harness } from "@habitat-network/connector-testkit";
+
+import {
+  createNotionConnector,
+  normalizeId,
+  PAGE_COLLECTION,
+  PAGES_SPACE_TYPE,
+  readersKey,
+  syncStart,
+  type NotionBody,
+} from "../src/handlers.ts";
+import type { NotionConnection, NotionSources } from "../src/source.ts";
+import { FakeNotion } from "../src/testing/fake-notion.ts";
+
+const SEEDS = [1, 2, 3, 42];
+const GROUP: Did = "did:plc:group";
+const ALICE: Did = "did:plc:alice";
+const BOB: Did = "did:plc:bob";
+const EMAIL: Record<string, string> = { [ALICE]: "alice@example.com", [BOB]: "bob@example.com" };
+
+interface Org {
+  n: FakeNotion;
+  /** Name → page id. */
+  p: Record<string, string>;
+  /** The group's usable connections, as listUsable would answer. */
+  connections: NotionConnection[];
+}
+
+/**
+ * Users alice and bob, each with a shared member connection; carol has an
+ * org connection (no member). Pages: a (picked by both), b (alice) with
+ * its child b1, c (bob), and d (only carol's).
+ */
+function seedOrg(): Org {
+  const n = new FakeNotion();
+  n.addUser({ name: "Alice", email: EMAIL[ALICE]! });
+  n.addUser({ name: "Bob", email: EMAIL[BOB]! });
+  n.addUser({ name: "Carol", email: "carol@example.com" });
+  const p: Record<string, string> = {};
+  p.a = n.addPage({ title: "Handbook", text: "Welcome\nBe kind" });
+  p.b = n.addPage({ title: "Alice's plan", text: "Ship it" });
+  p.b1 = n.addPage({ title: "Plan details", parentId: p.b, text: "Step 1" });
+  p.c = n.addPage({ title: "Bob's notes" });
+  p.d = n.addPage({ title: "Carol's diary" });
+  n.share(EMAIL[ALICE]!, p.a);
+  n.share(EMAIL[BOB]!, p.a);
+  n.share(EMAIL[ALICE]!, p.b);
+  n.share(EMAIL[BOB]!, p.c);
+  n.share("carol@example.com", p.d);
+  n.share("carol@example.com", p.c);
+  const conn = (id: string, account: string, member?: Did): NotionConnection => ({
+    id,
+    provider: "notion.com",
+    name: "Notion",
+    status: "active",
+    actions: ["proxy"],
+    account,
+    ...(member ? { member } : {}),
+  });
+  return {
+    n,
+    p,
+    connections: [
+      conn("conn-alice", EMAIL[ALICE]!, ALICE),
+      conn("conn-bob", EMAIL[BOB]!, BOB),
+      conn("conn-org", "carol@example.com"),
+      { id: "conn-slack", provider: "slack.com", actions: ["proxy"], member: ALICE },
+    ],
+  };
+}
+
+/** Notion through pear's proxy: each connection with its account's token; an unlisted connection is unavailable. */
+function sourcesOf(o: Org, seen?: string[]): NotionSources {
+  return {
+    connections: async () => structuredClone(o.connections),
+    fetch: (connection) => async (path, init = {}) => {
+      const c = o.connections.find((x) => x.id === connection);
+      if (!c?.account) throw new ConnectionUnavailable(`connection ${connection} is not usable`);
+      seen?.push(`${connection} ${path}`);
+      return o.n.handle(
+        new Request(`https://api.notion.com${path}`, {
+          method: init.method ?? "GET",
+          headers: { ...init.headers, authorization: `Bearer ${o.n.tokenFor(c.account)}` },
+          body: init.body,
+        }),
+      );
+    },
+  };
+}
+
+function harness(o: Org, opts: { shuffle?: boolean; seed?: number; seen?: string[] } = {}) {
+  const h = new Harness<NotionBody>(createNotionConnector({ sources: () => sourcesOf(o, opts.seen) }), {
+    group: GROUP,
+    shuffle: opts.shuffle,
+    seed: opts.seed,
+  });
+  h.state.setSetting("source", { pageSize: 2 });
+  return h;
+}
+
+async function sync(h: Harness<NotionBody>): Promise<void> {
+  for (const w of syncStart()) h.enqueue(w.lane, w.body);
+  await h.drain();
+  expect(h.deadLetters).toEqual([]);
+  expect(h.violations).toEqual([]);
+}
+
+/** The group's pages spaces: readers → titles of the pages in it. */
+function view(h: Harness<NotionBody>): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const skey of h.pear.spaceKeys(PAGES_SPACE_TYPE)) {
+    const space = h.pear.spaceUri(PAGES_SPACE_TYPE, skey);
+    const readers = h.pear.effectiveReaders(space).join(",");
+    const titles = [...h.pear.records(space, PAGE_COLLECTION).values()].map((v) => v.title as string).sort();
+    out[readers] = titles;
+  }
+  return out;
+}
+
+const space = async (h: Harness<NotionBody>, readers: Did[]) =>
+  h.pear.spaceUri(PAGES_SPACE_TYPE, await readersKey(readers));
+
+describe("notion connector", () => {
+  it("groups pages by the members whose connections reach them, one space per reader set", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    expect(view(h)).toEqual({
+      [`${ALICE},${BOB}`]: ["Handbook"],
+      [ALICE]: ["Alice's plan", "Plan details"],
+      [BOB]: ["Bob's notes"],
+    });
+    // The org connection stands for nobody: carol's diary is not mirrored.
+    expect(h.pear.spaceKeys(PAGES_SPACE_TYPE)).toHaveLength(3);
+    // The readers are user relations, one per member.
+    const both = h.pear.spaces.get(await space(h, [BOB, ALICE]))!;
+    expect([...both.relations.users].sort()).toEqual([ALICE, BOB]);
+    expect(both.relations.spaces.size).toBe(0);
+    // Connections stand for their members.
+    expect(h.state.identities()).toEqual({ "conn-alice": ALICE, "conn-bob": BOB });
+  });
+
+  it("writes each page's record: id, title, url, parent, lastEditedTime and first-level text", async () => {
+    const o = seedOrg();
+    o.n.setBlocks(o.p.a!, [
+      { type: "heading_1", text: "Welcome" },
+      { type: "image", text: "" },
+      { type: "bulleted_list_item", text: "Be kind" },
+    ]);
+    const h = harness(o);
+    await sync(h);
+    const id = normalizeId(o.p.a!);
+    const rec = h.pear.records(await space(h, [ALICE, BOB]), PAGE_COLLECTION).get(id);
+    const page = o.n.pages.get(o.p.a!)!;
+    expect(rec).toEqual({
+      $type: PAGE_COLLECTION,
+      id,
+      title: "Handbook",
+      url: `https://www.notion.so/Handbook-${id.replace(/-/g, "")}`,
+      parent: { type: "workspace" },
+      lastEditedTime: page.edited,
+      text: "Welcome\nBe kind",
+    });
+    const child = h.pear.records(await space(h, [ALICE]), PAGE_COLLECTION).get(normalizeId(o.p.b1!));
+    expect(child).toMatchObject({ parent: { type: "page_id", id: normalizeId(o.p.b!) }, text: "Step 1" });
+  });
+
+  it("moves a page whose readers change, deletes gone pages, and deletes empty spaces", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    const bothSpace = await space(h, [ALICE, BOB]);
+
+    // Bob takes the handbook out of Habitat's reach: only alice reads it now.
+    o.n.unshare(EMAIL[BOB]!, o.p.a!);
+    await sync(h);
+    expect(view(h)).toEqual({
+      [ALICE]: ["Alice's plan", "Handbook", "Plan details"],
+      [BOB]: ["Bob's notes"],
+    });
+    expect(h.pear.spaces.has(bothSpace)).toBe(false);
+
+    // Alice deletes her plan (and so its child); bob edits his notes.
+    o.n.trash(o.p.b!);
+    o.n.edit(o.p.c!, { title: "Bob's notes v2", text: "new" });
+    await sync(h);
+    expect(view(h)).toEqual({ [ALICE]: ["Handbook"], [BOB]: ["Bob's notes v2"] });
+    const c = h.pear.records(await space(h, [BOB]), PAGE_COLLECTION).get(normalizeId(o.p.c!));
+    expect(c?.text).toBe("new");
+
+    // Bob stops sharing his connection with the org's connectors.
+    o.connections = o.connections.filter((x) => x.id !== "conn-bob");
+    await sync(h);
+    expect(view(h)).toEqual({ [ALICE]: ["Handbook"] });
+
+    // Bob's connection still listed but unusable (say, revoked in Notion): same.
+    o.n.share(EMAIL[BOB]!, o.p.a!);
+    o.connections.push({ id: "conn-bob", provider: "notion.com", actions: ["proxy"], member: BOB });
+    await sync(h);
+    expect(view(h)).toEqual({ [ALICE]: ["Handbook"] });
+  });
+
+  it("reads an unchanged page once, until it changes or moves", async () => {
+    const o = seedOrg();
+    const seen: string[] = [];
+    const h = harness(o, { seen });
+    await sync(h);
+    expect(seen.filter((s) => s.includes("/v1/pages/"))).toHaveLength(4);
+    seen.length = 0;
+    await sync(h);
+    expect(seen.filter((s) => !s.endsWith("/v1/search"))).toEqual([]);
+    o.n.edit(o.p.b1!, { text: "Step 2" });
+    await sync(h);
+    expect(seen.filter((s) => s.includes("/v1/pages/"))).toEqual([`conn-alice /v1/pages/${normalizeId(o.p.b1!)}`]);
+  });
+
+  it("retries a rate-limited search and gets the same result", async () => {
+    const o = seedOrg();
+    o.n.fail({ count: 2, path: "/v1/search", status: 429 });
+    const h = harness(o);
+    await sync(h);
+    expect(view(h)).toEqual({
+      [`${ALICE},${BOB}`]: ["Handbook"],
+      [ALICE]: ["Alice's plan", "Plan details"],
+      [BOB]: ["Bob's notes"],
+    });
+  });
+
+  it.each(SEEDS)("ends in the same state with shuffled delivery (seed %i)", async (seed) => {
+    const o = seedOrg();
+    const h = harness(o, { shuffle: true, seed });
+    for (const w of [...syncStart(), ...syncStart()]) h.enqueue(w.lane, w.body);
+    await h.drain();
+    o.n.unshare(EMAIL[BOB]!, o.p.a!);
+    for (const w of [...syncStart(), ...syncStart()]) h.enqueue(w.lane, w.body);
+    await h.drain();
+    // A last sync settles what the overlapping ones left.
+    await sync(h);
+    expect(view(h)).toEqual({
+      [ALICE]: ["Alice's plan", "Handbook", "Plan details"],
+      [BOB]: ["Bob's notes"],
+    });
+  });
+
+  it("keys a reader set's space the same whatever the order", async () => {
+    expect(await readersKey([BOB, ALICE])).toBe(await readersKey([ALICE, BOB, ALICE]));
+    expect(await readersKey([ALICE])).toMatch(/^[0-9a-f]{32}$/);
+    expect(await readersKey([ALICE])).not.toBe(await readersKey([BOB]));
+    expect(normalizeId("59833787 2cf94fdf8782e53db20768a5".replace(" ", ""))).toBe("59833787-2cf9-4fdf-8782-e53db20768a5");
+  });
+});
