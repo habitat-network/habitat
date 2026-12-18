@@ -160,7 +160,7 @@ func validateRedirectURI(raw string) error {
 // back to mcpAuthorizeSubmit.
 func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
+	browser := flowOwner(r)
 	ar, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
 	if err != nil {
 		loc, res := o.authorizeError(ctx, ar, err)
@@ -254,7 +254,7 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Invalid("handle", msgMCPHandleFailed)
 	}
-	if err := o.flows.saveHop(ctx, state, r.Session().ID(), loginHop{
+	if err := o.flows.saveHop(ctx, state, flowOwner(r), loginHop{
 		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)

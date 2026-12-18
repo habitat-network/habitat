@@ -13,9 +13,12 @@ import (
 // credentialScopePrefix starts every credential scope.
 const credentialScopePrefix = "credential:"
 
-// CredentialProviders answers which providers an app may request.
+// CredentialProviders answers which providers an app may request, and what
+// the connection page needs to know of each. *credentials.Registry
+// satisfies it.
 type CredentialProviders interface {
 	Requestable(id credentials.ProviderID) bool
+	Get(id credentials.ProviderID) (credentials.Provider, bool)
 }
 
 // Option configures an [OAuthServer] beyond its required dependencies.

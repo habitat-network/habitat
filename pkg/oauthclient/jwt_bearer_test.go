@@ -107,6 +107,10 @@ func (noGroups) RecordAppAccess(context.Context, syntax.DID, string, []string) e
 	return nil
 }
 
+func (noGroups) HasAppAccess(context.Context, syntax.DID, string) (bool, error) {
+	return false, nil
+}
+
 func setupJWTBearerTestServer(
 	t *testing.T,
 	approvedClientIDs ...string,

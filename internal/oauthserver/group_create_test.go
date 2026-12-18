@@ -85,6 +85,10 @@ func (*fakeCreator) RecordAppAccess(context.Context, syntax.DID, string, []strin
 	return nil
 }
 
+func (*fakeCreator) HasAppAccess(context.Context, syntax.DID, string) (bool, error) {
+	return false, nil
+}
+
 // createGroupRun is how a prompt=create authorization request ended.
 type createGroupRun struct {
 	status int

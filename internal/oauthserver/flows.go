@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/habitat-network/habitat/internal/keyval"
 )
 
@@ -141,26 +143,50 @@ func (f *flowStore) hint(ctx context.Context, requestKey, browser string) signIn
 	return h
 }
 
-// credentialFlow is a credential connection a member started at a provider
-// during consent.
+// credentialFlow is a credential connection a member started at a provider,
+// during consent or on the connection page. Exactly one of RequestKey and
+// Page says where it returns to.
 type credentialFlow struct {
-	RequestKey string `json:"r"`
-	Provider   string `json:"p"`
+	// RequestKey is the consent request the flow returns to.
+	RequestKey string `json:"r,omitempty"`
+	// Page is the connection page's return, for a flow started there.
+	Page     *pageReturn `json:"g,omitempty"`
+	Provider string      `json:"p"`
 	// Used is set once the provider's redirect has come back, so a reload of
 	// it is not taken for a new one.
 	Used bool `json:"u,omitempty"`
 }
 
-// saveCredentialState remembers that the browser started a connection of
-// provider for requestKey, which the provider's redirect returns as state.
+// pageReturn is what a connection-page flow needs once the provider sends
+// the member back.
+type pageReturn struct {
+	Org   syntax.DID      `json:"o"`
+	Owner connectionOwner `json:"w"`
+	// ReturnTo is the calling app's validated return address, "" for pear's
+	// own Done page.
+	ReturnTo string `json:"t,omitempty"`
+	// Outcome is how the first visit of the callback finished, so a reload
+	// lands on the same page.
+	Outcome *connectOutcome `json:"d,omitempty"`
+}
+
+// saveCredentialState remembers that the browser started flow at its
+// provider, which the provider's redirect returns as state.
 func (f *flowStore) saveCredentialState(
-	ctx context.Context, browser, requestKey, state, provider string,
+	ctx context.Context, browser, state string, flow credentialFlow,
 ) error {
 	if state == "" {
 		return errors.New("credential provider returned no state")
 	}
-	return putFlow(ctx, f.kv, credentialStateKey(state), browser,
-		credentialFlow{RequestKey: requestKey, Provider: provider})
+	return putFlow(ctx, f.kv, credentialStateKey(state), browser, flow)
+}
+
+// keepCredentialState overwrites the browser's flow under state, such as to
+// record how it finished.
+func (f *flowStore) keepCredentialState(
+	ctx context.Context, browser, state string, flow credentialFlow,
+) error {
+	return putFlow(ctx, f.kv, credentialStateKey(state), browser, flow)
 }
 
 // credentialState returns the connection state names, if this browser started

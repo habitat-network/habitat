@@ -99,6 +99,9 @@ func New(opts Options) (*UI, error) {
 
 	rt := routing.New()
 	group := rt.Middleware(
+		// First, so every answer carries them: the pages' own, the error
+		// pages, and the CSRF check's refusals.
+		securityHeaders{},
 		middleware.StartSession{Store: opts.Sessions},
 		middleware.ValidateCSRFToken{},
 		inertia.Middleware{
@@ -209,4 +212,20 @@ func (errorMessages) Handle(r *web.Request, next web.Next) *web.Response {
 	return inertia.Render("Error", inertia.Props{
 		"error": map[string]any{"status": res.Status, "message": e.Message},
 	}).WithStatus(res.Status)
+}
+
+// securityHeaders keeps every page the Kernel serves from being framed by
+// another site, and its URLs (which carry request keys and return addresses)
+// from leaking to the sites it links or redirects to, such as a vendor's
+// sign-in page.
+type securityHeaders struct{}
+
+func (securityHeaders) Handle(r *web.Request, next web.Next) *web.Response {
+	res := next(r)
+	if res == nil {
+		return res
+	}
+	return res.
+		WithHeader("Content-Security-Policy", "frame-ancestors 'none'").
+		WithHeader("Referrer-Policy", "no-referrer")
 }

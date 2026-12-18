@@ -19,6 +19,10 @@ type fakeCredentialProviders map[credentials.ProviderID]bool
 
 func (f fakeCredentialProviders) Requestable(id credentials.ProviderID) bool { return f[id] }
 
+func (f fakeCredentialProviders) Get(id credentials.ProviderID) (credentials.Provider, bool) {
+	return credentials.Provider{ID: id}, f[id]
+}
+
 func TestValidateCredentialScopes(t *testing.T) {
 	providers := fakeCredentialProviders{"openai.com": true}
 	tests := []struct {

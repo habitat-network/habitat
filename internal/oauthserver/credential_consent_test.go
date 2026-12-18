@@ -82,6 +82,31 @@ func (f fakeCredentials) ConnectOptionFor(
 	return f.options[provider], nil
 }
 
+func (f fakeCredentials) MemberConnectOptionFor(
+	ctx context.Context, org syntax.DID, provider credentials.ProviderID,
+) (credentials.ConnectOption, error) {
+	return f.ConnectOptionFor(ctx, org, provider)
+}
+
+func (f fakeCredentials) GetConnection(
+	_ context.Context, org syntax.DID, id credentials.ConnectionID,
+) (credentials.Connection, error) {
+	conns := slices.Clone(f.conns)
+	if f.st != nil {
+		conns = append(conns, f.st.added...)
+	}
+	for _, c := range conns {
+		if c.Org == org && c.ID == id {
+			return c, nil
+		}
+	}
+	return credentials.Connection{}, credentials.ErrNotFound
+}
+
+func (fakeCredentials) ListClients(context.Context, syntax.DID) ([]credentials.OrgClient, error) {
+	return nil, nil
+}
+
 func (f fakeCredentials) ProviderName(provider credentials.ProviderID) string {
 	return f.names[provider]
 }
