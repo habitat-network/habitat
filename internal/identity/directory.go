@@ -34,7 +34,9 @@ func NewDirectory(plcURL string, client *http.Client) identity.Directory {
 	}
 	if plcURL == "" {
 		// The same cache as indigo's DefaultDirectory.
-		return identity.NewCacheDirectory(&base, 250_000, 24*time.Hour, 2*time.Minute, 5*time.Minute)
+		return identity.NewCacheDirectory(
+			&base, 250_000, 24*time.Hour, 2*time.Minute, 5*time.Minute,
+		)
 	}
 	base.PLCURL = plcURL
 	// Short TTLs: a test bed with its own PLC creates identities and then
