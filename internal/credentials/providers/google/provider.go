@@ -64,24 +64,24 @@ var identityScopes = []string{"openid", "email"}
 var authParams = map[string]string{"access_type": "offline", "prompt": "consent"}
 
 // product is one Google product. Its scopes, besides identityScopes, are
-// for an org connection and for a member's.
+// asked for by org and member connections alike.
 type product struct {
-	id                      credentials.ProviderID
-	name                    string
-	orgScopes, memberScopes []string
-	hosts                   []credentials.HostRule
-	mcpURL                  string
+	id     credentials.ProviderID
+	name   string
+	scopes []string
+	hosts  []credentials.HostRule
+	mcpURL string
 }
 
 // products are Google's products. Scopes are the ones each product's MCP
-// server documents, which also cover its API; org and member connections
-// ask for the same ones. Hosts are the product's API and MCP hosts.
+// server documents, which also cover its API. Hosts are the product's API
+// and MCP hosts.
 var products = []product{
 	// https://developers.google.com/workspace/drive/api/guides/configure-mcp-server
 	{
 		id:   Drive,
 		name: "Google Drive",
-		orgScopes: []string{
+		scopes: []string{
 			"https://www.googleapis.com/auth/drive.readonly",
 			"https://www.googleapis.com/auth/drive.file",
 		},
@@ -92,7 +92,7 @@ var products = []product{
 	{
 		id:   Calendar,
 		name: "Google Calendar",
-		orgScopes: []string{
+		scopes: []string{
 			"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 			"https://www.googleapis.com/auth/calendar.events.freebusy",
 			"https://www.googleapis.com/auth/calendar.events.readonly",
@@ -107,7 +107,7 @@ var products = []product{
 	{
 		id:   Mail,
 		name: "Gmail",
-		orgScopes: []string{
+		scopes: []string{
 			"https://www.googleapis.com/auth/gmail.readonly",
 			"https://www.googleapis.com/auth/gmail.compose",
 			"https://www.googleapis.com/auth/gmail.modify",
@@ -118,11 +118,11 @@ var products = []product{
 	// https://docs.cloud.google.com/sdk/use-gcloud-mcp: the server's one
 	// scope, and its one host.
 	{
-		id:        Cloud,
-		name:      "Google Cloud",
-		orgScopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
-		hosts:     []credentials.HostRule{"cloudcli.googleapis.com"},
-		mcpURL:    CloudMCPURL,
+		id:     Cloud,
+		name:   "Google Cloud",
+		scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
+		hosts:  []credentials.HostRule{"cloudcli.googleapis.com"},
+		mcpURL: CloudMCPURL,
 	},
 }
 
@@ -136,14 +136,13 @@ func Providers() []credentials.Provider {
 }
 
 func newProvider(p product) credentials.Provider {
-	member := p.memberScopes
-	if member == nil {
-		member = p.orgScopes
+	o := helpers.OAuth2{
+		AuthURL:    authURL,
+		TokenURL:   tokenURL,
+		Scopes:     append(slices.Clone(identityScopes), p.scopes...),
+		AuthStyle:  oauth2.AuthStyleInParams,
+		AuthParams: authParams,
 	}
-	c := connector{org: oauth(p.orgScopes), member: oauth(member)}
-	// Tokens are refreshed, exported and sent the same way whoever owns
-	// them; only Begin differs.
-	tokens := c.org
 	hosts := append([]credentials.HostRule{userinfoHost}, p.hosts...)
 	return credentials.Provider{
 		ID:   p.id,
@@ -153,42 +152,12 @@ func newProvider(p product) credentials.Provider {
 			return slices.Clone(hosts), nil
 		},
 		MCPURL:       p.mcpURL,
-		Authorizer:   tokens,
-		Redirect:     c,
-		Refresher:    tokens,
-		Exporter:     tokens,
+		Authorizer:   o,
+		Redirect:     o,
+		Refresher:    o,
+		Exporter:     o,
 		AfterConnect: accountHook{},
 	}
-}
-
-func oauth(scopes []string) helpers.OAuth2 {
-	return helpers.OAuth2{
-		AuthURL:    authURL,
-		TokenURL:   tokenURL,
-		Scopes:     append(append([]string{}, identityScopes...), scopes...),
-		AuthStyle:  oauth2.AuthStyleInParams,
-		AuthParams: authParams,
-	}
-}
-
-// connector asks for the org scopes on an org connection and the member
-// scopes on a member's.
-type connector struct{ org, member helpers.OAuth2 }
-
-func (c connector) Begin(ctx context.Context, in credentials.BeginInput) (string, []byte, error) {
-	if in.Member != "" {
-		return c.member.Begin(ctx, in)
-	}
-	return c.org.Begin(ctx, in)
-}
-
-// Complete exchanges the code. The token request carries no scopes, so it
-// is the same for either owner.
-func (c connector) Complete(
-	ctx context.Context,
-	in credentials.CompleteInput,
-) (credentials.Credential, credentials.Params, error) {
-	return c.org.Complete(ctx, in)
 }
 
 // maxUserinfoBytes bounds the userinfo response read.
