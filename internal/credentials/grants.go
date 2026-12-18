@@ -41,6 +41,15 @@ const (
 	denyNotOwner        = "not_owner"
 	denyNotMember       = "not_member"
 	denyPrivateProvider = "private_provider"
+	// denyNotShared: an external consumer and a member connection its
+	// member has not shared (or whose provider cannot be shared).
+	denyNotShared = "not_shared"
+	// denySharedProxyOnly: a shared member connection asked for anything
+	// but proxy, so its token never leaves pear.
+	denySharedProxyOnly = "shared_proxy_only"
+	// denyPermitRequired: a shared member connection used without an org
+	// session's Permit.
+	denyPermitRequired = "permit_required"
 	// denyScope: a Use with a Permit whose scopes or roles do not allow it.
 	denyScope = "scope_or_role_missing"
 )
@@ -117,8 +126,18 @@ func (s *Store) authorize(ctx context.Context, u Use, a Action) (connectionRow, 
 
 	internal := u.Consumer.Internal()
 	if row.MemberDID != "" {
-		if !internal || u.Actor != syntax.DID(row.MemberDID) {
+		// Pear's own consumers use a member connection only as its member.
+		// Anyone else uses it only if the member shared it: proxy only,
+		// through an org session's Permit.
+		switch {
+		case internal && u.Actor != syntax.DID(row.MemberDID):
 			return deny(denyNotOwner)
+		case !internal && (!row.Shared || !s.shareable(ProviderID(row.Provider))):
+			return deny(denyNotShared)
+		case !internal && a != ActionProxy:
+			return deny(denySharedProxyOnly)
+		case !internal && u.Permit == nil:
+			return deny(denyPermitRequired)
 		}
 		if s.members == nil {
 			return deny(denyNotMember)

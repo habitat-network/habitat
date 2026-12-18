@@ -46,8 +46,11 @@ type provider struct{}
 // New returns the fakechat provider.
 func New() credentials.Provider {
 	return credentials.Provider{
-		ID:         ID,
-		Name:       "Fake chat",
+		ID:   ID,
+		Name: "Fake chat",
+		// Shareable, so the connector SDK's tests can use a member's
+		// connection shared with the org's connectors.
+		Shareable:  true,
 		Hosts:      hosts,
 		Authorizer: provider{},
 		Form:       provider{},

@@ -23,6 +23,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/pear/services"
@@ -222,9 +223,23 @@ func TestServicesHabitatCredentialClients(t *testing.T) {
 		}))
 	})
 
+	t.Run("notion", func(t *testing.T) {
+		set := append(slices.Clone(flags),
+			"--credential_notion_client_id=notion-id",
+			"--credential_notion_client_secret=notion-secret",
+		)
+		require.NoError(t, buildServices(t, set, func(s *services.Services) {
+			opt, err := s.Credentials.ConnectOptionFor(t.Context(), org, notion.ID)
+			require.NoError(t, err)
+			require.Equal(t, credentials.ConnectRedirect, opt.Kind)
+		}))
+	})
+
 	t.Run("unset", func(t *testing.T) {
 		require.NoError(t, buildServices(t, flags, func(s *services.Services) {
 			_, err := s.Credentials.ConnectOptionFor(t.Context(), org, google.Drive)
+			require.ErrorIs(t, err, credentials.ErrNoClient)
+			_, err = s.Credentials.ConnectOptionFor(t.Context(), org, notion.ID)
 			require.ErrorIs(t, err, credentials.ErrNoClient)
 		}))
 	})

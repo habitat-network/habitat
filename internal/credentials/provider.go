@@ -78,6 +78,10 @@ type Provider struct {
 	// Private providers serve pear's own gateways. Apps cannot request them
 	// and role policies naming them grant nothing.
 	Private bool
+	// Shareable providers' member connections may be shared, by their
+	// member, with the org's connectors: an app's org session may then proxy
+	// requests through them (Store.SetShared).
+	Shareable bool
 
 	// Hosts the connection's credential may be sent to.
 	Hosts func(Params) ([]HostRule, error)

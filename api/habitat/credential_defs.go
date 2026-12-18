@@ -7,8 +7,10 @@ import "encoding/json"
 // NetworkHabitatCredentialDefsConnection represents a connection object
 type NetworkHabitatCredentialDefsConnection struct {
 	LexiconTypeID string   `json:"$type"`
+	Account       string   `json:"account,omitempty"`
 	Actions       []string `json:"actions,omitempty"`
 	Id            string   `json:"id"`
+	Member        string   `json:"member,omitempty"`
 	Name          string   `json:"name"`
 	Provider      string   `json:"provider"`
 	Status        string   `json:"status"`

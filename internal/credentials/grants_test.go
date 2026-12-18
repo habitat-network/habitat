@@ -85,7 +85,7 @@ func TestAuthorizeOrgConnectionNeedsNoGrant(t *testing.T) {
 func TestAuthorizeExternalConsumerDeniedMemberConnection(t *testing.T) {
 	s, _, _ := newStore(t, credentials.WithMembership(members{alice: true}))
 	id := newConn(t, s, orgA, alice, "fake.example")
-	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "not_owner")
+	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "not_shared")
 }
 
 func TestAuthorizeInternalConsumerDeniedOtherMember(t *testing.T) {

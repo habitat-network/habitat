@@ -142,6 +142,7 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.credential.listProviders", credential.ListProviders)
 	handle("/xrpc/network.habitat.credential.listConnections", credential.ListConnections)
 	handle("/xrpc/network.habitat.credential.disconnect", credential.Disconnect)
+	handle("/xrpc/network.habitat.credential.setShared", credential.SetShared)
 	handle("/xrpc/network.habitat.credential.listClients", credential.ListClients)
 	handle("/xrpc/network.habitat.credential.deleteClient", credential.DeleteClient)
 

@@ -86,6 +86,7 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 		"network.habitat.credential.listProviders",
 		"network.habitat.credential.listConnections",
 		"network.habitat.credential.disconnect",
+		"network.habitat.credential.setShared",
 	} {
 		require.True(t, allows(plain, method), method)
 	}

@@ -4496,6 +4496,484 @@
         }
       }
     },
+    "/network.habitat.credential.listUsable": {
+      "get": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.listUsable",
+        "description": "List the group's connections the calling app may use: those its org session's credential scopes and the current roles of the member who authorized it both allow, with the actions allowed on each. Also lists the member connections that members shared with the group's connectors (with their member, proxy only). Credentials are never returned. Requires an app's org session.",
+        "operationId": "network.habitat.credential.listUsable",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "connections"
+                  ],
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.credential.defs.connection"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.credential.proxy": {
+      "post": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.proxy",
+        "description": "Send one request to a connection's source with its credential applied, as the calling app. Only the provider's hosts are reachable; caller-set Authorization, Cookie and Proxy-Authorization headers are refused. The caller is a group's OAuth session, the connection is the group's, and the session's credential scopes and its authorizer's current roles must both allow proxy on it.",
+        "operationId": "network.habitat.credential.proxy",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "connection",
+                  "method",
+                  "path"
+                ],
+                "properties": {
+                  "connection": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string",
+                    "maxLength": 16
+                  },
+                  "host": {
+                    "type": "string",
+                    "description": "One of the provider's hosts (no wildcard). Defaults to the provider's first host, its API.",
+                    "maxLength": 253
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "Path and query on the host, starting with /.",
+                    "maxLength": 4096
+                  },
+                  "headers": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/network.habitat.credential.defs.header"
+                    },
+                    "maxItems": 64
+                  },
+                  "body": {
+                    "type": "string",
+                    "description": "The request body, as text."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "headers",
+                    "body"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "headers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.credential.defs.header"
+                      }
+                    },
+                    "body": {
+                      "type": "string",
+                      "description": "The response body, as text."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "ConnectionUnavailable"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.credential.setShared": {
+      "post": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.setShared",
+        "description": "Share the caller's own member connection with the org's connectors, or stop sharing it. A shared connection may be used by an app's org session, whose credential scopes and authorizer's roles allow it, to proxy requests (never to export its token) while the caller remains a member. Only connections of providers that can be shared may be. Requires service-auth. Callable by any org member, on their own connections only.",
+        "operationId": "network.habitat.credential.setShared",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "id",
+                  "shared"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the org the connection belongs to.",
+                    "format": "did"
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "The connection's ID."
+                  },
+                  "shared": {
+                    "type": "boolean",
+                    "description": "Whether the org's connectors may use the connection."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "ConnectionNotFound"
+                        },
+                        {
+                          "const": "NotShareable"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.credential.verifyWebhook": {
+      "post": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.verifyWebhook",
+        "description": "Check a webhook the caller received against the signing secret pear holds for a connection. The caller is a group's OAuth session whose credential scopes and authorizer's current roles both allow verify on the connection.",
+        "operationId": "network.habitat.credential.verifyWebhook",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "connection",
+                  "body",
+                  "headers"
+                ],
+                "properties": {
+                  "connection": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string",
+                    "description": "The raw request body, as received."
+                  },
+                  "headers": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/network.habitat.credential.defs.header"
+                    },
+                    "maxItems": 64
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "valid"
+                  ],
+                  "properties": {
+                    "valid": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "ConnectionUnavailable"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/network.habitat.docs.createDoc": {
       "post": {
         "tags": [
@@ -9113,6 +9591,480 @@
           }
         }
       },
+      "network.habitat.connector.notion.page": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "parent",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The Notion page id; the record key."
+          },
+          "title": {
+            "type": "string",
+            "description": "The page's title: its title property's plain text."
+          },
+          "url": {
+            "type": "string",
+            "description": "The page's notion.so URL.",
+            "format": "uri"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/network.habitat.connector.notion.page.parent"
+          },
+          "lastEditedTime": {
+            "type": "string",
+            "description": "Notion's last_edited_time.",
+            "format": "date-time"
+          },
+          "text": {
+            "type": "string",
+            "description": "The plain text of the page's first-level text blocks (paragraphs, headings, list items, to-dos, quotes, callouts), one line per block. Other blocks, and blocks below the first level, are left out."
+          }
+        }
+      },
+      "network.habitat.connector.notion.page.parent": {
+        "type": "object",
+        "description": "Where the page lives in Notion.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "workspace",
+              "page_id",
+              "database_id",
+              "data_source_id",
+              "block_id"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "The parent page, database, data source or block id; absent for the workspace."
+          }
+        }
+      },
+      "network.habitat.connector.reference.identity": {
+        "type": "object",
+        "required": [
+          "sourceId",
+          "did"
+        ],
+        "properties": {
+          "sourceId": {
+            "type": "string"
+          },
+          "did": {
+            "type": "string",
+            "format": "did"
+          }
+        }
+      },
+      "network.habitat.connector.reference.message": {
+        "type": "object",
+        "required": [
+          "id",
+          "channelId",
+          "authorId",
+          "text",
+          "ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "channelId": {
+            "type": "string"
+          },
+          "authorId": {
+            "type": "string",
+            "description": "The author's source user id. The connector's identity space maps it to a member."
+          },
+          "text": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          },
+          "editedTs": {
+            "type": "string"
+          }
+        }
+      },
+      "network.habitat.connector.slack.conversation": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The Slack channel id; the space key."
+          },
+          "name": {
+            "type": "string"
+          },
+          "name_normalized": {
+            "type": "string"
+          },
+          "is_channel": {
+            "type": "boolean"
+          },
+          "is_group": {
+            "type": "boolean"
+          },
+          "is_private": {
+            "type": "boolean"
+          },
+          "is_archived": {
+            "type": "boolean"
+          },
+          "is_general": {
+            "type": "boolean"
+          },
+          "is_shared": {
+            "type": "boolean"
+          },
+          "is_org_shared": {
+            "type": "boolean"
+          },
+          "is_member": {
+            "type": "boolean",
+            "description": "Whether the connector's bot is in the channel."
+          },
+          "created": {
+            "type": "integer"
+          },
+          "creator": {
+            "type": "string",
+            "description": "The creator's Slack user id."
+          },
+          "topic": {
+            "$ref": "#/components/schemas/network.habitat.connector.slack.conversation.purpose"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/network.habitat.connector.slack.conversation.purpose"
+          },
+          "num_members": {
+            "type": "integer"
+          }
+        }
+      },
+      "network.habitat.connector.slack.conversation.purpose": {
+        "type": "object",
+        "description": "A channel's topic or purpose.",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "creator": {
+            "type": "string"
+          },
+          "last_set": {
+            "type": "integer"
+          }
+        }
+      },
+      "network.habitat.connector.slack.identity": {
+        "type": "object",
+        "required": [
+          "sourceId",
+          "did"
+        ],
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "description": "The Slack user id (U…/W…)."
+          },
+          "did": {
+            "type": "string",
+            "format": "did"
+          }
+        }
+      },
+      "network.habitat.connector.slack.message": {
+        "type": "object",
+        "required": [
+          "type",
+          "ts"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always \"message\"."
+          },
+          "subtype": {
+            "type": "string",
+            "description": "bot_message, thread_broadcast, channel_join, ... Absent for an ordinary message."
+          },
+          "ts": {
+            "type": "string",
+            "description": "The message's id within its channel, as \"<seconds>.<micros>\"."
+          },
+          "user": {
+            "type": "string",
+            "description": "The author's Slack user id. The connector's identity space maps it to a member."
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "team": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "thread_ts": {
+            "type": "string",
+            "description": "The thread's parent ts, on a parent or a broadcast reply."
+          },
+          "reply_count": {
+            "type": "integer"
+          },
+          "reply_users_count": {
+            "type": "integer"
+          },
+          "reply_users": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "latest_reply": {
+            "type": "string"
+          },
+          "edited": {
+            "$ref": "#/components/schemas/network.habitat.connector.slack.message.edited"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {}
+          },
+          "attachments": {
+            "type": "array",
+            "items": {}
+          },
+          "files": {
+            "type": "array",
+            "items": {}
+          },
+          "reactions": {
+            "type": "array",
+            "items": {}
+          },
+          "bot_profile": {}
+        }
+      },
+      "network.habitat.connector.slack.message.edited": {
+        "type": "object",
+        "required": [
+          "ts"
+        ],
+        "properties": {
+          "user": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          }
+        }
+      },
+      "network.habitat.connector.slack.reply": {
+        "type": "object",
+        "required": [
+          "type",
+          "ts",
+          "thread_ts"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always \"message\"."
+          },
+          "subtype": {
+            "type": "string",
+            "description": "thread_broadcast for a reply also sent to the channel, bot_message, ... Absent for an ordinary reply."
+          },
+          "ts": {
+            "type": "string",
+            "description": "The message's id within its channel, as \"<seconds>.<micros>\"."
+          },
+          "user": {
+            "type": "string",
+            "description": "The author's Slack user id. The connector's identity space maps it to a member."
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "team": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "thread_ts": {
+            "type": "string",
+            "description": "The thread's parent ts."
+          },
+          "edited": {
+            "$ref": "#/components/schemas/network.habitat.connector.slack.reply.edited"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {}
+          },
+          "attachments": {
+            "type": "array",
+            "items": {}
+          },
+          "files": {
+            "type": "array",
+            "items": {}
+          },
+          "reactions": {
+            "type": "array",
+            "items": {}
+          },
+          "bot_profile": {},
+          "parent_user_id": {
+            "type": "string",
+            "description": "The parent's author."
+          }
+        }
+      },
+      "network.habitat.connector.slack.reply.edited": {
+        "type": "object",
+        "required": [
+          "ts"
+        ],
+        "properties": {
+          "user": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          }
+        }
+      },
+      "network.habitat.credential.defs.connection": {
+        "type": "object",
+        "description": "An authenticated account at a source, held in pear's credential store. Its credential is never returned.",
+        "required": [
+          "id",
+          "provider",
+          "name",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "member": {
+            "type": "string",
+            "description": "The member whose connection this is, when it is a member's connection they shared with the group's connectors. Absent for the group's own connections.",
+            "format": "did"
+          },
+          "account": {
+            "type": "string",
+            "description": "The vendor account the connection signed in as (a Slack team, a Google or Notion email), when the provider reports one."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "needs_reauth",
+              "revoked"
+            ]
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "proxy",
+                "token",
+                "verify"
+              ]
+            }
+          }
+        }
+      },
+      "network.habitat.credential.defs.field": {
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        }
+      },
+      "network.habitat.credential.defs.header": {
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 8192
+          }
+        }
+      },
+      "network.habitat.credential.defs.integration": {
+        "type": "object",
+        "description": "An org's registration of its own app at a source (an OAuth client). Its secrets are never returned.",
+        "required": [
+          "id",
+          "provider",
+          "name",
+          "clientId",
+          "hasSecret"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "clientId": {
+            "type": "string"
+          },
+          "hasSecret": {
+            "type": "boolean"
+          }
+        }
+      },
       "network.habitat.credential.listClients.client": {
         "type": "object",
         "required": [
@@ -9150,7 +10102,8 @@
           "name",
           "owner",
           "status",
-          "ownClient"
+          "ownClient",
+          "shared"
         ],
         "properties": {
           "id": {
@@ -9186,6 +10139,10 @@
           "ownClient": {
             "type": "boolean",
             "description": "Whether the connection was made with the org's own OAuth client rather than Habitat's."
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Whether the caller shared this member connection with the org's connectors (see setShared). Always false for an org connection."
           }
         }
       },
@@ -9196,7 +10153,9 @@
           "name",
           "connect",
           "mcp",
-          "available"
+          "available",
+          "orgConnect",
+          "orgAvailable"
         ],
         "properties": {
           "id": {
@@ -9209,7 +10168,7 @@
           },
           "connect": {
             "type": "string",
-            "description": "How an account is connected: redirect to the vendor's sign-in, or a form.",
+            "description": "How a member connects their own account: redirect to the vendor's sign-in, or a form.",
             "enum": [
               "redirect",
               "form"
@@ -9221,7 +10180,19 @@
           },
           "available": {
             "type": "boolean",
-            "description": "False when the provider needs an OAuth client and neither the org nor Habitat has one."
+            "description": "False when a member's connection needs an OAuth client and neither the org nor Habitat has one."
+          },
+          "orgConnect": {
+            "type": "string",
+            "description": "How the org's connection is made: redirect to the vendor's sign-in or install, or a form.",
+            "enum": [
+              "redirect",
+              "form"
+            ]
+          },
+          "orgAvailable": {
+            "type": "boolean",
+            "description": "False when the org's connection needs an OAuth client and neither the org nor Habitat has one."
           }
         }
       },
@@ -9637,6 +10608,24 @@
           "cursor": {
             "type": "string",
             "description": "Fetches this backend's results only. Omitted when it has none left to fetch."
+          }
+        }
+      },
+      "network.habitat.member.email": {
+        "type": "object",
+        "required": [
+          "email",
+          "createdAt"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Lowercased.",
+            "maxLength": 320
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -10163,6 +11152,9 @@
       "name": "network.habitat.brain"
     },
     {
+      "name": "network.habitat.connector"
+    },
+    {
       "name": "network.habitat.credential"
     },
     {
@@ -10179,6 +11171,12 @@
     },
     {
       "name": "network.habitat.mcp"
+    },
+    {
+      "name": "network.habitat.member"
+    },
+    {
+      "name": "network.habitat.metadata"
     },
     {
       "name": "network.habitat.relationship"

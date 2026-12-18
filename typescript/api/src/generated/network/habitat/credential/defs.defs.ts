@@ -11,7 +11,17 @@ type $nsid = typeof $nsid;
 export { $nsid };
 
 /** An authenticated account at a source, held in pear's credential store. Its credential is never returned. */
-type Connection = { $type?: "network.habitat.credential.defs#connection";"id":string;"provider":string;"name":string;"status":"active" | "needs_reauth" | "revoked" | l.UnknownString;
+type Connection = { $type?: "network.habitat.credential.defs#connection";"id":string;"provider":string;"name":string;
+
+  /**
+   * The member whose connection this is, when it is a member's connection they shared with the group's connectors. Absent for the group's own connections.
+   */
+  "member"?:l.DidString;
+
+  /**
+   * The vendor account the connection signed in as (a Slack team, a Google or Notion email), when the provider reports one.
+   */
+  "account"?:string;"status":"active" | "needs_reauth" | "revoked" | l.UnknownString;
 
   /**
    * What the calling app may do with the connection: proxy, token, verify.
@@ -21,7 +31,7 @@ type Connection = { $type?: "network.habitat.credential.defs#connection";"id":st
 export type { Connection };
 
 /** An authenticated account at a source, held in pear's credential store. Its credential is never returned. */
-const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"actions":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["proxy","token","verify"]}>(), ))}));
+const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"member":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"did"})),"account":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"actions":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["proxy","token","verify"]}>(), ))}));
 
 export { connection };
 

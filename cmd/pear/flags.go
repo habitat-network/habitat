@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/mcpserver"
@@ -56,6 +57,8 @@ var (
 	fCredentialSlackID       = "credential_slack_client_id"
 	fCredentialSlackSecret   = "credential_slack_client_secret"
 	fCredentialSlackSigning  = "credential_slack_signing_secret"
+	fCredentialNotionID      = "credential_notion_client_id"
+	fCredentialNotionSecret  = "credential_notion_client_secret"
 	fCredentialGitHubID      = "credential_github_client_id"
 	fCredentialGitHubKey     = "credential_github_private_key"
 	fCredentialGitHubWebhook = "credential_github_webhook_secret"
@@ -64,6 +67,7 @@ var (
 	fGitHubWebHost           = "github_web_host"
 	fGitHubAPIHost           = "github_api_host"
 	fGoogleHost              = "google_host"
+	fNotionHost              = "notion_host"
 	fDecisionsURL            = "decisions_url"
 	fDecisionsAPIKey         = "decisions_api_key"
 	fDecisionsModel          = "decisions_model"
@@ -278,6 +282,16 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fCredentialSlackSigning),
 		},
 		&cli.StringFlag{
+			Name:    fCredentialNotionID,
+			Usage:   "OAuth client ID of Habitat's public Notion integration, shared by all orgs; an org can register its own client instead. Register it with pear's /oauth/credential-callback as redirect URI. Unset leaves Notion to orgs' own clients",
+			Sources: getSources(fCredentialNotionID),
+		},
+		&cli.StringFlag{
+			Name:    fCredentialNotionSecret,
+			Usage:   "OAuth client secret for --" + fCredentialNotionID,
+			Sources: getSources(fCredentialNotionSecret),
+		},
+		&cli.StringFlag{
 			Name:    fCredentialGitHubID,
 			Usage:   "Client ID of Habitat's GitHub App, which orgs install to connect GitHub",
 			Sources: getSources(fCredentialGitHubID),
@@ -319,6 +333,12 @@ func getFlags() []cli.Flag {
 			Name:    fGoogleHost,
 			Usage:   "Host of a fake Google serving Google's OAuth pages, token endpoint and product APIs, in test beds. Unset uses Google's own hosts",
 			Sources: getSources(fGoogleHost),
+		},
+		&cli.StringFlag{
+			Name:    fNotionHost,
+			Usage:   "Host serving Notion's OAuth pages, token endpoint and API. A fake Notion's host in test beds",
+			Value:   notion.DefaultHost,
+			Sources: getSources(fNotionHost),
 		},
 		&cli.StringFlag{
 			Name:    fDecisionsURL,
@@ -427,6 +447,10 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			Secret:        cmd.String(fCredentialSlackSecret),
 			SigningSecret: cmd.String(fCredentialSlackSigning),
 		},
+		CredentialNotion: services.OAuthApp{
+			ClientID: cmd.String(fCredentialNotionID),
+			Secret:   cmd.String(fCredentialNotionSecret),
+		},
 		CredentialGitHub: services.GitHubApp{
 			ClientID:      cmd.String(fCredentialGitHubID),
 			PrivateKey:    cmd.String(fCredentialGitHubKey),
@@ -438,6 +462,7 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			GitHubWeb: cmd.String(fGitHubWebHost),
 			GitHubAPI: cmd.String(fGitHubAPIHost),
 			Google:    cmd.String(fGoogleHost),
+			Notion:    cmd.String(fNotionHost),
 		},
 		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
 		Decisions: services.Decisions{

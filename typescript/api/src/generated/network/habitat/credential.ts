@@ -11,4 +11,5 @@ export * as listProviders from "./credential/listProviders.js";
 export * as listUsable from "./credential/listUsable.js";
 export * as proxy from "./credential/proxy.js";
 export * as rolePolicy from "./credential/rolePolicy.js";
+export * as setShared from "./credential/setShared.js";
 export * as verifyWebhook from "./credential/verifyWebhook.js";

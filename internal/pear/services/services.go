@@ -34,6 +34,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
+	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
@@ -427,6 +428,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	providers := append(
 		google.Providers(google.Config{Host: hosts.Google}),
 		slack.New(slack.Config{Host: hosts.Slack}),
+		notion.New(notion.Config{Host: hosts.Notion}),
 		github.New(github.Config{WebHost: hosts.GitHubWeb, APIHost: hosts.GitHubAPI}),
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
@@ -671,6 +673,13 @@ func habitatCredentialClients(cfg Config) (map[credentials.AppID]credentials.Cli
 			return nil, fmt.Errorf("slack: %w", err)
 		}
 		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secret: secret}
+	}
+	if n := cfg.CredentialNotion; n.ClientID != "" {
+		secret, err := helpers.EncodeClientSecret(n.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("notion: %w", err)
+		}
+		clients[notion.App] = credentials.Client{ID: n.ClientID, Secret: secret}
 	}
 	if gh := cfg.CredentialGitHub; gh.ClientID != "" {
 		secret, err := github.EncodeSecret(github.AppSecret{

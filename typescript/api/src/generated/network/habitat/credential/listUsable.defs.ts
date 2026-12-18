@@ -20,7 +20,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"connections":/*#__PURE__*/ 
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** List the group's connections the calling app may use: those its org session's credential scopes and the current roles of the member who authorized it both allow, with the actions allowed on each. Credentials are never returned. Requires an app's org session. */
+/** List the group's connections the calling app may use: those its org session's credential scopes and the current roles of the member who authorized it both allow, with the actions allowed on each. Also lists the member connections that members shared with the group's connectors (with their member, proxy only). Credentials are never returned. Requires an app's org session. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };

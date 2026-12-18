@@ -16,6 +16,7 @@
             "network.habitat.actor.getProfiles",
             "network.habitat.credential.listConnections",
             "network.habitat.credential.listProviders",
+            "network.habitat.credential.setShared",
             "network.habitat.mcp.addServer",
             "network.habitat.mcp.debug",
             "network.habitat.mcp.disconnectServer",

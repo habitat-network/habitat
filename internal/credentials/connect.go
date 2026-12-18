@@ -48,9 +48,22 @@ type ConnectInput struct {
 	Client ClientID
 	Name   string
 	Params Params
+	// Shared lets the org's connectors proxy through the new connection
+	// (see Store.SetShared). Only a member connection of a Shareable provider
+	// may be shared; asking it of any other is ErrNotShareable. A reconnect
+	// keeps the connection's sharing as it is and ignores Shared.
+	Shared bool
 	// Reconnect, when set, replaces the credential on that connection.
 	Reconnect ConnectionID
 	Actor     syntax.DID
+}
+
+// checkShared refuses in.Shared on a connection that cannot be shared.
+func checkShared(p Provider, in ConnectInput) error {
+	if in.Shared && in.Reconnect == "" && (in.Member == "" || !p.Shareable) {
+		return ErrNotShareable
+	}
+	return nil
 }
 
 // flowRecord is what a redirect flow keeps between Start and Complete.
@@ -72,6 +85,9 @@ func (s *Store) ConnectWithForm(
 	p, ok := s.reg.Get(in.Provider)
 	if !ok {
 		return Connection{}, ErrUnknownProvider
+	}
+	if err := checkShared(p, in); err != nil {
+		return Connection{}, err
 	}
 	// A member's form on a provider that connects the org by redirect (a
 	// GitHub token beside the org's App install) uses no client unless in
@@ -116,6 +132,9 @@ func (s *Store) StartConnection(
 	}
 	if p.Redirect == nil {
 		return "", ErrNotSupported
+	}
+	if err := checkShared(p, in); err != nil {
+		return "", err
 	}
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
@@ -266,6 +285,9 @@ func (s *Store) finishConnect(
 	if in.Reconnect == "" && in.Name == "" {
 		return Connection{}, errors.New("credentials: connection name is required")
 	}
+	if err := checkShared(p, in); err != nil {
+		return Connection{}, err
+	}
 	if p.AfterConnect != nil {
 		var err error
 		if params, err = s.afterConnect(ctx, p, client, in.Member, cred, params); err != nil {
@@ -296,6 +318,7 @@ func (s *Store) finishConnect(
 		ClientID:  string(in.Client),
 		Name:      in.Name,
 		Account:   account,
+		Shared:    in.Shared,
 		Params:    pj,
 		Status:    string(StatusActive),
 		CreatedAt: now,

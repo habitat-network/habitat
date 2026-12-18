@@ -50,10 +50,15 @@ type Connection = { $type?: "network.habitat.credential.listConnections#connecti
   /**
    * Whether the connection was made with the org's own OAuth client rather than Habitat's.
    */
-  "ownClient":boolean };
+  "ownClient":boolean;
+
+  /**
+   * Whether the caller shared this member connection with the org's connectors (see setShared). Always false for an org connection.
+   */
+  "shared":boolean };
 
 export type { Connection };
 
-const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"account":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"owner":/*#__PURE__*/ l.string<{"knownValues":["org","member"]}>(),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"ownClient":/*#__PURE__*/ l.boolean()}));
+const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"account":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"owner":/*#__PURE__*/ l.string<{"knownValues":["org","member"]}>(),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"ownClient":/*#__PURE__*/ l.boolean(),"shared":/*#__PURE__*/ l.boolean()}));
 
 export { connection };

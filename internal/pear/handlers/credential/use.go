@@ -108,7 +108,9 @@ func groupUse(
 
 // ListUsable implements network.habitat.credential.listUsable: the
 // group's active connections the calling session may use, each with the
-// actions it may take and the provider supports.
+// actions it may take and the provider supports, then the member connections
+// members shared with the group's connectors that the session may proxy
+// through, each with its member.
 func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	session, ok := orgSession(s, w, r)
@@ -139,12 +141,31 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		if len(actions) == 0 {
 			continue
 		}
-		out.Connections = append(out.Connections, habitat.NetworkHabitatCredentialDefsConnection{
-			Id: string(c.ID), Provider: string(c.Provider), Name: c.Name,
-			Status: string(c.Status), Actions: actions,
-		})
+		out.Connections = append(out.Connections, usable(c, actions))
+	}
+	shared, err := s.Credentials.ListSharedConnections(ctx, session.Group)
+	if err != nil {
+		httpx.WriteServerError(ctx, w, fmt.Errorf("list shared connections: %w", err))
+		return
+	}
+	for _, c := range shared {
+		// A shared connection is only ever proxied through.
+		if s.Credentials.Supports(c.Provider, credentials.ActionProxy) &&
+			held.AllowsCredential(string(c.Provider), string(c.ID), scope.CredentialProxy) {
+			out.Connections = append(out.Connections,
+				usable(c, []string{string(credentials.ActionProxy)}))
+		}
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK, out)
+}
+
+// usable is how listUsable shows c, with the actions the session may take.
+func usable(c credentials.Connection, actions []string) habitat.NetworkHabitatCredentialDefsConnection {
+	return habitat.NetworkHabitatCredentialDefsConnection{
+		Id: string(c.ID), Provider: string(c.Provider), Name: c.Name,
+		Member: string(c.Member), Account: c.Account,
+		Status: string(c.Status), Actions: actions,
+	}
 }
 
 // writeUseError answers a refused or failed use.
