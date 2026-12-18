@@ -204,6 +204,10 @@ type BeginInput struct {
   scopes and holds the member's user token; this is what the Slack MCP server
   uses. Same provider, same app, same `Authorize`: always
   `Authorization: Bearer <token>`, whatever token type Slack reports.
+  The two flows use different Slack endpoints: an org connection goes
+  through `https://slack.com/oauth/v2/authorize` and `oauth.v2.access`, a
+  member connection through `https://slack.com/oauth/v2_user/authorize` and
+  `oauth.v2.user.access`.
 - **Google.** A product's row holds the scopes for each owner; they may be
   the same.
 
@@ -415,12 +419,14 @@ Each step ships on its own and leaves pear working.
 
 ## Open risks
 
-- **One Slack app for bot and user tokens, also accepted by Slack's MCP
-  server.** Slack's OAuth v2 supports both scope kinds on one app. Whether
-  the MCP server accepts a user token from any app or only from specially
-  enabled ones must be checked against Slack's MCP documentation before step
-  3. If it does not, `slack.com` keeps `MCPURL` empty and Slack MCP stays a
-  custom server until it does.
+- **Slack's MCP server only serves Marketplace apps and apps internal to
+  the workspace** (checked against
+  https://docs.slack.dev/ai/slack-mcp-server/ on 2026-12-18). It takes user
+  tokens from the same registered app that can also hold a bot install, so
+  one `slack` app serves both. Habitat's shared Slack app must therefore be
+  Marketplace-listed before its MCP door works for other workspaces; until
+  then an org registers its own internal Slack app as its `slack` client.
+  Slack does not support dynamic client registration.
 - **Google's restricted scopes on Habitat's client** need Google's
   verification. Until then an org registers its own `google` client.
 - **The connectors branch** has its own `slack` and `drive` providers and
