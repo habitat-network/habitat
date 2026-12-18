@@ -33,6 +33,7 @@ type connectionRow struct {
 	Provider         string         `gorm:"column:provider;not null;size:64"`
 	ClientID         string         `gorm:"column:client_id;not null;default:'';size:36"`
 	Name             string         `gorm:"column:name;not null;size:255;uniqueIndex:idx_credential_connections_owner_name"`
+	Account          string         `gorm:"column:account;not null;default:''"`
 	Params           datatypes.JSON `gorm:"column:params"`
 	CredentialEnc    string         `gorm:"column:credential_enc;not null;default:''"`
 	Status           string         `gorm:"column:status;not null;size:32"`

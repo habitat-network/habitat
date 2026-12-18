@@ -351,3 +351,75 @@ func TestAfterConnectClientAppliesCredential(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Bearer t-2", auth.Load())
 }
+
+// reports is a ConnectHook that returns fixed params, as a provider that
+// looks up the vendor account does.
+type reports struct{ params credentials.Params }
+
+func (r *reports) AfterConnect(
+	context.Context,
+	*http.Client,
+	credentials.Params,
+) (credentials.Params, error) {
+	return mergeTestParams(r.params), nil
+}
+
+func mergeTestParams(p credentials.Params) credentials.Params {
+	out := credentials.Params{}
+	for k, v := range p {
+		out[k] = v
+	}
+	return out
+}
+
+func storeReporting(t *testing.T, h *reports) *credentials.Store {
+	t.Helper()
+	p := credtest.NewFake("fake.example", "api.example.com").Provider()
+	p.AfterConnect = h
+	reg, err := credentials.NewRegistry(p)
+	require.NoError(t, err)
+	return newStoreWithRegistry(t, reg)
+}
+
+func TestConnectStoresAccount(t *testing.T) {
+	s := storeReporting(t, &reports{credentials.Params{
+		credentials.AccountParam: "acme", "team": "T1",
+	}})
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Equal(t, "acme", conn.Account)
+	require.Equal(t, credentials.Params{"team": "T1"}, conn.Params)
+
+	got, err := s.GetConnection(t.Context(), orgA, conn.ID)
+	require.NoError(t, err)
+	require.Equal(t, "acme", got.Account)
+	require.Equal(t, credentials.Params{"team": "T1"}, got.Params)
+	list, err := s.ListConnections(t.Context(), orgA, member)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, "acme", list[0].Account)
+}
+
+func TestConnectWithoutAccount(t *testing.T) {
+	s, _, _ := newStore(t)
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Empty(t, conn.Account)
+	require.NotContains(t, conn.Params, credentials.AccountParam)
+}
+
+func TestReconnectReplacesAccount(t *testing.T) {
+	h := &reports{credentials.Params{credentials.AccountParam: "acme"}}
+	s := storeReporting(t, h)
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Equal(t, "acme", conn.Account)
+
+	h.params = credentials.Params{credentials.AccountParam: "globex"}
+	in := formInput()
+	in.Reconnect = conn.ID
+	got, err := s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t2"})
+	require.NoError(t, err)
+	require.Equal(t, "globex", got.Account)
+	require.Empty(t, got.Params)
+}

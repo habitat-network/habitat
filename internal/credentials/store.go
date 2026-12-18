@@ -49,8 +49,11 @@ type Connection struct {
 	Provider    ProviderID
 	// Client is the org's client the connection was made with; "" for
 	// Habitat's, or for a provider with no app.
-	Client           ClientID
-	Name             string
+	Client ClientID
+	Name   string
+	// Account is the vendor account the connection signed in as (a Slack
+	// team name, a Google email); "" when the provider reports none.
+	Account          string
 	Params           Params
 	Status           Status
 	HasCredential    bool
@@ -178,6 +181,7 @@ func (r connectionRow) connection() (Connection, error) {
 		Provider:         ProviderID(r.Provider),
 		Client:           ClientID(r.ClientID),
 		Name:             r.Name,
+		Account:          r.Account,
 		Status:           Status(r.Status),
 		HasCredential:    r.CredentialEnc != "",
 		LastRefreshError: r.LastRefreshError,

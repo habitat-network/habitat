@@ -23,6 +23,11 @@ const (
 	actionConnect      = "connect"
 	denyFlowCaller     = "flow_caller"
 	denyOrgFlowByState = "org_flow_by_state"
+
+	// AccountParam is the params key a connector or AfterConnect hook sets to
+	// report the vendor account (a Slack team name, a Google email). The
+	// store moves it to Connection.Account and never stores it in params.
+	AccountParam = "account"
 )
 
 var (
@@ -251,6 +256,7 @@ func (s *Store) finishConnect(
 			return Connection{}, err
 		}
 	}
+	params, account := splitAccount(params)
 	hosts, err := p.Hosts(params)
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: connection hosts: %w", err)
@@ -259,7 +265,7 @@ func (s *Store) finishConnect(
 		return Connection{}, errors.New("credentials: provider allows no hosts for this connection")
 	}
 	if in.Reconnect != "" {
-		return s.reconnect(ctx, p, in, cred, params, hosts)
+		return s.reconnect(ctx, p, in, cred, params, account, hosts)
 	}
 	pj, err := marshalJSON(params)
 	if err != nil {
@@ -273,6 +279,7 @@ func (s *Store) finishConnect(
 		Provider:  string(in.Provider),
 		ClientID:  string(in.Client),
 		Name:      in.Name,
+		Account:   account,
 		Params:    pj,
 		Status:    string(StatusActive),
 		CreatedAt: now,
@@ -289,6 +296,14 @@ func (s *Store) finishConnect(
 		Action: actionConnect, Outcome: outcomeOK, Detail: detail,
 	})
 	return s.GetConnection(ctx, in.Org, ConnectionID(row.ID))
+}
+
+// splitAccount returns params without AccountParam, and the account it held.
+func splitAccount(params Params) (Params, string) {
+	account := params[AccountParam]
+	rest := maps.Clone(params)
+	delete(rest, AccountParam)
+	return rest, account
 }
 
 // afterConnect runs p's ConnectHook with a client that applies cred, on the
@@ -324,6 +339,7 @@ func (s *Store) reconnect(
 	in ConnectInput,
 	cred Credential,
 	params Params,
+	account string,
 	hosts []HostRule,
 ) (Connection, error) {
 	row, err := s.getRow(ctx, in.Org, in.Reconnect)
@@ -359,6 +375,7 @@ func (s *Store) reconnect(
 			Where("org_did = ? AND id = ?", in.Org, in.Reconnect).
 			Updates(map[string]any{
 				"params":             pj,
+				"account":            account,
 				"client_id":          string(in.Client),
 				"status":             string(StatusActive),
 				"refresh_failures":   0,
