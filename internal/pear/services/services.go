@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
@@ -416,10 +417,11 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 	// The providers an app may request credentials of at sign-in are the ones
 	// the credential store serves.
-	credentialRegistry, err := credentials.NewRegistry(
+	credentialRegistry, err := credentials.NewRegistry(append(
+		google.Providers(),
 		genericapikey.New(), mcp.New(),
-		openai.New(), anthropic.New(), google.New(), ollama.New(),
-	)
+		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
+	)...)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}

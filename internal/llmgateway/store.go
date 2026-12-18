@@ -31,7 +31,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
-	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
 )
@@ -285,7 +285,7 @@ func credentialProvider(p Provider) credentials.ProviderID {
 	case ProviderAnthropic:
 		return anthropic.ID
 	case ProviderGoogle:
-		return google.ID
+		return gemini.ID
 	case ProviderOllama:
 		return ollama.ID
 	}

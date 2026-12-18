@@ -24,7 +24,7 @@ import (
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
-	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
@@ -317,7 +317,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
 	require.NoError(t, err)
 	credentialRegistry, err := credentials.NewRegistry(
-		mcp.New(), openai.New(), anthropic.New(), google.New(), ollama.New(),
+		mcp.New(), openai.New(), anthropic.New(), gemini.New(), ollama.New(),
 	)
 	require.NoError(t, err)
 	creds, err := credentials.NewStore(

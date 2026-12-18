@@ -17,7 +17,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
-	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
@@ -56,7 +56,7 @@ func newStoreWith(
 	t.Helper()
 	db := db_testutil.NewDB(t, append(llmgateway.Models(), credentials.Models()...))
 	reg, err := credentials.NewRegistry(
-		openai.New(), anthropic.New(), google.New(), ollama.New(),
+		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
 	)
 	require.NoError(t, err)
 	creds, err := credentials.NewStore(
