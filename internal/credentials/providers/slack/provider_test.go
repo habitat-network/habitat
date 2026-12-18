@@ -94,6 +94,7 @@ func TestOrgConnectUsesBotFlow(t *testing.T) {
 	q := u.Query()
 	require.Equal(t, "C123", q.Get("client_id"))
 	require.Equal(t, "st", q.Get("state"))
+	require.Equal(t, "code", q.Get("response_type"))
 	require.Equal(t,
 		"channels:read,channels:history,groups:read,groups:history,users:read,users:read.email",
 		q.Get("scope"))
@@ -112,6 +113,7 @@ func TestMemberConnectUsesUserFlow(t *testing.T) {
 
 	require.Equal(t, "/oauth/v2_user/authorize", u.Path)
 	require.Equal(t, strings.Join(MemberScopes, " "), u.Query().Get("scope"))
+	require.Equal(t, "code", u.Query().Get("response_type"))
 	require.Contains(t, MemberScopes, "search:read.public")
 	require.Contains(t, MemberScopes, "files:write")
 	require.Len(t, MemberScopes, 34)

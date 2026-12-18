@@ -172,10 +172,11 @@ func (c connector) Begin(_ context.Context, in credentials.BeginInput) (string, 
 		return "", nil, fmt.Errorf("slack: encode flow: %w", err)
 	}
 	q := url.Values{
-		"client_id":    {in.Client.ID},
-		"redirect_uri": {in.RedirectURI},
-		"state":        {in.State},
-		"scope":        {scope},
+		"response_type": {"code"},
+		"client_id":     {in.Client.ID},
+		"redirect_uri":  {in.RedirectURI},
+		"state":         {in.State},
+		"scope":         {scope},
 	}
 	return c.authURL(k) + "?" + q.Encode(), f, nil
 }
