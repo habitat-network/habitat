@@ -746,3 +746,40 @@ the code; 82 onward come from building it.
 124. **The app's member sign-in asked for `putIntegration` and
      `listIntegrations`**, which no longer exist. `authMember` now asks for
      `listProviders` and `listConnections` instead.
+
+### Notion (members sign in)
+
+125. **Notion's API never says who can read a page.** There are no
+     permissions on a page and no sharing list. A public integration's
+     OAuth token reaches what its member picked in Notion's page picker,
+     plus those pages' children, and nothing else. So the connector reads
+     each member's view through their own connection: a page's readers are
+     the members whose views reach it. This is narrower than Notion's own
+     access, because a member reads in Habitat only what they chose to
+     share with Habitat's integration. It is never wider.
+126. **#1880 let only pear's own gateways use a member's connection.** A
+     member now opts in, on pear's connection page or later with
+     `setShared`, to let the org's connectors read with it. That use is
+     `proxy` only, never token export, and needs an org session whose
+     scope and live roles allow it. Unsharing, leaving the org or
+     disconnecting stops it at the next call.
+127. **Consent dropped a credential scope with no org connection to pick.**
+     Notion could never be granted before members shared their accounts. A
+     shareable provider's scope is now kept as the roles hold it, and
+     consent says the members' own accounts serve it.
+128. **Members connect on pear's connection page**, which needed the pear
+     session from the session and connection page design. Both are built
+     now, apart from the client page. The app only links to the page: no
+     secret or vendor redirect passes through it.
+129. **Pages are grouped by reader set**, one relationspace per set, keyed
+     by a hash of the readers. A page whose readers change moves spaces,
+     and a set nobody holds anymore loses its space. Many members with
+     overlapping views can make many small spaces. A space per top-level
+     shared page, with per-page exceptions as Drive has, may be better
+     once real workspaces show their shape.
+130. **The connector re-reads every member's view on each sync.** It only
+     refetches pages whose edit time or readers changed. Notion's
+     webhooks are configured per integration in Notion's own UI, so
+     polling is the only option for Habitat's shared integration.
+     Notion's search is also not a full inventory: it leaves out linked
+     duplicate databases.
