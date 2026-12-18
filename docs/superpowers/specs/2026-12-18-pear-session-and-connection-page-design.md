@@ -26,6 +26,8 @@ to them with hints in the URL and gets the member back when they are done.
 3. No secret (API key, token, client secret) is ever typed into, or passes
    through, an app.
 4. The same session serves any page pear adds later.
+5. Several people can be signed in in one browser at once, and a link's hint
+   picks between them without anyone signing out.
 
 ## Non-goals
 
@@ -74,19 +76,27 @@ to them with hints in the URL and gets the member back when they are done.
 ### What it holds
 
 ```go
-// signedIn is who a browser session belongs to.
+// signedIn is one person signed in to a browser session.
 type signedIn struct {
 	DID syntax.DID // the person, never a group
 	At  time.Time  // when they proved it
 }
 ```
 
-Stored in the existing session payload under one key. A session with no such
-value is anonymous, as every session is today.
+The session holds a list of these, at most one per person, stored in the
+existing session payload under one key. A session with an empty list is
+anonymous, as every session is today.
+
+- At most 5 people. **(call)** Signing in a sixth removes the one whose `At`
+  is oldest.
+- Nobody in the list is "current". Each page decides who it acts as (see
+  "Choosing who a page acts as").
 
 ### When it is set
 
-- Whenever a person completes a sign-in at pear through any login provider:
+- Whenever a person completes a sign-in at pear through any login provider,
+  they are added to the list, or their `At` is renewed if already there;
+  everyone else in the list stays:
   in the provider callback, right after the login exchange succeeds and
   where the hint cookie is set today, so every path through it is covered
   (requests with no scopes and group creation included); and at the end of
@@ -99,7 +109,7 @@ value is anonymous, as every session is today.
   `r.Session().ID()` in `browser.go`, `oauth_server.go` and
   `credential_connect.go`). They move to a random owner key kept in the
   session payload. **(call)** The key is created on first use, kept when the
-  session ID is regenerated at sign-in, and gone at sign-out, which ends any
+  session ID is regenerated at sign-in, and gone when everyone is signed out, which ends any
   flow in progress in that browser.
 - Regeneration also rotates the CSRF token, so a pear form already open in
   another tab fails once with the kernel's "page expired" response and works
@@ -109,11 +119,12 @@ value is anonymous, as every session is today.
 ### How long it lasts
 
 - Idle: 30 minutes, the session's existing lifetime.
-- Absolute: 12 hours after `At`, whatever the activity. **(call)** Reaching
-  it removes only `signedIn`; the rest of the payload, the owner key
-  included, stays.
-- After either, the session is anonymous and the next page that needs a
-  person runs a sign-in. With the vendor or PDS still signed in, that is one
+- Absolute: 12 hours after each person's own `At`, whatever the activity.
+  **(call)** Reaching it removes only that person from the list; the others,
+  and the rest of the payload, the owner key included, stay.
+- After the idle limit the session is anonymous; after a person's absolute
+  limit they are no longer signed in. The next page that needs them runs a
+  sign-in. With the vendor or PDS still signed in, that is one
   redirect and back.
 
 There is no separate "recent sign-in" rule for sensitive forms: the session
@@ -130,15 +141,48 @@ is short enough that being signed in is recent. **(call)**
   - It then runs the same login providers the authorization flow uses. The
     record a provider redirect comes back to (`loginHop`) names either an
     authorization request, as today, or a `return` path.
-  - On success: set `signedIn`, regenerate, set the hint cookie as the
-    authorization flow does, redirect to `return`.
+  - On success: add the person to the list, regenerate, set the hint cookie
+    as the authorization flow does, redirect to `return` with `login_hint`
+    set to the person who signed in, so the page they return to acts as
+    them.
 - Only people sign in here. A group DID is refused.
+
+### Choosing who a page acts as
+
+Every page that needs a person picks one from the list the same way. The
+hint can only select among people who already proved themselves in this
+browser; it never signs anyone in.
+
+| `login_hint` | The list | Result |
+| --- | --- | --- |
+| names a person in the list | any | act as them |
+| names a person not in the list | any | sign-in, prefilled with the hint, returning to this URL |
+| absent, or does not resolve | one person | act as them |
+| absent, or does not resolve | several | the account chooser |
+| any | empty | sign-in, returning to this URL |
+
+- `GET /ui/session/choose?return=<path>`: lists the signed-in people. Each
+  is a link to `return` with `login_hint` set to their DID. "Use another
+  account" goes to sign-in with the same `return`. `return` follows the rule
+  above. With an empty list it redirects to sign-in.
+- A page's forms post back to the URL the page was shown at, `login_hint`
+  included, so the person a page was shown for is the person its submit acts
+  as. A submit whose person is no longer in the list goes to sign-in and
+  changes nothing.
+- Every page shows who it is acting as, with "Switch account" (the chooser,
+  returning to this page without its `login_hint`) beside it. **(call)** A
+  link can pick which signed-in person a page opens as; showing the name is
+  what lets them notice.
 
 ### Signing out
 
-- `POST /ui/session/sign-out` (CSRF-protected): destroys the session and
-  clears the hint cookie, then redirects to a `return` path under the same
-  rule.
+- `POST /ui/session/sign-out` (CSRF-protected), then a redirect to a
+  `return` path under the same rule.
+  - With `did`: removes that person from the list. The session, the owner
+    key and flows in progress stay. The hint cookie is cleared only if it
+    names that person. Removing the last person is the same as signing
+    everyone out.
+  - Without: destroys the session and clears the hint cookie.
 - Tokens already issued to apps are untouched. Signing out of pear is not
   signing out of apps.
 
@@ -176,11 +220,12 @@ This URL shape is a public contract for apps. Every parameter is a hint.
 
 ### What pear checks, in order
 
-1. **Signed in.** Otherwise redirect to sign-in with `return` set to this
-   URL and `login_hint` passed through.
-2. **Right person.** If `login_hint` names a different DID than the session,
-   show "You are signed in as A. This link is for B." with two actions: sign
-   out and sign in as B, or go back. Nothing else is shown.
+1. **Signed in.** Someone is in the list. Otherwise redirect to sign-in
+   with `return` set to this URL and `login_hint` passed through.
+2. **Right person.** Chosen as in "Choosing who a page acts as": the hinted
+   person if they are signed in; sign-in for them if they are not; the only
+   person signed in if there is no hint; the chooser if there are several.
+   Until a person is chosen nothing about the link is shown.
 3. **Provider.** Registered and not `Private`. Otherwise the error page.
 4. **Org.** The signed-in person is a member of `org`, checked live.
    Otherwise the error page, which does not say whether the org exists.
@@ -211,7 +256,7 @@ Every check runs again on submit. The GET changes nothing.
 ### What the member sees
 
 ```
-Signed in as alice.example                      [Sign out]
+Signed in as alice.example     [Switch account] [Sign out]
 
 Connect Slack to Acme Co-op
 For: the whole organization            (or: "For: you")
@@ -229,6 +274,7 @@ Cancel                          You will return to app.habitat.network
 - A form provider shows its `Fields`; secret fields are password inputs and
   are never echoed back, including after a validation error.
 - "Cancel" goes to `return_to` with `error=cancelled`, or to "Done".
+- "Sign out" signs out the person shown, not everyone.
 
 ### Submitting
 
@@ -241,14 +287,15 @@ parameters and the form values.
 - **Redirect provider:** `Store.StartConnection` with pear's existing
   callback `/oauth/credential-callback`, then redirect to the vendor.
   - The record kept under the vendor `state` (`credentialFlow`) names either
-    a consent request, as today, or a connection-page return: org, owner,
-    provider, and the validated `return_to`.
-  - The callback completes the connection for the signed-in person
-    (`Store.CompleteConnection` already refuses a different caller than the
-    one who started), then finishes.
-  - If the session is no longer signed in when the vendor redirects back
-    (the 12-hour limit passed meanwhile), nothing is connected and the page
-    finishes with `error=expired`. **(call)** The flow record is still
+    a consent request, as today, or a connection-page return: the person who
+    started it, org, owner, provider, and the validated `return_to`.
+  - The callback carries no hint, so it completes the connection for the
+    person the record names (`Store.CompleteConnection` already refuses a
+    different caller than the one who started), then finishes.
+  - If that person is no longer signed in when the vendor redirects back
+    (their 12-hour limit passed, or they signed out meanwhile), nothing is
+    connected and the page finishes with `error=expired`, whoever else is
+    signed in. **(call)** The flow record is still
     readable, because the owner key outlives `signedIn`, so the member is
     still sent to the validated `return_to`.
   - Reloading the callback after it was used goes to the same place the
@@ -270,7 +317,7 @@ For an org that uses its own OAuth client for an app.
 GET /ui/connections/client?provider=<id>&org=<DID>[&client_id=…&return_to=…&login_hint=…]
 ```
 
-- Checks 1 to 4 and 7 as above. Permission: the member's roles allow
+- Checks 1 to 4 and 7 as above, the person chosen the same way. Permission: the member's roles allow
   `manage` on **every registered provider that signs in through the same
   app**, since one client serves them all (four products for `google`).
   **(call)**
@@ -344,7 +391,16 @@ Each step ships on its own.
 
 ## Testing
 
-- Session: signing in sets `signedIn` and changes the session ID; a session
+- Several people: signing in as B keeps A; the list never holds one person
+  twice; a sixth sign-in drops the oldest; A's 12 hours passing leaves B
+  signed in; signing out A leaves B and B's flows in progress; a hint for a
+  signed-in person acts as them with no redirect; a hint for someone not
+  signed in goes to sign-in and keeps the others; no hint with two people
+  shows the chooser; a submit acts as the person in its URL, and is refused
+  if they have since signed out; a vendor callback completes as the person
+  who started it even when someone else signed in meanwhile, and connects
+  nothing if that person signed out.
+- Session: signing in adds the person and changes the session ID; a session
   ID planted before sign-in is anonymous afterwards; an authorization flow
   started before sign-in still completes after regeneration, in the same tab
   and in a second tab; expiry at 30
@@ -352,8 +408,7 @@ Each step ships on its own.
   clears the hint cookie; `return` values `//evil.example`,
   `/\evil.example`, `https://evil.example` and `\\evil` all become `/`; a group DID cannot
   sign in.
-- Connection page: anonymous → sign-in → back to the same URL; hint for
-  another person shows only the switch page; non-member and unknown org give
+- Connection page: anonymous → sign-in → back to the same URL; non-member and unknown org give
   the same error page; `owner=org` without `manage` cannot submit even with
   a hand-built POST; a POST without the CSRF token is refused; `return_to`
   on another origin, with an unknown `client_id`, or with a client the org
