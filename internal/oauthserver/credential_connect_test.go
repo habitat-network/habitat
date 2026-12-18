@@ -201,9 +201,7 @@ func TestCredentialConnectNameCollision(t *testing.T) {
 	})
 }
 
-var redirectOption = credentials.ConnectOption{
-	Kind: credentials.ConnectRedirect, Integration: "int1",
-}
+var redirectOption = credentials.ConnectOption{Kind: credentials.ConnectRedirect}
 
 func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
 	st := &fakeConnectState{startURL: "https://idp.example/auth?client_id=x&state=s1"}
@@ -214,8 +212,7 @@ func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
 	require.Equal(t, st.startURL, res.header.Get("X-Inertia-Location"))
 	require.Len(t, st.starts, 1)
 	require.Equal(t, credentials.ConnectInput{
-		Org: testGroup, Provider: "openai.com", Integration: "int1",
-		Name: "openai.com", Actor: testCreator,
+		Org: testGroup, Provider: "openai.com", Name: "openai.com", Actor: testCreator,
 	}, st.starts[0])
 	require.Equal(t, "https://habitat.example/oauth/credential-callback", st.redirects[0])
 
@@ -227,15 +224,6 @@ func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
 	require.Equal(t, "s1", st.completes[0].state)
 	require.Equal(t, "abc", st.completes[0].query.Get("code"))
 	require.Equal(t, entryReady, c.entries(t)[0].State)
-
-	t.Run("a preset connects with no integration", func(t *testing.T) {
-		st := &fakeConnectState{startURL: "https://idp.example/auth?state=s2"}
-		c := newConnectConsent(t, true, st,
-			credentials.ConnectOption{Kind: credentials.ConnectRedirect, Preset: "openai.com"})
-		res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-		require.Equal(t, http.StatusConflict, res.status, res.body)
-		require.Empty(t, st.starts[0].Integration)
-	})
 
 	t.Run("the provider failing sends the member back with the error", func(t *testing.T) {
 		st := &fakeConnectState{

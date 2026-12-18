@@ -2,8 +2,6 @@ package credentials
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
@@ -16,26 +14,18 @@ const (
 	ConnectRedirect ConnectKind = "redirect"
 )
 
-// ErrNoIntegration: a redirect provider with no org integration and no preset.
-var ErrNoIntegration = errors.New("credentials: provider has no integration for this org")
-
 // ConnectOption says how an org connection of a provider can be made now.
 type ConnectOption struct {
 	Kind   ConnectKind
 	Fields []Field // ConnectForm only
-	// Integration is the org's integration a ConnectRedirect uses; empty when
-	// a preset serves.
-	Integration IntegrationID
-	// Preset is set for a ConnectRedirect served by the provider's preset.
-	Preset PresetID
 }
 
-// ConnectOption reports how an org connection of provider can be made. A
+// ConnectOptionFor reports how an org connection of provider can be made. A
 // provider with a redirect connector is ConnectRedirect even if it has a
-// form too, using the org's earliest created integration for it, else its
-// preset, else ErrNoIntegration. It returns ErrNotFound for an unregistered
-// provider and ErrNotSupported for one with no connector.
-func (s *Store) ConnectOption(
+// form too. A provider with an app needs a client for it, the org's or
+// Habitat's, or it returns ErrNoClient. It returns ErrNotFound for an
+// unregistered provider.
+func (s *Store) ConnectOptionFor(
 	ctx context.Context,
 	org syntax.DID,
 	provider ProviderID,
@@ -44,26 +34,22 @@ func (s *Store) ConnectOption(
 	if !ok {
 		return ConnectOption{}, ErrNotFound
 	}
-	if _, ok := p.(RedirectConnector); ok {
-		var row integrationRow
-		err := s.db.WithContext(ctx).
-			Where("org_did = ? AND provider = ?", org, provider).
-			Order("created_at, id").Limit(1).Take(&row).Error
-		switch {
-		case err == nil:
-			return ConnectOption{Kind: ConnectRedirect, Integration: IntegrationID(row.ID)}, nil
-		case !errors.Is(notFound(err), ErrNotFound):
-			return ConnectOption{}, fmt.Errorf("credentials: find integration: %w", err)
-		}
-		if _, ok := s.presets[provider]; ok {
-			return ConnectOption{Kind: ConnectRedirect, Preset: PresetID(provider)}, nil
-		}
-		return ConnectOption{}, ErrNoIntegration
+	if _, _, err := s.connectClient(ctx, org, p, ""); err != nil {
+		return ConnectOption{}, err
 	}
-	if fc, ok := p.(FormConnector); ok {
-		return ConnectOption{Kind: ConnectForm, Fields: fc.Fields()}, nil
+	if p.Redirect != nil {
+		return ConnectOption{Kind: ConnectRedirect}, nil
 	}
-	return ConnectOption{}, ErrNotSupported
+	return ConnectOption{Kind: ConnectForm, Fields: p.Form.Fields()}, nil
+}
+
+// ProviderName is provider's display name, or "" when it is not registered.
+func (s *Store) ProviderName(provider ProviderID) string {
+	p, ok := s.reg.Get(provider)
+	if !ok {
+		return ""
+	}
+	return p.Name
 }
 
 // Supports reports whether provider can serve action: token needs a
@@ -77,11 +63,9 @@ func (s *Store) Supports(provider ProviderID, action Action) bool {
 	case ActionProxy:
 		return true
 	case ActionToken:
-		_, ok = p.(TokenExporter)
-		return ok
+		return p.Exporter != nil
 	case ActionVerify:
-		_, ok = p.(WebhookVerifier)
-		return ok
+		return p.Verifier != nil
 	}
 	return false
 }

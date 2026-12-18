@@ -64,11 +64,11 @@ func TestBaseURLHosts(t *testing.T) {
 func TestBaseURLAPIKey(t *testing.T) {
 	b := helpers.BaseURLAPIKey{DefaultHost: "api.example.com"}
 
-	got, err := b.Hosts(nil, nil)
+	got, err := b.Hosts(nil)
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"api.example.com"}, got)
 
-	got, err = b.Hosts(credentials.Params{"baseUrl": "https://p.example.com"}, nil)
+	got, err = b.Hosts(credentials.Params{"baseUrl": "https://p.example.com"})
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"p.example.com"}, got)
 
@@ -82,7 +82,7 @@ func TestBaseURLAPIKey(t *testing.T) {
 	cred, params, err := b.Submit(
 		ctx,
 		map[string]string{"apiKey": "k"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Equal(t, "k", string(cred.Data))
@@ -91,7 +91,7 @@ func TestBaseURLAPIKey(t *testing.T) {
 	_, params, err = b.Submit(
 		ctx,
 		map[string]string{"apiKey": "k", "baseUrl": "https://p.example.com"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Equal(t, credentials.Params{"baseUrl": "https://p.example.com"}, params)
@@ -99,13 +99,13 @@ func TestBaseURLAPIKey(t *testing.T) {
 	_, _, err = b.Submit(
 		ctx,
 		map[string]string{"apiKey": "k", "baseUrl": "nope"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 	_, _, err = b.Submit(
 		ctx,
 		map[string]string{"baseUrl": "https://p.example.com"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 }

@@ -178,12 +178,12 @@ func testRefreshIdleNonUTCExpiry(t *testing.T, e *refreshEnv) {
 	s := e.store(t)
 	west := time.FixedZone("west", -8*60*60)
 	east := time.FixedZone("east", 9*60*60)
-	far, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "far", nil,
+	far, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "far", nil,
 		credentials.Credential{
 			Data: []byte(oldRefreshToken), ExpiresAt: refreshNow.Add(3 * time.Hour).In(west),
 		})
 	require.NoError(t, err)
-	soon, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "soon", nil,
+	soon, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "soon", nil,
 		credentials.Credential{
 			Data: []byte(oldRefreshToken), ExpiresAt: refreshNow.Add(2 * time.Minute).In(east),
 		})
@@ -254,7 +254,7 @@ func testReconnectDuringRefresh(t *testing.T, e *refreshEnv) {
 	id := e.conn(s, time.Minute)
 	e.fake.RefreshFunc = func(src credentials.Source) (credentials.Credential, error) {
 		if _, err := s.ConnectWithForm(context.Background(), credentials.ConnectInput{
-			Org: orgA, Provider: "fake", Reconnect: id, Actor: alice,
+			Org: orgA, Provider: "fake.example", Reconnect: id, Actor: alice,
 		}, map[string]string{"token": "reconnected"}); err != nil {
 			return credentials.Credential{}, err
 		}

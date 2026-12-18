@@ -28,9 +28,9 @@ const (
 	maxBufferedEvents = 10_000
 	defaultEventLimit = 100
 
-	actionIntegrationCreate = "integration_create"
-	actionIntegrationUpdate = "integration_update"
-	actionIntegrationDelete = "integration_delete"
+	actionClientCreate = "client_create"
+	actionClientUpdate = "client_update"
+	actionClientDelete = "client_delete"
 
 	// maxEventText caps the free-text columns (host, path, detail).
 	maxEventText = 2048

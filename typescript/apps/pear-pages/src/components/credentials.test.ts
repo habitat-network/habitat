@@ -13,9 +13,10 @@ function entry(
   return {
     scope: `credential:${provider}`,
     provider,
+    providerName: provider,
     actions: ["proxy"],
     state,
-    connections: ids.map((id) => ({ id, name: id })),
+    connections: ids.map((id) => ({ id, name: id, account: "" })),
   };
 }
 

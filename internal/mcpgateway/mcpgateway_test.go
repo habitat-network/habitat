@@ -168,8 +168,3 @@ func TestForEachTimeout(t *testing.T) {
 		})
 	require.Equal(t, []bool{true, false}, timedOut)
 }
-
-func TestPresetURL(t *testing.T) {
-	require.Equal(t, "https://mcp.slack.com/mcp", mcpgateway.PresetURL(mcpgateway.PresetSlack))
-	require.Empty(t, mcpgateway.PresetURL("unknown"))
-}

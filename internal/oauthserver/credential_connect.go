@@ -72,13 +72,13 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	if stop := o.requireConnectable(ctx, requester, org, authorizer, form.Provider); stop != nil {
 		return stop
 	}
-	option, err := o.credentials.ConnectOption(ctx, org, provider)
+	option, err := o.credentials.ConnectOptionFor(ctx, org, provider)
 	if err != nil {
 		return o.credentialFailed(r, form.Request, form.Provider, form.Values, err)
 	}
 	in := credentials.ConnectInput{Org: org, Provider: provider, Actor: authorizer}
 	if option.Kind == credentials.ConnectRedirect {
-		return o.startCredentialRedirect(r, form, option, in)
+		return o.startCredentialRedirect(r, form, in)
 	}
 	names, err := o.freeNames(ctx, org, form.Provider)
 	if err != nil {
@@ -154,13 +154,11 @@ func (o *OAuthServer) freeNames(
 	return names, nil
 }
 
-// startCredentialRedirect sends the member to the provider to connect. A
-// preset serves with no integration, which StartConnection reads as "use the
-// provider's preset".
+// startCredentialRedirect sends the member to the provider to connect. The
+// store picks the client: the org's for the provider's app, else Habitat's.
 func (o *OAuthServer) startCredentialRedirect(
 	r *web.Request,
 	form connectForm,
-	option credentials.ConnectOption,
 	in credentials.ConnectInput,
 ) *web.Response {
 	ctx := r.Context()
@@ -172,9 +170,6 @@ func (o *OAuthServer) startCredentialRedirect(
 		return o.credentialFailed(r, form.Request, form.Provider, nil, credentials.ErrNameTaken)
 	}
 	in.Name = names[0]
-	if option.Preset == "" {
-		in.Integration = option.Integration
-	}
 	// The callback is one route on the atproto issuer, whatever client asked.
 	callback := o.issuer + credentialCallbackPath
 	authURL, err := o.credentials.StartConnection(ctx, in, callback)

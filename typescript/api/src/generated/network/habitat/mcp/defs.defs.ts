@@ -26,11 +26,16 @@ type Server = { $type?: "network.habitat.mcp.defs#server";
   /**
    * The server's streamable HTTP endpoint.
    */
-  "url"?:l.UriString };
+  "url"?:l.UriString;
+
+  /**
+   * The ID of the credential provider whose server this is, such as slack.com. Absent for a custom server.
+   */
+  "provider"?:string };
 
 export type { Server };
 
 /** An MCP server configured for an org. */
-const server = /*#__PURE__*/ l.typedObject<Server>($nsid, "server", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string({"maxLength":200}),"description":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000})),"authType":/*#__PURE__*/ l.string<{"knownValues":["oauth","token","manual"]}>(),"url":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"}))}));
+const server = /*#__PURE__*/ l.typedObject<Server>($nsid, "server", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string({"maxLength":200}),"description":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000})),"authType":/*#__PURE__*/ l.string<{"knownValues":["oauth","token","manual"]}>(),"url":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"})),"provider":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())}));
 
 export { server };

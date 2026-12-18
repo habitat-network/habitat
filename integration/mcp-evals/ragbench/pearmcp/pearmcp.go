@@ -27,6 +27,10 @@ import (
 	"github.com/habitat-network/habitat/integration/mcp-evals/ragbench/corpus"
 	"github.com/habitat-network/habitat/integration/mcp-evals/ragbench/mockmcp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
@@ -86,8 +90,10 @@ func Start(slice *corpus.Slice, opts Options) (*Stack, error) {
 		name := mcpgateway.ServerName(app)
 		stack.MockEndpoints[app] = "http://" + addr
 		connected.dial[name] = "http://" + addr
+		provider, url := appProvider(app)
 		connected.servers = append(connected.servers, &mcpgateway.Server{
-			OrgID: Org, Name: name, AuthType: mcpgateway.AuthTypeManual, URL: presetURL(app),
+			OrgID: Org, Name: name, AuthType: mcpgateway.AuthTypeManual,
+			URL: url, Provider: provider,
 		})
 	}
 
@@ -150,16 +156,16 @@ func (s *Stack) Connect(ctx context.Context) (*mcp.ClientSession, error) {
 // tools in get_context's suggestions ("github:search_pull_requests").
 func ServerName(app mockmcp.App) string { return string(app) }
 
-// presetURL is the real URL of app's MCP server, which pear's search
-// providers recognize it by.
-func presetURL(app mockmcp.App) string {
+// appProvider is the credential provider whose MCP server app mocks, and
+// that server's real URL, which pear's search providers recognize it by.
+func appProvider(app mockmcp.App) (credentials.ProviderID, string) {
 	switch app {
 	case mockmcp.AppGoogleDrive:
-		return mcpgateway.PresetURL(mcpgateway.PresetGoogleDrive)
+		return google.Drive, google.DriveMCPURL
 	case mockmcp.AppSlack:
-		return mcpgateway.PresetURL(mcpgateway.PresetSlack)
+		return slack.ID, slack.MCPURL
 	default:
-		return mcpgateway.PresetURL(mcpgateway.PresetGitHub)
+		return github.ID, github.MCPURL
 	}
 }
 

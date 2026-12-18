@@ -1,4 +1,4 @@
-h1:tqMguA3vV9Pd1MDgszxaFHnF3ghuOayMqRGbzW+TQmA=
+h1:pqNT4FP2gP4RcSzYbH0xf+sNbtaBiZJW73IgDPoZ9vI=
 20260522005939_init.sql h1:KUJYrNB1nXExOKZnn9/cDQw4vjS53DzmQZCuhaZYmNw=
 20260925150000_baseline.sql h1:dYIU2WiY1zE9g0HIcM/dIseGSXdpyPaAFy/iA8UExHA=
 20261005235000_space_revisions.sql h1:OKisXmYrefsVaa9yVH8xOE3A7n7K52yJflbCFxPdvI8=
@@ -43,3 +43,7 @@ h1:tqMguA3vV9Pd1MDgszxaFHnF3ghuOayMqRGbzW+TQmA=
 20261217013651_mcp_server_integration.sql h1:FzNpFlcInSaaVuGRFGRowHl6R4r+4zqvhOPvct4qCWY=
 20261217021427_llm_connection_credential.sql h1:H3KnaclGRjQ5Df4X1NrRxdBFx5xNl3WWskyRTkTT+Y0=
 20261217182730_drop_connected_apps.sql h1:lkR7nztX+Io49PE9lMOpr2bU/qjOuBgsy91oqwDEwUA=
+20261218034204_drop_credential_grants.sql h1:Ot+u/SttGmORyzhHuy/XIs99WJS6NGj2h9jFWNuSvS0=
+20261218040522_credential_clients.sql h1:S9CIvJrCO8zJ+mBv+s8n5rRSIoQoO93dBpJJWhGOpCw=
+20261218041228_credential_connection_account.sql h1:45KhvglEKhl8ht0DXC7W1yxYlNvQXjT/gO3DZ58u2Ys=
+20261218043836_mcp_server_provider.sql h1:Wlha6etZe6ktnquwnhRruRnAUtJF2pasyZOuKbwVtds=

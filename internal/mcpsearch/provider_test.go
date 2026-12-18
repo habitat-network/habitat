@@ -7,7 +7,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
-	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 )
 
 func textResult(text string) *mcp.CallToolResult {
@@ -110,14 +112,14 @@ func TestDefaultProvidersCoverPresets(t *testing.T) {
 		return out
 	}
 	require.Equal(t, []ProviderID{"google-drive-files"},
-		ids(mcpgateway.PresetURL(mcpgateway.PresetGoogleDrive)))
+		ids(google.DriveMCPURL))
 	require.Equal(t, []ProviderID{"slack-messages"},
-		ids(mcpgateway.PresetURL(mcpgateway.PresetSlack)))
+		ids(slack.MCPURL))
 	require.Equal(t, []ProviderID{"google-calendar-events"},
-		ids(mcpgateway.PresetURL(mcpgateway.PresetGoogleCalendar)))
+		ids(google.CalendarMCPURL))
 	require.Equal(t, []ProviderID{"gmail-threads"},
-		ids(mcpgateway.PresetURL(mcpgateway.PresetGmail)))
-	require.Empty(t, ids(mcpgateway.PresetURL(mcpgateway.PresetGitHub)),
+		ids(google.MailMCPURL))
+	require.Empty(t, ids(github.MCPURL),
 		"GitHub is a regular tool source, not a federated search source")
 }
 

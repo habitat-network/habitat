@@ -10,8 +10,8 @@
 // webhook verification.
 //
 // A Store, backed by pear's database, owns persistence, encryption, the
-// refresh lease, grant checks and audit. Consumers never see a credential:
+// refresh lease, ownership checks and audit. Consumers never see a credential:
 // they get an http.RoundTripper, a short-lived token, or a yes/no on a webhook
-// signature, each gated by a grant. No Store method returns a refresh token,
-// client secret, API key, webhook secret or integration secret.
+// signature, each gated by the store's ownership rules. No Store method
+// returns a refresh token, client secret, API key or webhook secret.
 package credentials

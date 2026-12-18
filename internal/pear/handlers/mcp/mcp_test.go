@@ -181,6 +181,8 @@ func TestServer_ListServersAndAuthorize(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.Len(t, listOut.Servers, 1)
 		require.False(t, listOut.Servers[0].Connected)
+		// A custom server has no provider.
+		require.Empty(t, listOut.Servers[0].Server.Provider)
 
 		var startOut habitat.NetworkHabitatMcpStartAuthorizationOutput
 		code = client.Procedure(
@@ -384,15 +386,35 @@ func TestServer_TokenServer(t *testing.T) {
 	orgDID := handlers_testutil.NewTestGroup(t, adminTS, "acme", admin)
 	handlers_testutil.AdmitToGroup(t, adminTS, orgDID, alice)
 
-	// The GitHub preset needs no OAuth client, since members bring tokens.
+	// GitHub's server needs no OAuth client, since members bring tokens.
 	var addOut habitat.NetworkHabitatMcpAddServerOutput
 	code := client.Procedure(
 		adminTS.Handler(mcphandler.AddServer),
-		habitat.NetworkHabitatMcpAddServerInput{Org: orgDID, Name: "github", Preset: "github"},
+		habitat.NetworkHabitatMcpAddServerInput{Org: orgDID, Name: "github", Preset: "github.com"},
 		&addOut,
 	)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "token", addOut.Server.AuthType)
+	require.Equal(t, "https://api.githubcopilot.com/mcp/", addOut.Server.Url)
+	// A provider's server says which provider, however it is named.
+	require.Equal(t, "github.com", addOut.Server.Provider)
+	var named habitat.NetworkHabitatMcpListServersOutput
+	code = client.Query(
+		aliceTS.Handler(mcphandler.ListServers), url.Values{"org": []string{orgDID}}, &named,
+	)
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, named.Servers, 1)
+	require.Equal(t, "github.com", named.Servers[0].Server.Provider)
+	// The preset is a provider ID: old preset names are unknown, and an org
+	// has one server per provider.
+	for _, in := range []habitat.NetworkHabitatMcpAddServerInput{
+		{Org: orgDID, Name: "gh", Preset: "github"},
+		{Org: orgDID, Name: "gh", Preset: "github.com"},
+	} {
+		var out habitat.NetworkHabitatMcpAddServerOutput
+		code = client.Procedure(adminTS.Handler(mcphandler.AddServer), in, &out)
+		require.Equal(t, http.StatusBadRequest, code, in.Preset)
+	}
 
 	connected := func() bool {
 		var listOut habitat.NetworkHabitatMcpListServersOutput

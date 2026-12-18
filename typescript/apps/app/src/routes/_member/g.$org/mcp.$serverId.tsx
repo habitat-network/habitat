@@ -30,7 +30,11 @@ import { Suspense } from "react";
 import { useForm } from "react-hook-form";
 import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
-import { AUTH_LABELS, mcpServerDisplay } from "@/lib/mcpConnectors";
+import {
+  AUTH_LABELS,
+  mcpServerDisplay,
+  providerConnectionName,
+} from "@/lib/mcpConnectors";
 import { groupQuery } from "@/lib/queries/groups";
 import { mcpServersQuery, mcpToolsQuery } from "@/lib/queries/mcp";
 import {
@@ -136,6 +140,7 @@ function ServerPage() {
   }
   const { server, connected } = found;
   const display = mcpServerDisplay(server);
+  const connectionName = providerConnectionName(server);
 
   return (
     <>
@@ -190,6 +195,12 @@ function ServerPage() {
                       Stored encrypted and never shown again.
                     </FieldDescription>
                   </Field>
+                )}
+                {connected && connectionName && (
+                  <FieldDescription>
+                    Disconnecting removes your {connectionName} connection from
+                    this org.
+                  </FieldDescription>
                 )}
                 <div className="flex gap-2">
                   {connected ? (

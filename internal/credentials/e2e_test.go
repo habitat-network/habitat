@@ -15,17 +15,20 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 )
 
-// oauthProvider is a provider built on the OAuth2 helper whose host is a
-// connection parameter.
-type oauthProvider struct{ helpers.OAuth2 }
-
-func (oauthProvider) ID() credentials.ProviderID { return "oauth" }
-
-func (oauthProvider) Hosts(
-	params credentials.Params,
-	_ credentials.Params,
-) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
+// oauthProvider is a provider built on o whose host is a connection
+// parameter.
+func oauthProvider(o helpers.OAuth2) credentials.Provider {
+	return credentials.Provider{
+		ID:  "oauth",
+		App: "oauth",
+		Hosts: func(params credentials.Params) ([]credentials.HostRule, error) {
+			return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
+		},
+		Authorizer: o,
+		Redirect:   o,
+		Refresher:  o,
+		Exporter:   o,
+	}
 }
 
 // oauthSource is a source's token endpoint and API.
@@ -65,25 +68,25 @@ func (o *oauthSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// TestOAuth2ConnectGrantUseAudit runs a real helper provider through
-// connect, grant, use through the transport, the audit trail, and a failed
+// TestOAuth2ConnectUseAudit runs a real helper provider through
+// connect, use through the transport, the audit trail, and a failed
 // refresh whose OAuth code reaches the connection.
-func TestOAuth2ConnectGrantUseAudit(t *testing.T) {
+func TestOAuth2ConnectUseAudit(t *testing.T) {
 	source := &oauthSource{}
 	ts, _ := newServer(t, source.ServeHTTP)
-	reg, err := credentials.NewRegistry(oauthProvider{helpers.OAuth2{
+	reg, err := credentials.NewRegistry(oauthProvider(helpers.OAuth2{
 		AuthURL: ts.URL + "/authorize", TokenURL: ts.URL + "/token", PKCE: true,
-	}})
+	}))
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg, credentials.WithHTTPClients(ts.Client(), ts.Client()))
 	ctx := t.Context()
 
-	integ, err := s.PutIntegration(ctx, orgA, credentials.NewIntegration{
-		Provider: "oauth", Name: "app", ClientID: "cid", Actor: alice,
+	_, err = s.PutClient(ctx, orgA, credentials.NewClient{
+		App: "oauth", ClientID: "cid", Actor: alice,
 	})
 	require.NoError(t, err)
 	authURL, err := s.StartConnection(ctx, credentials.ConnectInput{
-		Org: orgA, Provider: "oauth", Integration: integ.ID, Name: "src",
+		Org: orgA, Provider: "oauth", Name: "src",
 		Params: credentials.Params{"host": "127.0.0.1"}, Actor: alice,
 	}, "https://pear.example.com/callback")
 	require.NoError(t, err)
@@ -98,8 +101,6 @@ func TestOAuth2ConnectGrantUseAudit(t *testing.T) {
 	require.Equal(t, credentials.Params{"host": "127.0.0.1"}, conn.Params)
 	require.False(t, conn.ExpiresAt.IsZero())
 
-	require.NoError(t, s.Grant(ctx, orgA, conn.ID, credentials.ConsumerLLMGateway,
-		[]credentials.Action{credentials.ActionProxy}, alice))
 	rt, err := s.Transport(ctx, use(orgA, conn.ID, credentials.ConsumerLLMGateway))
 	require.NoError(t, err)
 	resp, err := roundTrip(t, rt, newRequest(t, http.MethodGet, ts.URL+"/api", nil))
@@ -115,7 +116,7 @@ func TestOAuth2ConnectGrantUseAudit(t *testing.T) {
 		actions = append(actions, ev.Action)
 	}
 	require.ElementsMatch(t,
-		[]string{"integration_create", "connect", "grant", "proxy"}, actions)
+		[]string{"client_create", "connect", "proxy"}, actions)
 
 	// The source rejects the client on refresh: its code is recorded, its
 	// text is not.

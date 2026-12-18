@@ -28,11 +28,14 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/decisions"
 	"github.com/habitat-network/habitat/internal/did"
@@ -181,10 +184,12 @@ type Services struct {
 	// MCPServer is pear's own MCP server.
 	MCPServer *mcpserver.Server
 	LLMStore  *llmgateway.Store
-	// Credentials holds third-party credentials: providers, connections,
-	// grants and their audit trail. Nothing uses it yet; the MCP and LLM
-	// gateways move onto it.
+	// Credentials holds third-party credentials: connections, org clients and
+	// their audit trail. The MCP and LLM gateways and the credential XRPC
+	// methods use it.
 	Credentials *credentials.Store
+	// CredentialProviders are the providers Credentials serves.
+	CredentialProviders *credentials.Registry
 
 	// UISessions stores the browser sign-in pages' server-side sessions. The
 	// UI itself is built by server.Run, so only serve needs its build.
@@ -417,35 +422,16 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 	// The providers an app may request credentials of at sign-in are the ones
 	// the credential store serves.
-	credentialRegistry, err := credentials.NewRegistry(
+	credentialRegistry, err := credentials.NewRegistry(append(
+		google.Providers(),
+		slack.New(slack.Config{}), github.New(),
 		genericapikey.New(), mcp.New(),
-		openai.New(), anthropic.New(), google.New(), ollama.New(),
-	)
+		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
+	)...)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}
-	// pear's own OAuth clients, from flags: the MCP gateway's presets, whose
-	// integrations name them instead of storing a secret. One Google client
-	// serves every Google preset.
-	mcpGoogleSecret, err := helpers.EncodeClientSecret(cfg.MCPGoogle.Secret)
-	if err != nil {
-		return nil, fmt.Errorf("setup mcp google client: %w", err)
-	}
-	mcpSlackSecret, err := helpers.EncodeClientSecret(cfg.MCPSlack.Secret)
-	if err != nil {
-		return nil, fmt.Errorf("setup mcp slack client: %w", err)
-	}
-	presetApps := map[credentials.PresetID]credentials.PresetApp{}
-	if cfg.MCPGoogle.ClientID != "" {
-		presetApps[mcpgateway.AppGoogle] = credentials.PresetApp{
-			ClientID: cfg.MCPGoogle.ClientID, Secret: mcpGoogleSecret,
-		}
-	}
-	if cfg.MCPSlack.ClientID != "" {
-		presetApps[mcpgateway.AppSlack] = credentials.PresetApp{
-			ClientID: cfg.MCPSlack.ClientID, Secret: mcpSlackSecret,
-		}
-	}
+	s.CredentialProviders = credentialRegistry
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound.
@@ -455,8 +441,8 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		secretKV,
 		credentialRegistry,
 		credentials.WithMembership(s.Groups),
+		credentials.WithClients(habitatCredentialClients(cfg)),
 		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
-		credentials.WithPresetSecrets(presetApps),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential store: %w", err)
@@ -544,38 +530,19 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		)
 	}
 
-	// Org-configured MCP servers, their OAuth clients as integrations, and
-	// members' sign-ins to them as connections. Org admins choose the
-	// servers' URLs, so OAuth discovery and requests to them only reach
-	// public addresses unless allowed for development.
+	// Org-configured MCP servers: custom servers, with their OAuth clients
+	// as org clients and members' sign-ins to them as connections, and the
+	// servers of credential providers, which members reach with their own
+	// connections of the provider. Org admins choose custom servers' URLs,
+	// so OAuth discovery and requests to them only reach public addresses
+	// unless allowed for development.
 	s.MCPGatewayStore, err = mcpgateway.NewStore(
 		s.DB,
 		s.Credentials,
+		credentialRegistry,
 		s.Groups,
 		outbound,
 		cfg.Origin()+mcpgateway.OAuthCallbackPath,
-		mcpgateway.WithPresetClients(map[mcpgateway.Preset]mcpgateway.PresetClient{
-			mcpgateway.PresetGoogleDrive: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
-			},
-			mcpgateway.PresetGoogleCloud: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
-			},
-			mcpgateway.PresetGoogleCalendar: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
-			},
-			mcpgateway.PresetGmail: {
-				ID:     cfg.MCPGoogle.ClientID,
-				Secret: cfg.MCPGoogle.Secret,
-			},
-			mcpgateway.PresetSlack: {
-				ID:     cfg.MCPSlack.ClientID,
-				Secret: cfg.MCPSlack.Secret,
-			},
-		}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup mcp gateway store: %w", err)
@@ -670,3 +637,21 @@ func (s *Services) Close() error {
 // result of a federated search carries: plenty for an agent, as connected
 // apps' results carry up to 2000 characters.
 const fedSearchSnippetLength = 300
+
+// habitatCredentialClients is Habitat's shared OAuth client for each app whose
+// client ID is configured.
+func habitatCredentialClients(cfg Config) map[credentials.AppID]credentials.Client {
+	clients := map[credentials.AppID]credentials.Client{}
+	if g := cfg.CredentialGoogle; g.ClientID != "" {
+		clients[google.App] = credentials.Client{ID: g.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: g.Secret,
+		}}
+	}
+	if sl := cfg.CredentialSlack; sl.ClientID != "" {
+		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: sl.Secret,
+			slack.SigningSecretKey:  sl.SigningSecret,
+		}}
+	}
+	return clients
+}

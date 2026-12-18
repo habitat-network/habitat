@@ -43,11 +43,12 @@ describe("login/consent", () => {
     {
       scope: "credential:openai.com?action=proxy",
       provider: "openai.com",
+      providerName: "OpenAI",
       actions: ["proxy"],
       state: "ready" as const,
       connections: [
-        { id: "c1", name: "A" },
-        { id: "c2", name: "B" },
+        { id: "c1", name: "A", account: "" },
+        { id: "c2", name: "B", account: "" },
       ],
     },
   ];
