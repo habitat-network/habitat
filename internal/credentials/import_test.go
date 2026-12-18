@@ -116,3 +116,13 @@ func TestStoreListClientConnections(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got)
 }
+
+func TestStoreImportConnectionIgnoresCallerAccount(t *testing.T) {
+	s, _, _ := newStore(t)
+	in := formInput()
+	in.Params = credentials.Params{credentials.AccountParam: "forged"}
+	conn, err := s.ImportConnection(t.Context(), in, credentials.Credential{Data: []byte("t")})
+	require.NoError(t, err)
+	require.Empty(t, conn.Account)
+	require.NotContains(t, conn.Params, credentials.AccountParam)
+}
