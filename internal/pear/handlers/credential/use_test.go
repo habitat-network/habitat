@@ -186,6 +186,9 @@ func TestCredentialAppUsesAConnectionItsScopeAllows(t *testing.T) {
 	require.Equal(t, fakechat, listed[0].Provider)
 	require.Equal(t, "active", listed[0].Status)
 	require.Equal(t, []string{"proxy", "verify"}, listed[0].Actions)
+	// Fakechat has no app of Habitat's, and its webhooks name no account.
+	require.False(t, listed[0].HabitatApp)
+	require.Empty(t, listed[0].WebhookAccount)
 }
 
 func TestCredentialUseNeedsTheScope(t *testing.T) {

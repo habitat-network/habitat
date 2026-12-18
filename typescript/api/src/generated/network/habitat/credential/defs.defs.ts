@@ -21,7 +21,17 @@ type Connection = { $type?: "network.habitat.credential.defs#connection";"id":st
   /**
    * The vendor account the connection signed in as (a Slack team, a Google or Notion email), when the provider reports one.
    */
-  "account"?:string;"status":"active" | "needs_reauth" | "revoked" | l.UnknownString;
+  "account"?:string;
+
+  /**
+   * The source's own ID for the connection's account, as the source's webhooks name it (a Slack team ID, a GitHub App installation ID), when the source's webhooks name one. An app routes webhooks of Habitat's shared app by it.
+   */
+  "webhookAccount"?:string;
+
+  /**
+   * The connection signed in through Habitat's own app for its provider, which every org shares: its webhooks arrive at the one URL Habitat's app was set up with, and are routed by webhookAccount, rather than at a URL of the org's own app.
+   */
+  "habitatApp"?:boolean;"status":"active" | "needs_reauth" | "revoked" | l.UnknownString;
 
   /**
    * What the calling app may do with the connection: proxy, token, verify.
@@ -31,7 +41,7 @@ type Connection = { $type?: "network.habitat.credential.defs#connection";"id":st
 export type { Connection };
 
 /** An authenticated account at a source, held in pear's credential store. Its credential is never returned. */
-const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"member":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"did"})),"account":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"actions":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["proxy","token","verify"]}>(), ))}));
+const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"member":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"did"})),"account":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"webhookAccount":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"habitatApp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.boolean()),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"actions":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.string<{"knownValues":["proxy","token","verify"]}>(), ))}));
 
 export { connection };
 

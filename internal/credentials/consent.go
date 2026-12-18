@@ -73,6 +73,21 @@ func (s *Store) ProviderName(provider ProviderID) string {
 	return p.Name
 }
 
+// WebhookRoute is how an app routes the source's webhooks to c: the
+// source's ID for c's account, as its webhooks name it ("" when they name
+// none), and whether c signed in through Habitat's own app, whose webhooks
+// every org's connections share.
+func (s *Store) WebhookRoute(c Connection) (account SourceAccountID, habitatApp bool) {
+	p, ok := s.reg.Get(c.Provider)
+	if !ok {
+		return "", false
+	}
+	if p.WebhookAccount != nil {
+		account = p.WebhookAccount(c.Params)
+	}
+	return account, p.App != "" && c.Client == ""
+}
+
 // Supports reports whether provider can serve action: token needs a
 // TokenExporter, verify a WebhookVerifier, proxy any provider.
 func (s *Store) Supports(provider ProviderID, action Action) bool {

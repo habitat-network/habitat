@@ -227,8 +227,8 @@ func sign(secret, ts string, body []byte) string {
 
 func TestVerifyWebhook(t *testing.T) {
 	p := newProvider("slack.com").Verifier
-	src := credentials.Source{Client: client(t)}
-	body := []byte(`{"type":"event_callback"}`)
+	src := credentials.Source{Client: client(t), Params: credentials.Params{paramTeamID: "T1"}}
+	body := []byte(`{"type":"event_callback","team_id":"T1"}`)
 	ts := strconv.FormatInt(now.Unix(), 10)
 	headers := func(ts, sig string) http.Header {
 		return http.Header{"X-Slack-Request-Timestamp": {ts}, "X-Slack-Signature": {sig}}
@@ -257,6 +257,38 @@ func TestVerifyWebhook(t *testing.T) {
 		p.VerifyWebhook(credentials.Source{Client: credentials.Client{Secret: noSigning}},
 			body, headers(ts, sign("", ts, body))),
 		credentials.ErrInvalidSignature)
+}
+
+// Every org that connects through Habitat's Slack app shares its signing
+// secret, so a signature alone doesn't say whose event it is: the event
+// must be about the connection's own workspace.
+func TestVerifyWebhookRefusesAnotherWorkspace(t *testing.T) {
+	p := newProvider("slack.com").Verifier
+	ts := strconv.FormatInt(now.Unix(), 10)
+	verify := func(params credentials.Params, body string) error {
+		b := []byte(body)
+		return p.VerifyWebhook(credentials.Source{Client: client(t), Params: params}, b,
+			http.Header{"X-Slack-Request-Timestamp": {ts}, "X-Slack-Signature": {sign("sign", ts, b)}})
+	}
+	ours := credentials.Params{paramTeamID: "T1"}
+	require.NoError(t, verify(ours, `{"team_id":"T1"}`))
+	for name, c := range map[string]struct {
+		params credentials.Params
+		body   string
+	}{
+		"another workspace":        {ours, `{"team_id":"T2"}`},
+		"no workspace in event":    {ours, `{"type":"event_callback"}`},
+		"no workspace on the conn": {nil, `{"team_id":"T1"}`},
+		"not json":                 {ours, `team_id=T1`},
+	} {
+		require.ErrorIs(t, verify(c.params, c.body), credentials.ErrInvalidSignature, name)
+	}
+}
+
+func TestWebhookAccountIsTheWorkspaceID(t *testing.T) {
+	p := newProvider("slack.com")
+	require.Equal(t, credentials.SourceAccountID("T1"), p.WebhookAccount(credentials.Params{paramTeamID: "T1"}))
+	require.Empty(t, p.WebhookAccount(nil))
 }
 
 func TestHosts(t *testing.T) {

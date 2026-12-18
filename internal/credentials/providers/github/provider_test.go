@@ -200,13 +200,45 @@ func TestGitHubProviderRefreshMintsAgainUntilUninstalled(t *testing.T) {
 func TestGitHubProviderVerifiesTheWebhookSignature(t *testing.T) {
 	app := newApp(t)
 	p := newProvider("api.github.com")
-	body := []byte(`{"action":"opened"}`)
+	body := []byte(`{"action":"opened","installation":{"id":42}}`)
 	mac := hmac.New(sha256.New, []byte("whsec"))
 	mac.Write(body)
-	src := credentials.Source{Client: app.client}
+	src := credentials.Source{Client: app.client, Params: credentials.Params{github.InstallationParam: "42"}}
 
 	good := http.Header{"X-Hub-Signature-256": {"sha256=" + hex.EncodeToString(mac.Sum(nil))}}
 	require.NoError(t, p.Verifier.VerifyWebhook(src, body, good))
 	bad := http.Header{"X-Hub-Signature-256": {"sha256=00"}}
 	require.ErrorIs(t, p.Verifier.VerifyWebhook(src, body, bad), credentials.ErrInvalidSignature)
+}
+
+// Every org that installs Habitat's GitHub App shares its webhook secret, so
+// a signature alone doesn't say whose delivery it is: the delivery must be
+// about the connection's own installation.
+func TestGitHubProviderRefusesAnotherInstallationsWebhook(t *testing.T) {
+	app := newApp(t)
+	p := newProvider("api.github.com")
+	verify := func(params credentials.Params, body string) error {
+		mac := hmac.New(sha256.New, []byte("whsec"))
+		mac.Write([]byte(body))
+		return p.Verifier.VerifyWebhook(credentials.Source{Client: app.client, Params: params},
+			[]byte(body), http.Header{"X-Hub-Signature-256": {"sha256=" + hex.EncodeToString(mac.Sum(nil))}})
+	}
+	ours := credentials.Params{github.InstallationParam: "42"}
+	require.NoError(t, verify(ours, `{"installation":{"id":42}}`))
+	for name, c := range map[string]struct {
+		params credentials.Params
+		body   string
+	}{
+		"another installation":        {ours, `{"installation":{"id":43}}`},
+		"no installation in delivery": {ours, `{"zen":"hi"}`},
+		"no installation on the conn": {nil, `{"installation":{"id":42}}`},
+	} {
+		require.ErrorIs(t, verify(c.params, c.body), credentials.ErrInvalidSignature, name)
+	}
+}
+
+func TestGitHubProviderWebhookAccountIsTheInstallation(t *testing.T) {
+	p := newProvider("api.github.com")
+	require.Equal(t, credentials.SourceAccountID("42"), p.WebhookAccount(credentials.Params{github.InstallationParam: "42"}))
+	require.Empty(t, p.WebhookAccount(nil))
 }

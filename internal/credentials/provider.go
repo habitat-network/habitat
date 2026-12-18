@@ -60,6 +60,10 @@ type Source struct {
 	Client     Client
 }
 
+// SourceAccountID is a source's own ID for an account, as its webhooks name
+// it: a Slack team ID, a GitHub App installation ID.
+type SourceAccountID string
+
 // AppID names the OAuth app a provider signs in through.
 type AppID string
 
@@ -94,12 +98,20 @@ type Provider struct {
 	Redirect RedirectConnector
 	Form     FormConnector
 
-	Refresher    Refresher
-	Exporter     TokenExporter
-	Verifier     WebhookVerifier
-	TLS          TLSConfigurer
-	AfterConnect ConnectHook
-	Disconnecter Disconnecter
+	Refresher Refresher
+	Exporter  TokenExporter
+	// Verifier checks a webhook is the source's, and is about the
+	// connection's own account: Habitat's app is every org's, and signs
+	// every org's webhooks with one secret.
+	Verifier WebhookVerifier
+	// WebhookAccount is the source's ID of the account a connection holds,
+	// as its webhooks name it, or "" for none. An app routes the webhooks
+	// of Habitat's shared app by it. Nil when the source's webhooks name no
+	// account.
+	WebhookAccount func(Params) SourceAccountID
+	TLS            TLSConfigurer
+	AfterConnect   ConnectHook
+	Disconnecter   Disconnecter
 }
 
 type RedirectConnector interface {

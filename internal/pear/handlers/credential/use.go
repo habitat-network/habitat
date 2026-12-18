@@ -141,7 +141,7 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		if len(actions) == 0 {
 			continue
 		}
-		out.Connections = append(out.Connections, usable(c, actions))
+		out.Connections = append(out.Connections, usable(s.Credentials, c, actions))
 	}
 	shared, err := s.Credentials.ListSharedConnections(ctx, session.Group)
 	if err != nil {
@@ -153,17 +153,24 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		if s.Credentials.Supports(c.Provider, credentials.ActionProxy) &&
 			held.AllowsCredential(string(c.Provider), string(c.ID), scope.CredentialProxy) {
 			out.Connections = append(out.Connections,
-				usable(c, []string{string(credentials.ActionProxy)}))
+				usable(s.Credentials, c, []string{string(credentials.ActionProxy)}))
 		}
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }
 
-// usable is how listUsable shows c, with the actions the session may take.
-func usable(c credentials.Connection, actions []string) habitat.NetworkHabitatCredentialDefsConnection {
+// usable is how listUsable shows c, with the actions the session may take,
+// with how the app routes the source's webhooks to it.
+func usable(
+	store *credentials.Store,
+	c credentials.Connection,
+	actions []string,
+) habitat.NetworkHabitatCredentialDefsConnection {
+	account, habitatApp := store.WebhookRoute(c)
 	return habitat.NetworkHabitatCredentialDefsConnection{
 		Id: string(c.ID), Provider: string(c.Provider), Name: c.Name,
 		Member: string(c.Member), Account: c.Account,
+		WebhookAccount: string(account), HabitatApp: habitatApp,
 		Status: string(c.Status), Actions: actions,
 	}
 }
