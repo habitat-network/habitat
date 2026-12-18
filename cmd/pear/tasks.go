@@ -18,6 +18,7 @@ func taskCommands() []*cli.Command {
 	return []*cli.Command{
 		reindexCommand(),
 		reprojectAccessCommand(),
+		dropLegacyFGACommand(),
 	}
 }
 

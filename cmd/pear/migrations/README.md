@@ -53,3 +53,19 @@ before the goose migrations, since Go migrations that write records insert
 jobs. They aren't GORM models, so Atlas doesn't see them
 and they never appear in a schema migration. Upgrading River in go.mod is all
 it takes to migrate them at the next `pear migrate`.
+
+## Release notes
+
+### Access tables replace OpenFGA
+
+The migrations that fill the access tables (`internal/access`) read OpenFGA's
+tuples one last time, to complete the memberspace member lists. After that
+release has migrated:
+
+1. Run `pear run reindex` once. Search jobs now ride River; the reindex picks
+   up the changes the old in-memory queue lost at shutdown, and the audiences
+   that group roles now reach.
+2. Then run `pear run drop-legacy-fga`. It drops OpenFGA's tables from pear's
+   Postgres database (on SQLite, deletes the `<db>.fga.db` file beside it).
+   `pear migrate` never does this: Atlas doesn't know those tables, and Go
+   migrations must not change schema. Running it again does nothing.

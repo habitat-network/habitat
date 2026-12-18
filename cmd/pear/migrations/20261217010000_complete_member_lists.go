@@ -35,7 +35,7 @@ func OpenLegacyFGA(dsn string, main *gorm.DB) (*gorm.DB, error) {
 	if db.ParseDialect(dsn) != db.Sqlite {
 		return main, nil
 	}
-	path := strings.TrimPrefix(dsn, "sqlite://") + ".fga.db"
+	path := legacyFGAPath(dsn)
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {

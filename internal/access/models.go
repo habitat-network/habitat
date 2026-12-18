@@ -1,10 +1,3 @@
-// Package access keeps who may reach each space in pear's own database, as
-// grant rows written in the same transaction as the change that causes them,
-// and answers checks and lists over them.
-//
-// Only the [Projector] writes the tables, and only inside the caller's
-// transaction, so a committed change and the access it implies are never
-// out of step.
 package access
 
 import (
