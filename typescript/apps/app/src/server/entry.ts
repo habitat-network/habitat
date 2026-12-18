@@ -10,6 +10,7 @@ import { isRunRequest } from "@/lib/apps";
 
 export { DocRoom } from "./docs/rooms/docRoom";
 import * as reference from "./connectors/reference";
+import * as drive from "./connectors/drive";
 import * as github from "./connectors/github";
 import * as slack from "./connectors/slack";
 
@@ -17,6 +18,10 @@ export {
   ReferenceConnectorGroup,
   ReferenceConnectorRegistry,
 } from "./connectors/reference";
+export {
+  DriveConnectorGroup,
+  DriveConnectorRegistry,
+} from "./connectors/drive";
 export {
   GitHubConnectorGroup,
   GitHubConnectorRegistry,
@@ -32,6 +37,9 @@ export { UserHost } from "./hosts/userHost";
 // the Habitat app: each app is answered by its own code, on its own origin.
 // Source webhooks for the connectors the app hosts (src/server/connectors/)
 // are answered before Start sees them: they carry no session.
+// The cron that polls Drive (wrangler.jsonc); the other is the periodic crawl.
+const DRIVE_POLL_CRON = "*/5 * * * *";
+
 export default {
   fetch: async (request, env) => {
     const url = new URL(request.url);
@@ -54,14 +62,20 @@ export default {
     if (
       !(await reference.handleReferenceQueue(batch, env)) &&
       !(await slack.handleSlackQueue(batch, env)) &&
-      !(await github.handleGitHubQueue(batch, env))
+      !(await github.handleGitHubQueue(batch, env)) &&
+      !(await drive.handleDriveQueue(batch, env))
     ) {
       throw new Error(`no consumer for queue ${batch.queue}`);
     }
   },
-  scheduled: async (_controller, env) => {
+  scheduled: async (controller, env) => {
+    // The short cron only reads Drive's changes feed: Drive sends the app
+    // no webhooks.
+    await drive.pollDriveGroups(env);
+    if (controller.cron === DRIVE_POLL_CRON) return;
     await reference.crawlReferenceGroups(env);
     await slack.crawlSlackGroups(env);
     await github.crawlGitHubGroups(env);
+    await drive.crawlDriveGroups(env);
   },
 } satisfies ExportedHandler<Env>;

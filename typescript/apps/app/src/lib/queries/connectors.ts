@@ -1,4 +1,5 @@
 import { getConnectors, getReferenceConnector } from "@/server/fns/connectors";
+import { getDriveConnector } from "@/server/fns/driveConnector";
 import { getGitHubConnector } from "@/server/fns/githubConnector";
 import { getSlackConnector } from "@/server/fns/slackConnector";
 import { serverFnQueryOptions } from "./serverFn";
@@ -24,4 +25,9 @@ export const slackConnectorQuery = serverFnQueryOptions(getSlackConnector, {
 // The GitHub connector's setup in a group.
 export const githubConnectorQuery = serverFnQueryOptions(getGitHubConnector, {
   queryKey: ({ org }) => ["connectors", "github", org],
+});
+
+// The Google Drive connector's setup in a group.
+export const driveConnectorQuery = serverFnQueryOptions(getDriveConnector, {
+  queryKey: ({ org }) => ["connectors", "drive", org],
 });

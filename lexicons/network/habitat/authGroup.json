@@ -146,6 +146,57 @@
         {
           "type": "permission",
           "resource": "space",
+          "spaceType": "network.habitat.connector.drive.drive",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.drive.drive",
+            "network.habitat.connector.drive.file"
+          ],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.folder",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.drive.folder",
+            "network.habitat.connector.drive.file"
+          ],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.file",
+          "authority": "*",
+          "collection": ["network.habitat.connector.drive.file"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.group",
+          "authority": "*",
+          "collection": ["network.habitat.connector.drive.group"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.drive.identity"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
           "spaceType": "network.habitat.metadata",
           "authority": "*",
           "collection": ["network.habitat.member.email"],

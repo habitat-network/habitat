@@ -264,6 +264,9 @@ importers:
       '@effect/platform-cloudflare':
         specifier: 4.2.0
         version: 4.2.0(effect@4.2.0)
+      '@habitat-network/connector-drive':
+        specifier: workspace:*
+        version: link:../../connectors/drive
       '@habitat-network/connector-github':
         specifier: workspace:*
         version: link:../../connectors/github

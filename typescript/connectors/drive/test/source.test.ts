@@ -7,6 +7,7 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import { DriveClient, GONE } from "../src/source.ts";
+import { FakeDrive } from "../src/testing/fake-drive.ts";
 
 function reply(
   status: number,
@@ -69,6 +70,24 @@ describe("drive client", () => {
     expect(paths[0]).toBe(
       "/admin/directory/v1/groups/eng%40x.com/members?includeDerivedMembership=true&maxResults=1",
     );
+  });
+
+  it("lists the domain's users with the Directory API", async () => {
+    const d = new FakeDrive();
+    d.addUser("alice");
+    const client = new DriveClient(
+      async (path) =>
+        d.handle(
+          new Request(`https://www.googleapis.com${path}`, {
+            headers: { authorization: `Bearer ${d.token}` },
+          }),
+        ),
+      1,
+    );
+    expect((await client.allUsers()).map((u) => u.primaryEmail)).toEqual([
+      "admin@example.com",
+      "alice@example.com",
+    ]);
   });
 
   it("finds a missing or trashed file gone", async () => {

@@ -23,6 +23,7 @@
     "@atproto/oauth-client": "^0.10.0",
     "@atproto/syntax": "catalog:",
     "@effect/platform-cloudflare": "4.2.0",
+    "@habitat-network/connector-drive": "workspace:*",
     "@habitat-network/connector-github": "workspace:*",
     "@habitat-network/connector-reference": "workspace:*",
     "@habitat-network/connector-sdk": "workspace:*",

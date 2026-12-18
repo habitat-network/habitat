@@ -23,6 +23,12 @@ describe("enabledConnectors", () => {
       "credential:github.com?action=proxy&action=verify",
     ]);
   });
+
+  it("asks Drive only to proxy: its changes are polled", () => {
+    expect(connectorScopes(enabledConnectors("drive"))).toEqual([
+      "credential:drive.google.com?action=proxy",
+    ]);
+  });
 });
 
 describe("connectorScopes", () => {

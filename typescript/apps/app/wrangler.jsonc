@@ -40,6 +40,12 @@
         "name": "GITHUB_CONNECTOR_REGISTRY",
         "class_name": "GitHubConnectorRegistry",
       },
+      // The Google Drive connector (src/server/connectors/drive.ts), likewise.
+      { "name": "DRIVE_CONNECTOR", "class_name": "DriveConnectorGroup" },
+      {
+        "name": "DRIVE_CONNECTOR_REGISTRY",
+        "class_name": "DriveConnectorRegistry",
+      },
     ],
   },
   // Each connector's two lanes: access work sets readers, content
@@ -70,6 +76,14 @@
       {
         "binding": "GITHUB_CONNECTOR_CONTENT",
         "queue": "connector-github-content",
+      },
+      {
+        "binding": "DRIVE_CONNECTOR_ACCESS",
+        "queue": "connector-drive-access",
+      },
+      {
+        "binding": "DRIVE_CONNECTOR_CONTENT",
+        "queue": "connector-drive-content",
       },
     ],
     "consumers": [
@@ -115,10 +129,25 @@
         "max_retries": 10,
         "dead_letter_queue": "connector-github-content-dlq",
       },
+      {
+        "queue": "connector-drive-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-drive-access-dlq",
+      },
+      {
+        "queue": "connector-drive-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-drive-content-dlq",
+      },
     ],
   },
-  // The connectors' periodic crawl, which reconciles what webhooks missed.
-  "triggers": { "crons": ["*/30 * * * *"] },
+  // The connectors' periodic crawl, which reconciles what webhooks missed,
+  // and the Drive connector's poll of Drive's changes feed (src/server/entry.ts).
+  "triggers": { "crons": ["*/30 * * * *", "*/5 * * * *"] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DocRoom"] },
     { "tag": "v2", "new_sqlite_classes": ["OrgStream"] },
@@ -146,6 +175,10 @@
     {
       "tag": "v7",
       "new_sqlite_classes": ["GitHubConnectorGroup", "GitHubConnectorRegistry"],
+    },
+    {
+      "tag": "v8",
+      "new_sqlite_classes": ["DriveConnectorGroup", "DriveConnectorRegistry"],
     },
   ],
   "d1_databases": [

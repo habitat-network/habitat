@@ -126,6 +126,22 @@ const runnerFor = (env: Env, id: ConnectorId) =>
         },
       };
     }
+    if (id === "drive") {
+      const m = await import("./drive");
+      return {
+        connection: async (org) =>
+          (
+            (await m.driveGroup(env, org).getSetting("source")) as
+              { connection?: string } | undefined
+          )?.connection,
+        running: (org) => m.driveRegistry(env).hasGroup(org),
+        start: async (org, connection) => {
+          await m.driveGroup(env, org).setSetting("source", { connection });
+          await m.driveRegistry(env).addGroup(org);
+          await m.enqueueDrive(env, org, m.driveCrawlStart());
+        },
+      };
+    }
     const m = await import("./reference");
     return {
       connection: async (org) =>

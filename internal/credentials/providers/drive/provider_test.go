@@ -51,7 +51,8 @@ func TestDriveProviderBeginAsksForOfflineReadOnlyAccess(t *testing.T) {
 	require.Equal(t, "consent", q.Get("prompt"))
 	require.Equal(t, "openid email "+
 		"https://www.googleapis.com/auth/drive.readonly "+
-		"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+		"https://www.googleapis.com/auth/admin.directory.group.member.readonly "+
+		"https://www.googleapis.com/auth/admin.directory.user.readonly",
 		q.Get("scope"))
 }
 

@@ -91,6 +91,15 @@ export interface GroupMember {
   [k: string]: unknown;
 }
 
+/** A user of the domain, as the Directory API's users.list returns them. */
+export interface DirectoryUser {
+  id: string;
+  primaryEmail: string;
+  name?: { fullName?: string };
+  suspended?: boolean;
+  [k: string]: unknown;
+}
+
 /** The admin, as about.get returns it. */
 export interface DriveUser {
   emailAddress?: string;
@@ -224,9 +233,7 @@ export class DriveClient {
   }
 
   /** One page of changes since token; the last page carries the token to poll next. */
-  async listChanges(
-    token: string,
-  ): Promise<{
+  async listChanges(token: string): Promise<{
     items: DriveChange[];
     nextCursor?: string;
     newStartPageToken?: string;
@@ -266,6 +273,17 @@ export class DriveClient {
       "members",
       "maxResults",
     );
+  }
+
+  /** Every user of the admin's Workspace account (customer my_customer). */
+  async allUsers(): Promise<DirectoryUser[]> {
+    const users = await this.all<DirectoryUser>(
+      `${DIRECTORY}/users`,
+      { customer: "my_customer" },
+      "users",
+      "maxResults",
+    );
+    return users === GONE ? [] : users;
   }
 
   private paged(

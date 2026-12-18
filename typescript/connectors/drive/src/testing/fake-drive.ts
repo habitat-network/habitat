@@ -28,15 +28,19 @@
 // - pageSize (files, drives, changes, permissions) and maxResults (group
 //   members), with nextPageToken while there are more.
 
-import {
-  FOLDER_MIME,
-  type DriveChange,
-  type DriveFile,
-  type DrivePermission,
-  type GoogleGroup,
-  type GroupMember,
-  type SharedDrive,
+import type {
+  DirectoryUser,
+  DriveChange,
+  DriveFile,
+  DrivePermission,
+  GoogleGroup,
+  GroupMember,
+  SharedDrive,
 } from "../source.ts";
+
+// The folder MIME type, as source.ts has it (imported there with the SDK,
+// which this file must not load: the e2e bed runs it bare).
+const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 export interface FakeDriveOptions {
   token?: string;
@@ -492,6 +496,17 @@ export class FakeDrive {
     }
     if (path === "/drive/v3/changes") {
       return this.changesPage(q);
+    }
+    if (path === "/admin/directory/v1/users") {
+      if (q.get("customer") !== "my_customer")
+        return googleError(400, "Bad Request", "badRequest");
+      const users: DirectoryUser[] = [...this.users].sort().map((email, n) => ({
+        kind: "admin#directory#user",
+        id: String(100000 + n),
+        primaryEmail: email,
+        name: { fullName: email.split("@")[0] },
+      }));
+      return this.paginate(q, "users", users, "maxResults");
     }
     if ((m = /^\/admin\/directory\/v1\/groups\/([^/]+)$/.exec(path))) {
       const g = this.findGroup(decodeURIComponent(m[1]!));

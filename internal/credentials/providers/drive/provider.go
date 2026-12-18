@@ -34,11 +34,13 @@ const (
 )
 
 // Scopes are what a connector needs to mirror Drive and its sharing: who
-// the admin is, Drive read-only, and the members of Google groups.
+// the admin is, Drive read-only, the members of Google groups, and the
+// domain's users, to link to members.
 var Scopes = []string{
 	"openid", "email",
 	"https://www.googleapis.com/auth/drive.readonly",
 	"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+	"https://www.googleapis.com/auth/admin.directory.user.readonly",
 }
 
 // The connection's params, from the token response's ID token.

@@ -7,6 +7,7 @@ export {
   type DriveChange,
   type DriveFile,
   type DrivePermission,
+  type DirectoryUser,
   type DriveSettings,
   type GoogleGroup,
   type GroupMember,
