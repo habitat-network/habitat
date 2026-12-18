@@ -27,6 +27,9 @@ type fakeCredentials struct {
 	options     map[credentials.ProviderID]credentials.ConnectOption
 	optionErrs  map[credentials.ProviderID]error
 	unsupported map[credentials.ProviderID][]credentials.Action
+	// names are the providers' display names; a provider absent from it has
+	// none.
+	names map[credentials.ProviderID]string
 	// st records the connect calls and answers them; nil answers
 	// ErrNotSupported.
 	st *fakeConnectState
@@ -77,6 +80,10 @@ func (f fakeCredentials) ConnectOptionFor(
 		return credentials.ConnectOption{}, err
 	}
 	return f.options[provider], nil
+}
+
+func (f fakeCredentials) ProviderName(provider credentials.ProviderID) string {
+	return f.names[provider]
 }
 
 func (f fakeCredentials) Supports(provider credentials.ProviderID, action credentials.Action) bool {
@@ -250,6 +257,35 @@ func TestCredentialEntriesStates(t *testing.T) {
 		require.NotNil(t, got)
 		require.Empty(t, got)
 	})
+}
+
+func TestCredentialEntriesCarryProviderNameAndAccount(t *testing.T) {
+	withAccount := conn(testGroup, "c1", "drive.google.com")
+	withAccount.Account = "ada@example.com"
+	noAccount := conn(testGroup, "c2", "drive.google.com")
+	creds := fakeCredentials{
+		conns: []credentials.Connection{withAccount, noAccount},
+		names: map[credentials.ProviderID]string{
+			"drive.google.com": "Google Drive",
+			"withheld.com":     "Withheld",
+		},
+	}
+	g := grantable{
+		Granted:  []string{"credential:drive.google.com?action=proxy"},
+		Withheld: []string{"credential:withheld.com?action=proxy"},
+	}
+	o := &OAuthServer{groups: fakeGroups{}, credentials: creds}
+
+	got, err := o.credentialEntries(t.Context(), testGroup, testMember, g)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	drive, withheld := got[0], got[1]
+	require.Equal(t, "Google Drive", drive.ProviderName)
+	require.Equal(t, []credentialConnection{
+		{ID: "c1", Name: "name c1", Account: "ada@example.com"},
+		{ID: "c2", Name: "name c2"},
+	}, drive.Connections)
+	require.Equal(t, "Withheld", withheld.ProviderName)
 }
 
 func TestCredentialEntriesListsOnlyLiveOrgConnections(t *testing.T) {

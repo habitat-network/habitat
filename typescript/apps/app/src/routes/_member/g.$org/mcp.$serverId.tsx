@@ -191,6 +191,12 @@ function ServerPage() {
                     </FieldDescription>
                   </Field>
                 )}
+                {connected && display.connector && (
+                  <FieldDescription>
+                    Disconnecting removes your {display.name} connection from
+                    this org.
+                  </FieldDescription>
+                )}
                 <div className="flex gap-2">
                   {connected ? (
                     <Button

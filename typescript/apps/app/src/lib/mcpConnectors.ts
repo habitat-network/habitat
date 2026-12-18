@@ -2,8 +2,8 @@ import type { network } from "api";
 
 // Known MCP connectors: servers Habitat knows how to configure, so admins
 // only name them rather than fill in the generic custom server form. pear holds
-// each connector's URL and OAuth client (see mcpgateway.Preset in Go).
-// To add a connector, add a preset in Go and the lexicon, then append an entry
+// each connector's URL and OAuth client (see credentials.Provider in Go).
+// To add a connector, add a provider with an MCP server in Go and the lexicon, then append an entry
 // to MCP_CONNECTORS; the picker and form are rendered from this list.
 
 export interface McpConnector {
@@ -18,7 +18,7 @@ export interface McpConnector {
   // Default server name, which doubles as the server's ID and tool namespace
   // (see SERVER_NAME_PATTERN in McpServersEditor). Editable by the admin.
   defaultName: string;
-  // The preset pear adds this connector with (mcpgateway.Preset in Go). pear
+  // The ID of the credential provider pear adds this connector from. pear
   // owns the connector's URL, auth type and OAuth client, which is shared by
   // all orgs, so none of them are sent from here.
   preset: network.habitat.mcp.addServer.$InputBody["preset"];
@@ -37,7 +37,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
   {
     id: "google-drive",
     icon: "google-drive.svg",
-    preset: "google-drive",
+    preset: "drive.google.com",
     searchTools: { "google-drive-files": "Files" },
     memberAuth: "oauth",
     name: "Google Drive",
@@ -49,7 +49,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
   {
     id: "google-cloud",
     icon: "google-cloud.svg",
-    preset: "google-cloud",
+    preset: "cloud.google.com",
     memberAuth: "oauth",
     name: "Google Cloud",
     description:
@@ -60,7 +60,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
   {
     id: "google-calendar",
     icon: "google-calendar.svg",
-    preset: "google-calendar",
+    preset: "calendar.google.com",
     searchTools: { "google-calendar-events": "Events" },
     memberAuth: "oauth",
     name: "Google Calendar",
@@ -72,7 +72,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
   {
     id: "gmail",
     icon: "gmail.svg",
-    preset: "gmail",
+    preset: "mail.google.com",
     searchTools: { "gmail-threads": "Emails" },
     memberAuth: "oauth",
     name: "Gmail",
@@ -83,7 +83,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
   {
     id: "slack",
     icon: "slack.svg",
-    preset: "slack",
+    preset: "slack.com",
     searchTools: { "slack-messages": "Messages" },
     memberAuth: "oauth",
     name: "Slack",
@@ -94,7 +94,7 @@ export const MCP_CONNECTORS: McpConnector[] = [
   {
     id: "github",
     icon: "github.svg",
-    preset: "github",
+    preset: "github.com",
     memberAuth: "token",
     name: "GitHub",
     description: "Work with repositories, issues, and pull requests on GitHub.",

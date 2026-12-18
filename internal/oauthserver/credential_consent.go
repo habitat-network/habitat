@@ -21,6 +21,8 @@ type Credentials interface {
 		ctx context.Context, org syntax.DID, provider credentials.ProviderID,
 	) (credentials.ConnectOption, error)
 	Supports(provider credentials.ProviderID, action credentials.Action) bool
+	// ProviderName is the provider's display name, or "" for an unknown one.
+	ProviderName(provider credentials.ProviderID) string
 	ConnectWithForm(
 		ctx context.Context, in credentials.ConnectInput, values map[string]string,
 	) (credentials.Connection, error)
@@ -64,6 +66,8 @@ type credentialEntry struct {
 	// the one requested unless the member's roles narrowed it.
 	Scope    string `json:"scope"`
 	Provider string `json:"provider"`
+	// ProviderName is the provider's display name, "" if it is unknown.
+	ProviderName string `json:"providerName"`
 	// Actions are the actions that can be granted.
 	Actions []string `json:"actions"`
 	State   string   `json:"state"`
@@ -78,6 +82,9 @@ type credentialEntry struct {
 type credentialConnection struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Account is the vendor account the connection signed in as, "" if the
+	// provider reports none.
+	Account string `json:"account"`
 }
 
 // credentialConnect is how a missing connection can be made in place.
@@ -182,8 +189,10 @@ func (o *OAuthServer) credentialEntries(
 	_, withheld := credentialsByProvider(g.Withheld)
 	for provider, w := range withheld {
 		entries = append(entries, credentialEntry{
-			Scope: w.raw, Provider: provider, Actions: []string{},
-			State: entryUnavailable, Connections: []credentialConnection{},
+			Scope: w.raw, Provider: provider,
+			ProviderName: o.credentials.ProviderName(credentials.ProviderID(provider)),
+			Actions:      []string{},
+			State:        entryUnavailable, Connections: []credentialConnection{},
 		})
 	}
 	order, granted := credentialsByProvider(g.Granted)
@@ -216,8 +225,10 @@ func (o *OAuthServer) grantedEntry(
 	conns []credentials.Connection,
 ) (credentialEntry, error) {
 	entry := credentialEntry{
-		Scope: g.raw, Provider: provider, Actions: []string{},
-		Connections: []credentialConnection{},
+		Scope: g.raw, Provider: provider,
+		ProviderName: o.credentials.ProviderName(credentials.ProviderID(provider)),
+		Actions:      []string{},
+		Connections:  []credentialConnection{},
 	}
 	var actions []scope.CredentialAction
 	for _, action := range consentActions {
@@ -244,7 +255,7 @@ func (o *OAuthServer) grantedEntry(
 			return g.allows(string(c.ID), a)
 		}) {
 			entry.Connections = append(entry.Connections,
-				credentialConnection{ID: string(c.ID), Name: c.Name})
+				credentialConnection{ID: string(c.ID), Name: c.Name, Account: c.Account})
 		}
 	}
 	ready := len(entry.Connections) > 0

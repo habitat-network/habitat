@@ -43,6 +43,15 @@ func (s *Store) ConnectOptionFor(
 	return ConnectOption{Kind: ConnectForm, Fields: p.Form.Fields()}, nil
 }
 
+// ProviderName is provider's display name, or "" when it is not registered.
+func (s *Store) ProviderName(provider ProviderID) string {
+	p, ok := s.reg.Get(provider)
+	if !ok {
+		return ""
+	}
+	return p.Name
+}
+
 // Supports reports whether provider can serve action: token needs a
 // TokenExporter, verify a WebhookVerifier, proxy any provider.
 func (s *Store) Supports(provider ProviderID, action Action) bool {

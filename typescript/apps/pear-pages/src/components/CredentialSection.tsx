@@ -12,6 +12,8 @@ import {
   actionSummary,
   type CredentialEntry,
   type CredentialError,
+  connectionLabel,
+  providerLabel,
 } from "./credentials";
 
 // CredentialSection is the consent page's "Connected accounts": one row per
@@ -44,7 +46,9 @@ export function CredentialSection({
               aria-hidden
             />
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="font-medium break-words">{entry.provider}</span>
+              <span className="font-medium break-words">
+                {providerLabel(entry)}
+              </span>
               <span className="text-xs text-muted-foreground">
                 {actionSummary(entry.actions)}
               </span>
@@ -98,7 +102,7 @@ function EntryBody({
         <NotGranted
           text={
             entry.note ??
-            `Not set up yet. Ask someone who manages ${entry.provider}.`
+            `Not set up yet. Ask someone who manages ${providerLabel(entry)}.`
           }
         />
       );
@@ -127,7 +131,7 @@ function Connections({
 }) {
   const [only] = entry.connections;
   if (entry.connections.length === 1 && only) {
-    return <span className="text-xs">{only.name}</span>;
+    return <span className="text-xs">{connectionLabel(only)}</span>;
   }
   const current = ticked ?? entry.connections.map((c) => c.id);
   return (
@@ -151,7 +155,7 @@ function Connections({
                 )
               }
             />
-            <label htmlFor={id}>{c.name}</label>
+            <label htmlFor={id}>{connectionLabel(c)}</label>
           </li>
         );
       })}
