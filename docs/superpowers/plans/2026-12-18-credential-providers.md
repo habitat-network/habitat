@@ -21,7 +21,7 @@ Read it before any task. It wins over this plan.
 ## Global Constraints
 
 - Three phases, each one PR-sized and shippable: Phase 1 (Task 1), Phase 2
-  (Task 2), Phase 3 (Tasks 3–9). `go build ./...` and the touched packages'
+  (Task 2), Phase 3 (Tasks 3–10). `go build ./...` and the touched packages'
   tests pass at the end of every task.
 - No data migration except: connection rows of provider `google.com` become
   `ai.google.dev`. Rows of `credential_integrations`, connections of provider
@@ -465,3 +465,32 @@ func EncodeSecret(clientSecret, signingSecret string) (credentials.ClientSecret,
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `moon run :build :test :lint-check :format-check` — expect PASS; revert the go.mod/go.sum rewrites.
 - [ ] **Step 5: Commit** "Show provider names and accounts; use provider IDs as MCP presets".
+
+### Task 10: XRPC methods for apps to list and remove
+
+**Files:**
+- Create: `lexicons/network/habitat/credential/{listProviders,listConnections,disconnect,listClients,deleteClient}.json` (+ generated Go in `api/habitat` and TS in `typescript/api`)
+- Create: `internal/pear/handlers/credential/{list_providers,list_connections,disconnect,list_clients,delete_client,decoder}.go`, `credential_test.go` — mirror `internal/pear/handlers/mcp`
+- Modify: `internal/pear/routes/routes.go`, `internal/atgrp/habitat.go` (`MemberMethods` gains `listProviders`, `listConnections`, `disconnect`; `ConfigureMethods` gains `listClients`, `deleteClient`), `typescript/internal/src/atgrp` method descriptions if they enumerate methods
+- Test: `internal/pear/handlers/credential/credential_test.go`, `internal/atgrp/habitat_test.go`
+
+**Interfaces:**
+- Consumes: `Registry.All`, `Store.ConnectOptionFor`, `Store.ListConnections(ctx, org, member)` (called for `""` and for the caller), `Store.DeleteConnection`, `Store.ListClients`, `Store.DeleteClient`, `Groups.AllowsCredential(ctx, org, member, provider, connectionID, scope.CredentialManage)`, `handlers.GroupHostCaller`, `handlers.RequireGroupMethod`.
+- Produces: the five methods with the output shapes in the spec's "Public
+  API for apps" table. Errors: `Forbidden` (403) for `disconnect` on an org
+  connection without `manage`; `ConnectionNotFound` (404), also returned for
+  another member's connection; `ClientInUse` (409); `ClientNotFound` (404).
+- `listProviders.available`: true for a form connector; for a redirect
+  connector, `ConnectOptionFor` did not return `ErrNoClient`.
+
+- [ ] **Step 1: Write failing tests** in `credential_test.go`:
+  - `TestListProviders`: includes `slack.com` with `name "Slack"`, `connect "redirect"`, `mcp true`; excludes `mcp`, `generic-api-key`, `ollama`; `available` false for `drive.google.com` with no client and true once Habitat's client is configured.
+  - `TestListConnections`: a member sees org connections and their own member connections, not another member's, and no `generic-api-key` connection; `ownClient` true for a connection made with the org's client.
+  - `TestDisconnectOwn`; `TestDisconnectOrgNeedsManage` (member without the policy → 403, admin → 200 and the connection is gone); `TestDisconnectOtherMembers` → 404.
+  - `TestListClientsNoSecret` (response body does not contain the secret bytes; `providers` for app `google` lists the four product IDs); `TestDeleteClientInUse` → 409.
+  - `TestMemberCannotListClients` → 403 from `RequireGroupMethod`.
+  - In `internal/atgrp`: `GrantBuiltinMethods` adds the five methods to an existing group's roles.
+- [ ] **Step 2: Run** `go test ./internal/pear/handlers/credential/ ./internal/atgrp/` — expect FAIL.
+- [ ] **Step 3: Implement**; regenerate lexicon code.
+- [ ] **Step 4: Run** `moon run :build :test :lint-check :format-check` — expect PASS; revert the go.mod/go.sum rewrites.
+- [ ] **Step 5: Commit** "Add credential XRPC methods to list providers and connections".

@@ -35,9 +35,11 @@ ask for `credential:` scopes.
 
 - Migrating existing grants, MCP integrations or MCP connections. Members
   sign in to MCP servers again.
-- The app-facing XRPC methods (`listConnections`, `proxy`, `getAccessToken`,
-  `verifyWebhook`). They stay in the scopes design; this document only fixes
-  what they will see.
+- The XRPC methods an app uses a credential through (`proxy`,
+  `getAccessToken`, `verifyWebhook`). They stay in the scopes design; this
+  document only fixes what they will see.
+- The pages where a person connects an account or enters a client. They are
+  in the pear session and connection page design.
 - One MCP server reaching several of a member's accounts at once.
 - Passing Google's verification for a shared client with restricted scopes.
   That is an operations task; orgs can use their own client until it is done.
@@ -386,6 +388,39 @@ An MCP server an org adds is one of two kinds.
 `WithPresetClients`, `applyPreset` and the `App*` constants, and takes the
 registry instead. `serverRow` gains `provider` and renames `integration_id`
 to `client_id`.
+
+## Public API for apps
+
+An app such as the Habitat app shows the catalog of connector types and the
+org's connections, and removes them. It never shows a form that takes a
+secret: connecting and client setup happen on pear's own pages (see
+[the pear session and connection page design](./2026-12-18-pear-session-and-connection-page-design.md)).
+
+These XRPC methods follow the MCP methods' pattern: called through the group
+host by a member (`handlers.GroupHostCaller`), gated by an `rpc:` permission
+on the member's roles (`handlers.RequireGroupMethod`), each taking `org`.
+
+| Method | Who | Returns or does |
+|---|---|---|
+| `network.habitat.credential.listProviders` (query) | members | Every provider that is not `Private`: `{id, name, connect, mcp, available}`. `connect` is `redirect` or `form`. `mcp` says it has an MCP server. `available` is false when it needs a client and neither the org nor Habitat has one. |
+| `network.habitat.credential.listConnections` (query) | members | The org's connections and the caller's own member connections, private providers left out: `{id, provider, name, account, owner, status, ownClient}`. `owner` is `org` or `member`. `ownClient` is true when the connection uses the org's client. |
+| `network.habitat.credential.disconnect` (procedure) | members | Deletes one connection. The caller's own member connection: always. An org connection: only if the caller's roles allow `manage` on it, otherwise `Forbidden`. |
+| `network.habitat.credential.listClients` (query) | admins | The org's own clients: `{id, app, clientId, providers}`, where `providers` are the IDs of the providers that sign in through that app. Never a secret. |
+| `network.habitat.credential.deleteClient` (procedure) | admins | Deletes an org client. `ClientInUse` while a connection uses it. |
+
+- "Members" means the method is in `atgrp.MemberMethods`; "admins" means
+  `atgrp.ConfigureMethods`. `GrantBuiltinMethods` gives existing groups'
+  roles the new methods, as it does for every method added there.
+- `listConnections` here is the management view. It replaces
+  `listOrgConnections` in the scopes design. The view of an app session
+  limited by its `credential:` scopes, which that design also called
+  `listConnections`, becomes `network.habitat.credential.listUsable` when it
+  is built. **(call)**
+- `startConnection` and `connectWithForm` from the scopes design are not
+  built: they would carry secrets through the app.
+- Org connections are listed to every member, not only to managers: the list
+  holds names and accounts, no secrets, and members need to see what the org
+  has connected. **(call)**
 
 ## Schema
 
