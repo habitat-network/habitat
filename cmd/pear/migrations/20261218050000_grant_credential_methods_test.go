@@ -54,7 +54,12 @@ func TestGrantCredentialMethodsMigration(t *testing.T) {
 			atgrp.RoleCollection, syntax.RecordKey(id), spaces_testutil.MustMarshalRecord(t, role))
 		require.NoError(t, err)
 	}
-	allowed, err := groups.AllowsMethod(ctx, group, member, "network.habitat.credential.listProviders")
+	allowed, err := groups.AllowsMethod(
+		ctx,
+		group,
+		member,
+		"network.habitat.credential.listProviders",
+	)
 	require.NoError(t, err)
 	require.False(t, allowed)
 
