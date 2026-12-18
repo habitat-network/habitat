@@ -10,6 +10,10 @@ const MCP_METHODS = [
   "network.habitat.mcp.updateServer",
   "network.habitat.mcp.removeServer",
 ];
+const CLIENT_METHODS = [
+  "network.habitat.credential.listClients",
+  "network.habitat.credential.deleteClient",
+];
 const SETTINGS_METHODS = [
   "network.habitat.llm.addConnection",
   "network.habitat.llm.updateConnection",
@@ -37,6 +41,12 @@ const SETTINGS_PRESET: PermissionPreset = {
   scope: rpcScope(SETTINGS_METHODS),
   title: "AI and search settings",
   detail: "Manage the group's model connections and search collections.",
+};
+
+const CLIENT_PRESET: PermissionPreset = {
+  scope: rpcScope(CLIENT_METHODS),
+  title: "Connector clients",
+  detail: "See and remove the group's own OAuth clients for connectors.",
 };
 
 // PERMISSION_PRESETS are the permissions a role editor offers to add: the
@@ -68,6 +78,7 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
   },
   MCP_PRESET,
   SETTINGS_PRESET,
+  CLIENT_PRESET,
 ];
 
 // RPC method groups with a name, for describing rpc: scopes that hold
@@ -75,6 +86,7 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
 const METHOD_GROUPS = [
   { methods: MCP_METHODS, preset: MCP_PRESET },
   { methods: SETTINGS_METHODS, preset: SETTINGS_PRESET },
+  { methods: CLIENT_METHODS, preset: CLIENT_PRESET },
 ];
 
 interface ParsedScope {

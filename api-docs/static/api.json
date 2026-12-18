@@ -3966,6 +3966,536 @@
         }
       }
     },
+    "/network.habitat.credential.deleteClient": {
+      "post": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.deleteClient",
+        "description": "Delete one of the org's own OAuth clients. Fails while a connection uses it. Requires service-auth. Callable by members whose roles grant it, admins by default.",
+        "operationId": "network.habitat.credential.deleteClient",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "id"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the org the client belongs to.",
+                    "format": "did"
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "The client's ID in Habitat."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "ClientNotFound"
+                        },
+                        {
+                          "const": "ClientInUse"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.credential.disconnect": {
+      "post": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.disconnect",
+        "description": "Delete one connection: the caller's own member connection, or an org connection the caller's roles allow them to manage. Requires service-auth. Callable by any org member.",
+        "operationId": "network.habitat.credential.disconnect",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "id"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the org the connection belongs to.",
+                    "format": "did"
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "The connection's ID."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "ConnectionNotFound"
+                        },
+                        {
+                          "const": "Forbidden"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.credential.listClients": {
+      "get": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.listClients",
+        "description": "List the org's own OAuth clients. Never returns a client secret. Requires service-auth. Callable by members whose roles grant it, admins by default.",
+        "operationId": "network.habitat.credential.listClients",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the org to list clients of.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the org to list clients of.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "clients"
+                  ],
+                  "properties": {
+                    "clients": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.credential.listClients.client"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.credential.listConnections": {
+      "get": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.listConnections",
+        "description": "List an org's connections and the caller's own member connections, leaving out those of providers that serve only Habitat's own gateways. Never returns a credential. Requires service-auth. Callable by any org member.",
+        "operationId": "network.habitat.credential.listConnections",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the org to list connections of.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the org to list connections of.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "connections"
+                  ],
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.credential.listConnections.connection"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.credential.listProviders": {
+      "get": {
+        "tags": [
+          "network.habitat.credential"
+        ],
+        "summary": "network.habitat.credential.listProviders",
+        "description": "List the connector types (credential providers) an org's members can connect, leaving out those that serve only Habitat's own gateways. Connecting happens on Habitat's own pages, not through this API. Requires service-auth. Callable by any org member.",
+        "operationId": "network.habitat.credential.listProviders",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the org to list providers for.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the org to list providers for.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "providers"
+                  ],
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.credential.listProviders.provider"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/network.habitat.docs.createDoc": {
       "post": {
         "tags": [
@@ -8580,6 +9110,118 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "network.habitat.credential.listClients.client": {
+        "type": "object",
+        "required": [
+          "id",
+          "app",
+          "clientId",
+          "providers"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The client's ID in Habitat."
+          },
+          "app": {
+            "type": "string",
+            "description": "The OAuth app the client is for, such as google or slack."
+          },
+          "clientId": {
+            "type": "string",
+            "description": "The OAuth client ID at the vendor."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "network.habitat.credential.listConnections.connection": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider",
+          "name",
+          "owner",
+          "status",
+          "ownClient"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "description": "The ID of the connection's provider."
+          },
+          "name": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string",
+            "description": "The vendor account the connection signed in as (a Slack team, a Google email), when the provider reports one."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Whether the connection is the org's or the caller's own.",
+            "enum": [
+              "org",
+              "member"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "needs_reauth",
+              "revoked"
+            ]
+          },
+          "ownClient": {
+            "type": "boolean",
+            "description": "Whether the connection was made with the org's own OAuth client rather than Habitat's."
+          }
+        }
+      },
+      "network.habitat.credential.listProviders.provider": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "connect",
+          "mcp",
+          "available"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The provider ID, such as slack.com or drive.google.com."
+          },
+          "name": {
+            "type": "string",
+            "description": "The provider's name, for people."
+          },
+          "connect": {
+            "type": "string",
+            "description": "How an account is connected: redirect to the vendor's sign-in, or a form.",
+            "enum": [
+              "redirect",
+              "form"
+            ]
+          },
+          "mcp": {
+            "type": "boolean",
+            "description": "Whether the provider has an MCP server that takes its connections."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "False when the provider needs an OAuth client and neither the org nor Habitat has one."
           }
         }
       },

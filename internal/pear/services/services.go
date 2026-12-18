@@ -188,6 +188,8 @@ type Services struct {
 	// grants and their audit trail. Nothing uses it yet; the MCP and LLM
 	// gateways move onto it.
 	Credentials *credentials.Store
+	// CredentialProviders are the providers Credentials serves.
+	CredentialProviders *credentials.Registry
 
 	// UISessions stores the browser sign-in pages' server-side sessions. The
 	// UI itself is built by server.Run, so only serve needs its build.
@@ -429,6 +431,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}
+	s.CredentialProviders = credentialRegistry
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound.

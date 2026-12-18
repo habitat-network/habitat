@@ -82,6 +82,20 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 	require.True(t, allows(plain, "network.habitat.relationship.listRelations"))
 	require.False(t, allows(plain, "network.habitat.mcp.addServer"))
 	require.True(t, allows(creator, "network.habitat.mcp.addServer"))
+	for _, method := range []syntax.NSID{
+		"network.habitat.credential.listProviders",
+		"network.habitat.credential.listConnections",
+		"network.habitat.credential.disconnect",
+	} {
+		require.True(t, allows(plain, method), method)
+	}
+	for _, method := range []syntax.NSID{
+		"network.habitat.credential.listClients",
+		"network.habitat.credential.deleteClient",
+	} {
+		require.False(t, allows(plain, method), method)
+		require.True(t, allows(creator, method), method)
+	}
 
 	member, err := s.getRole(ctx, testGroup, MemberRole)
 	require.NoError(t, err)
