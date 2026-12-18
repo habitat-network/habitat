@@ -115,7 +115,7 @@
     "@types/react": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "jsdom": "catalog:",
-    "msw": "^2.15.0",
+    "msw": "^3.0.0",
     "tailwindcss": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"
