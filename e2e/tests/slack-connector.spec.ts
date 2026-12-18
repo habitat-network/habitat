@@ -1,5 +1,5 @@
 import { test, expect } from "../harness/fixtures";
-import { CHALK_ORIGIN, PEAR_ORIGIN } from "../harness/pear";
+import { CHALK_ORIGIN } from "../harness/pear";
 
 const fakeSlack = process.env.E2E_FAKE_SLACK_ADDRESS;
 
@@ -11,8 +11,7 @@ test.skip(
 // An admin connects a Slack workspace (the fake Slack, compose.yaml
 // `fake-slack`) to the group in the Habitat app:
 //
-// - the group's own Slack app (client ID, client secret, signing secret) is
-//   saved in pear's credential store as an integration;
+// - the Slack app is Habitat's own, which pear keeps (harness/pear.ts);
 // - authorizing the connectors signs the app in as the group again with
 //   the connectors' credential scopes; on pear's consent page "Connect"
 //   sends the browser to Slack's install page, which redirects back to
@@ -28,12 +27,6 @@ test.skip(
 // The group is the test's own, created by olive: authorizing replaces the
 // group's session, which the shared org's other tests rely on.
 
-// The fake Slack's app, as compose.yaml configures it.
-const SLACK_APP = {
-  clientId: "e2e-slack-client",
-  clientSecret: "e2e-slack-client-secret",
-  signingSecret: "e2e-slack-signing-secret",
-};
 const SPACE_TYPE = "network.habitat.connector.slack.channel";
 const MESSAGE = "network.habitat.connector.slack.message";
 const REPLY = "network.habitat.connector.slack.reply";
@@ -121,41 +114,35 @@ test("an admin connects Slack and its channels show up in the org", async ({
 
   const section = page.getByTestId("slack-connector");
 
-  await test.step("save the group's Slack app", async () => {
+  await test.step("point the Slack app's events at the group", async () => {
     await chalk.openGroup(org.did, "connectors");
     await expect(section.getByTestId("slack-status")).toHaveText("Not running");
-    // The URLs the admin enters in the Slack app's settings.
+    // Where the Slack app sends the workspace's events.
     const requestUrl = await section
       .getByTestId("slack-request-url")
       .textContent();
     expect(requestUrl).toBe(
       `${CHALK_ORIGIN}/connectors/slack/webhook/${org.did}`,
     );
-    // Slack sends the admin back to pear, which finishes the install.
-    await expect(section.getByTestId("slack-redirect-url")).toHaveText(
-      `${PEAR_ORIGIN}/oauth/credential-callback`,
-    );
     await slack("PUT", "/admin/events-url", { url: requestUrl });
 
-    await section.getByLabel("Client ID").fill(SLACK_APP.clientId);
-    await section.getByLabel("Client secret").fill(SLACK_APP.clientSecret);
-    await section.getByLabel("Signing secret").fill(SLACK_APP.signingSecret);
-    await section.getByRole("button", { name: "Save Slack app" }).click();
-    await expect(page.getByText("Slack app saved")).toBeVisible();
+    await expect(section.getByTestId("slack-next-step")).toContainText(
+      "install the Slack app",
+    );
   });
 
   await test.step("authorize the connectors and install the app at consent", async () => {
     await chalk.authorizeConnectors(olive, async ({ page, provider }) => {
       // Slack's install page approves at once and redirects back to pear's
       // consent page, where the workspace is now a connection.
-      await provider("slack.com")
+      await provider("Slack")
         .getByRole("button", { name: "Connect", exact: true })
         .click();
       await expect(
         page.getByRole("heading", { name: "Connected accounts" }),
       ).toBeVisible({ timeout: 30_000 });
       await expect(
-        provider("slack.com").getByRole("button", {
+        provider("Slack").getByRole("button", {
           name: "Connect",
           exact: true,
         }),

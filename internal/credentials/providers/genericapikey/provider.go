@@ -1,5 +1,6 @@
 // Package genericapikey is the admin-configurable API key provider: one host
-// per connection, key sent in a header named by the integration's config.
+// per connection, key sent in the header its params "header" and "format"
+// name (see helpers.APIKey).
 package genericapikey
 
 import (
@@ -18,9 +19,10 @@ const ID credentials.ProviderID = "generic-api-key"
 type provider struct{ helpers.APIKey }
 
 // New returns the generic-api-key provider.
-func New() credentials.Provider { return provider{} }
-
-func (provider) ID() credentials.ProviderID { return ID }
+func New() credentials.Provider {
+	p := provider{}
+	return credentials.Provider{ID: ID, Private: true, Hosts: p.Hosts, Authorizer: p, Form: p}
+}
 
 // Fields adds the host to the API key field.
 func (p provider) Fields() []credentials.Field {
@@ -33,7 +35,7 @@ func (p provider) Fields() []credentials.Field {
 func (p provider) Submit(
 	ctx context.Context,
 	values map[string]string,
-	in credentials.IntegrationConfig,
+	in credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	host := values["host"]
 	if err := validateHost(host); err != nil {
@@ -47,7 +49,7 @@ func (p provider) Submit(
 }
 
 // Hosts is the single exact host of the connection.
-func (provider) Hosts(params, _ credentials.Params) ([]credentials.HostRule, error) {
+func (provider) Hosts(params credentials.Params) ([]credentials.HostRule, error) {
 	host := params["host"]
 	if err := validateHost(host); err != nil {
 		return nil, err

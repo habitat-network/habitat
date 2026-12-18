@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -37,6 +38,23 @@ export const PEAR_ENV = {
   // Enables the Google login method. Fake: tests stop at the redirect to Google.
   HABITAT_GOOGLE_CLIENT_ID: "e2e-google-client-id",
   HABITAT_GOOGLE_CLIENT_SECRET: "e2e-google-client-secret",
+  // Habitat's own clients for the connectors' sources, which the compose
+  // test bed's fakes accept: the fake Slack's app, the fake GitHub's App
+  // (whose private key the fake takes from this same value) and the fake
+  // Google's OAuth client.
+  HABITAT_CREDENTIAL_SLACK_CLIENT_ID: "e2e-slack-client",
+  HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET: "e2e-slack-client-secret",
+  HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET: "e2e-slack-signing-secret",
+  HABITAT_CREDENTIAL_GITHUB_CLIENT_ID: "Iv1.e2egithubclient",
+  HABITAT_CREDENTIAL_GITHUB_SLUG: "habitat-e2e",
+  HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET: "e2e-github-webhook-secret",
+  HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY: generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  })
+    .privateKey.export({ type: "pkcs1", format: "pem" })
+    .toString(),
+  HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID: "e2e-client.apps.googleusercontent.com",
+  HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET: "e2e-google-client-secret",
 };
 
 /**

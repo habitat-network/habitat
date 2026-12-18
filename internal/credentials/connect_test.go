@@ -12,7 +12,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/credtest"
@@ -22,7 +21,7 @@ const member = syntax.DID("did:plc:member")
 
 func formInput() credentials.ConnectInput {
 	return credentials.ConnectInput{
-		Org: orgA, Member: member, Provider: "fake", Name: "mine",
+		Org: orgA, Member: member, Provider: "fake.example", Name: "mine",
 		Actor: member,
 	}
 }
@@ -50,15 +49,20 @@ func TestConnectWithFormStoresEncrypted(t *testing.T) {
 	require.Equal(t, "sekret-token", string(src.Credential.Data))
 }
 
-type noForm struct{ credentials.Provider }
-
 func TestConnectWithFormUnsupported(t *testing.T) {
-	fake := credtest.NewFake("fake", "api.example.com")
-	reg, err := credentials.NewRegistry(noForm{fake})
+	redirectOnly := credtest.NewFake("fake.example", "api.example.com").Provider()
+	redirectOnly.Form = nil
+	reg, err := credentials.NewRegistry(redirectOnly)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	_, err = s.ConnectWithForm(t.Context(), formInput(), nil)
 	require.ErrorIs(t, err, credentials.ErrNotSupported)
+
+	formOnly := credtest.NewFake("fake.example", "api.example.com").Provider()
+	formOnly.Redirect = nil
+	reg, err = credentials.NewRegistry(formOnly)
+	require.NoError(t, err)
+	s = newStoreWithRegistry(t, reg)
 	_, err = s.StartConnection(t.Context(), formInput(), "https://pear/cb")
 	require.ErrorIs(t, err, credentials.ErrNotSupported)
 }
@@ -107,35 +111,6 @@ func TestStateExpires(t *testing.T) {
 	require.ErrorIs(t, err, credentials.ErrFlowNotFound)
 }
 
-func gatewayGrant(t *testing.T, db *gorm.DB, id credentials.ConnectionID) []string {
-	t.Helper()
-	var consumers []string
-	require.NoError(t, db.Raw(
-		"SELECT consumer FROM credential_grants WHERE connection_id = ?", id,
-	).Scan(&consumers).Error)
-	return consumers
-}
-
-func TestMemberConnectionGrantedToGateway(t *testing.T) {
-	s, db, _ := newStore(t)
-	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
-	require.NoError(t, err)
-	require.Equal(t, []string{"pear:mcp-gateway"}, gatewayGrant(t, db, conn.ID))
-	var actions string
-	require.NoError(t, db.Raw(
-		"SELECT actions FROM credential_grants WHERE connection_id = ?", conn.ID,
-	).Scan(&actions).Error)
-	require.JSONEq(t, `["proxy"]`, actions)
-
-	// An org connection is not auto-granted.
-	in := formInput()
-	in.Member = ""
-	in.Name = "org-wide"
-	oc, err := s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t"})
-	require.NoError(t, err)
-	require.Empty(t, gatewayGrant(t, db, oc.ID))
-}
-
 func TestNameTaken(t *testing.T) {
 	s, _, _ := newStore(t)
 	_, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
@@ -144,7 +119,7 @@ func TestNameTaken(t *testing.T) {
 	require.ErrorIs(t, err, credentials.ErrNameTaken)
 }
 
-func TestReconnectKeepsGrants(t *testing.T) {
+func TestReconnectReplacesCredential(t *testing.T) {
 	s, db, _ := newStore(t)
 	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "old"})
 	require.NoError(t, err)
@@ -169,7 +144,6 @@ func TestReconnectKeepsGrants(t *testing.T) {
 		"SELECT refresh_failures FROM credential_connections WHERE id = ?", conn.ID,
 	).Scan(&failures).Error)
 	require.Zero(t, failures)
-	require.Equal(t, []string{"pear:mcp-gateway"}, gatewayGrant(t, db, conn.ID))
 	_, src, err := s.LoadSource(t.Context(), orgA, conn.ID)
 	require.NoError(t, err)
 	require.Equal(t, "new", string(src.Credential.Data))
@@ -180,17 +154,12 @@ func TestReconnectKeepsGrants(t *testing.T) {
 	require.ErrorIs(t, err, credentials.ErrNotFound)
 }
 
-type paramHosts struct{ *credtest.FakeProvider }
-
-func (paramHosts) Hosts(
-	params credentials.Params,
-	_ credentials.Params,
-) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
-}
-
 func TestReconnectHostChanged(t *testing.T) {
-	reg, err := credentials.NewRegistry(paramHosts{credtest.NewFake("fake", "")})
+	p := credtest.NewFake("fake.example", "").Provider()
+	p.Hosts = func(params credentials.Params) ([]credentials.HostRule, error) {
+		return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
+	}
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	in := formInput()
@@ -211,7 +180,8 @@ func TestReconnectHostChanged(t *testing.T) {
 	require.NoError(t, err)
 }
 
-type hooked struct{ *credtest.FakeProvider }
+// hooked is a ConnectHook that adds a param.
+type hooked struct{}
 
 func (hooked) AfterConnect(
 	_ context.Context,
@@ -226,7 +196,9 @@ func (hooked) AfterConnect(
 }
 
 func TestAfterConnectParamsSaved(t *testing.T) {
-	reg, err := credentials.NewRegistry(hooked{credtest.NewFake("fake", "api.example.com")})
+	p := credtest.NewFake("fake.example", "api.example.com").Provider()
+	p.AfterConnect = hooked{}
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	in := formInput()
@@ -239,14 +211,10 @@ func TestAfterConnectParamsSaved(t *testing.T) {
 	require.Equal(t, conn.Params, got.Params)
 }
 
-type noHosts struct{ *credtest.FakeProvider }
-
-func (noHosts) Hosts(credentials.Params, credentials.Params) ([]credentials.HostRule, error) {
-	return nil, nil
-}
-
 func TestConnectRequiresHosts(t *testing.T) {
-	reg, err := credentials.NewRegistry(noHosts{credtest.NewFake("fake", "api.example.com")})
+	p := credtest.NewFake("fake.example", "api.example.com").Provider()
+	p.Hosts = func(credentials.Params) ([]credentials.HostRule, error) { return nil, nil }
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	_, err = s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
@@ -293,8 +261,10 @@ func (p nilParams) Complete(
 }
 
 func TestRedirectFlowKeepsParams(t *testing.T) {
-	reg, err := credentials.NewRegistry(
-		nilParams{credtest.NewFake("fake", "api.example.com")})
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	p := fake.Provider()
+	p.Redirect = nilParams{fake}
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	in := formInput()
@@ -355,11 +325,13 @@ func TestAfterConnectClientAppliesCredential(t *testing.T) {
 	})
 	port := ts.URL[strings.LastIndex(ts.URL, ":"):]
 	p := &lookup{
-		FakeProvider: credtest.NewFake("fake", "127.0.0.1"),
+		FakeProvider: credtest.NewFake("fake.example", "127.0.0.1"),
 		url:          ts.URL + "/auth.test",
 		otherURL:     "https://localhost" + port + "/",
 	}
-	reg, err := credentials.NewRegistry(p)
+	prov := p.Provider()
+	prov.AfterConnect = p
+	reg, err := credentials.NewRegistry(prov)
 	require.NoError(t, err)
 	wrong := &http.Client{Transport: failingTransport{}}
 
@@ -378,4 +350,88 @@ func TestAfterConnectClientAppliesCredential(t *testing.T) {
 	_, err = s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t-2"})
 	require.NoError(t, err)
 	require.Equal(t, "Bearer t-2", auth.Load())
+}
+
+// reports is a ConnectHook that returns fixed params, as a provider that
+// looks up the vendor account does.
+type reports struct{ params credentials.Params }
+
+func (r *reports) AfterConnect(
+	context.Context,
+	*http.Client,
+	credentials.Params,
+) (credentials.Params, error) {
+	return mergeTestParams(r.params), nil
+}
+
+func mergeTestParams(p credentials.Params) credentials.Params {
+	out := credentials.Params{}
+	for k, v := range p {
+		out[k] = v
+	}
+	return out
+}
+
+func storeReporting(t *testing.T, h *reports) *credentials.Store {
+	t.Helper()
+	p := credtest.NewFake("fake.example", "api.example.com").Provider()
+	p.AfterConnect = h
+	reg, err := credentials.NewRegistry(p)
+	require.NoError(t, err)
+	return newStoreWithRegistry(t, reg)
+}
+
+func TestConnectStoresAccount(t *testing.T) {
+	s := storeReporting(t, &reports{credentials.Params{
+		credentials.AccountParam: "acme", "team": "T1",
+	}})
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Equal(t, "acme", conn.Account)
+	require.Equal(t, credentials.Params{"team": "T1"}, conn.Params)
+
+	got, err := s.GetConnection(t.Context(), orgA, conn.ID)
+	require.NoError(t, err)
+	require.Equal(t, "acme", got.Account)
+	require.Equal(t, credentials.Params{"team": "T1"}, got.Params)
+	list, err := s.ListConnections(t.Context(), orgA, member)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, "acme", list[0].Account)
+}
+
+func TestConnectWithoutAccount(t *testing.T) {
+	s, _, _ := newStore(t)
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Empty(t, conn.Account)
+	require.NotContains(t, conn.Params, credentials.AccountParam)
+}
+
+func TestReconnectReplacesAccount(t *testing.T) {
+	h := &reports{credentials.Params{credentials.AccountParam: "acme"}}
+	s := storeReporting(t, h)
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Equal(t, "acme", conn.Account)
+
+	h.params = credentials.Params{credentials.AccountParam: "globex"}
+	in := formInput()
+	in.Reconnect = conn.ID
+	got, err := s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t2"})
+	require.NoError(t, err)
+	require.Equal(t, "globex", got.Account)
+	require.Empty(t, got.Params)
+}
+
+func TestConnectWithFormMemberUsesNoClientBesideRedirect(t *testing.T) {
+	s, _, _ := newStore(t)
+	_, err := s.PutClient(t.Context(), orgA, orgClient("org"))
+	require.NoError(t, err)
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Empty(t, conn.Client)
+	org, err := s.ConnectWithForm(t.Context(), orgFormInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.NotEmpty(t, org.Client)
 }

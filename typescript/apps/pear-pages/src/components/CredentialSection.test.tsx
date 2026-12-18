@@ -15,6 +15,7 @@ afterEach(() => {
 const base: CredentialEntry = {
   scope: "credential:openai.com?action=proxy",
   provider: "openai.com",
+  providerName: "OpenAI",
   actions: ["proxy"],
   state: "ready",
   connections: [],
@@ -62,11 +63,39 @@ describe("CredentialSection", () => {
 
   it("shows a single connection by name without a checkbox", () => {
     mockForm([]);
-    renderSection([{ ...base, connections: [{ id: "c1", name: "Work key" }] }]);
+    renderSection([
+      { ...base, connections: [{ id: "c1", name: "Work key", account: "" }] },
+    ]);
     expect(screen.getByText("Connected accounts")).toBeTruthy();
     expect(screen.getByText("Work key")).toBeTruthy();
     expect(screen.getByText(/make requests as the org's account/)).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("shows the provider's name and each connection's account", () => {
+    mockForm([]);
+    renderSection([
+      {
+        ...base,
+        provider: "drive.google.com",
+        providerName: "Google Drive",
+        connections: [
+          { id: "c1", name: "Drive 1", account: "ada@example.com" },
+          { id: "c2", name: "Drive 2", account: "" },
+        ],
+      },
+    ]);
+    expect(screen.getByText("Google Drive")).toBeTruthy();
+    expect(screen.queryByText("drive.google.com")).toBeNull();
+    expect(screen.getByText("ada@example.com")).toBeTruthy();
+    expect(screen.getByText("Drive 2")).toBeTruthy();
+    expect(screen.queryByText("Drive 1")).toBeNull();
+  });
+
+  it("falls back to the provider ID without a name", () => {
+    mockForm([]);
+    renderSection([{ ...base, providerName: "" }]);
+    expect(screen.getByText("openai.com")).toBeTruthy();
   });
 
   it("shows a checkbox per connection, all ticked", () => {
@@ -75,8 +104,8 @@ describe("CredentialSection", () => {
       {
         ...base,
         connections: [
-          { id: "c1", name: "A" },
-          { id: "c2", name: "B" },
+          { id: "c1", name: "A", account: "" },
+          { id: "c2", name: "B", account: "" },
         ],
       },
     ]);
@@ -93,8 +122,8 @@ describe("CredentialSection", () => {
         {
           ...base,
           connections: [
-            { id: "c1", name: "A" },
-            { id: "c2", name: "B" },
+            { id: "c1", name: "A", account: "" },
+            { id: "c2", name: "B", account: "" },
           ],
         },
       ],
@@ -108,7 +137,7 @@ describe("CredentialSection", () => {
     mockForm([]);
     renderSection([{ ...base, state: "needsManager" }]);
     expect(
-      screen.getByText("Not set up yet. Ask someone who manages openai.com."),
+      screen.getByText("Not set up yet. Ask someone who manages OpenAI."),
     ).toBeTruthy();
     expect(screen.getByText("Not granted")).toBeTruthy();
   });
@@ -152,7 +181,9 @@ describe("CredentialSection", () => {
 
   it("offers no connect for a ready entry without connect", () => {
     mockForm([]);
-    renderSection([{ ...base, connections: [{ id: "c1", name: "Work key" }] }]);
+    renderSection([
+      { ...base, connections: [{ id: "c1", name: "Work key", account: "" }] },
+    ]);
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -162,7 +193,7 @@ describe("CredentialSection", () => {
     renderSection([
       {
         ...base,
-        connections: [{ id: "c1", name: "Work key" }],
+        connections: [{ id: "c1", name: "Work key", account: "" }],
         connect: {
           kind: "form",
           fields: [
@@ -197,7 +228,7 @@ describe("CredentialSection", () => {
       {
         ...base,
         provider: "github.com",
-        connections: [{ id: "c1", name: "Org" }],
+        connections: [{ id: "c1", name: "Org", account: "" }],
         connect: { kind: "redirect" },
       },
     ]);

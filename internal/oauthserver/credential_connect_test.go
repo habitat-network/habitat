@@ -47,25 +47,12 @@ func (c credentialConsent) connect(
 	t *testing.T, b *testBrowser, fields map[string]any,
 ) landing {
 	t.Helper()
-	body, err := json.Marshal(fields)
-	require.NoError(t, err)
-	req, err := http.NewRequest(
-		http.MethodPost,
-		b.abs(connectPath),
-		strings.NewReader(string(body)),
-	)
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Inertia", "true")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	return b.do(req, false)
+	return b.inertiaPostJSON(connectPath, fields)
 }
 
 func (c credentialConsent) entries(t *testing.T) []credentialEntry {
 	t.Helper()
-	var entries []credentialEntry
-	c.b.visit(pagePath(consentPath, c.request)).prop(t, "credentials", &entries)
-	return entries
+	return c.b.visit(pagePath(consentPath, c.request)).Prop[[]credentialEntry]("credentials")
 }
 
 func TestCredentialConnectForm(t *testing.T) {
@@ -145,14 +132,10 @@ func TestCredentialConnectFormError(t *testing.T) {
 	require.Contains(t, logs.String(), "api key is required", "the failure is logged")
 	require.NotContains(t, logs.String(), "sk-secret")
 
-	page := c.b.visit(res.header.Get("Location"))
-	var got struct{ Provider, Message string }
-	page.prop(t, "credentialError", &got)
+	page := c.b.visit(res.header.Get("Location")).AssertDontSee("sk-secret")
+	got := page.Prop[credentialError]("credentialError")
 	require.Equal(t, "openai.com", got.Provider)
 	require.NotEmpty(t, got.Message)
-	for _, raw := range page.Props {
-		require.NotContains(t, string(raw), "sk-secret")
-	}
 	require.Equal(t, entryNeedsSetup, c.entries(t)[0].State)
 }
 
@@ -212,15 +195,13 @@ func TestCredentialConnectNameCollision(t *testing.T) {
 		require.Equal(t, http.StatusSeeOther, res.status, res.body)
 		require.Len(t, st.forms, 9)
 		require.Equal(t, "openai.com-9", st.forms[8].Name)
-		var got struct{ Provider, Message string }
-		c.b.visit(res.header.Get("Location")).prop(t, "credentialError", &got)
+		got := c.b.visit(res.header.Get("Location")).
+			Prop[credentialError]("credentialError")
 		require.Equal(t, "openai.com", got.Provider)
 	})
 }
 
-var redirectOption = credentials.ConnectOption{
-	Kind: credentials.ConnectRedirect, Integration: "int1",
-}
+var redirectOption = credentials.ConnectOption{Kind: credentials.ConnectRedirect}
 
 func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
 	st := &fakeConnectState{startURL: "https://idp.example/auth?client_id=x&state=s1"}
@@ -231,8 +212,7 @@ func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
 	require.Equal(t, st.startURL, res.header.Get("X-Inertia-Location"))
 	require.Len(t, st.starts, 1)
 	require.Equal(t, credentials.ConnectInput{
-		Org: testGroup, Provider: "openai.com", Integration: "int1",
-		Name: "openai.com", Actor: testCreator,
+		Org: testGroup, Provider: "openai.com", Name: "openai.com", Actor: testCreator,
 	}, st.starts[0])
 	require.Equal(t, "https://habitat.example/oauth/credential-callback", st.redirects[0])
 
@@ -245,15 +225,6 @@ func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
 	require.Equal(t, "abc", st.completes[0].query.Get("code"))
 	require.Equal(t, entryReady, c.entries(t)[0].State)
 
-	t.Run("a preset connects with no integration", func(t *testing.T) {
-		st := &fakeConnectState{startURL: "https://idp.example/auth?state=s2"}
-		c := newConnectConsent(t, true, st,
-			credentials.ConnectOption{Kind: credentials.ConnectRedirect, Preset: "openai.com"})
-		res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-		require.Equal(t, http.StatusConflict, res.status, res.body)
-		require.Empty(t, st.starts[0].Integration)
-	})
-
 	t.Run("the provider failing sends the member back with the error", func(t *testing.T) {
 		st := &fakeConnectState{
 			startURL: "https://idp.example/auth?state=s3", completeErr: errors.New("access denied"),
@@ -262,8 +233,8 @@ func TestCredentialConnectRedirectRoundTrip(t *testing.T) {
 		c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 		back := c.b.step("/oauth/credential-callback?state=s3&error=access_denied")
 		require.Equal(t, http.StatusSeeOther, back.status, back.body)
-		var got struct{ Provider, Message string }
-		c.b.visit(back.header.Get("Location")).prop(t, "credentialError", &got)
+		got := c.b.visit(back.header.Get("Location")).
+			Prop[credentialError]("credentialError")
 		require.Equal(t, "openai.com", got.Provider)
 	})
 }
@@ -328,7 +299,7 @@ func TestCredentialConnectRedirectUsesAtprotoCallbackForMCPClient(t *testing.T) 
 		"redirect_uris": []string{"https://mcp.example/cb"}, "client_name": "MCP",
 	})
 	require.NoError(t, err)
-	reg, err := c.b.client.Post(
+	reg, err := c.f.srv.Client().Post(
 		c.f.srv.URL+MCPRegisterPath, "application/json", strings.NewReader(string(body)))
 	require.NoError(t, err)
 	defer func() { _ = reg.Body.Close() }()
@@ -378,8 +349,8 @@ func TestCredentialConnectRedirectPicksFreeName(t *testing.T) {
 		res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 		require.Equal(t, http.StatusSeeOther, res.status, res.body)
 		require.Empty(t, st.starts)
-		var got struct{ Provider, Message string }
-		c.b.visit(res.header.Get("Location")).prop(t, "credentialError", &got)
+		got := c.b.visit(res.header.Get("Location")).
+			Prop[credentialError]("credentialError")
 		require.Equal(t, "openai.com", got.Provider)
 	})
 }
@@ -395,8 +366,8 @@ func TestCredentialConnectDoesNotShowInternalErrors(t *testing.T) {
 			"request": c.request, "provider": "openai.com",
 			"values": map[string]string{"apiKey": "k"},
 		})
-		var got struct{ Provider, Message string }
-		c.b.visit(res.header.Get("Location")).prop(t, "credentialError", &got)
+		got := c.b.visit(res.header.Get("Location")).
+			Prop[credentialError]("credentialError")
 		require.Equal(t, msgCredentialConnect, got.Message)
 	}
 }

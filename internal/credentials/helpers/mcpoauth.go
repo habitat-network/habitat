@@ -61,7 +61,8 @@ type MCPOAuthClient struct {
 	Secret string
 }
 
-// Config returns e as IntegrationConfig.Config params. MCPOAuthEndpointsFrom
+// Config returns e as Client.Config params, scopes space-separated under
+// "scopes". MCPOAuthEndpointsFrom
 // is its inverse.
 func (e MCPOAuthEndpoints) Config() credentials.Params {
 	return credentials.Params{

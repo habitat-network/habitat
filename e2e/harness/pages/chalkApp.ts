@@ -116,7 +116,8 @@ export class ChalkApp {
     admin: PdsAccount,
     atConsent: (consent: {
       page: Page;
-      provider: (id: string) => ReturnType<Page["locator"]>;
+      /** A provider's entry at consent, by the name consent shows. */
+      provider: (name: string) => ReturnType<Page["locator"]>;
     }) => Promise<void>,
   ) {
     const { page } = this;
@@ -132,10 +133,10 @@ export class ChalkApp {
     ).toBeVisible();
     await atConsent({
       page,
-      provider: (id) =>
+      provider: (name) =>
         page
           .getByRole("listitem")
-          .filter({ has: page.getByText(id, { exact: true }) }),
+          .filter({ has: page.getByText(name, { exact: true }) }),
     });
     await page.getByRole("button", { name: "Authorize", exact: true }).click();
     await page.waitForURL(/\/connectors(\?.*)?$/, { timeout: 30_000 });

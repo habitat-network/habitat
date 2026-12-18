@@ -2,7 +2,6 @@ package oauthserver
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -28,6 +27,9 @@ type fakeCredentials struct {
 	options     map[credentials.ProviderID]credentials.ConnectOption
 	optionErrs  map[credentials.ProviderID]error
 	unsupported map[credentials.ProviderID][]credentials.Action
+	// names are the providers' display names; a provider absent from it has
+	// none.
+	names map[credentials.ProviderID]string
 	// st records the connect calls and answers them; nil answers
 	// ErrNotSupported.
 	st *fakeConnectState
@@ -71,13 +73,17 @@ func (f fakeCredentials) ListConnections(
 	return out, nil
 }
 
-func (f fakeCredentials) ConnectOption(
+func (f fakeCredentials) ConnectOptionFor(
 	_ context.Context, _ syntax.DID, provider credentials.ProviderID,
 ) (credentials.ConnectOption, error) {
 	if err := f.optionErrs[provider]; err != nil {
 		return credentials.ConnectOption{}, err
 	}
 	return f.options[provider], nil
+}
+
+func (f fakeCredentials) ProviderName(provider credentials.ProviderID) string {
+	return f.names[provider]
 }
 
 func (f fakeCredentials) Supports(provider credentials.ProviderID, action credentials.Action) bool {
@@ -154,15 +160,15 @@ func TestCredentialEntriesStates(t *testing.T) {
 			"ready.com": form,
 		},
 		optionErrs: map[credentials.ProviderID]error{
-			"nointegration.com": credentials.ErrNoIntegration,
-			"nothing.com":       credentials.ErrNotSupported,
+			"noclient.com": credentials.ErrNoClient,
+			"nothing.com":  credentials.ErrNotFound,
 		},
 	}
 	g := grantable{
 		Granted: []string{
 			"credential:ready.com?action=proxy",
 			"credential:setup.com?action=proxy",
-			"credential:nointegration.com?action=proxy",
+			"credential:noclient.com?action=proxy",
 			"credential:nothing.com?action=proxy",
 		},
 		Withheld: []string{"credential:withheld.com?action=proxy"},
@@ -178,7 +184,7 @@ func TestCredentialEntriesStates(t *testing.T) {
 		order = append(order, e.Provider)
 	}
 	require.Equal(t, []string{
-		"nointegration.com", "nothing.com", "ready.com", "setup.com", "withheld.com",
+		"noclient.com", "nothing.com", "ready.com", "setup.com", "withheld.com",
 	}, order)
 
 	ready := byProvider["ready.com"]
@@ -200,7 +206,7 @@ func TestCredentialEntriesStates(t *testing.T) {
 		Fields: []credentialField{{Name: "apiKey", Label: "API key", Secret: true}},
 	}, setup.Connect)
 
-	none := byProvider["nointegration.com"]
+	none := byProvider["noclient.com"]
 	require.Equal(t, entryNeedsManager, none.State)
 	require.Equal(t, "Set this provider up in settings first.", none.Note)
 	require.Nil(t, none.Connect)
@@ -229,10 +235,10 @@ func TestCredentialEntriesStates(t *testing.T) {
 		}
 	})
 
-	t.Run("a ready provider with no integration offers no connect", func(t *testing.T) {
+	t.Run("a ready provider with no client offers no connect", func(t *testing.T) {
 		creds := creds
 		creds.optionErrs = map[credentials.ProviderID]error{
-			"ready.com": credentials.ErrNoIntegration,
+			"ready.com": credentials.ErrNoClient,
 		}
 		o := &OAuthServer{groups: fakeGroups{manage: true}, credentials: creds}
 		got, err := o.credentialEntries(t.Context(), testGroup, testMember,
@@ -251,6 +257,35 @@ func TestCredentialEntriesStates(t *testing.T) {
 		require.NotNil(t, got)
 		require.Empty(t, got)
 	})
+}
+
+func TestCredentialEntriesCarryProviderNameAndAccount(t *testing.T) {
+	withAccount := conn(testGroup, "c1", "drive.google.com")
+	withAccount.Account = "ada@example.com"
+	noAccount := conn(testGroup, "c2", "drive.google.com")
+	creds := fakeCredentials{
+		conns: []credentials.Connection{withAccount, noAccount},
+		names: map[credentials.ProviderID]string{
+			"drive.google.com": "Google Drive",
+			"withheld.com":     "Withheld",
+		},
+	}
+	g := grantable{
+		Granted:  []string{"credential:drive.google.com?action=proxy"},
+		Withheld: []string{"credential:withheld.com?action=proxy"},
+	}
+	o := &OAuthServer{groups: fakeGroups{}, credentials: creds}
+
+	got, err := o.credentialEntries(t.Context(), testGroup, testMember, g)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	drive, withheld := got[0], got[1]
+	require.Equal(t, "Google Drive", drive.ProviderName)
+	require.Equal(t, []credentialConnection{
+		{ID: "c1", Name: "name c1", Account: "ada@example.com"},
+		{ID: "c2", Name: "name c2"},
+	}, drive.Connections)
+	require.Equal(t, "Withheld", withheld.ProviderName)
 }
 
 func TestCredentialEntriesListsOnlyLiveOrgConnections(t *testing.T) {
@@ -447,15 +482,10 @@ func startCredentialConsent(
 // does.
 func (c credentialConsent) approve(t *testing.T, chosen map[string][]string) landing {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"request": c.request, "credentials": chosen})
-	require.NoError(t, err)
-	req, err := http.NewRequest(
-		http.MethodPost, c.b.abs("/oauth/consent"), strings.NewReader(string(body)))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Inertia", "true")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	return c.b.do(req, false)
+	return c.b.inertiaPostJSON(
+		"/oauth/consent",
+		map[string]any{"request": c.request, "credentials": chosen},
+	)
 }
 
 // grantedScope approves and returns the scope the app's token carries.
@@ -475,9 +505,8 @@ func TestConsentPagePropsIncludeCredentials(t *testing.T) {
 	creds := fakeCredentials{conns: []credentials.Connection{conn(testGroup, "c1", "openai.com")}}
 	c := newCredentialConsent(t, fakeGroups{held: []string{"atproto", requested}}, creds, requested)
 
-	page := c.b.visit(pagePath(consentPath, c.request))
-	var entries []credentialEntry
-	page.prop(t, "credentials", &entries)
+	entries := c.b.visit(pagePath(consentPath, c.request)).
+		Prop[[]credentialEntry]("credentials")
 	require.Len(t, entries, 1)
 	require.Equal(t, "openai.com", entries[0].Provider)
 	require.Equal(t, entryReady, entries[0].State)
@@ -487,8 +516,7 @@ func TestConsentPagePropsIncludeCredentials(t *testing.T) {
 		f := newBrowserFixture(t)
 		b := newTestBrowser(t, f.srv)
 		consent := b.get(f.par(t, f.newFlow("client-state")))
-		raw := b.visit(consent.url.String()).Props["credentials"]
-		require.JSONEq(t, "[]", string(raw))
+		b.visit(consent.url.String()).AssertProp("credentials", []credentialEntry{})
 	})
 }
 
@@ -559,8 +587,8 @@ func TestConsentReconsentAfterDisconnectListsWhatExists(t *testing.T) {
 		held: []string{"atproto"}, narrowed: map[string]string{requested: policy},
 	}, creds, requested)
 
-	var entries []credentialEntry
-	c.b.visit(pagePath(consentPath, c.request)).prop(t, "credentials", &entries)
+	entries := c.b.visit(pagePath(consentPath, c.request)).
+		Prop[[]credentialEntry]("credentials")
 	require.Len(t, entries, 1)
 	require.Equal(t, []string{"c2"}, ids(entries[0].Connections))
 
@@ -631,7 +659,7 @@ func connectOpenAI(t *testing.T, store *credentials.Store, org syntax.DID, name 
 	return string(made.ID)
 }
 
-func TestConsentWritesNoGrantRows(t *testing.T) {
+func TestConsentGrantsRequestedCredentialScope(t *testing.T) {
 	store := newCredentialStore(t)
 	id := connectOpenAI(t, store, testGroup, "gpt")
 
@@ -640,10 +668,6 @@ func TestConsentWritesNoGrantRows(t *testing.T) {
 		fakeGroups{held: []string{"atproto", requested}}, store, requested)
 	got := c.grantedScope(t, map[string][]string{"openai.com": {id}})
 	require.Contains(t, strings.Fields(got), requested)
-
-	grants, err := store.ListGrants(t.Context(), testGroup, credentials.ConnectionID(id))
-	require.NoError(t, err)
-	require.Empty(t, grants)
 }
 
 func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {

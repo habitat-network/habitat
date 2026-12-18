@@ -51,17 +51,19 @@ var (
 	fSearchMinScore          = "search_min_score"
 	fMCPTextOverrides        = "mcp_text_overrides"
 	fLoginHintCookieDomain   = "login_hint_cookie_domain"
-	fMCPGoogleID             = "mcp_google_client_id"
-	fMCPGoogleSecret         = "mcp_google_client_secret"
-	fMCPSlackID              = "mcp_slack_client_id"
-	fMCPSlackSecret          = "mcp_slack_client_secret"
-	fSlackConnectorID        = "slack_connector_client_id"
-	fSlackConnectorSecret    = "slack_connector_client_secret"
-	fSlackConnectorSigning   = "slack_connector_signing_secret"
+	fCredentialGoogleID      = "credential_google_client_id"
+	fCredentialGoogleSecret  = "credential_google_client_secret"
+	fCredentialSlackID       = "credential_slack_client_id"
+	fCredentialSlackSecret   = "credential_slack_client_secret"
+	fCredentialSlackSigning  = "credential_slack_signing_secret"
+	fCredentialGitHubID      = "credential_github_client_id"
+	fCredentialGitHubKey     = "credential_github_private_key"
+	fCredentialGitHubWebhook = "credential_github_webhook_secret"
+	fCredentialGitHubSlug    = "credential_github_slug"
 	fSlackHost               = "slack_host"
 	fGitHubWebHost           = "github_web_host"
 	fGitHubAPIHost           = "github_api_host"
-	fDriveHost               = "drive_host"
+	fGoogleHost              = "google_host"
 	fDecisionsURL            = "decisions_url"
 	fDecisionsAPIKey         = "decisions_api_key"
 	fDecisionsModel          = "decisions_model"
@@ -251,39 +253,49 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fLoginHintCookieDomain),
 		},
 		&cli.StringFlag{
-			Name:    fMCPGoogleID,
-			Usage:   "OAuth client ID pear uses for the Google Workspace and Google Cloud MCP presets, shared by all orgs. Register it with pear's /mcp-oauth/callback as a redirect URI. Unset disables the preset",
-			Sources: getSources(fMCPGoogleID),
+			Name:    fCredentialGoogleID,
+			Usage:   "OAuth client ID Habitat uses to connect Google Drive, Calendar, Gmail and Cloud, shared by all orgs; an org can register its own client instead. Register it with pear's /mcp-oauth/callback and /oauth/credential-callback as redirect URIs. Unset leaves Google to orgs' own clients",
+			Sources: getSources(fCredentialGoogleID),
 		},
 		&cli.StringFlag{
-			Name:    fMCPGoogleSecret,
-			Usage:   "OAuth client secret for the Google Workspace and Google Cloud MCP presets",
-			Sources: getSources(fMCPGoogleSecret),
+			Name:    fCredentialGoogleSecret,
+			Usage:   "OAuth client secret for --" + fCredentialGoogleID,
+			Sources: getSources(fCredentialGoogleSecret),
 		},
 		&cli.StringFlag{
-			Name:    fMCPSlackID,
-			Usage:   "OAuth client ID pear uses for the Slack MCP preset, shared by all orgs. Unset disables the preset",
-			Sources: getSources(fMCPSlackID),
+			Name:    fCredentialSlackID,
+			Usage:   "OAuth client ID Habitat uses to connect Slack, shared by all orgs; an org can register its own client instead. Register it with pear's /mcp-oauth/callback and /oauth/credential-callback as redirect URIs. Unset leaves Slack to orgs' own clients",
+			Sources: getSources(fCredentialSlackID),
 		},
 		&cli.StringFlag{
-			Name:    fMCPSlackSecret,
-			Usage:   "OAuth client secret for the Slack MCP preset",
-			Sources: getSources(fMCPSlackSecret),
+			Name:    fCredentialSlackSecret,
+			Usage:   "OAuth client secret for --" + fCredentialSlackID,
+			Sources: getSources(fCredentialSlackSecret),
 		},
 		&cli.StringFlag{
-			Name:    fSlackConnectorID,
-			Usage:   "OAuth client ID of the Slack app connectors install into workspaces (the slack credential provider's preset), shared by all orgs. Unset leaves Slack connections without an app",
-			Sources: getSources(fSlackConnectorID),
+			Name:    fCredentialSlackSigning,
+			Usage:   "Signing secret of Habitat's Slack app (--" + fCredentialSlackID + "), which verifies Slack's webhooks",
+			Sources: getSources(fCredentialSlackSigning),
 		},
 		&cli.StringFlag{
-			Name:    fSlackConnectorSecret,
-			Usage:   "OAuth client secret of the Slack connector app",
-			Sources: getSources(fSlackConnectorSecret),
+			Name:    fCredentialGitHubID,
+			Usage:   "Client ID of Habitat's GitHub App, which orgs install to connect GitHub",
+			Sources: getSources(fCredentialGitHubID),
 		},
 		&cli.StringFlag{
-			Name:    fSlackConnectorSigning,
-			Usage:   "Signing secret of the Slack connector app, which verifies its Events API requests",
-			Sources: getSources(fSlackConnectorSigning),
+			Name:    fCredentialGitHubKey,
+			Usage:   "PEM private key of the GitHub App (--" + fCredentialGitHubID + "), which signs its JWTs",
+			Sources: getSources(fCredentialGitHubKey),
+		},
+		&cli.StringFlag{
+			Name:    fCredentialGitHubWebhook,
+			Usage:   "Webhook secret of the GitHub App (--" + fCredentialGitHubID + ")",
+			Sources: getSources(fCredentialGitHubWebhook),
+		},
+		&cli.StringFlag{
+			Name:    fCredentialGitHubSlug,
+			Usage:   "Slug of the GitHub App (--" + fCredentialGitHubID + "), which names its install page",
+			Sources: getSources(fCredentialGitHubSlug),
 		},
 		&cli.StringFlag{
 			Name:    fSlackHost,
@@ -304,9 +316,9 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fGitHubAPIHost),
 		},
 		&cli.StringFlag{
-			Name:    fDriveHost,
-			Usage:   "Host of a fake Google serving Drive's OAuth pages, token endpoint and APIs, in test beds. Unset uses Google's own hosts",
-			Sources: getSources(fDriveHost),
+			Name:    fGoogleHost,
+			Usage:   "Host of a fake Google serving Google's OAuth pages, token endpoint and product APIs, in test beds. Unset uses Google's own hosts",
+			Sources: getSources(fGoogleHost),
 		},
 		&cli.StringFlag{
 			Name:    fDecisionsURL,
@@ -406,27 +418,27 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			ClientID: cmd.String(fGoogleClientID),
 			Secret:   cmd.String(fGoogleClientSecret),
 		},
-		MCPGoogle: services.OAuthApp{
-			ClientID: cmd.String(fMCPGoogleID),
-			Secret:   cmd.String(fMCPGoogleSecret),
+		CredentialGoogle: services.OAuthApp{
+			ClientID: cmd.String(fCredentialGoogleID),
+			Secret:   cmd.String(fCredentialGoogleSecret),
 		},
-		MCPSlack: services.OAuthApp{
-			ClientID: cmd.String(fMCPSlackID),
-			Secret:   cmd.String(fMCPSlackSecret),
+		CredentialSlack: services.SlackApp{
+			ClientID:      cmd.String(fCredentialSlackID),
+			Secret:        cmd.String(fCredentialSlackSecret),
+			SigningSecret: cmd.String(fCredentialSlackSigning),
 		},
-		SlackConnector: services.SlackApp{
-			OAuthApp: services.OAuthApp{
-				ClientID: cmd.String(fSlackConnectorID),
-				Secret:   cmd.String(fSlackConnectorSecret),
-			},
-			SigningSecret: cmd.String(fSlackConnectorSigning),
-			Host:          cmd.String(fSlackHost),
+		CredentialGitHub: services.GitHubApp{
+			ClientID:      cmd.String(fCredentialGitHubID),
+			PrivateKey:    cmd.String(fCredentialGitHubKey),
+			WebhookSecret: cmd.String(fCredentialGitHubWebhook),
+			Slug:          cmd.String(fCredentialGitHubSlug),
 		},
-		GitHub: services.GitHubHosts{
-			Web: cmd.String(fGitHubWebHost),
-			API: cmd.String(fGitHubAPIHost),
+		SourceHosts: services.SourceHosts{
+			Slack:     cmd.String(fSlackHost),
+			GitHubWeb: cmd.String(fGitHubWebHost),
+			GitHubAPI: cmd.String(fGitHubAPIHost),
+			Google:    cmd.String(fGoogleHost),
 		},
-		DriveHost:        cmd.String(fDriveHost),
 		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
 		Decisions: services.Decisions{
 			URL:    cmd.String(fDecisionsURL),

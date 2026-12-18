@@ -25,7 +25,9 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
 	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
@@ -120,6 +122,9 @@ type TestServer struct {
 	LLMStore *llmgateway.Store
 	// llmModels builds the models LLMStore calls.
 	llmModels llmgateway.ModelFactory
+	// credentialClients are Habitat's own OAuth clients; see
+	// WithCredentialClients.
+	credentialClients map[credentials.AppID]credentials.Client
 	// SearchConfig stores the collections each org surfaces in search.
 	SearchConfig *searchconfig.Store
 	// Enforcer decides space access under each space's policy.
@@ -206,6 +211,14 @@ func WithSearchIndexing() utils.Opt[TestServer] {
 func WithLLMModelFactory(factory llmgateway.ModelFactory) utils.Opt[TestServer] {
 	return func(o *TestServer) {
 		o.llmModels = factory
+	}
+}
+
+// WithCredentialClients sets Habitat's own OAuth client for each app, as
+// pear's credential_* flags do. By default there are none.
+func WithCredentialClients(clients map[credentials.AppID]credentials.Client) utils.Opt[TestServer] {
+	return func(o *TestServer) {
+		o.credentialClients = clients
 	}
 }
 
@@ -336,19 +349,18 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
 	require.NoError(t, err)
-	credentialRegistry, err := credentials.NewRegistry(
-		mcp.New(), openai.New(), anthropic.New(), google.New(), ollama.New(),
-		genericapikey.New(), fakechat.New(),
-		slack.New(slack.Config{Host: slack.DefaultHost, Now: time.Now}),
-	)
-	require.NoError(t, err)
-	slackSecret, err := slack.EncodeSecret(SlackClientSecret, SlackSigningSecret)
+	// The providers pear serves, and the test-only fake chat source's.
+	credentialRegistry, err := credentials.NewRegistry(append(
+		google.Providers(google.Config{}),
+		slack.New(slack.Config{}), github.New(github.Config{}),
+		genericapikey.New(), mcp.New(),
+		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
+		fakechat.New(),
+	)...)
 	require.NoError(t, err)
 	credentialOpts := []credentials.Option{
 		credentials.WithMembership(groups),
-		credentials.WithPresets(map[credentials.ProviderID]credentials.IntegrationConfig{
-			slack.ID: {ClientID: SlackClientID, Secret: slackSecret},
-		}),
+		credentials.WithClients(ts.credentialClients),
 	}
 	if ts.credentialClient != nil {
 		credentialOpts = append(credentialOpts,
@@ -362,6 +374,7 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	mcpGatewayStore, err := mcpgateway.NewStore(
 		ts.DB,
 		creds,
+		credentialRegistry,
 		atgrp.NewStore(ts.DB, ts.SpaceStore),
 		http.DefaultClient,
 		MCPOAuthCallbackURL,
@@ -440,34 +453,35 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 		),
 		DefaultDir: ts.Directory,
 		// Like pear's own, resolving managed identities through the hive first.
-		HiveDir:          hiveDir,
-		Hive:             ts.Hive,
-		HostKey:          ts.HostKey,
-		KEMKeys:          spacecommit.NewKEMKeys(ts.HostKEMKey, ts.Hive),
-		BlobStore:        blobStore,
-		SpaceBlobs:       spaces.NewSpaceBlobs(ts.SpaceStore, blobStore),
-		SpacesStore:      ts.SpaceStore,
-		SpaceStream:      spacestream.NewServer(ts.SpaceStore, enforcer, ts.SpaceStore.Events()),
-		AccessQueries:    ts.AccessQueries,
-		Relations:        ts.Relations,
-		Enforcer:         enforcer,
-		MemberManager:    ss,
-		SpaceLifecycle:   lifecycle,
-		Groups:           groups,
-		Provisioner:      atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive),
-		NotifyStore:      ts.NotifyStore,
-		WebhookClient:    cmp.Or(ts.WebhookClient, http.DefaultClient),
-		InsecureWebhooks: true,
-		BskyAppView:      cmp.Or(ts.BskyAppView, "http://127.0.0.1:1"),
-		ClientMetadata:   clientmetadata.NewResolver(),
-		MCPGatewayStore:  mcpGatewayStore,
-		Credentials:      creds,
-		LLMStore:         ts.LLMStore,
-		PDSForwarding:    ts.PDSForwarding,
-		EmailDomainStore: ts.EmailDomainStore,
-		Searcher:         searcher,
-		SearchConfig:     ts.SearchConfig,
-		FedSearch:        fedSearch,
+		HiveDir:             hiveDir,
+		Hive:                ts.Hive,
+		HostKey:             ts.HostKey,
+		KEMKeys:             spacecommit.NewKEMKeys(ts.HostKEMKey, ts.Hive),
+		BlobStore:           blobStore,
+		SpaceBlobs:          spaces.NewSpaceBlobs(ts.SpaceStore, blobStore),
+		SpacesStore:         ts.SpaceStore,
+		SpaceStream:         spacestream.NewServer(ts.SpaceStore, enforcer, ts.SpaceStore.Events()),
+		AccessQueries:       ts.AccessQueries,
+		Relations:           ts.Relations,
+		Enforcer:            enforcer,
+		MemberManager:       ss,
+		SpaceLifecycle:      lifecycle,
+		Groups:              groups,
+		Provisioner:         atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive),
+		NotifyStore:         ts.NotifyStore,
+		WebhookClient:       cmp.Or(ts.WebhookClient, http.DefaultClient),
+		InsecureWebhooks:    true,
+		BskyAppView:         cmp.Or(ts.BskyAppView, "http://127.0.0.1:1"),
+		ClientMetadata:      clientmetadata.NewResolver(),
+		MCPGatewayStore:     mcpGatewayStore,
+		Credentials:         creds,
+		CredentialProviders: credentialRegistry,
+		LLMStore:            ts.LLMStore,
+		PDSForwarding:       ts.PDSForwarding,
+		EmailDomainStore:    ts.EmailDomainStore,
+		Searcher:            searcher,
+		SearchConfig:        ts.SearchConfig,
+		FedSearch:           fedSearch,
 	}
 	router := mux.NewRouter()
 	routes.RegisterHandlers(router, ts.Services)

@@ -1,5 +1,5 @@
 import { test, expect } from "../harness/fixtures";
-import { CHALK_ORIGIN, PEAR_ORIGIN } from "../harness/pear";
+import { CHALK_ORIGIN } from "../harness/pear";
 
 const fakeGitHub = process.env.E2E_FAKE_GITHUB_ADDRESS;
 
@@ -11,8 +11,7 @@ test.skip(
 // An admin connects a GitHub organization (the fake GitHub, compose.yaml
 // `fake-github`) to the group in the Habitat app:
 //
-// - the group's own GitHub App (client ID, slug, private key, webhook
-//   secret) is saved in pear's credential store as an integration;
+// - the GitHub App is Habitat's own, which pear keeps (harness/pear.ts);
 // - authorizing the connectors signs the app in as the group again with
 //   the connectors' credential scopes; on pear's consent page "Connect"
 //   sends the browser to the App's install page, which returns to pear
@@ -109,52 +108,37 @@ test("an admin connects GitHub and its repositories show up in the org", async (
 
   const section = page.getByTestId("github-connector");
 
-  await test.step("save the group's GitHub App", async () => {
+  await test.step("point the GitHub App's webhooks at the group", async () => {
     await chalk.openGroup(org.did, "connectors");
     await expect(section.getByTestId("github-status")).toHaveText(
       "Not running",
     );
-    // The URLs the admin enters in the App's settings.
+    // Where the App sends the organization's webhooks.
     const webhookUrl = await section
       .getByTestId("github-webhook-url")
       .textContent();
     expect(webhookUrl).toBe(
       `${CHALK_ORIGIN}/connectors/github/webhook/${org.did}`,
     );
-    const setupUrl = await section
-      .getByTestId("github-setup-url")
-      .textContent();
-    expect(setupUrl).toBe(`${PEAR_ORIGIN}/oauth/credential-callback`);
     await github("PUT", "/admin/webhook-url", { url: webhookUrl });
-    await github("PUT", "/admin/setup-url", { url: setupUrl });
 
-    // What the App's settings page shows, its private key included.
-    const app = await github<{
-      clientId: string;
-      slug: string;
-      webhookSecret: string;
-      privateKey: string;
-    }>("GET", "/admin/app");
-    await section.getByLabel("Client ID").fill(app.clientId);
-    await section.getByLabel("App slug").fill(app.slug);
-    await section.getByLabel("Private key").fill(app.privateKey);
-    await section.getByLabel("Webhook secret").fill(app.webhookSecret);
-    await section.getByRole("button", { name: "Save GitHub App" }).click();
-    await expect(page.getByText("GitHub App saved")).toBeVisible();
+    await expect(section.getByTestId("github-next-step")).toContainText(
+      "install the GitHub App",
+    );
   });
 
   await test.step("authorize the connectors and install the App at consent", async () => {
     await chalk.authorizeConnectors(olive, async ({ page, provider }) => {
       // The install page installs at once and returns to pear's consent
       // page, where the installation is now a connection.
-      await provider("github.com")
+      await provider("GitHub")
         .getByRole("button", { name: "Connect", exact: true })
         .click();
       await expect(
         page.getByRole("heading", { name: "Connected accounts" }),
       ).toBeVisible({ timeout: 30_000 });
       await expect(
-        provider("github.com").getByRole("button", {
+        provider("GitHub").getByRole("button", {
           name: "Connect",
           exact: true,
         }),

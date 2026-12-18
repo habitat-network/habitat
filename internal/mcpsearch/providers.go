@@ -3,11 +3,12 @@ package mcpsearch
 import (
 	"strings"
 
-	"github.com/habitat-network/habitat/internal/mcpgateway"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 )
 
 // DefaultProviders are the search tools pear knows how to call, for the
-// connectors in mcpgateway's presets. To support another search tool, add a
+// MCP servers of the credential providers. To support another search tool, add a
 // ToolProvider here (or a custom Provider for a result ToolProvider can't
 // read) and a test of its Normalize against a sample of the tool's output.
 func DefaultProviders() []Provider {
@@ -15,7 +16,7 @@ func DefaultProviders() []Provider {
 		// https://developers.google.com/workspace/drive/api/reference/mcp/tools_list/search_files
 		&ToolProvider{
 			Name: "google-drive-files",
-			URL:  mcpgateway.PresetURL(mcpgateway.PresetGoogleDrive),
+			URL:  google.DriveMCPURL,
 			Tool: "search_files",
 			Args: func(q Query) map[string]any {
 				return map[string]any{
@@ -32,16 +33,16 @@ func DefaultProviders() []Provider {
 		// markdown report, which slackProvider splits into messages.
 		&slackProvider{&ToolProvider{
 			Name: "slack-messages",
-			URL:  mcpgateway.PresetURL(mcpgateway.PresetSlack),
+			URL:  slack.MCPURL,
 			Tool: "slack_search_public_and_private",
 			Args: func(q Query) map[string]any {
 				return map[string]any{"query": q.Text}
 			},
 		}},
 		// https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
-		newCalendarProvider(mcpgateway.PresetURL(mcpgateway.PresetGoogleCalendar)),
+		newCalendarProvider(google.CalendarMCPURL),
 		// https://developers.google.com/workspace/gmail/api/reference/mcp
-		newGmailProvider(mcpgateway.PresetURL(mcpgateway.PresetGmail)),
+		newGmailProvider(google.MailMCPURL),
 	}
 }
 

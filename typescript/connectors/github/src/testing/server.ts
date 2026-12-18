@@ -17,6 +17,7 @@
 import {
   createHmac,
   createPublicKey,
+  createPrivateKey,
   generateKeyPairSync,
   randomUUID,
   verify,
@@ -35,6 +36,8 @@ export interface GitHubApp {
   webhookSecret: string;
   /** Where the install page returns: pear's credential callback. */
   setupUrl?: string;
+  /** The App's private key (PKCS#1 PEM); generated when absent. */
+  privateKey?: string;
 }
 
 export interface FakeGitHubServer {
@@ -94,9 +97,10 @@ export async function startFakeGitHub(opts: {
   app: GitHubApp;
 }): Promise<FakeGitHubServer> {
   const github = new FakeGitHub();
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
-    modulusLength: 2048,
-  });
+  const privateKey = opts.app.privateKey
+    ? createPrivateKey(opts.app.privateKey)
+    : generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+  const publicKey = createPublicKey(privateKey);
   const privatePem = privateKey
     .export({ type: "pkcs1", format: "pem" })
     .toString();

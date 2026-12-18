@@ -1,38 +1,29 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
-import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv } from "@/server/effect/services";
 import { requireCan } from "@/server/group/access";
-import { Xrpc } from "@/server/xrpc/client";
+import { orgCanConnect } from "@/server/fns/orgClient";
 import type { SourceUserView } from "@/server/fns/connectors";
 
-// The Google Drive connector's setup (src/server/connectors/drive.ts), made
-// by an admin in two steps:
-// 1. the org's own Google OAuth client (an internal app in its Google
-//    Cloud project, with pear's callback as a redirect URI), saved as a
-//    credential integration (network.habitat.credential.putIntegration,
-//    which needs the manage action on drive.google.com): its client secret
-//    goes to pear;
-// 2. authorizing the group with the connectors' scopes (./connectors.ts):
-//    at pear's consent page a Workspace admin signs in to Google and
-//    consents, and once the group's session grants drive.google.com the
-//    app starts the connector and its first crawl.
+// The Google Drive connector's setup (src/server/connectors/drive.ts): an
+// admin authorizes the group with the connectors' scopes
+// (./connectors.ts), and at pear's consent page signs in to Google as a
+// Workspace admin through the org's own OAuth client or Habitat's (pear
+// keeps both). Once the group's session grants drive.google.com the app
+// starts the connector and its first crawl.
 //
 // The connector sees what that admin sees in Drive.
 
 const PROVIDER = "drive.google.com";
-const INTEGRATION_NAME = "Google OAuth client";
 
 export interface DriveConnectorView {
-  // The org's Google OAuth client, once saved.
-  app: { integration: string; clientId: string } | null;
+  // Whether pear has a Google OAuth client to connect the org with.
+  available: boolean;
   connected: boolean;
   connection: string | null;
-  // What the admin enters as the OAuth client's redirect URI.
-  redirectUri: string;
   // The domain's users, keyed by email: Drive names users by email.
   users: SourceUserView[];
   usersError: string | null;
@@ -57,25 +48,13 @@ const reach = <A>(what: string, call: () => Promise<A>) =>
       }),
   });
 
-// redirectUrl is where Google sends the admin back after consenting: pear,
-// which finishes the connection during consent.
-const redirectUrl = (habitat: string) =>
-  `${habitat.replace(/\/+$/, "")}/oauth/credential-callback`;
-
 export const getDriveConnector = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
     orgFn("connectors.drive.get", function* ({ did, org }) {
       yield* requireCan(did, org, "configureConnectors");
       const { env, mod } = yield* driveModule();
-      const pear = (yield* Xrpc).asUser(did).atHost;
-      const { integrations } = yield* pear.call(
-        network.habitat.credential.listIntegrations.main,
-        { params: { org } },
-      );
-      const app = integrations.find(
-        (i) => i.provider === PROVIDER && i.name === INTEGRATION_NAME,
-      );
+      const available = yield* orgCanConnect(did, org, PROVIDER);
       const group = mod.driveGroup(env, org);
       const connected = yield* reach("reading the connector", () =>
         mod.driveRegistry(env).hasGroup(org),
@@ -89,10 +68,9 @@ export const getDriveConnector = createServerFn({ method: "GET" })
         ? yield* reach("reading the connector", () => group.identities())
         : {};
       const view: DriveConnectorView = {
-        app: app ? { integration: app.id, clientId: app.clientId } : null,
+        available,
         connected,
         connection: source?.connection ?? null,
-        redirectUri: redirectUrl(env.APP_HABITAT_URL),
         users: [],
         usersError: null,
         identities,
@@ -115,35 +93,6 @@ export const getDriveConnector = createServerFn({ method: "GET" })
         );
       }
       return view;
-    }),
-  );
-
-export const saveDriveClient = createServerFn({ method: "POST" })
-  .validator(orgInput({ clientId: Schema.String, clientSecret: Schema.String }))
-  .handler(
-    orgFn("connectors.drive.saveClient", function* ({ did, org }, data) {
-      yield* requireCan(did, org, "configureConnectors");
-      const clientId = data.clientId.trim();
-      const clientSecret = data.clientSecret.trim();
-      if (!clientId || !clientSecret) {
-        return yield* new BadRequest({
-          message: "The Google OAuth client's ID and secret are both needed.",
-        });
-      }
-      const pear = (yield* Xrpc).asUser(did).atHost;
-      const { integration } = yield* pear.call(
-        network.habitat.credential.putIntegration.main,
-        {
-          body: {
-            org,
-            provider: PROVIDER,
-            name: INTEGRATION_NAME,
-            clientId,
-            secrets: [{ name: "client_secret", value: clientSecret }],
-          },
-        },
-      );
-      return { integration: integration.id };
     }),
   );
 

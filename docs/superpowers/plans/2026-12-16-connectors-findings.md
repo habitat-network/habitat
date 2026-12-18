@@ -701,3 +701,48 @@ the code; 82 onward come from building it.
 118. **The pear provider adds `admin.directory.user.readonly`** so the
      connectors page can list the domain's users for linking (finding
      107).
+
+### Credential providers and clients (PR #1880)
+
+119. **The connectors moved onto #1880's providers and clients.** An
+     org's own OAuth client is now a `credential_clients` row that pear
+     keeps, and Habitat's own client for each app comes from pear's flags.
+     Integrations, presets and grant rows are gone. The connectors page no
+     longer takes client IDs or secrets: #1880's design keeps secrets off
+     apps, so the "save your Slack app / GitHub App / Google client" forms
+     are gone. The page now asks pear (`listProviders`, `orgAvailable`)
+     whether a client exists. Until pear's client page is built, an org can
+     only connect through Habitat's clients. In the e2e bed, those clients
+     are the fakes' apps, passed to pear and the fakes from one set of
+     values in `harness/pear.ts`; the GitHub App's key is generated per
+     run.
+120. **GitHub connects two ways, so the connect option depends on who
+     connects.** The org installs a GitHub App (a redirect, needing the
+     App's client), while a member connects a personal token (a form,
+     needing no client). #1880 had GitHub as a token form only. The store
+     now answers `MemberConnectOptionFor` and `ConnectOptionFor`
+     separately. `listProviders` reports both: `connect`/`available` for a
+     member and `orgConnect`/`orgAvailable` for the org. A member's form on
+     a provider that also has a redirect records no client, so a personal
+     token doesn't pin the org's GitHub App client (deleting that client
+     would otherwise fail as in use).
+121. **With Habitat's shared app, webhooks have nowhere per-org to go.**
+     A vendor app has one webhook or Request URL. The connectors' webhook
+     routes are per group (`/connectors/<source>/webhook/<group DID>`),
+     which only works for an org's own app. With Habitat's shared Slack
+     app or GitHub App, the URL is fixed and every org's events arrive
+     there. Something must route them by Slack `team_id` or GitHub
+     `installation.id` to the group whose connection has that account, and
+     verify them with Habitat's signing secret. The e2e bed sidesteps this,
+     because each fake's event URL is set per test. Not done; the natural
+     place is pear, which knows each connection's account (`Connection.Account`).
+122. **#1880's providers list their MCP host beside the API host**, and the
+     proxy refused any provider with more than one host. Slack and GitHub
+     broke as a result. `proxy` now takes an optional `host`, which must be
+     one of the provider's hosts and not a wildcard. Without one, the
+     request goes to the provider's first host, its API.
+123. **Consent shows a provider's name, not its ID.** The e2e harness
+     finds a provider's entry by name now.
+124. **The app's member sign-in asked for `putIntegration` and
+     `listIntegrations`**, which no longer exist. `authMember` now asks for
+     `listProviders` and `listConnections` instead.

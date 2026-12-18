@@ -6,10 +6,11 @@
 export type CredentialEntry = {
   scope: string;
   provider: string;
+  providerName: string;
   actions: string[];
   state: "ready" | "needsSetup" | "needsManager" | "unavailable";
   note?: string;
-  connections: { id: string; name: string }[];
+  connections: { id: string; name: string; account: string }[];
   connect?: {
     kind: "form" | "redirect";
     fields?: {
@@ -20,6 +21,18 @@ export type CredentialEntry = {
     }[];
   };
 };
+
+// providerLabel is the name to show for an entry's provider: its display name,
+// or its ID when pear has none.
+export function providerLabel(entry: CredentialEntry): string {
+  return entry.providerName || entry.provider;
+}
+
+// connectionLabel is the name to show for a connection: the vendor account it
+// signed in as, or its own name when the provider reports none.
+export function connectionLabel(c: { name: string; account: string }): string {
+  return c.account || c.name;
+}
 
 // CredentialError is a failed in-place connect, shown under its provider.
 export type CredentialError = { provider: string; message: string };

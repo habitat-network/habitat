@@ -384,15 +384,26 @@ func TestServer_TokenServer(t *testing.T) {
 	orgDID := handlers_testutil.NewTestGroup(t, adminTS, "acme", admin)
 	handlers_testutil.AdmitToGroup(t, adminTS, orgDID, alice)
 
-	// The GitHub preset needs no OAuth client, since members bring tokens.
+	// GitHub's server needs no OAuth client, since members bring tokens.
 	var addOut habitat.NetworkHabitatMcpAddServerOutput
 	code := client.Procedure(
 		adminTS.Handler(mcphandler.AddServer),
-		habitat.NetworkHabitatMcpAddServerInput{Org: orgDID, Name: "github", Preset: "github"},
+		habitat.NetworkHabitatMcpAddServerInput{Org: orgDID, Name: "github", Preset: "github.com"},
 		&addOut,
 	)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "token", addOut.Server.AuthType)
+	require.Equal(t, "https://api.githubcopilot.com/mcp/", addOut.Server.Url)
+	// The preset is a provider ID: old preset names are unknown, and an org
+	// has one server per provider.
+	for _, in := range []habitat.NetworkHabitatMcpAddServerInput{
+		{Org: orgDID, Name: "gh", Preset: "github"},
+		{Org: orgDID, Name: "gh", Preset: "github.com"},
+	} {
+		var out habitat.NetworkHabitatMcpAddServerOutput
+		code = client.Procedure(adminTS.Handler(mcphandler.AddServer), in, &out)
+		require.Equal(t, http.StatusBadRequest, code, in.Preset)
+	}
 
 	connected := func() bool {
 		var listOut habitat.NetworkHabitatMcpListServersOutput

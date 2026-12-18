@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
 
@@ -31,7 +33,21 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 	policy := fmt.Sprintf(
 		"credential:openai.com?action=proxy&action=token&connection=%s&connection=%s", c1, c2,
 	)
-	require.NoError(t, groups.PutCredentialRolePolicy(ctx, org, atgrp.MemberRole, []string{policy}))
+	// The group's admin writes the policy as a record, through the group.
+	_, err = groups.ApplyGroupWrites(
+		ctx, atgrp.MembersSpace(org), "did:plc:someone-else",
+		scope.Granted([]string{
+			"space:org.atgrp.members?skey=self&collection=network.habitat.credential.rolePolicy",
+		}, org),
+		[]spaces.Write{{
+			Action: spaces.WritePut, Collection: atgrp.CredentialRolePolicyCollection,
+			Rkey: atgrp.MemberRole,
+			Value: spaces_testutil.MustMarshalRecord(t, habitat.NetworkHabitatCredentialRolePolicy{
+				Permissions: []string{policy},
+			}),
+		}},
+	)
+	require.NoError(t, err)
 
 	const requested = "credential:openai.com?action=proxy&action=token"
 	c := startCredentialConsent(t, org, []Option{
@@ -40,8 +56,8 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 		func(o *OAuthServer) { o.groups = groups },
 	}, requested)
 
-	var entries []credentialEntry
-	c.b.visit(pagePath(consentPath, c.request)).prop(t, "credentials", &entries)
+	entries := c.b.visit(pagePath(consentPath, c.request)).
+		Prop[[]credentialEntry]("credentials")
 	require.Len(t, entries, 1)
 	require.Equal(t, entryReady, entries[0].State)
 	require.Equal(t, []string{c1, c2}, ids(entries[0].Connections), "c3 is outside the policy")

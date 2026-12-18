@@ -18,14 +18,19 @@ func connect(t *testing.T) credentials.Source {
 	t.Helper()
 	cred, params, err := provider{}.Submit(context.Background(), map[string]string{
 		"host": "chat.example.com", "apiKey": "k1", "webhookSecret": "s3cret",
-	}, credentials.IntegrationConfig{})
+	}, credentials.Client{})
 	require.NoError(t, err)
 	return credentials.Source{Credential: cred, Params: params}
 }
 
+func TestFakechatRegisters(t *testing.T) {
+	_, err := credentials.NewRegistry(New())
+	require.NoError(t, err)
+}
+
 func TestSubmitAndAuthorize(t *testing.T) {
 	src := connect(t)
-	hosts, err := provider{}.Hosts(src.Params, nil)
+	hosts, err := hosts(src.Params)
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"chat.example.com"}, hosts)
 
@@ -42,7 +47,7 @@ func TestSubmitRefusesBadInput(t *testing.T) {
 		{"host": "chat.example.com:8443", "apiKey": "k"},
 		{"host": "chat.example.com"},
 	} {
-		_, _, err := provider{}.Submit(context.Background(), values, credentials.IntegrationConfig{})
+		_, _, err := provider{}.Submit(context.Background(), values, credentials.Client{})
 		require.Error(t, err, values)
 	}
 }

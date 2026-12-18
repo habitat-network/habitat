@@ -134,7 +134,7 @@ test("an admin connects the reference chat and its records show up in the org", 
       "Not running",
     );
     await chalk.authorizeConnectors(olive, async ({ provider }) => {
-      const source = provider("fakechat.test");
+      const source = provider("Fake chat");
       await source
         .getByLabel("Source host (e.g. chat.example.com)")
         .fill("fakechat.habitat-e2e.dev");

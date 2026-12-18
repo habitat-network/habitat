@@ -1,5 +1,5 @@
 import { test, expect } from "../harness/fixtures";
-import { CHALK_ORIGIN, PEAR_ORIGIN } from "../harness/pear";
+import { CHALK_ORIGIN } from "../harness/pear";
 
 const fakeDrive = process.env.E2E_FAKE_DRIVE_ADDRESS;
 
@@ -11,8 +11,8 @@ test.skip(
 // An admin connects Google Drive (the fake Google, compose.yaml
 // `fake-drive`) to the group in the Habitat app:
 //
-// - the org's own Google OAuth client (ID and secret) is saved in pear's
-//   credential store as an integration;
+// - the Google OAuth client is Habitat's own, which pear keeps
+//   (harness/pear.ts);
 // - authorizing the connectors signs the app in as the group again with
 //   the connectors' credential scopes; on pear's consent page "Connect"
 //   sends the browser to Google's consent page, which returns to pear with
@@ -101,35 +101,26 @@ test("an admin connects Google Drive and its files show up in the org", async ({
 
   const section = page.getByTestId("drive-connector");
 
-  await test.step("save the org's Google OAuth client", async () => {
+  await test.step("open the connector", async () => {
     await chalk.openGroup(org.did, "connectors");
     await expect(section.getByTestId("drive-status")).toHaveText("Not running");
-    await expect(section.getByTestId("drive-redirect-uri")).toHaveText(
-      `${PEAR_ORIGIN}/oauth/credential-callback`,
+    await expect(section.getByTestId("drive-next-step")).toContainText(
+      "sign in to Google",
     );
-    // What the Google Cloud console shows for the client.
-    const client = await google<{ clientId: string; clientSecret: string }>(
-      "GET",
-      "/admin/app",
-    );
-    await section.getByLabel("Client ID").fill(client.clientId);
-    await section.getByLabel("Client secret").fill(client.clientSecret);
-    await section.getByRole("button", { name: "Save OAuth client" }).click();
-    await expect(page.getByText("Google OAuth client saved")).toBeVisible();
   });
 
   await test.step("authorize the connectors and consent at Google", async () => {
     await chalk.authorizeConnectors(olive, async ({ page, provider }) => {
       // Google's consent page consents at once and returns to pear's
       // consent page, where the admin's token is now a connection.
-      await provider("drive.google.com")
+      await provider("Google Drive")
         .getByRole("button", { name: "Connect", exact: true })
         .click();
       await expect(
         page.getByRole("heading", { name: "Connected accounts" }),
       ).toBeVisible({ timeout: 30_000 });
       await expect(
-        provider("drive.google.com").getByRole("button", {
+        provider("Google Drive").getByRole("button", {
           name: "Connect",
           exact: true,
         }),

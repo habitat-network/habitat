@@ -36,7 +36,7 @@ var droppedResponseHeaders = map[string]bool{
 const errUnavailable = "ConnectionUnavailable"
 
 // useActions are the actions an app may hold on a connection, in the order
-// listConnections names them.
+// listUsable names them.
 var useActions = []credentials.Action{
 	credentials.ActionProxy, credentials.ActionToken, credentials.ActionVerify,
 }
@@ -106,10 +106,10 @@ func groupUse(
 	}, true
 }
 
-// ListConnections implements network.habitat.credential.listConnections: the
+// ListUsable implements network.habitat.credential.listUsable: the
 // group's active connections the calling session may use, each with the
 // actions it may take and the provider supports.
-func ListConnections(s *services.Services, w http.ResponseWriter, r *http.Request) {
+func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	session, ok := orgSession(s, w, r)
 	if !ok {
@@ -125,7 +125,7 @@ func ListConnections(s *services.Services, w http.ResponseWriter, r *http.Reques
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list connections: %w", err))
 		return
 	}
-	out := habitat.NetworkHabitatCredentialListConnectionsOutput{
+	out := habitat.NetworkHabitatCredentialListUsableOutput{
 		Connections: []habitat.NetworkHabitatCredentialDefsConnection{},
 	}
 	for _, c := range conns {
@@ -184,13 +184,12 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		writeUseError(w, r, "proxy", err)
 		return
 	}
-	// The provider's single host. A provider with several hosts, or a
-	// pattern, would need the app to name the host; none does yet.
-	if len(hosts) != 1 || strings.Contains(string(hosts[0]), "*") {
-		httpx.WriteNotSupported(ctx, w, "the connection's provider has no single host to proxy to")
+	host, ok := proxyHost(hosts, input.Host)
+	if !ok {
+		httpx.WriteInvalidRequest(ctx, w,
+			"host is not one of the connection's hosts, or none was named", nil)
 		return
 	}
-	host := string(hosts[0])
 	transport, err := s.Credentials.Transport(ctx, use)
 	if err != nil {
 		writeUseError(w, r, "proxy", err)
@@ -264,4 +263,22 @@ func VerifyWebhook(s *services.Services, w http.ResponseWriter, r *http.Request)
 	default:
 		writeUseError(w, r, "verify webhook", err)
 	}
+}
+
+// proxyHost picks the host a proxied request goes to: asked, if it is one of
+// hosts as written (a wildcard rule names no single host), else the
+// provider's first host, its API, unless that is a wildcard.
+func proxyHost(hosts []credentials.HostRule, asked string) (string, bool) {
+	if asked == "" {
+		if len(hosts) == 0 || strings.Contains(string(hosts[0]), "*") {
+			return "", false
+		}
+		return string(hosts[0]), true
+	}
+	for _, h := range hosts {
+		if string(h) == asked && !strings.Contains(asked, "*") {
+			return asked, true
+		}
+	}
+	return "", false
 }

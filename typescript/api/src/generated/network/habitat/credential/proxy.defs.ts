@@ -15,7 +15,7 @@ export const $params = /*#__PURE__*/ l.params();
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $input = /*#__PURE__*/ l.jsonPayload({"connection":/*#__PURE__*/ l.string(),"method":/*#__PURE__*/ l.string({"maxLength":16}),"path":/*#__PURE__*/ l.string({"maxLength":4096}),"headers":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<CredentialDefs.Header>((() => CredentialDefs.header) as any), {"maxLength":64})),"body":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())});
+export const $input = /*#__PURE__*/ l.jsonPayload({"connection":/*#__PURE__*/ l.string(),"method":/*#__PURE__*/ l.string({"maxLength":16}),"host":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":253})),"path":/*#__PURE__*/ l.string({"maxLength":4096}),"headers":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<CredentialDefs.Header>((() => CredentialDefs.header) as any), {"maxLength":64})),"body":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())});
 
 export type $Input<B = l.BinaryData> = l.InferPayload<typeof $input, B>;
 export type $InputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $input, B>;

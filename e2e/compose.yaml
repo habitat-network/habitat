@@ -52,7 +52,18 @@ services:
       HABITAT_GITHUB_API_HOST: fakegithub.habitat-e2e.dev
       # The Drive provider's consent page, token endpoint and APIs are the
       # fake Google's (`fake-drive`).
-      HABITAT_DRIVE_HOST: fakedrive.habitat-e2e.dev
+      HABITAT_GOOGLE_HOST: fakedrive.habitat-e2e.dev
+      # Habitat's own clients for those sources (harness/pear.ts), the ones
+      # the fakes accept.
+      HABITAT_CREDENTIAL_SLACK_CLIENT_ID: ${HABITAT_CREDENTIAL_SLACK_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET:?}
+      HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET: ${HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET:?}
+      HABITAT_CREDENTIAL_GITHUB_CLIENT_ID: ${HABITAT_CREDENTIAL_GITHUB_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_GITHUB_SLUG: ${HABITAT_CREDENTIAL_GITHUB_SLUG:?}
+      HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET: ${HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET:?}
+      HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY: ${HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY:?}
+      HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET:?}
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -125,7 +136,7 @@ services:
   # credential proxy reach, and an admin API (published port) the tests
   # change the workspace through. It delivers the Events API requests a
   # change causes to the Request URL the test sets, signed with the app's
-  # signing secret below, which the test saves as the group's Slack app.
+  # signing secret: Habitat's own Slack app (harness/pear.ts).
   fake-slack:
     image: node:26-slim
     working_dir: /src
@@ -133,9 +144,9 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "4100"
-      SLACK_CLIENT_ID: e2e-slack-client
-      SLACK_CLIENT_SECRET: e2e-slack-client-secret
-      SLACK_SIGNING_SECRET: e2e-slack-signing-secret
+      SLACK_CLIENT_ID: ${HABITAT_CREDENTIAL_SLACK_CLIENT_ID:?}
+      SLACK_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET:?}
+      SLACK_SIGNING_SECRET: ${HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET:?}
       NODE_EXTRA_CA_CERTS: /certs/cert.pem
     ports: ["4100"]
     dns: [10.231.17.53]
@@ -148,8 +159,7 @@ services:
   # provider calls and the REST API at https://fakegithub.habitat-e2e.dev,
   # and an admin API (this port, published) that changes the organization
   # and delivers the webhooks, signed with the secret below, to the URL the
-  # test sets. GET /admin/app gives the App's private key, which the test
-  # saves as the group's GitHub App with the rest.
+  # test sets. The App is Habitat's own (harness/pear.ts).
   fake-github:
     image: node:26-slim
     working_dir: /src
@@ -157,9 +167,12 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "4200"
-      GITHUB_CLIENT_ID: Iv1.e2egithubclient
-      GITHUB_APP_SLUG: habitat-e2e
-      GITHUB_WEBHOOK_SECRET: e2e-github-webhook-secret
+      GITHUB_CLIENT_ID: ${HABITAT_CREDENTIAL_GITHUB_CLIENT_ID:?}
+      GITHUB_APP_SLUG: ${HABITAT_CREDENTIAL_GITHUB_SLUG:?}
+      GITHUB_WEBHOOK_SECRET: ${HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET:?}
+      GITHUB_PRIVATE_KEY: ${HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY:?}
+      # The install page returns to pear's credential callback.
+      GITHUB_SETUP_URL: https://${HABITAT_DOMAIN:?}/oauth/credential-callback
       NODE_EXTRA_CA_CERTS: /certs/cert.pem
     ports: ["4200"]
     dns: [10.231.17.53]
@@ -170,8 +183,8 @@ services:
   # A fake Google (typescript/connectors/drive/src/testing/server.ts) for
   # the Drive connector: the consent page, token endpoint, Drive and the
   # Directory API at https://fakedrive.habitat-e2e.dev, and an admin API
-  # (this port, published) that changes the domain. GET /admin/app gives
-  # the OAuth client's ID and secret, which the test saves as the org's.
+  # (this port, published) that changes the domain. The OAuth client
+  # is Habitat's own (harness/pear.ts).
   fake-drive:
     image: node:26-slim
     working_dir: /src
@@ -179,8 +192,8 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "4300"
-      GOOGLE_CLIENT_ID: e2e-client.apps.googleusercontent.com
-      GOOGLE_CLIENT_SECRET: e2e-google-client-secret
+      GOOGLE_CLIENT_ID: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID:?}
+      GOOGLE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET:?}
     ports: ["4300"]
     dns: [10.231.17.53]
     volumes:

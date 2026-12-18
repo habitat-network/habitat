@@ -35,15 +35,15 @@ func (members) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) {
 type fixture struct {
 	store *credentials.Store
 	srv   *mcpgatewaytest.Server
-	integ credentials.Integration
+	oc    credentials.OrgClient
 }
 
-// setup builds a real store with the mcp provider and an integration for a
-// fake OAuth-protected MCP server. mutate may change the integration before
-// it is stored.
+// setup builds a real store with the mcp provider and a client for a fake
+// OAuth-protected MCP server. mutate may change the client before it is
+// stored.
 func setup(
 	t *testing.T,
-	mutate func(*credentials.NewIntegration),
+	mutate func(*credentials.NewClient),
 	opts ...mcpgatewaytest.Option,
 ) fixture {
 	t.Helper()
@@ -65,11 +65,10 @@ func setup(
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 
-	ni := credentials.NewIntegration{
-		Provider: mcpprovider.ID,
+	ni := credentials.NewClient{
+		App:      "mcp",
 		Name:     "server",
 		ClientID: client.ID,
-		Scopes:   ep.Scopes,
 		Config:   ep.Config(),
 		Actor:    member,
 	}
@@ -81,14 +80,14 @@ func setup(
 	if mutate != nil {
 		mutate(&ni)
 	}
-	integ, err := store.PutIntegration(t.Context(), org, ni)
+	oc, err := store.PutClient(t.Context(), org, ni)
 	require.NoError(t, err)
-	return fixture{store: store, srv: srv, integ: integ}
+	return fixture{store: store, srv: srv, oc: oc}
 }
 
 func (f fixture) connectInput() credentials.ConnectInput {
 	return credentials.ConnectInput{
-		Org: org, Member: member, Provider: mcpprovider.ID, Integration: f.integ.ID,
+		Org: org, Member: member, Provider: mcpprovider.ID, Client: f.oc.ID,
 		Name: "me", Params: credentials.Params{"url": f.srv.URL}, Actor: member,
 	}
 }
@@ -181,7 +180,7 @@ func TestMCPProviderRequiresIssWhenSupported(t *testing.T) {
 }
 
 func TestMCPProviderIssOptionalWhenUnsupported(t *testing.T) {
-	f := setup(t, func(ni *credentials.NewIntegration) {
+	f := setup(t, func(ni *credentials.NewClient) {
 		ni.Config["iss_parameter_supported"] = "false"
 	})
 	cb := f.start(t)
@@ -243,8 +242,8 @@ func TestMCPProviderInvalidGrantNeedsReauth(t *testing.T) {
 
 func TestMCPProviderTokenForm(t *testing.T) {
 	f := setup(t, nil)
-	fc, ok := mcpprovider.New().(credentials.FormConnector)
-	require.True(t, ok)
+	fc := mcpprovider.New().Form
+	require.NotNil(t, fc)
 	require.Equal(t,
 		[]credentials.Field{{Name: "token", Label: "Access token", Secret: true}}, fc.Fields())
 	seen := make(chan string, 1)
@@ -254,7 +253,7 @@ func TestMCPProviderTokenForm(t *testing.T) {
 	t.Cleanup(hs.Close)
 
 	in := f.connectInput()
-	in.Integration = ""
+	in.Client = ""
 	in.Params = credentials.Params{"url": hs.URL}
 	_, err := f.store.ConnectWithForm(t.Context(), in, map[string]string{"token": ""})
 	require.Error(t, err)
@@ -273,20 +272,21 @@ func TestMCPProviderTokenForm(t *testing.T) {
 
 func TestMCPProviderHostsRequiresURL(t *testing.T) {
 	p := mcpprovider.New()
-	rules, err := p.Hosts(credentials.Params{"url": "http://127.0.0.1:8080/mcp"}, nil)
+	require.True(t, p.Private)
+	rules, err := p.Hosts(credentials.Params{"url": "http://127.0.0.1:8080/mcp"})
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"127.0.0.1"}, rules)
 
 	for _, u := range []string{"", "mcp.example.com", "ftp://x.example.com", "https://u:p@x.com/"} {
-		_, err := p.Hosts(credentials.Params{"url": u}, nil)
+		_, err := p.Hosts(credentials.Params{"url": u})
 		require.Error(t, err, u)
 	}
-	_, err = p.Hosts(nil, nil)
+	_, err = p.Hosts(nil)
 	require.Error(t, err)
 }
 
-func TestMCPProviderBeginUsesDiscoveredScopes(t *testing.T) {
-	f := setup(t, func(ni *credentials.NewIntegration) { ni.Scopes = nil })
+func TestMCPProviderBeginUsesClientScopes(t *testing.T) {
+	f := setup(t, nil)
 	authURL, err := f.store.StartConnection(t.Context(), f.connectInput(), redirectURI)
 	require.NoError(t, err)
 	u, err := url.Parse(authURL)
@@ -295,8 +295,8 @@ func TestMCPProviderBeginUsesDiscoveredScopes(t *testing.T) {
 }
 
 func TestMCPProviderBeginNeedsEndpoints(t *testing.T) {
-	rc, ok := mcpprovider.New().(credentials.RedirectConnector)
-	require.True(t, ok)
+	rc := mcpprovider.New().Redirect
+	require.NotNil(t, rc)
 	_, _, err := rc.Begin(context.Background(), credentials.BeginInput{})
 	require.Error(t, err)
 }

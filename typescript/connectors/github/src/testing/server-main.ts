@@ -9,6 +9,7 @@ const server = await startFakeGitHub({
     slug: process.env.GITHUB_APP_SLUG ?? "habitat-fake",
     webhookSecret: process.env.GITHUB_WEBHOOK_SECRET ?? "fake-webhook-secret",
     setupUrl: process.env.GITHUB_SETUP_URL,
+    privateKey: process.env.GITHUB_PRIVATE_KEY,
   },
 });
 console.log(`fake github listening on ${server.url}`);

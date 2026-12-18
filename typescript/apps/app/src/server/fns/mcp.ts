@@ -59,14 +59,15 @@ export const getOrgMcpUrl = createServerFn({ method: "GET" })
 
 const AUTH_TYPES = ["oauth", "token", "manual"] as const;
 const PRESETS = [
-  "google-drive",
-  "google-cloud",
-  "google-calendar",
-  "gmail",
-  "slack",
-  "github",
+  "drive.google.com",
+  "cloud.google.com",
+  "calendar.google.com",
+  "mail.google.com",
+  "slack.com",
+  "github.com",
 ] as const;
-// McpPreset is a connector Habitat knows how to set up.
+// McpPreset is the ID of a credential provider whose MCP server Habitat can
+// set up.
 export type McpPreset = (typeof PRESETS)[number];
 
 export const addMcpServer = createServerFn({ method: "POST" })

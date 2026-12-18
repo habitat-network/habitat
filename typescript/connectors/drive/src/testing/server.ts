@@ -5,6 +5,7 @@
 // - the token endpoint (/token) trades the code, or a refresh token, for
 //   the Drive token, checking the client's ID and secret, and returns an
 //   ID token naming the admin;
+// - userinfo (/v1/userinfo) names the admin, for that token;
 // - Drive and the Directory API (FakeDrive), for that token;
 // - an admin API that changes the domain. GET /admin/app returns what an
 //   admin copies from the Google Cloud console: the client's ID and secret.
@@ -162,6 +163,17 @@ export async function startFakeDrive(opts: {
       }
       if (req.method === "POST" && path === "/token")
         return await token(req, res);
+      // OpenID Connect userinfo, which pear reads to name the account.
+      if (req.method === "GET" && path === "/v1/userinfo") {
+        if (req.headers.authorization !== `Bearer ${drive.token}`) {
+          return json(res, 401, { error: "invalid_token" });
+        }
+        return json(res, 200, {
+          sub: drive.admin,
+          email: drive.admin,
+          email_verified: true,
+        });
+      }
       if (req.method === "GET" && path === "/admin/app") {
         return json(res, 200, {
           ...opts.client,

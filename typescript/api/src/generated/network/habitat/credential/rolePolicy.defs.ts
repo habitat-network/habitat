@@ -10,7 +10,7 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-/** The credential permissions of one role of a group: the credential: scopes its holders may grant to apps. Written into the group's members space by pear as the group, beside the org.atgrp.role record with the same key. The record key is the role ID. A policy whose role record is absent grants nothing. */
+/** The credential permissions of one role of a group: the credential: scopes its holders may grant to apps. Kept in the group's members space beside the org.atgrp.role record with the same key, and written like it: a member writes it through the group's record writes, as one who may assign the role, adding only credential permissions they hold. The record key is the role ID. A policy whose role record is absent grants nothing, and deleting a role deletes its policy. */
 type Main = { $type: "network.habitat.credential.rolePolicy";
 
   /**
@@ -20,7 +20,7 @@ type Main = { $type: "network.habitat.credential.rolePolicy";
 
 export type { Main };
 
-/** The credential permissions of one role of a group: the credential: scopes its holders may grant to apps. Written into the group's members space by pear as the group, beside the org.atgrp.role record with the same key. The record key is the role ID. A policy whose role record is absent grants nothing. */
+/** The credential permissions of one role of a group: the credential: scopes its holders may grant to apps. Kept in the group's members space beside the org.atgrp.role record with the same key, and written like it: a member writes it through the group's record writes, as one who may assign the role, adding only credential permissions they hold. The record key is the role ID. A policy whose role record is absent grants nothing, and deleting a role deletes its policy. */
 const main = /*#__PURE__*/ l.record<"any", Main>("any", $nsid, /*#__PURE__*/ l.object({"permissions":/*#__PURE__*/ l.array(/*#__PURE__*/ l.string({"minLength":1,"maxLength":2000}), {"maxLength":100})}));
 
 export { main };

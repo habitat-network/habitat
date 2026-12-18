@@ -44,9 +44,16 @@ type secret struct {
 type provider struct{}
 
 // New returns the fakechat provider.
-func New() credentials.Provider { return provider{} }
-
-func (provider) ID() credentials.ProviderID { return ID }
+func New() credentials.Provider {
+	return credentials.Provider{
+		ID:         ID,
+		Name:       "Fake chat",
+		Hosts:      hosts,
+		Authorizer: provider{},
+		Form:       provider{},
+		Verifier:   provider{},
+	}
+}
 
 // Fields are the source's host, its API key and its webhook signing secret.
 func (provider) Fields() []credentials.Field {
@@ -61,7 +68,7 @@ func (provider) Fields() []credentials.Field {
 func (provider) Submit(
 	_ context.Context,
 	values map[string]string,
-	_ credentials.IntegrationConfig,
+	_ credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	host := values[fieldHost]
 	if err := validateHost(host); err != nil {
@@ -78,8 +85,8 @@ func (provider) Submit(
 	return credentials.Credential{Data: data}, credentials.Params{fieldHost: host}, nil
 }
 
-// Hosts is the connection's one host.
-func (provider) Hosts(params, _ credentials.Params) ([]credentials.HostRule, error) {
+// hosts is the connection's one host.
+func hosts(params credentials.Params) ([]credentials.HostRule, error) {
 	host := params[fieldHost]
 	if err := validateHost(host); err != nil {
 		return nil, err

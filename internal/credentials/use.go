@@ -85,7 +85,7 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 
 // Transport returns a RoundTripper that sends requests with the connection's
 // credential applied, for u. It authorizes u for ActionProxy now and again on
-// every RoundTrip, so a revoked grant takes effect on the next request.
+// every RoundTrip, so a deleted or paused connection takes effect on the next request.
 //
 // RoundTrip refuses URLs outside the provider's hosts (ErrHostNotAllowed) and
 // requests carrying their own credentials (ErrHeaderNotAllowed). It never
@@ -126,7 +126,7 @@ func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		t.record(ctx, req, refreshOutcome(err), detailRefresh)
 		return nil, err
 	}
-	rules, err := p.Hosts(src.Params, src.Integration.Config)
+	rules, err := p.Hosts(src.Params)
 	if err != nil {
 		t.record(ctx, req, outcomeError, detailHosts)
 		return nil, errors.New("credentials: provider hosts failed")
@@ -246,7 +246,7 @@ func (c credSender) send(
 	out := req.Clone(ctx)
 	out.Host = ""
 	ours := setBody(out, body)
-	if err := c.p.Authorize(out, c.src); err != nil {
+	if err := c.p.Authorizer.Authorize(out, c.src); err != nil {
 		return nil, detailAuthorize, errors.New("credentials: provider authorize failed")
 	}
 	if ours != nil && out.Body == ours {
@@ -307,8 +307,7 @@ func (t *proxyTransport) retry(
 }
 
 func canRefresh(p Provider, row connectionRow) bool {
-	_, ok := p.(Refresher)
-	return ok && row.ExpiresAt != nil
+	return p.Refresher != nil && row.ExpiresAt != nil
 }
 
 func sameCredential(a, b Credential) bool {
@@ -385,7 +384,7 @@ type tlsKey struct {
 }
 
 type tlsEntry struct {
-	// fingerprint identifies the credential and integration secret the
+	// fingerprint identifies the credential and client secret the
 	// transport was built from; a change drops the transport.
 	fingerprint [sha256.Size]byte
 	rt          http.RoundTripper
@@ -404,8 +403,8 @@ func (s *Store) roundTripperFor(
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	tc, ok := p.(TLSConfigurer)
-	if !ok {
+	tc := p.TLS
+	if tc == nil {
 		return base, nil
 	}
 	key := tlsKey{conn: ConnectionID(row.ID), client: client}
@@ -445,12 +444,12 @@ func tlsTransport(
 }
 
 // tlsFingerprint digests what a provider's TLS config may derive from: the
-// sealed credential and the integration secret. It is kept in memory only.
+// sealed credential and the client secret. It is kept in memory only.
 func tlsFingerprint(row connectionRow, src Source) [sha256.Size]byte {
 	h := sha256.New()
 	h.Write([]byte(row.CredentialEnc))
 	h.Write([]byte{0})
-	h.Write(src.Integration.Secret)
+	h.Write(src.Client.Secret)
 	var out [sha256.Size]byte
 	h.Sum(out[:0])
 	return out
@@ -513,8 +512,8 @@ func (s *Store) AccessToken(ctx context.Context, u Use) (Token, error) {
 		s.record(ctx, ev)
 		return Token{}, err
 	}
-	te, ok := p.(TokenExporter)
-	if !ok {
+	te := p.Exporter
+	if te == nil {
 		ev.Outcome, ev.Detail = outcomeDenied, denyNotSupported
 		s.record(ctx, ev)
 		return Token{}, ErrNotSupported
@@ -557,8 +556,8 @@ func (s *Store) VerifyWebhook(
 		s.record(ctx, ev)
 		return err
 	}
-	wv, ok := p.(WebhookVerifier)
-	if !ok {
+	wv := p.Verifier
+	if wv == nil {
 		ev.Outcome, ev.Detail = outcomeDenied, denyNotSupported
 		s.record(ctx, ev)
 		return ErrNotSupported
@@ -595,7 +594,7 @@ func providerError(op string, err error) error {
 
 // ownerTransport sends requests with a credential not yet stored, for the
 // provider's ConnectHook: as a consumer's transport does, only to the
-// provider's hosts, never following redirects, but with no grant check.
+// provider's hosts, never following redirects, but with no authorization check.
 type ownerTransport struct{ cs credSender }
 
 func (t ownerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -633,7 +632,7 @@ func (s *Store) hookClient(
 		base = http.DefaultTransport
 	}
 	rt := base
-	if tc, ok := p.(TLSConfigurer); ok {
+	if tc := p.TLS; tc != nil {
 		var err error
 		if rt, err = tlsTransport(tc, src, base); err != nil {
 			return nil, nil, err

@@ -3,28 +3,17 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import {
-  Badge,
-  Button,
-  Field,
-  FieldDescription,
-  FieldLabel,
-  Input,
-  toast,
-} from "internal/components/ui";
-import { useForm } from "react-hook-form";
+import { Badge, toast } from "internal/components/ui";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import { slackConnectorQuery } from "@/lib/queries/connectors";
 import {
   linkSlackIdentities,
-  saveSlackApp,
   type SlackConnectorView,
 } from "@/server/fns/slackConnector";
 
-// The Slack connector: the admin creates an internal Slack app for the
-// workspace, saves its credentials here (they go to pear), installs it on
-// pear's consent page while authorizing the connectors, and links the
-// workspace's users to members.
+// The Slack connector: the admin authorizes the connectors and installs a
+// Slack app into the workspace on pear's consent page (the org's own app or
+// Habitat's, which pear keeps), then links the workspace's users to members.
 export function SlackConnector({ org }: { org: string }) {
   const { data } = useSuspenseQuery(slackConnectorQuery({ org }));
   return (
@@ -44,108 +33,20 @@ export function SlackConnector({ org }: { org: string }) {
         <dd className="font-mono break-all" data-testid="slack-request-url">
           {data.requestUrl}
         </dd>
-        <dt className="text-muted-foreground">OAuth redirect URL</dt>
-        <dd className="font-mono break-all" data-testid="slack-redirect-url">
-          {data.redirectUrl}
-        </dd>
       </dl>
       {data.connected ? (
         <ConnectedSlack org={org} view={data} />
       ) : (
-        <>
-          <SlackAppForm org={org} saved={data.app?.clientId ?? null} />
-          {data.app && (
-            <p className="text-muted-foreground text-sm">
-              Then authorize the connectors above and install the app into your
-              workspace on Habitat's consent page.
-            </p>
-          )}
-        </>
+        <p
+          className="text-muted-foreground text-sm"
+          data-testid="slack-next-step"
+        >
+          {data.available
+            ? "Authorize the connectors above and install the Slack app into your workspace on Habitat's consent page."
+            : "Habitat has no Slack app for this organization yet. An admin adds the organization's own on Habitat's client page."}
+        </p>
       )}
     </section>
-  );
-}
-
-interface AppValues {
-  clientId: string;
-  clientSecret: string;
-  signingSecret: string;
-}
-
-function SlackAppForm({ org, saved }: { org: string; saved: string | null }) {
-  const queryClient = useQueryClient();
-  const { register, handleSubmit } = useForm<AppValues>({
-    defaultValues: {
-      clientId: saved ?? "",
-      clientSecret: "",
-      signingSecret: "",
-    },
-  });
-  const save = useMutation({
-    mutationFn: (v: AppValues) => saveSlackApp({ data: { org, ...v } }),
-    onSuccess: () => {
-      toast.add({ type: "success", title: "Slack app saved" });
-      void queryClient.invalidateQueries({
-        queryKey: ["connectors", "slack", org],
-      });
-    },
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't save",
-        description: e.message,
-      }),
-  });
-  return (
-    <form
-      className="flex max-w-lg flex-col gap-4"
-      onSubmit={handleSubmit((v) => save.mutate(v))}
-    >
-      <p className="text-muted-foreground text-sm">
-        Create an app for your workspace at api.slack.com with the bot scopes
-        channels:read, channels:history, groups:read, groups:history, users:read
-        and users:read.email, the URLs above, and the message, member and
-        channel events. Then save its credentials here.
-      </p>
-      <Field>
-        <FieldLabel htmlFor="slack-client-id">Client ID</FieldLabel>
-        <Input
-          id="slack-client-id"
-          {...register("clientId", { required: true })}
-        />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="slack-client-secret">Client secret</FieldLabel>
-        <Input
-          id="slack-client-secret"
-          type="password"
-          autoComplete="off"
-          {...register("clientSecret", { required: true })}
-        />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="slack-signing-secret">Signing secret</FieldLabel>
-        <Input
-          id="slack-signing-secret"
-          type="password"
-          autoComplete="off"
-          {...register("signingSecret", { required: true })}
-        />
-        <FieldDescription>
-          The secrets are kept in Habitat's credential store; the connector
-          never sees them.
-        </FieldDescription>
-      </Field>
-      <div>
-        <Button
-          type="submit"
-          variant={saved ? "outline" : "default"}
-          disabled={save.isPending}
-        >
-          Save Slack app
-        </Button>
-      </div>
-    </form>
   );
 }
 

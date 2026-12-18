@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"gorm.io/gorm"
 
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/scope"
@@ -15,16 +14,13 @@ import (
 )
 
 // CredentialRolePolicyCollection holds the credential: permissions of each
-// role, one record per role under the role's ID.
+// role, one record per role under the role's ID. Members write it as they
+// write the role records beside it; see [recordWriteCheck.rolePolicy].
 const CredentialRolePolicyCollection = habitat_syntax.CredentialRolePolicyCollection
 
 // AdminCredentialPolicy is the credential permission of a group's admin role:
 // every action on every provider's credentials.
 const AdminCredentialPolicy = "credential:*?action=proxy&action=token&action=verify&action=manage"
-
-// ErrNotCredentialPermission is returned for a role policy entry that is not a
-// credential: scope.
-var ErrNotCredentialPermission = errors.New("atgrp: not a credential permission")
 
 const (
 	maxPolicyPermissions   = 100
@@ -39,15 +35,16 @@ func newCredentialRolePolicy(permissions []string) (spaces.MarshaledRecord, erro
 }
 
 // credentialScopes parses raws into credential: scopes. Strictly, an entry that
-// is not one is an [ErrNotCredentialPermission]; otherwise it is skipped, as a
-// stored policy's entries are, so it grants nothing.
+// is not one is an [ErrInvalidRecord]; otherwise it is skipped, as a stored
+// policy's entries are, so it grants nothing.
 func credentialScopes(group syntax.DID, raws []string, strict bool) ([]scope.Scope, error) {
 	var out []scope.Scope
 	for _, raw := range raws {
 		parsed, err := scope.Parse(raw, group)
 		if err != nil {
 			if strict {
-				return nil, fmt.Errorf("%w: %q: %w", ErrNotCredentialPermission, raw, err)
+				return nil, fmt.Errorf(
+					"%w: not a credential permission %q: %w", ErrInvalidRecord, raw, err)
 			}
 			continue
 		}
@@ -57,7 +54,8 @@ func credentialScopes(group syntax.DID, raws []string, strict bool) ([]scope.Sco
 				out = append(out, s)
 			default:
 				if strict {
-					return nil, fmt.Errorf("%w: %q", ErrNotCredentialPermission, raw)
+					return nil, fmt.Errorf(
+						"%w: not a credential permission %q", ErrInvalidRecord, raw)
 				}
 			}
 		}
@@ -95,77 +93,35 @@ func credentialPolicyScopes(group syntax.DID, record *spaces.Record) []scope.Sco
 	return out
 }
 
-// PutCredentialRolePolicy sets the credential permissions of role, which must
-// exist, replacing any it had. Every permission must be a credential: scope.
-// The record is written as the group.
-func (s *Store) PutCredentialRolePolicy(
-	ctx context.Context, group syntax.DID, role string, permissions []string,
-) error {
-	if err := validCredentialPermissions(group, permissions); err != nil {
-		return err
-	}
-	value, err := newCredentialRolePolicy(permissions)
-	if err != nil {
-		return err
-	}
-	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
-		store := s.WithTx(tx)
-		if _, err := store.getRole(ctx, group, role); errors.Is(err, spaces.ErrRecordNotFound) {
-			return fmt.Errorf("%w: %q", ErrRoleNotFound, role)
-		} else if err != nil {
-			return fmt.Errorf("get role %q: %w", role, err)
-		}
-		if _, _, err := store.spaces.PutRecord(
-			ctx, MembersSpace(group), group, CredentialRolePolicyCollection,
-			syntax.RecordKey(role), value,
-		); err != nil {
-			return fmt.Errorf("put credential policy of role %q: %w", role, err)
-		}
-		return nil
-	})
-}
-
-// DeleteCredentialRolePolicy removes the policy of role. There being none is
-// not an error.
-func (s *Store) DeleteCredentialRolePolicy(
+// deleteCredentialRolePolicy removes the policy of role, as the group. There
+// being none is not an error.
+func (s *Store) deleteCredentialRolePolicy(
 	ctx context.Context, group syntax.DID, role string,
 ) error {
 	return s.spaces.DeleteRecord(
 		ctx, MembersSpace(group), group, CredentialRolePolicyCollection, role)
 }
 
-// ListCredentialRolePolicies returns each stored policy's permissions by role
-// ID. A policy left behind by a role that no longer exists grants nothing, so
-// it is left out.
-func (s *Store) ListCredentialRolePolicies(
-	ctx context.Context, group syntax.DID,
-) (map[string][]string, error) {
-	roleCollection := syntax.NSID(RoleCollection)
-	roles, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &roleCollection)
+// storedCredentialPolicy returns the permissions of role's stored policy, or
+// none when it has no policy.
+func (s *Store) storedCredentialPolicy(
+	ctx context.Context, group syntax.DID, role string,
+) ([]string, error) {
+	record, err := s.spaces.GetRecord(
+		ctx, MembersSpace(group), group, CredentialRolePolicyCollection, syntax.RecordKey(role))
+	if errors.Is(err, spaces.ErrRecordNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("list roles: %w", err)
+		return nil, fmt.Errorf("get credential policy of role %q: %w", role, err)
 	}
-	exists := make(map[string]bool, len(roles))
-	for _, role := range roles {
-		exists[role.Rkey.String()] = true
+	var policy habitat_api.NetworkHabitatCredentialRolePolicy
+	if err := decodeRecord(
+		record.Value, CredentialRolePolicyCollection.String(), &policy,
+	); err != nil {
+		return nil, err
 	}
-	collection := CredentialRolePolicyCollection
-	records, err := s.spaces.ListRecords(ctx, MembersSpace(group), group, &collection)
-	if err != nil {
-		return nil, fmt.Errorf("list credential policies: %w", err)
-	}
-	policies := make(map[string][]string, len(records))
-	for _, record := range records {
-		if !exists[record.Rkey.String()] {
-			continue
-		}
-		var policy habitat_api.NetworkHabitatCredentialRolePolicy
-		if err := decodeRecord(record.Value, collection.String(), &policy); err != nil {
-			return nil, err
-		}
-		policies[record.Rkey.String()] = append([]string{}, policy.Permissions...)
-	}
-	return policies, nil
+	return policy.Permissions, nil
 }
 
 // AllowsCredential reports whether actor's roles in group permit action on

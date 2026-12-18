@@ -15,7 +15,6 @@ import (
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/encrypt"
-	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 )
@@ -65,52 +64,56 @@ func TestMigrateFromBeforeAccessTables(t *testing.T) {
 	require.NotZero(t, assignees, "the backfill projected the group's roles")
 }
 
-// pear migrate moves members' tokens from the old MCP token vault into the
-// credential store, so they stay connected.
-func TestMigrateMovesLegacyMCPCredentials(t *testing.T) {
+// pear migrate drops credential integrations without carrying data over:
+// mcp connections and OAuth MCP servers go; other connections and token
+// servers stay.
+func TestMigrateDeletesMCPOAuthData(t *testing.T) {
 	ctx := t.Context()
 	dsn := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
-	flags := append([]string{"pear", "migrate"}, testFlags(t, dsn)...)
-	cmd := &cli.Command{Flags: getFlags(), Commands: commands()}
-	require.NoError(t, cmd.Run(ctx, flags))
-
-	// A token server and a member's token, as the previous revision stored
-	// them.
 	d, err := db.New(dsn)
 	require.NoError(t, err)
-	const org, member = "did:web:org.example.com", "did:plc:member"
-	require.NoError(t, d.Exec(
-		"INSERT INTO mcp_servers (org_did, name, url, auth_type, generation, created_at, updated_at)"+
-			" VALUES (?, 'github', 'https://mcp.example.com/mcp', 'token', 'gen-1', ?, ?)",
-		org,
-		time.Now(),
-		time.Now(),
-	).Error)
-	kv, err := keyval.New(ctx, d)
-	require.NoError(t, err)
-	enc, err := keyval.NewEncrypted(kv, encrypt.TestKey)
-	require.NoError(t, err)
-	require.NoError(t, enc.Namespace("mcp_oauth_tokens").PutEncrypted(
-		ctx, org+"|github|"+member,
-		struct {
-			Generation, AccessToken, TokenType string
-		}{Generation: "gen-1", AccessToken: "pat", TokenType: "Bearer"},
-		keyval.NoExpiry,
-	))
 	sqlDB, err := d.DB()
 	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, sqlDB,
+		os.DirFS("migrations/sqlite"))
+	require.NoError(t, err)
+	// The last version before credential_clients.
+	_, err = provider.UpTo(ctx, 20261218040519)
+	require.NoError(t, err)
+
+	const org = "did:web:org.example.com"
+	now := time.Now()
+	for _, c := range []struct{ id, provider, member string }{
+		{"c-mcp", "mcp", "did:plc:member"},
+		{"c-openai", "openai.com", ""},
+	} {
+		require.NoError(t, d.Exec(
+			"INSERT INTO credential_connections (id, org_did, member_did, provider, name,"+
+				" status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)",
+			c.id, org, c.member, c.provider, c.id, now, now,
+		).Error)
+	}
+	for _, s := range []struct{ name, authType string }{
+		{"linear", "oauth"}, {"github", "token"},
+	} {
+		require.NoError(t, d.Exec(
+			"INSERT INTO mcp_servers (org_did, name, url, auth_type, generation, created_at,"+
+				" updated_at) VALUES (?, ?, 'https://mcp.example.com/mcp', ?, 'g', ?, ?)",
+			org, s.name, s.authType, now, now,
+		).Error)
+	}
 	require.NoError(t, sqlDB.Close())
 
-	cmd = &cli.Command{Flags: getFlags(), Commands: commands()}
-	require.NoError(t, cmd.Run(ctx, flags))
+	cmd := &cli.Command{Flags: getFlags(), Commands: commands()}
+	require.NoError(t, cmd.Run(ctx, append([]string{"pear", "migrate"}, testFlags(t, dsn)...)))
 
 	d, err = db.New(dsn)
 	require.NoError(t, err)
-	var conns int64
-	require.NoError(t, d.Table("credential_connections").
-		Where("org_did = ? AND member_did = ? AND name = ?", org, member, "mcp:github").
-		Count(&conns).Error)
-	require.EqualValues(t, 1, conns)
+	var conns, servers []string
+	require.NoError(t, d.Table("credential_connections").Pluck("id", &conns).Error)
+	require.Equal(t, []string{"c-openai"}, conns)
+	require.NoError(t, d.Table("mcp_servers").Pluck("name", &servers).Error)
+	require.Equal(t, []string{"github"}, servers)
 }
 
 // pear migrate moves LLM connections' legacy API keys into the credential

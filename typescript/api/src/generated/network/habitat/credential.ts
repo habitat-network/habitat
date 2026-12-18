@@ -3,12 +3,12 @@
  */
 
 export * as defs from "./credential/defs.js";
-export * as deleteRolePolicy from "./credential/deleteRolePolicy.js";
+export * as deleteClient from "./credential/deleteClient.js";
+export * as disconnect from "./credential/disconnect.js";
+export * as listClients from "./credential/listClients.js";
 export * as listConnections from "./credential/listConnections.js";
-export * as listIntegrations from "./credential/listIntegrations.js";
-export * as listRolePolicies from "./credential/listRolePolicies.js";
+export * as listProviders from "./credential/listProviders.js";
+export * as listUsable from "./credential/listUsable.js";
 export * as proxy from "./credential/proxy.js";
-export * as putIntegration from "./credential/putIntegration.js";
-export * as putRolePolicy from "./credential/putRolePolicy.js";
 export * as rolePolicy from "./credential/rolePolicy.js";
 export * as verifyWebhook from "./credential/verifyWebhook.js";

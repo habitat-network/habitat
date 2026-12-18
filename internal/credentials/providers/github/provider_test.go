@@ -1,14 +1,12 @@
-package github
+package github_test
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
@@ -17,18 +15,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 )
 
 var now = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 
 type testApp struct {
 	key    *rsa.PrivateKey
-	config credentials.IntegrationConfig
+	client credentials.Client
 }
 
 func newApp(t *testing.T) testApp {
@@ -38,15 +36,15 @@ func newApp(t *testing.T) testApp {
 	pemKey := pem.EncodeToMemory(&pem.Block{
 		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
 	})
-	secret, err := cbor.Marshal(map[string]string{
-		PrivateKeyField: string(pemKey), WebhookSecretField: "whsec", SlugField: "acme-habitat",
+	secret, err := github.EncodeSecret(github.AppSecret{
+		PrivateKey: string(pemKey), WebhookSecret: "whsec", Slug: "acme-habitat",
 	})
 	require.NoError(t, err)
-	return testApp{key: key, config: credentials.IntegrationConfig{ClientID: "Iv1.abc", Secret: secret}}
+	return testApp{key: key, client: credentials.Client{ID: "Iv1.abc", Secret: secret}}
 }
 
 func newProvider(api string) credentials.Provider {
-	return New(Config{WebHost: "github.com", APIHost: api, Now: func() time.Time { return now }})
+	return github.New(github.Config{APIHost: api, Now: func() time.Time { return now }})
 }
 
 // apiServer is GitHub's API for installation 42: it checks the app's JWT and
@@ -80,16 +78,48 @@ func apiServer(t *testing.T, app testApp, installed *bool) *httptest.Server {
 	return srv
 }
 
-func TestGitHubProviderHostsIsTheAPI(t *testing.T) {
-	hosts, err := newProvider("api.github.com").Hosts(nil, nil)
+func TestGitHubProviderFields(t *testing.T) {
+	p := github.New(github.Config{})
+	require.Equal(t, credentials.ProviderID("github.com"), p.ID)
+	require.Equal(t, "GitHub", p.Name)
+	require.Equal(t, github.App, p.App)
+	require.Equal(t, "https://api.githubcopilot.com/mcp/", p.MCPURL)
+	require.Equal(
+		t,
+		[]credentials.Field{{Name: "token", Label: "Personal access token", Secret: true}},
+		p.Form.Fields(),
+	)
+	hosts, err := p.Hosts(nil)
 	require.NoError(t, err)
-	require.Equal(t, []credentials.HostRule{"api.github.com"}, hosts)
+	require.Equal(t, []credentials.HostRule{"api.github.com", "api.githubcopilot.com"}, hosts)
+	_, err = credentials.NewRegistry(p)
+	require.NoError(t, err)
 }
 
-func TestGitHubProviderBeginSendsToTheAppsInstallPage(t *testing.T) {
-	p := newProvider("api.github.com").(credentials.RedirectConnector)
-	authURL, _, err := p.Begin(context.Background(), credentials.BeginInput{
-		State: "st", RedirectURI: "https://pear.example/cb", Integration: newApp(t).config,
+func TestGitHubProviderMemberTokenIsABearerToken(t *testing.T) {
+	p := github.New(github.Config{})
+	_, _, err := p.Form.Submit(t.Context(), map[string]string{}, credentials.Client{})
+	require.Error(t, err)
+	cred, params, err := p.Form.Submit(
+		t.Context(), map[string]string{"token": "ghp_1"}, credentials.Client{},
+	)
+	require.NoError(t, err)
+	require.Empty(t, params)
+
+	r, err := http.NewRequest(http.MethodGet, "https://api.github.com/user", http.NoBody)
+	require.NoError(t, err)
+	require.NoError(t, p.Authorizer.Authorize(r, credentials.Source{Credential: cred}))
+	require.Equal(t, "Bearer ghp_1", r.Header.Get("Authorization"))
+
+	// A pasted token has no installation to mint a new one from.
+	_, err = p.Refresher.Refresh(t.Context(), nil, credentials.Source{Credential: cred})
+	require.ErrorIs(t, err, credentials.ErrReauthRequired)
+}
+
+func TestGitHubProviderBeginSendsAnOrgToTheAppsInstallPage(t *testing.T) {
+	p := newProvider("api.github.com")
+	authURL, _, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
+		State: "st", RedirectURI: "https://pear.example/cb", Client: newApp(t).client,
 	})
 	require.NoError(t, err)
 	u, err := url.Parse(authURL)
@@ -99,10 +129,14 @@ func TestGitHubProviderBeginSendsToTheAppsInstallPage(t *testing.T) {
 	require.Equal(t, "st", u.Query().Get("state"))
 }
 
-func TestGitHubProviderBeginNeedsTheSlug(t *testing.T) {
-	p := newProvider("api.github.com").(credentials.RedirectConnector)
-	_, _, err := p.Begin(context.Background(), credentials.BeginInput{
-		State: "st", Integration: credentials.IntegrationConfig{ClientID: "Iv1.abc"},
+func TestGitHubProviderBeginRefusesAMemberOrAnAppWithNoSlug(t *testing.T) {
+	p := newProvider("api.github.com")
+	_, _, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
+		State: "st", Member: "did:plc:alice", Client: newApp(t).client,
+	})
+	require.ErrorIs(t, err, github.ErrMemberInstall)
+	_, _, err = p.Redirect.Begin(t.Context(), credentials.BeginInput{
+		State: "st", Client: credentials.Client{ID: "Iv1.abc"},
 	})
 	require.Error(t, err)
 }
@@ -112,19 +146,20 @@ func TestGitHubProviderCompleteMintsAnInstallationToken(t *testing.T) {
 	installed := true
 	srv := apiServer(t, app, &installed)
 	p := newProvider(srv.Listener.Addr().String())
-	cred, params, err := p.(credentials.RedirectConnector).Complete(context.Background(), credentials.CompleteInput{
-		Callback:    url.Values{"installation_id": {"42"}, "setup_action": {"install"}},
-		Integration: app.config,
-		Client:      srv.Client(),
+	cred, params, err := p.Redirect.Complete(t.Context(), credentials.CompleteInput{
+		Callback:   url.Values{"installation_id": {"42"}, "setup_action": {"install"}},
+		Client:     app.client,
+		HTTPClient: srv.Client(),
 	})
 	require.NoError(t, err)
 	require.Equal(t, time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC), cred.ExpiresAt)
 	require.Equal(t, credentials.Params{
-		InstallationParam: "42", AccountParam: "acme", AccountTypeParam: "Organization",
+		github.InstallationParam: "42", credentials.AccountParam: "acme",
+		github.AccountTypeParam: "Organization",
 	}, params)
 
 	req := httptest.NewRequest(http.MethodGet, "https://api.github.com/orgs/acme", nil)
-	require.NoError(t, p.Authorize(req, credentials.Source{Credential: cred}))
+	require.NoError(t, p.Authorizer.Authorize(req, credentials.Source{Credential: cred}))
 	require.Equal(t, "Bearer ghs_1", req.Header.Get("Authorization"))
 }
 
@@ -132,14 +167,14 @@ func TestGitHubProviderCompleteRefusesAPendingOrMissingInstall(t *testing.T) {
 	app := newApp(t)
 	installed := true
 	srv := apiServer(t, app, &installed)
-	p := newProvider(srv.Listener.Addr().String()).(credentials.RedirectConnector)
+	p := newProvider(srv.Listener.Addr().String())
 	for _, cb := range []url.Values{
 		{"setup_action": {"install"}},
 		{"installation_id": {"42"}, "setup_action": {"request"}},
 		{"installation_id": {"../x"}, "setup_action": {"install"}},
 	} {
-		_, _, err := p.Complete(context.Background(), credentials.CompleteInput{
-			Callback: cb, Integration: app.config, Client: srv.Client(),
+		_, _, err := p.Redirect.Complete(t.Context(), credentials.CompleteInput{
+			Callback: cb, Client: app.client, HTTPClient: srv.Client(),
 		})
 		require.Error(t, err, "callback %v", cb)
 	}
@@ -149,31 +184,29 @@ func TestGitHubProviderRefreshMintsAgainUntilUninstalled(t *testing.T) {
 	app := newApp(t)
 	installed := true
 	srv := apiServer(t, app, &installed)
-	p := newProvider(srv.Listener.Addr().String()).(credentials.Refresher)
+	p := newProvider(srv.Listener.Addr().String())
 	src := credentials.Source{
-		Params: credentials.Params{InstallationParam: "42"}, Integration: app.config,
+		Params: credentials.Params{github.InstallationParam: "42"}, Client: app.client,
 	}
-	cred, err := p.Refresh(context.Background(), srv.Client(), src)
+	cred, err := p.Refresher.Refresh(t.Context(), srv.Client(), src)
 	require.NoError(t, err)
-	var data struct{ Token string }
-	require.NoError(t, json.Unmarshal(cred.Data, &data))
-	require.Equal(t, "ghs_1", data.Token)
+	require.Equal(t, "ghs_1", string(cred.Data))
 
 	installed = false
-	_, err = p.Refresh(context.Background(), srv.Client(), src)
+	_, err = p.Refresher.Refresh(t.Context(), srv.Client(), src)
 	require.ErrorIs(t, err, credentials.ErrReauthRequired)
 }
 
 func TestGitHubProviderVerifiesTheWebhookSignature(t *testing.T) {
 	app := newApp(t)
-	p := newProvider("api.github.com").(credentials.WebhookVerifier)
+	p := newProvider("api.github.com")
 	body := []byte(`{"action":"opened"}`)
 	mac := hmac.New(sha256.New, []byte("whsec"))
 	mac.Write(body)
-	src := credentials.Source{Integration: app.config}
+	src := credentials.Source{Client: app.client}
 
 	good := http.Header{"X-Hub-Signature-256": {"sha256=" + hex.EncodeToString(mac.Sum(nil))}}
-	require.NoError(t, p.VerifyWebhook(src, body, good))
+	require.NoError(t, p.Verifier.VerifyWebhook(src, body, good))
 	bad := http.Header{"X-Hub-Signature-256": {"sha256=00"}}
-	require.ErrorIs(t, p.VerifyWebhook(src, body, bad), credentials.ErrInvalidSignature)
+	require.ErrorIs(t, p.Verifier.VerifyWebhook(src, body, bad), credentials.ErrInvalidSignature)
 }

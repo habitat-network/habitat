@@ -138,6 +138,13 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.search.addCollection", search.AddCollection)
 	handle("/xrpc/network.habitat.search.removeCollection", search.RemoveCollection)
 
+	// Credentials
+	handle("/xrpc/network.habitat.credential.listProviders", credential.ListProviders)
+	handle("/xrpc/network.habitat.credential.listConnections", credential.ListConnections)
+	handle("/xrpc/network.habitat.credential.disconnect", credential.Disconnect)
+	handle("/xrpc/network.habitat.credential.listClients", credential.ListClients)
+	handle("/xrpc/network.habitat.credential.deleteClient", credential.DeleteClient)
+
 	// MCP gateway
 	handle("/xrpc/network.habitat.mcp.addServer", mcp.AddServer)
 	handle("/xrpc/network.habitat.mcp.updateServer", mcp.UpdateServer)
@@ -149,12 +156,12 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.mcp.debug", mcp.Debug)
 	handle(mcpgateway.OAuthCallbackPath, mcp.OAuthCallback).Methods(http.MethodGet)
 
-	// LLM connections
-	handle("/xrpc/network.habitat.credential.listConnections", credential.ListConnections).Methods(http.MethodGet)
-	handle("/xrpc/network.habitat.credential.putIntegration", credential.PutIntegration)
-	handle("/xrpc/network.habitat.credential.listIntegrations", credential.ListIntegrations).Methods(http.MethodGet)
+	// Credentials an app uses as the group, by its session's scopes
+	handle("/xrpc/network.habitat.credential.listUsable", credential.ListUsable).Methods(http.MethodGet)
 	handle("/xrpc/network.habitat.credential.proxy", credential.Proxy)
 	handle("/xrpc/network.habitat.credential.verifyWebhook", credential.VerifyWebhook)
+
+	// LLM connections
 	handle("/xrpc/network.habitat.llm.addConnection", llm.AddConnection)
 	handle("/xrpc/network.habitat.llm.updateConnection", llm.UpdateConnection)
 	handle("/xrpc/network.habitat.llm.removeConnection", llm.RemoveConnection)
@@ -163,11 +170,6 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle(llm.ModelsPath, llm.ListModels).Methods(http.MethodGet)
 	handle(llm.ChatCompletionsPath, llm.CreateChatCompletion).
 		Methods(http.MethodPost)
-
-	// Credential role policies
-	handle("/xrpc/network.habitat.credential.putRolePolicy", credential.PutRolePolicy)
-	handle("/xrpc/network.habitat.credential.deleteRolePolicy", credential.DeleteRolePolicy)
-	handle("/xrpc/network.habitat.credential.listRolePolicies", credential.ListRolePolicies)
 
 	// Relationships
 	handle("/xrpc/network.habitat.relationship.setUserRelation", relationship.SetUserRelation)

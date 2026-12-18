@@ -7,6 +7,7 @@ type NetworkHabitatCredentialProxyInput struct {
 	Body       string                               `json:"body,omitempty"`
 	Connection string                               `json:"connection"`
 	Headers    []NetworkHabitatCredentialDefsHeader `json:"headers,omitempty"`
+	Host       string                               `json:"host,omitempty"`
 	Method     string                               `json:"method"`
 	Path       string                               `json:"path"`
 }

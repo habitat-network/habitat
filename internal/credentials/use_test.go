@@ -27,10 +27,8 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 )
 
-const externalApp = credentials.ConsumerID("did:web:app.example.com")
-
 // useEnv is a store whose fake provider allows 127.0.0.1, holding one org
-// connection granted to a consumer.
+// connection used by a consumer.
 type useEnv struct {
 	s    *credentials.Store
 	fake *credtest.FakeProvider
@@ -41,16 +39,14 @@ type useEnv struct {
 func newUseEnv(
 	t *testing.T,
 	consumer credentials.ConsumerID,
-	actions []credentials.Action,
 	opts ...credentials.Option,
 ) *useEnv {
 	t.Helper()
 	s, _, fake := newStore(t, opts...)
 	fake.Host = "127.0.0.1"
-	id, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "c", nil,
+	id, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "c", nil,
 		credentials.Credential{Data: []byte("tok-1"), ExpiresAt: time.Now().Add(time.Hour)})
 	require.NoError(t, err)
-	require.NoError(t, s.Grant(t.Context(), orgA, id, consumer, actions, alice))
 	return &useEnv{s: s, fake: fake, conn: id, u: use(orgA, id, consumer)}
 }
 
@@ -58,7 +54,6 @@ func newUseEnv(
 func proxyEnv(t *testing.T, ts *httptest.Server) *useEnv {
 	t.Helper()
 	return newUseEnv(t, credentials.ConsumerMCPGateway,
-		[]credentials.Action{credentials.ActionProxy},
 		credentials.WithHTTPClients(ts.Client(), ts.Client()))
 }
 
@@ -176,7 +171,7 @@ func TestTransportRejectsOtherHost(t *testing.T) {
 		require.ErrorIs(t, err, credentials.ErrHostNotAllowed)
 	})
 	t.Run("external consumer over http", func(t *testing.T) {
-		ext := newUseEnv(t, externalApp, []credentials.Action{credentials.ActionProxy},
+		ext := newUseEnv(t, externalApp,
 			credentials.WithHTTPClients(ts.Client(), ts.Client()))
 		url := "http://" + strings.TrimPrefix(ts.URL, "https://") + "/"
 		_, err := roundTrip(t, transport(t, ext), newRequest(t, http.MethodGet, url, nil))
@@ -298,11 +293,11 @@ func TestTransportBodyVisibleToAuthorize(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
-func TestTransportRevokedMidUse(t *testing.T) {
+func TestTransportDeletedMidUse(t *testing.T) {
 	ts, seen := newServer(t, nil)
 	e := proxyEnv(t, ts)
 	rt := transport(t, e)
-	require.NoError(t, e.s.Revoke(t.Context(), orgA, e.conn, e.u.Consumer, alice))
+	require.NoError(t, e.s.DeleteConnection(t.Context(), orgA, e.conn, alice))
 
 	_, err := roundTrip(t, rt, newRequest(t, http.MethodGet, ts.URL+"/", nil))
 	require.ErrorIs(t, err, credentials.ErrDenied)
@@ -379,7 +374,7 @@ func TestTransportTLSConfig(t *testing.T) {
 
 func TestExternalConsumerPrivateHostRefused(t *testing.T) {
 	ts, seen := newServer(t, nil)
-	e := newUseEnv(t, externalApp, []credentials.Action{credentials.ActionProxy})
+	e := newUseEnv(t, externalApp)
 
 	_, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
 	require.ErrorIs(t, err, httpx.ErrNonPublicAddress)
@@ -390,14 +385,9 @@ func TestExternalConsumerPrivateHostRefused(t *testing.T) {
 	require.Equal(t, "upstream_error", evs[0].Detail)
 }
 
-func TestAccessTokenNeedsGrant(t *testing.T) {
-	e := newUseEnv(t, externalApp, []credentials.Action{credentials.ActionProxy})
+func TestAccessToken(t *testing.T) {
+	e := newUseEnv(t, externalApp)
 	e.fake.Exports = true
-	_, err := e.s.AccessToken(t.Context(), e.u)
-	require.ErrorIs(t, err, credentials.ErrDenied)
-
-	require.NoError(t, e.s.Grant(t.Context(), orgA, e.conn, externalApp,
-		[]credentials.Action{credentials.ActionToken}, alice))
 	tok, err := e.s.AccessToken(t.Context(), e.u)
 	require.NoError(t, err)
 	require.Equal(t, "tok-1", tok.AccessToken)
@@ -411,11 +401,9 @@ func TestAccessTokenNeedsGrant(t *testing.T) {
 func TestAccessTokenNonExpiringRefused(t *testing.T) {
 	s, _, fake := newStore(t)
 	fake.Exports = true
-	id, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "c", nil,
+	id, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "c", nil,
 		credentials.Credential{Data: []byte("api-key")})
 	require.NoError(t, err)
-	require.NoError(t, s.Grant(t.Context(), orgA, id, externalApp,
-		[]credentials.Action{credentials.ActionToken}, alice))
 
 	tok, err := s.AccessToken(t.Context(), use(orgA, id, externalApp))
 	require.ErrorIs(t, err, credentials.ErrNotSupported)
@@ -423,7 +411,7 @@ func TestAccessTokenNonExpiringRefused(t *testing.T) {
 }
 
 func TestVerifyWebhook(t *testing.T) {
-	e := newUseEnv(t, externalApp, []credentials.Action{credentials.ActionVerify})
+	e := newUseEnv(t, externalApp)
 	body := []byte(`{"event":"push"}`)
 	headers := http.Header{"X-Signature": {"sig"}}
 
@@ -439,10 +427,6 @@ func TestVerifyWebhook(t *testing.T) {
 	ev = lastEvent(t, e.s, orgA)
 	require.Equal(t, "verify", ev.Action)
 	require.Equal(t, "denied", ev.Outcome)
-
-	other := use(orgA, e.conn, "did:web:other.example.com")
-	err = e.s.VerifyWebhook(t.Context(), other, body, headers)
-	require.ErrorIs(t, err, credentials.ErrDenied)
 }
 
 func TestTransportBodyTooLarge(t *testing.T) {
@@ -516,7 +500,6 @@ func TestTransport401RefreshFailureRecorded(t *testing.T) {
 func TestTransportRefreshDenialRecorded(t *testing.T) {
 	ts, seen := newServer(t, nil)
 	e := newUseEnv(t, credentials.ConsumerMCPGateway,
-		[]credentials.Action{credentials.ActionProxy},
 		credentials.WithHTTPClients(ts.Client(), ts.Client()),
 		credentials.WithRefreshMargin(2*time.Hour))
 	e.fake.RefreshFunc = func(credentials.Source) (credentials.Credential, error) {

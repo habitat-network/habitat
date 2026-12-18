@@ -65,17 +65,15 @@ type Config struct {
 	// Google is the OAuth app members sign in with Google through; empty
 	// turns that sign-in off.
 	Google OAuthApp
-	// MCPGoogle and MCPSlack are the OAuth apps pear connects the Google and
-	// Slack MCP server presets with.
-	MCPGoogle OAuthApp
-	MCPSlack  OAuthApp
-	// SlackConnector is the Slack app connectors install into workspaces.
-	SlackConnector SlackApp
-	// GitHub is where the github credential provider finds GitHub.
-	GitHub GitHubHosts
-	// DriveHost, if set, is a fake Google serving the drive credential
-	// provider's OAuth pages and APIs. Unset means Google's own hosts.
-	DriveHost string
+	// CredentialGoogle, CredentialSlack and CredentialGitHub are Habitat's
+	// shared clients for the Google, Slack and GitHub apps; orgs may
+	// register their own. An empty ClientID leaves that app to orgs' own
+	// clients.
+	CredentialGoogle OAuthApp
+	CredentialSlack  SlackApp
+	CredentialGitHub GitHubApp
+	// SourceHosts move vendors to fakes in test beds.
+	SourceHosts SourceHosts
 	// MCPTextOverrides serves the MCP server's tool text overrides.
 	MCPTextOverrides bool
 	// Decisions picks MCP tools with a model when URL is set.
@@ -86,18 +84,40 @@ type Config struct {
 	Rerank Rerank
 }
 
-// GitHubHosts are GitHub's web and API hosts: github.com and
-// api.github.com, or a fake in test beds. Each group brings its own GitHub
-// App (an integration), so pear holds no app of its own.
-type GitHubHosts struct {
-	Web string
-	API string
+// SourceHosts are where the credential providers find their vendors. An
+// empty host is the vendor's own; test beds point them at fakes.
+type SourceHosts struct {
+	// Slack serves Slack's OAuth pages and Web API.
+	Slack string
+	// GitHubWeb serves GitHub Apps' install pages, GitHubAPI the REST API.
+	GitHubWeb, GitHubAPI string
+	// Google serves Google's OAuth pages, token endpoint and every product's
+	// API.
+	Google string
+}
+
+// GitHubApp is a GitHub App: its client ID, the private key it signs its
+// JWTs with, the secret its webhooks are signed with, and its slug, which
+// names its install page.
+type GitHubApp struct {
+	ClientID      string
+	PrivateKey    string
+	WebhookSecret string
+	Slug          string
 }
 
 // OAuthApp is an OAuth client registered with another service.
 type OAuthApp struct {
 	ClientID string
 	Secret   string
+}
+
+// SlackApp is Habitat's Slack app: its OAuth client and the signing secret
+// that verifies Slack's webhooks.
+type SlackApp struct {
+	ClientID      string
+	Secret        string
+	SigningSecret string
 }
 
 // Decisions configures the model that picks which MCP tools a call sees.
@@ -137,13 +157,3 @@ func (c Config) Origin() string { return "https://" + c.Domain }
 
 // HostDID is pear's own DID.
 func (c Config) HostDID() syntax.DID { return syntax.DID("did:web:" + c.Domain) }
-
-// SlackApp is the Slack app connections to Slack workspaces are made with,
-// and where Slack is.
-type SlackApp struct {
-	OAuthApp
-	// SigningSecret verifies the app's Events API requests.
-	SigningSecret string
-	// Host serves Slack's OAuth pages and Web API.
-	Host string
-}

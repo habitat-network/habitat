@@ -52,7 +52,6 @@ func adminPermissions() []string {
 var (
 	ErrInvalidRecord = errors.New("invalid Atmosphere Groups record")
 	ErrLastAdmin     = errors.New("last group administrator")
-	ErrRoleNotFound  = errors.New("atgrp: role not found")
 )
 
 // Store manages a group's role and membership records. It doesn't fall back

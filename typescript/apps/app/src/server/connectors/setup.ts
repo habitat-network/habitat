@@ -183,7 +183,7 @@ const usableConnections = Effect.fn("usableConnections")(function* (
   const xrpc = yield* Xrpc;
   const { connections } = yield* xrpc
     .asGroup(org)
-    .call(network.habitat.credential.listConnections.main);
+    .call(network.habitat.credential.listUsable.main);
   return new Map(
     specs.map((s) => [
       s.id,

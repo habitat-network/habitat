@@ -3,7 +3,6 @@
  */
 
 import { l } from "@atproto/lex";
-import * as CredentialDefs from "./defs.defs.js";
 
 const $nsid = "network.habitat.credential.listConnections";
 
@@ -11,16 +10,16 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-export const $params = /*#__PURE__*/ l.params();
+export const $params = /*#__PURE__*/ l.params({"org":/*#__PURE__*/ l.string({"format":"did"})});
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $output = /*#__PURE__*/ l.jsonPayload({"connections":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<CredentialDefs.Connection>((() => CredentialDefs.connection) as any), )});
+export const $output = /*#__PURE__*/ l.jsonPayload({"connections":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<Connection>((() => connection) as any), )});
 
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** List the group's connections the calling app may use: those its org session's credential scopes and the current roles of the member who authorized it both allow, with the actions allowed on each. Credentials are never returned. Requires an app's org session. */
+/** List an org's connections and the caller's own member connections, leaving out those of providers that serve only Habitat's own gateways. Never returns a credential. Requires service-auth. Callable by any org member. */
 const main = /*#__PURE__*/ l.query($nsid, $params, $output);
 
 export { main };
@@ -30,3 +29,31 @@ const $lxm = $nsid;
 type $lxm = typeof $lxm;
 
 export { $lxm };
+
+type Connection = { $type?: "network.habitat.credential.listConnections#connection";"id":string;
+
+  /**
+   * The ID of the connection's provider.
+   */
+  "provider":string;"name":string;
+
+  /**
+   * The vendor account the connection signed in as (a Slack team, a Google email), when the provider reports one.
+   */
+  "account"?:string;
+
+  /**
+   * Whether the connection is the org's or the caller's own.
+   */
+  "owner":"org" | "member" | l.UnknownString;"status":"active" | "needs_reauth" | "revoked" | l.UnknownString;
+
+  /**
+   * Whether the connection was made with the org's own OAuth client rather than Habitat's.
+   */
+  "ownClient":boolean };
+
+export type { Connection };
+
+const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"provider":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"account":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"owner":/*#__PURE__*/ l.string<{"knownValues":["org","member"]}>(),"status":/*#__PURE__*/ l.string<{"knownValues":["active","needs_reauth","revoked"]}>(),"ownClient":/*#__PURE__*/ l.boolean()}));
+
+export { connection };

@@ -2,7 +2,6 @@ package credentials_test
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/credtest"
 )
 
 const alice = syntax.DID("did:plc:alice")
@@ -23,15 +23,6 @@ type pausedSet map[credentials.ConsumerID]bool
 func (p pausedSet) Paused(_ context.Context, _ syntax.DID, c credentials.ConsumerID) (bool, error) {
 	return p[c], nil
 }
-
-// bareProvider implements only Provider.
-type bareProvider struct{}
-
-func (bareProvider) ID() credentials.ProviderID { return "bare" }
-func (bareProvider) Hosts(credentials.Params, credentials.Params) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{"api.example.com"}, nil
-}
-func (bareProvider) Authorize(*http.Request, credentials.Source) error { return nil }
 
 func newConn(
 	t *testing.T,
@@ -74,111 +65,53 @@ func requireDenied(
 	require.Equal(t, string(a), ev.Action)
 }
 
-func TestGrantTokenNeedsExporter(t *testing.T) {
-	reg, err := credentials.NewRegistry(bareProvider{})
-	require.NoError(t, err)
-	s := newStoreWithRegistry(t, reg)
-	id := newConn(t, s, orgA, "", "bare")
-	for _, a := range []credentials.Action{credentials.ActionToken, credentials.ActionVerify} {
-		err = s.Grant(t.Context(), orgA, id, "app:x", []credentials.Action{a}, alice)
-		require.ErrorIs(t, err, credentials.ErrNotSupported)
-	}
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy}, alice))
-}
+const (
+	bob         = syntax.DID("did:plc:bob")
+	externalApp = credentials.ConsumerID("https://app.example/client.json")
+)
 
-func TestGrantEmptyActions(t *testing.T) {
+func TestAuthorizeOrgConnectionNeedsNoGrant(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.Error(t, s.Grant(t.Context(), orgA, id, "app:x", nil, alice))
-}
-
-func TestGrantMemberConnectionExternalDenied(t *testing.T) {
-	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, alice, "fake")
-	err := s.Grant(
-		t.Context(),
-		orgA,
-		id,
-		"app:x",
-		[]credentials.Action{credentials.ActionProxy},
-		alice,
-	)
-	require.ErrorIs(t, err, credentials.ErrDenied)
-	require.NoError(t, s.Grant(t.Context(), orgA, id, credentials.ConsumerLLMGateway,
-		[]credentials.Action{credentials.ActionProxy}, alice))
-}
-
-func TestGrantReplacesAndLists(t *testing.T) {
-	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy, credentials.ActionToken}, alice))
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionVerify}, alice))
-	gs, err := s.ListGrants(t.Context(), orgA, id)
-	require.NoError(t, err)
-	require.Len(t, gs, 1)
-	require.Equal(t, []credentials.Action{credentials.ActionVerify}, gs[0].Actions)
-	require.Equal(t, alice, gs[0].GrantedBy)
-	require.Equal(t, "grant", lastEvent(t, s, orgA).Action)
-
-	_, err = s.ListGrants(t.Context(), orgB, id)
-	require.ErrorIs(t, err, credentials.ErrNotFound)
-}
-
-func TestAuthorizeOk(t *testing.T) {
-	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy}, alice))
+	id := newConn(t, s, orgA, "", "fake.example")
 	got, err := s.Authorize(
 		t.Context(),
-		credentials.Use{Org: orgA, Connection: id, Consumer: "app:x"},
+		credentials.Use{Org: orgA, Connection: id, Consumer: externalApp},
 		credentials.ActionProxy,
 	)
 	require.NoError(t, err)
 	require.Equal(t, id, got)
 }
 
-func TestAuthorizeNoGrant(t *testing.T) {
-	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	requireDenied(t, s, use(orgA, id, "app:x"), credentials.ActionProxy, "no_grant")
+func TestAuthorizeExternalConsumerDeniedMemberConnection(t *testing.T) {
+	s, _, _ := newStore(t, credentials.WithMembership(members{alice: true}))
+	id := newConn(t, s, orgA, alice, "fake.example")
+	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "not_owner")
 }
 
-func TestAuthorizeActionMissing(t *testing.T) {
-	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy}, alice))
-	requireDenied(t, s, use(orgA, id, "app:x"), credentials.ActionToken, "no_grant")
+func TestAuthorizeInternalConsumerDeniedOtherMember(t *testing.T) {
+	s, _, _ := newStore(t, credentials.WithMembership(members{alice: true, bob: true}))
+	id := newConn(t, s, orgA, alice, "fake.example")
+	u := use(orgA, id, credentials.ConsumerMCPGateway)
+	u.Actor = bob
+	requireDenied(t, s, u, credentials.ActionProxy, "not_owner")
+
+	u.Actor = ""
+	requireDenied(t, s, u, credentials.ActionProxy, "not_owner")
 }
 
-func TestAuthorizeInactive(t *testing.T) {
-	s, db, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy}, alice))
-	require.NoError(t, db.Exec(
-		"UPDATE credential_connections SET status = ? WHERE id = ?", "needs_reauth", id).Error)
-	requireDenied(t, s, use(orgA, id, "app:x"), credentials.ActionProxy, "inactive")
+func TestAuthorizeInternalConsumerOwnConnection(t *testing.T) {
+	s, _, _ := newStore(t, credentials.WithMembership(members{alice: true}))
+	id := newConn(t, s, orgA, alice, "fake.example")
+	got, err := s.Authorize(t.Context(),
+		use(orgA, id, credentials.ConsumerMCPGateway), credentials.ActionProxy)
+	require.NoError(t, err)
+	require.Equal(t, id, got)
 }
 
-func TestAuthorizePaused(t *testing.T) {
-	s, _, _ := newStore(t, credentials.WithConsumerStatus(pausedSet{"app:x": true}))
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy}, alice))
-	requireDenied(t, s, use(orgA, id, "app:x"), credentials.ActionProxy, "paused")
-}
-
-func TestAuthorizeMemberLeft(t *testing.T) {
+func TestAuthorizeDepartedMemberDenied(t *testing.T) {
 	m := members{alice: true}
 	s, _, _ := newStore(t, credentials.WithMembership(m))
-	id := newConn(t, s, orgA, alice, "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, credentials.ConsumerMCPGateway,
-		[]credentials.Action{credentials.ActionProxy}, alice))
+	id := newConn(t, s, orgA, alice, "fake.example")
 	u := use(orgA, id, credentials.ConsumerMCPGateway)
 	_, err := s.Authorize(t.Context(), u, credentials.ActionProxy)
 	require.NoError(t, err)
@@ -189,50 +122,59 @@ func TestAuthorizeMemberLeft(t *testing.T) {
 
 func TestAuthorizeMemberFailsClosedWithoutMembership(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, alice, "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, credentials.ConsumerMCPGateway,
-		[]credentials.Action{credentials.ActionProxy}, alice))
+	id := newConn(t, s, orgA, alice, "fake.example")
 	requireDenied(t, s, use(orgA, id, credentials.ConsumerMCPGateway),
 		credentials.ActionProxy, "not_member")
 }
 
+func TestAuthorizeExternalConsumerDeniedPrivateProvider(t *testing.T) {
+	p := credtest.NewFake("generic-api-key", "api.example.com").Provider()
+	p.Private = true
+	reg, err := credentials.NewRegistry(p)
+	require.NoError(t, err)
+	s := newStoreWithRegistry(t, reg)
+	id := newConn(t, s, orgA, "", "generic-api-key")
+	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "private_provider")
+
+	_, err = s.Authorize(t.Context(),
+		use(orgA, id, credentials.ConsumerLLMGateway), credentials.ActionProxy)
+	require.NoError(t, err)
+}
+
+func TestAuthorizeInactive(t *testing.T) {
+	s, db, _ := newStore(t)
+	id := newConn(t, s, orgA, "", "fake.example")
+	require.NoError(t, db.Exec(
+		"UPDATE credential_connections SET status = ? WHERE id = ?", "needs_reauth", id).Error)
+	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "inactive")
+}
+
+func TestAuthorizePaused(t *testing.T) {
+	s, _, _ := newStore(t, credentials.WithConsumerStatus(pausedSet{externalApp: true}))
+	id := newConn(t, s, orgA, "", "fake.example")
+	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "paused")
+}
+
 func TestAuthorizeOtherOrg(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy}, alice))
-	requireDenied(t, s, use(orgB, id, "app:x"), credentials.ActionProxy, "not_found")
+	id := newConn(t, s, orgA, "", "fake.example")
+	requireDenied(t, s, use(orgB, id, externalApp), credentials.ActionProxy, "not_found")
 }
 
 func TestAuthorizeOrder(t *testing.T) {
-	// Inactive wins over paused; paused wins over not_member.
-	s, db, _ := newStore(t, credentials.WithConsumerStatus(pausedSet{"pear:mcp-gateway": true}))
-	id := newConn(t, s, orgA, alice, "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, credentials.ConsumerMCPGateway,
-		[]credentials.Action{credentials.ActionProxy}, alice))
-	u := use(orgA, id, credentials.ConsumerMCPGateway)
+	// Inactive wins over paused; paused wins over not_owner.
+	s, db, _ := newStore(t, credentials.WithConsumerStatus(pausedSet{externalApp: true}))
+	id := newConn(t, s, orgA, alice, "fake.example")
+	u := use(orgA, id, externalApp)
 	requireDenied(t, s, u, credentials.ActionProxy, "paused")
 	require.NoError(t, db.Exec("UPDATE credential_connections SET status = 'revoked'").Error)
 	requireDenied(t, s, u, credentials.ActionProxy, "inactive")
 }
 
-func TestRevokeEndsAccess(t *testing.T) {
-	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
-	require.NoError(t, s.Grant(t.Context(), orgA, id, "app:x",
-		[]credentials.Action{credentials.ActionProxy}, alice))
-	u := use(orgA, id, "app:x")
-	_, err := s.Authorize(t.Context(), u, credentials.ActionProxy)
-	require.NoError(t, err)
-	require.NoError(t, s.Revoke(t.Context(), orgA, id, "app:x", alice))
-	require.Equal(t, "revoke", lastEvent(t, s, orgA).Action)
-	requireDenied(t, s, u, credentials.ActionProxy, "no_grant")
-}
-
 func TestDeleteConnectionRecordsDisconnectDetail(t *testing.T) {
 	s, db, fake := newStore(t)
 	_ = fake
-	id := newConn(t, s, orgA, "", "fake")
+	id := newConn(t, s, orgA, "", "fake.example")
 	require.NoError(t, db.Exec(
 		"UPDATE credential_connections SET credential_enc = 'garbage' WHERE id = ?", id).Error)
 	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
@@ -265,20 +207,20 @@ func proxyOnly(asked *[]string) credentials.Permit {
 
 func TestAuthorizeByPermitNeedsNoGrantRow(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
+	id := newConn(t, s, orgA, "", "fake.example")
 	var asked []string
 	u := use(orgA, id, "app:x")
 	u.Permit = proxyOnly(&asked)
 	got, err := s.Authorize(t.Context(), u, credentials.ActionProxy)
 	require.NoError(t, err)
 	require.Equal(t, id, got)
-	require.Equal(t, []string{"fake " + string(id) + " proxy"}, asked)
+	require.Equal(t, []string{"fake.example " + string(id) + " proxy"}, asked)
 	requireDenied(t, s, u, credentials.ActionToken, "scope_or_role_missing")
 }
 
 func TestAuthorizeByPermitKeepsTheConnectionChecks(t *testing.T) {
 	s, db, _ := newStore(t, credentials.WithConsumerStatus(pausedSet{"app:paused": true}))
-	id := newConn(t, s, orgA, "", "fake")
+	id := newConn(t, s, orgA, "", "fake.example")
 	var asked []string
 	paused := use(orgA, id, "app:paused")
 	paused.Permit = proxyOnly(&asked)
@@ -297,7 +239,7 @@ func TestAuthorizeByPermitKeepsTheConnectionChecks(t *testing.T) {
 
 func TestAuthorizeByPermitFailureIsAnError(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, "", "fake")
+	id := newConn(t, s, orgA, "", "fake.example")
 	u := use(orgA, id, "app:x")
 	u.Permit = permitFunc(func(
 		context.Context, credentials.ProviderID, credentials.ConnectionID, credentials.Action,

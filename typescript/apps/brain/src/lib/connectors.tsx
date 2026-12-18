@@ -3,8 +3,8 @@ import type { network } from "api";
 
 // Known MCP connectors: servers Habitat knows how to configure, so admins
 // only name them rather than fill in the generic custom server form. pear
-// holds each connector's URL and OAuth client (mcpgateway.Preset in Go).
-// To add a connector, add a preset in Go and the lexicon, then append an entry
+// holds each connector's URL and OAuth client (credentials.Provider in Go).
+// To add a connector, add a provider with an MCP server in Go and the lexicon, then append an entry
 // here; the picker, form and server rows are rendered from this list.
 
 export interface Connector {
@@ -123,7 +123,7 @@ function GitHubLogo(props: ComponentProps<"svg">) {
 export const CONNECTORS: Connector[] = [
   {
     id: "google-drive",
-    preset: "google-drive",
+    preset: "drive.google.com",
     memberAuth: "oauth",
     name: "Google Drive",
     description: "Search and read files in each member's Google Drive.",
@@ -136,7 +136,7 @@ export const CONNECTORS: Connector[] = [
   },
   {
     id: "google-cloud",
-    preset: "google-cloud",
+    preset: "cloud.google.com",
     memberAuth: "oauth",
     name: "Google Cloud",
     description:
@@ -149,7 +149,7 @@ export const CONNECTORS: Connector[] = [
   },
   {
     id: "google-calendar",
-    preset: "google-calendar",
+    preset: "calendar.google.com",
     memberAuth: "oauth",
     name: "Google Calendar",
     description: "Search and read events in each member's Google Calendar.",
@@ -162,7 +162,7 @@ export const CONNECTORS: Connector[] = [
   },
   {
     id: "gmail",
-    preset: "gmail",
+    preset: "mail.google.com",
     memberAuth: "oauth",
     name: "Gmail",
     description: "Search and read email in each member's Gmail.",
@@ -174,7 +174,7 @@ export const CONNECTORS: Connector[] = [
   },
   {
     id: "slack",
-    preset: "slack",
+    preset: "slack.com",
     memberAuth: "oauth",
     name: "Slack",
     description: "Search and read messages, channels, and files in Slack.",
@@ -186,7 +186,7 @@ export const CONNECTORS: Connector[] = [
   },
   {
     id: "github",
-    preset: "github",
+    preset: "github.com",
     memberAuth: "token",
     name: "GitHub",
     description: "Work with repositories, issues, and pull requests on GitHub.",

@@ -1,17 +1,23 @@
-// Package github is the credentials provider for a GitHub organization (or
-// account) that installed a GitHub App. The group registers its own app as
-// an integration: the integration's client ID is the app's client ID, and
-// its secret is a CBOR map holding the app's private key (private_key), its
-// webhook secret (webhook_secret) and its slug (slug), which names the
-// app's install page.
+// Package github is the credentials provider for GitHub. It connects two
+// ways, by owner:
 //
-// Connecting sends the browser to the app's install page. GitHub sends it
-// back to the app's Setup URL, pear's credential callback, with the
-// installation's ID; pear then mints an installation access token with a
-// JWT signed by the app's key. The token expires within the hour and is
-// minted again on refresh, so the connection holds no long-lived token.
-// Webhooks are verified with the app's webhook secret
-// (X-Hub-Signature-256).
+//   - An org installs a GitHub App, Habitat's or its own (the "github" app),
+//     in its GitHub organization or account. Connecting sends the browser to
+//     the app's install page; GitHub returns it to the app's Setup URL,
+//     pear's credential callback, with the installation's ID. Pear then
+//     mints an installation access token with a JWT signed by the app's
+//     key. The token expires within the hour and is minted again on
+//     refresh. Webhooks are verified with the app's webhook secret
+//     (X-Hub-Signature-256). Connectors use these connections.
+//   - A member pastes a personal access token: GitHub's MCP server needs an
+//     OAuth or GitHub App per host app, so the MCP door takes tokens.
+//
+// Either way the connection holds a token, sent as a bearer token to
+// GitHub's API and its MCP server.
+//
+// The app's client ID is the GitHub App's client ID, and its secret is a
+// CBOR map holding the app's private key, webhook secret and slug (see
+// [AppSecret]).
 package github
 
 import (
@@ -36,95 +42,163 @@ import (
 // ID is the provider ID.
 const ID credentials.ProviderID = "github.com"
 
+// App is the GitHub App an org connection installs.
+const App credentials.AppID = "github"
+
+// MCPURL is GitHub's MCP server
+// (https://github.com/github/github-mcp-server).
+const MCPURL = "https://api.githubcopilot.com/mcp/"
+
 // GitHub's own hosts.
 const (
 	DefaultWebHost = "github.com"
 	DefaultAPIHost = "api.github.com"
+	mcpHost        = "api.githubcopilot.com"
 )
 
-// The integration secret's fields.
+// Keys of the app secret's CBOR map.
 const (
-	PrivateKeyField    = "private_key"
-	WebhookSecretField = "webhook_secret"
-	SlugField          = "slug"
+	privateKeyKey    = "private_key"
+	webhookSecretKey = "webhook_secret"
+	slugKey          = "slug"
 )
 
-// The connection's params.
+// Params an installation's connection keeps, besides
+// credentials.AccountParam (the organization's or account's login).
 const (
 	InstallationParam = "installationId"
-	AccountParam      = "account"
 	AccountTypeParam  = "accountType"
 )
+
+// tokenField is the form field of a member's personal access token.
+const tokenField = "token"
 
 // jwtLifetime is how long an app JWT lasts; GitHub allows at most ten
 // minutes. It is backdated a minute for clock drift, as GitHub advises.
 const jwtLifetime = 9 * time.Minute
 
+// maxResponseBytes bounds a response read.
+const maxResponseBytes = 1 << 20
+
+// ErrMemberInstall is returned when a member starts an app install: a
+// member connects GitHub with a token.
+var ErrMemberInstall = errors.New("github: a member connects with a token, not an app install")
+
 // Config is where GitHub is and what time it is.
 type Config struct {
-	// WebHost serves the app's install page: github.com, or a fake.
+	// WebHost serves apps' install pages: github.com (the default), or a
+	// fake.
 	WebHost string
-	// APIHost serves the REST API: api.github.com, or a fake.
+	// APIHost serves the REST API: api.github.com (the default), or a fake.
 	APIHost string
-	Now     func() time.Time
+	// Now defaults to time.Now.
+	Now func() time.Time
 }
 
-type provider struct {
-	helpers.HMACWebhook
+// AppSecret is what a GitHub App's client secret holds.
+type AppSecret struct {
+	PrivateKey    string // PEM, signs the app's JWTs
+	WebhookSecret string // signs the app's webhooks
+	Slug          string // names the app's install page
+}
+
+// EncodeSecret builds the client secret blob of a GitHub App.
+func EncodeSecret(s AppSecret) (credentials.ClientSecret, error) {
+	b, err := cbor.Marshal(map[string]string{
+		privateKeyKey: s.PrivateKey, webhookSecretKey: s.WebhookSecret, slugKey: s.Slug,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("github: encode app secret: %w", err)
+	}
+	return b, nil
+}
+
+// New returns the github.com provider.
+func New(cfg Config) credentials.Provider {
+	if cfg.WebHost == "" {
+		cfg.WebHost = DefaultWebHost
+	}
+	if cfg.APIHost == "" {
+		cfg.APIHost = DefaultAPIHost
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	i := installer{web: cfg.WebHost, api: cfg.APIHost, now: cfg.Now}
+	hosts := []credentials.HostRule{credentials.HostRule(cfg.APIHost), mcpHost}
+	return credentials.Provider{
+		ID:   ID,
+		Name: "GitHub",
+		App:  App,
+		Hosts: func(credentials.Params) ([]credentials.HostRule, error) {
+			return append([]credentials.HostRule{}, hosts...), nil
+		},
+		MCPURL:     MCPURL,
+		Authorizer: bearer{},
+		Redirect:   i,
+		Form:       tokenForm{},
+		Refresher:  i,
+		Verifier: helpers.HMACWebhook{
+			Header: "X-Hub-Signature-256", Prefix: "sha256=", SecretField: webhookSecretKey,
+		},
+	}
+}
+
+// bearer sends the connection's token as a bearer token.
+type bearer struct{}
+
+func (bearer) Authorize(req *http.Request, src credentials.Source) error {
+	if len(src.Credential.Data) == 0 {
+		return errors.New("github: credential holds no token")
+	}
+	req.Header.Set("Authorization", "Bearer "+string(src.Credential.Data))
+	return nil
+}
+
+// tokenForm takes a member's personal access token.
+type tokenForm struct{}
+
+// Fields is one secret field, the token.
+func (tokenForm) Fields() []credentials.Field {
+	return []credentials.Field{{Name: tokenField, Label: "Personal access token", Secret: true}}
+}
+
+// Submit stores the token.
+func (tokenForm) Submit(
+	_ context.Context,
+	values map[string]string,
+	_ credentials.Client,
+) (credentials.Credential, credentials.Params, error) {
+	token := values[tokenField]
+	if token == "" {
+		return credentials.Credential{}, nil, errors.New("github: token is required")
+	}
+	return credentials.Credential{Data: []byte(token)}, nil, nil
+}
+
+// installer installs the app for an org connection and mints its tokens.
+type installer struct {
 	web, api string
 	now      func() time.Time
 }
 
-// New returns the github provider.
-func New(cfg Config) credentials.Provider {
-	return provider{
-		HMACWebhook: helpers.HMACWebhook{
-			Header: "X-Hub-Signature-256", Prefix: "sha256=", SecretField: WebhookSecretField,
-		},
-		web: cfg.WebHost,
-		api: cfg.APIHost,
-		now: cfg.Now,
-	}
-}
-
-func (provider) ID() credentials.ProviderID { return ID }
-
-// Hosts is the REST API's host.
-func (p provider) Hosts(_, _ credentials.Params) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{credentials.HostRule(p.api)}, nil
-}
-
-// token is the credential's data.
-type token struct {
-	Token string `json:"token"`
-}
-
-// Authorize sends the installation token as a bearer token.
-func (provider) Authorize(req *http.Request, src credentials.Source) error {
-	var t token
-	if err := json.Unmarshal(src.Credential.Data, &t); err != nil || t.Token == "" {
-		return errors.New("github: credential holds no installation token")
-	}
-	req.Header.Set("Authorization", "Bearer "+t.Token)
-	return nil
-}
-
 // Begin sends the browser to the app's install page, which returns to the
 // app's Setup URL with state.
-func (p provider) Begin(
-	_ context.Context, in credentials.BeginInput,
-) (string, []byte, error) {
-	secrets, err := secretsOf(in.Integration)
+func (i installer) Begin(_ context.Context, in credentials.BeginInput) (string, []byte, error) {
+	if in.Member != "" {
+		return "", nil, ErrMemberInstall
+	}
+	secrets, err := secretsOf(in.Client)
 	if err != nil {
 		return "", nil, err
 	}
-	slug := secrets[SlugField]
+	slug := secrets[slugKey]
 	if slug == "" {
-		return "", nil, errors.New("github: the integration names no app slug")
+		return "", nil, errors.New("github: the app's client names no slug")
 	}
 	u := url.URL{
 		Scheme:   "https",
-		Host:     p.web,
+		Host:     i.web,
 		Path:     "/apps/" + url.PathEscape(slug) + "/installations/new",
 		RawQuery: url.Values{"state": {in.State}}.Encode(),
 	}
@@ -133,7 +207,7 @@ func (p provider) Begin(
 
 // Complete reads the installation GitHub names and mints its first token,
 // which also proves the installation is this app's.
-func (p provider) Complete(
+func (i installer) Complete(
 	ctx context.Context, in credentials.CompleteInput,
 ) (credentials.Credential, credentials.Params, error) {
 	if action := in.Callback.Get("setup_action"); action != "install" && action != "update" {
@@ -150,78 +224,80 @@ func (p provider) Complete(
 			Type  string `json:"type"`
 		} `json:"account"`
 	}
-	if err := p.appCall(ctx, in.Client, in.Integration, http.MethodGet,
+	if err := i.appCall(ctx, in.HTTPClient, in.Client, http.MethodGet,
 		"/app/installations/"+id, &inst); err != nil {
 		return credentials.Credential{}, nil, err
 	}
-	cred, err := p.mint(ctx, in.Client, in.Integration, id)
+	cred, err := i.mint(ctx, in.HTTPClient, in.Client, id)
 	if err != nil {
 		return credentials.Credential{}, nil, err
 	}
 	return cred, credentials.Params{
-		InstallationParam: id,
-		AccountParam:      inst.Account.Login,
-		AccountTypeParam:  inst.Account.Type,
+		InstallationParam:        id,
+		credentials.AccountParam: inst.Account.Login,
+		AccountTypeParam:         inst.Account.Type,
 	}, nil
 }
 
 // Refresh mints a new installation token. An installation that is gone
-// needs the admin to install the app again.
-func (p provider) Refresh(
-	ctx context.Context, client *http.Client, src credentials.Source,
+// needs the admin to install the app again; a member's token never
+// expires, so is never refreshed.
+func (i installer) Refresh(
+	ctx context.Context, hc *http.Client, src credentials.Source,
 ) (credentials.Credential, error) {
-	return p.mint(ctx, client, src.Integration, src.Params[InstallationParam])
+	id := src.Params[InstallationParam]
+	if id == "" {
+		return credentials.Credential{}, fmt.Errorf(
+			"github: a token connection cannot refresh: %w", credentials.ErrReauthRequired)
+	}
+	return i.mint(ctx, hc, src.Client, id)
 }
 
-func (p provider) mint(
-	ctx context.Context, client *http.Client, cfg credentials.IntegrationConfig, id string,
+func (i installer) mint(
+	ctx context.Context, hc *http.Client, client credentials.Client, id string,
 ) (credentials.Credential, error) {
-	if id == "" {
-		return credentials.Credential{}, errors.New("github: connection names no installation")
-	}
 	var out struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
-	if err := p.appCall(ctx, client, cfg, http.MethodPost,
+	if err := i.appCall(ctx, hc, client, http.MethodPost,
 		"/app/installations/"+id+"/access_tokens", &out); err != nil {
 		return credentials.Credential{}, err
 	}
 	if out.Token == "" {
 		return credentials.Credential{}, errors.New("github: no token in the answer")
 	}
-	data, err := json.Marshal(token{Token: out.Token})
-	if err != nil {
-		return credentials.Credential{}, fmt.Errorf("github: encode token: %w", err)
-	}
-	return credentials.Credential{Data: data, ExpiresAt: out.ExpiresAt}, nil
+	return credentials.Credential{Data: []byte(out.Token), ExpiresAt: out.ExpiresAt}, nil
 }
 
 // appCall calls the API as the app itself, with a JWT signed by its key.
 // 404 means the installation is gone (ErrReauthRequired).
-func (p provider) appCall(
+func (i installer) appCall(
 	ctx context.Context,
-	client *http.Client,
-	cfg credentials.IntegrationConfig,
+	hc *http.Client,
+	client credentials.Client,
 	method, path string,
 	out any,
 ) error {
-	signed, err := p.appJWT(cfg)
+	signed, err := i.appJWT(client)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+p.api+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+i.api+path, nil)
 	if err != nil {
 		return fmt.Errorf("github: build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+signed)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	res, err := client.Do(req)
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	res, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("github: %s %s: %w", method, path, err)
 	}
 	defer func() { _ = res.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
 	if err != nil {
 		return fmt.Errorf("github: read %s: %w", path, err)
 	}
@@ -238,18 +314,18 @@ func (p provider) appCall(
 }
 
 // appJWT is the app's JWT: issued by its client ID, signed RS256 by its key.
-func (p provider) appJWT(cfg credentials.IntegrationConfig) (string, error) {
-	secrets, err := secretsOf(cfg)
+func (i installer) appJWT(client credentials.Client) (string, error) {
+	secrets, err := secretsOf(client)
 	if err != nil {
 		return "", err
 	}
-	key, err := privateKey(secrets[PrivateKeyField])
+	key, err := privateKey(secrets[privateKeyKey])
 	if err != nil {
 		return "", err
 	}
-	now := p.now()
+	now := i.now()
 	signed, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
-		Issuer:    cfg.ClientID,
+		Issuer:    client.ID,
 		IssuedAt:  jwt.NewNumericDate(now.Add(-time.Minute)),
 		ExpiresAt: jwt.NewNumericDate(now.Add(jwtLifetime)),
 	}).SignedString(key)
@@ -261,7 +337,7 @@ func (p provider) appJWT(cfg credentials.IntegrationConfig) (string, error) {
 
 func privateKey(pemKey string) (*rsa.PrivateKey, error) {
 	if pemKey == "" {
-		return nil, errors.New("github: the integration holds no private key")
+		return nil, errors.New("github: the app's client holds no private key")
 	}
 	key, err := jwt.ParseRSAPrivateKeyFromPEM([]byte(pemKey))
 	if err != nil {
@@ -270,13 +346,13 @@ func privateKey(pemKey string) (*rsa.PrivateKey, error) {
 	return key, nil
 }
 
-func secretsOf(cfg credentials.IntegrationConfig) (map[string]string, error) {
-	var m map[string]string
-	if len(cfg.Secret) == 0 {
-		return map[string]string{}, nil
+func secretsOf(client credentials.Client) (map[string]string, error) {
+	m := map[string]string{}
+	if len(client.Secret) == 0 {
+		return m, nil
 	}
-	if err := cbor.Unmarshal(cfg.Secret, &m); err != nil {
-		return nil, fmt.Errorf("github: read integration secret: %w", err)
+	if err := cbor.Unmarshal(client.Secret, &m); err != nil {
+		return nil, fmt.Errorf("github: read app secret: %w", err)
 	}
 	return m, nil
 }
