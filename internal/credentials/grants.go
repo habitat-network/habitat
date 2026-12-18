@@ -30,10 +30,6 @@ const (
 	ActionVerify Action = "verify"
 )
 
-func (a Action) valid() bool {
-	return a == ActionProxy || a == ActionToken || a == ActionVerify
-}
-
 // ErrDenied is returned (wrapped) when a use is not allowed.
 var ErrDenied = errors.New("credentials: denied")
 

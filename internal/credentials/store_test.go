@@ -91,7 +91,8 @@ func TestPutIntegrationHidesSecret(t *testing.T) {
 func TestPutIntegrationKeepsSecretWhenEmpty(t *testing.T) {
 	s, db, _ := newStore(t)
 	first, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
-		Provider: "fake.example", Name: "app", ClientID: "one", Secret: credentials.IntegrationSecret("s"),
+		Provider: "fake.example", Name: "app", ClientID: "one",
+		Secret: credentials.IntegrationSecret("s"),
 	})
 	require.NoError(t, err)
 	second, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
