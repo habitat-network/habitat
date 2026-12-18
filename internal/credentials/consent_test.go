@@ -9,16 +9,15 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/credtest"
 )
 
-// formOnly hides every optional interface of the fake except FormConnector.
-type formOnly struct {
-	credentials.Provider
-	credentials.FormConnector
+// formOnly is f with no capability but its Authorizer and FormConnector.
+func formOnly(f *credtest.FakeProvider) credentials.Provider {
+	return credentials.Provider{ID: f.PID, Hosts: f.Hosts, Authorizer: f, Form: f}
 }
 
-// redirectOnly hides every optional interface of the fake except RedirectConnector.
-type redirectOnly struct {
-	credentials.Provider
-	credentials.RedirectConnector
+// redirectOnly is f with no capability but its Authorizer and
+// RedirectConnector.
+func redirectOnly(f *credtest.FakeProvider) credentials.Provider {
+	return credentials.Provider{ID: f.PID, App: "fake", Hosts: f.Hosts, Authorizer: f, Redirect: f}
 }
 
 func storeWith(
@@ -34,7 +33,7 @@ func storeWith(
 
 func TestConnectOptionForm(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, formOnly{fake, fake})
+	s := storeWith(t, formOnly(fake))
 
 	opt, err := s.ConnectOption(t.Context(), orgA, "fake.example")
 	require.NoError(t, err)
@@ -46,7 +45,7 @@ func TestConnectOptionForm(t *testing.T) {
 
 func TestConnectOptionRedirectUsesOrgIntegration(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, redirectOnly{fake, fake})
+	s := storeWith(t, redirectOnly(fake))
 	_, err := s.PutIntegration(t.Context(), orgA, credentials.NewIntegration{
 		Provider: "fake.example", Name: "first", ClientID: "c1",
 	})
@@ -74,7 +73,7 @@ func TestConnectOptionRedirectUsesOrgIntegration(t *testing.T) {
 
 func TestConnectOptionRedirectFallsBackToPreset(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, redirectOnly{fake, fake},
+	s := storeWith(t, redirectOnly(fake),
 		credentials.WithPresets(map[credentials.ProviderID]credentials.IntegrationConfig{
 			"fake.example": {ClientID: "preset"},
 		}))
@@ -88,7 +87,7 @@ func TestConnectOptionRedirectFallsBackToPreset(t *testing.T) {
 
 func TestConnectOptionRedirectWithoutIntegration(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, redirectOnly{fake, fake})
+	s := storeWith(t, redirectOnly(fake))
 	_, err := s.PutIntegration(t.Context(), orgB, credentials.NewIntegration{
 		Provider: "fake.example", Name: "other-org", ClientID: "c",
 	})
@@ -108,13 +107,6 @@ func TestConnectOptionBothConnectorsIsRedirect(t *testing.T) {
 	require.Equal(t, credentials.ConnectRedirect, opt.Kind)
 }
 
-func TestConnectOptionNoConnector(t *testing.T) {
-	fake := credtest.NewFake("fake.example", "api.example.com")
-	s := storeWith(t, struct{ credentials.Provider }{fake})
-	_, err := s.ConnectOption(t.Context(), orgA, "fake.example")
-	require.ErrorIs(t, err, credentials.ErrNotSupported)
-}
-
 func TestConnectOptionUnknownProvider(t *testing.T) {
 	s, _, _ := newStore(t)
 	_, err := s.ConnectOption(t.Context(), orgA, "nope")
@@ -123,14 +115,14 @@ func TestConnectOptionUnknownProvider(t *testing.T) {
 
 func TestStoreSupports(t *testing.T) {
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	full := storeWith(t, fake)
+	full := storeWith(t, fake.Provider())
 	require.True(t, full.Supports("fake.example", credentials.ActionProxy))
 	require.True(t, full.Supports("fake.example", credentials.ActionToken))
 	require.True(t, full.Supports("fake.example", credentials.ActionVerify))
 	require.False(t, full.Supports("fake.example", credentials.Action("other")))
 	require.False(t, full.Supports("nope", credentials.ActionProxy))
 
-	bare := storeWith(t, struct{ credentials.Provider }{fake})
+	bare := storeWith(t, formOnly(fake))
 	require.True(t, bare.Supports("fake.example", credentials.ActionProxy))
 	require.False(t, bare.Supports("fake.example", credentials.ActionToken))
 	require.False(t, bare.Supports("fake.example", credentials.ActionVerify))

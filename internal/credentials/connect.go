@@ -66,11 +66,10 @@ func (s *Store) ConnectWithForm(
 	if err != nil {
 		return Connection{}, err
 	}
-	fc, ok := p.(FormConnector)
-	if !ok {
+	if p.Form == nil {
 		return Connection{}, ErrNotSupported
 	}
-	cred, params, err := fc.Submit(ctx, values, cfg)
+	cred, params, err := p.Form.Submit(ctx, values, cfg)
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: submit form: %w", err)
 	}
@@ -92,8 +91,7 @@ func (s *Store) StartConnection(
 	if err != nil {
 		return "", err
 	}
-	rc, ok := p.(RedirectConnector)
-	if !ok {
+	if p.Redirect == nil {
 		return "", ErrNotSupported
 	}
 	buf := make([]byte, 32)
@@ -101,7 +99,7 @@ func (s *Store) StartConnection(
 		return "", fmt.Errorf("credentials: generate state: %w", err)
 	}
 	state := base64.RawURLEncoding.EncodeToString(buf)
-	authURL, flow, err := rc.Begin(ctx, BeginInput{
+	authURL, flow, err := p.Redirect.Begin(ctx, BeginInput{
 		State:       state,
 		RedirectURI: redirectURI,
 		Params:      in.Params,
@@ -184,11 +182,10 @@ func (s *Store) completeConnection(
 	if err != nil {
 		return Connection{}, err
 	}
-	rc, ok := p.(RedirectConnector)
-	if !ok {
+	if p.Redirect == nil {
 		return Connection{}, ErrNotSupported
 	}
-	cred, params, err := rc.Complete(ctx, CompleteInput{
+	cred, params, err := p.Redirect.Complete(ctx, CompleteInput{
 		Flow:        rec.Flow,
 		RedirectURI: rec.RedirectURI,
 		Callback:    callback,
@@ -218,11 +215,11 @@ func (s *Store) connectTarget(
 ) (Provider, IntegrationConfig, error) {
 	p, ok := s.reg.Get(in.Provider)
 	if !ok {
-		return nil, IntegrationConfig{}, ErrUnknownProvider
+		return Provider{}, IntegrationConfig{}, ErrUnknownProvider
 	}
 	cfg, err := s.integrationConfig(ctx, s.db, in.Org, in.Integration, in.Provider)
 	if err != nil {
-		return nil, IntegrationConfig{}, err
+		return Provider{}, IntegrationConfig{}, err
 	}
 	return p, cfg, nil
 }
@@ -241,13 +238,13 @@ func (s *Store) finishConnect(
 	if in.Reconnect == "" && in.Name == "" {
 		return Connection{}, errors.New("credentials: connection name is required")
 	}
-	if h, ok := p.(ConnectHook); ok {
+	if p.AfterConnect != nil {
 		var err error
-		if params, err = s.afterConnect(ctx, p, h, cfg, in.Member, cred, params); err != nil {
+		if params, err = s.afterConnect(ctx, p, cfg, in.Member, cred, params); err != nil {
 			return Connection{}, err
 		}
 	}
-	hosts, err := p.Hosts(params, cfg.Config)
+	hosts, err := p.Hosts(params)
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: connection hosts: %w", err)
 	}
@@ -292,13 +289,12 @@ func (s *Store) finishConnect(
 func (s *Store) afterConnect(
 	ctx context.Context,
 	p Provider,
-	h ConnectHook,
 	cfg IntegrationConfig,
 	member syntax.DID,
 	cred Credential,
 	params Params,
 ) (Params, error) {
-	rules, err := p.Hosts(params, cfg.Config)
+	rules, err := p.Hosts(params)
 	if err != nil {
 		return nil, fmt.Errorf("credentials: connection hosts: %w", err)
 	}
@@ -308,7 +304,7 @@ func (s *Store) afterConnect(
 		return nil, err
 	}
 	defer release()
-	out, err := h.AfterConnect(ctx, client, params)
+	out, err := p.AfterConnect.AfterConnect(ctx, client, params)
 	if err != nil {
 		return nil, fmt.Errorf("credentials: after connect: %w", err)
 	}
@@ -338,7 +334,7 @@ func (s *Store) reconnect(
 	if err := unmarshalJSON(row.Params, &oldParams); err != nil {
 		return Connection{}, err
 	}
-	oldHosts, err := p.Hosts(oldParams, cfg.Config)
+	oldHosts, err := p.Hosts(oldParams)
 	if err != nil {
 		return Connection{}, fmt.Errorf("credentials: connection hosts: %w", err)
 	}

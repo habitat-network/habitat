@@ -102,10 +102,10 @@ func (s *Store) freshWith(
 ) (Provider, Source, error) {
 	p, ok := s.reg.Get(ProviderID(row.Provider))
 	if !ok {
-		return nil, Source{}, ErrUnknownProvider
+		return Provider{}, Source{}, ErrUnknownProvider
 	}
-	r, ok := p.(Refresher)
-	if !ok || row.ExpiresAt == nil || (!force && !s.due(row)) {
+	r := p.Refresher
+	if r == nil || row.ExpiresAt == nil || (!force && !s.due(row)) {
 		return s.loadSource(ctx, row)
 	}
 	key := row.ID
@@ -120,10 +120,10 @@ func (s *Store) freshWith(
 	})
 	select {
 	case <-ctx.Done():
-		return nil, Source{}, ctx.Err()
+		return Provider{}, Source{}, ctx.Err()
 	case res := <-ch:
 		if res.Err != nil {
-			return nil, Source{}, res.Err
+			return Provider{}, Source{}, res.Err
 		}
 		got, _ := res.Val.(connectionRow)
 		return s.loadSource(ctx, got)

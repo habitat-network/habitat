@@ -270,16 +270,13 @@ func (r connectionRow) connection() (Connection, error) {
 }
 
 // PutIntegration creates the org's integration called in.Name, or updates it.
-// An empty in.Secret keeps the stored one. An update that would change the
-// hosts of a connection using the integration fails with ErrHostChanged:
-// moving a credential to another host needs the credential supplied again.
+// An empty in.Secret keeps the stored one.
 func (s *Store) PutIntegration(
 	ctx context.Context,
 	org syntax.DID,
 	in NewIntegration,
 ) (Integration, error) {
-	p, ok := s.reg.Get(in.Provider)
-	if !ok {
+	if _, ok := s.reg.Get(in.Provider); !ok {
 		return Integration{}, ErrUnknownProvider
 	}
 	if in.Name == "" {
@@ -319,10 +316,6 @@ func (s *Store) PutIntegration(
 			return err
 		case ProviderID(row.Provider) != in.Provider:
 			return ErrNameTaken
-		default:
-			if err := s.checkConfigHosts(tx, p, row, in.Config); err != nil {
-				return err
-			}
 		}
 		row.Provider = string(in.Provider)
 		row.ClientID = in.ClientID
@@ -358,41 +351,6 @@ func (s *Store) PutIntegration(
 		Event{Org: org, Actor: in.Actor, Action: action, Outcome: outcomeOK, Detail: out.ID},
 	)
 	return s.integration(out)
-}
-
-// checkConfigHosts fails with ErrHostChanged if config, replacing row's,
-// changes the hosts of any connection using row.
-func (s *Store) checkConfigHosts(
-	tx *gorm.DB,
-	p Provider,
-	row integrationRow,
-	config Params,
-) error {
-	var oldConfig Params
-	if err := unmarshalJSON(row.Config, &oldConfig); err != nil {
-		return err
-	}
-	var conns []connectionRow
-	if err := tx.Select("id, params").
-		Where("org_did = ? AND integration_id = ?", row.OrgDID, row.ID).
-		Find(&conns).Error; err != nil {
-		return err
-	}
-	for _, c := range conns {
-		var params Params
-		if err := unmarshalJSON(c.Params, &params); err != nil {
-			return err
-		}
-		before, err := p.Hosts(params, oldConfig)
-		if err != nil {
-			return fmt.Errorf("credentials: connection hosts: %w", err)
-		}
-		after, err := p.Hosts(params, config)
-		if err != nil || !sameHosts(before, after) {
-			return ErrHostChanged
-		}
-	}
-	return nil
 }
 
 // sameHosts reports whether a and b hold the same rules, in any order.
@@ -547,8 +505,9 @@ func (s *Store) DeleteConnection(
 	detail := ""
 	if p, src, err := s.loadSource(ctx, row); err != nil {
 		detail = "disconnect_skipped"
-	} else if d, ok := p.(Disconnecter); ok {
-		if err := d.BeforeDelete(ctx, s.ownerClient(syntax.DID(row.MemberDID)), src); err != nil {
+	} else if p.Disconnecter != nil {
+		client := s.ownerClient(syntax.DID(row.MemberDID))
+		if err := p.Disconnecter.BeforeDelete(ctx, client, src); err != nil {
 			detail = "disconnect_failed"
 		}
 	}
@@ -570,11 +529,11 @@ func (s *Store) DeleteConnection(
 func (s *Store) loadSource(ctx context.Context, row connectionRow) (Provider, Source, error) {
 	p, ok := s.reg.Get(ProviderID(row.Provider))
 	if !ok {
-		return nil, Source{}, ErrUnknownProvider
+		return Provider{}, Source{}, ErrUnknownProvider
 	}
 	src := Source{}
 	if err := unmarshalJSON(row.Params, &src.Params); err != nil {
-		return nil, Source{}, err
+		return Provider{}, Source{}, err
 	}
 	if row.CredentialEnc != "" {
 		if err := s.sealer.Open(
@@ -582,7 +541,7 @@ func (s *Store) loadSource(ctx context.Context, row connectionRow) (Provider, So
 			row.CredentialEnc,
 			&src.Credential,
 		); err != nil {
-			return nil, Source{}, fmt.Errorf("credentials: open credential: %w", err)
+			return Provider{}, Source{}, fmt.Errorf("credentials: open credential: %w", err)
 		}
 	}
 	cfg, err := s.integrationConfig(
@@ -590,10 +549,10 @@ func (s *Store) loadSource(ctx context.Context, row connectionRow) (Provider, So
 		s.db,
 		syntax.DID(row.OrgDID),
 		IntegrationID(row.IntegrationID),
-		p.ID(),
+		p.ID,
 	)
 	if err != nil {
-		return nil, Source{}, err
+		return Provider{}, Source{}, err
 	}
 	src.Integration = cfg
 	return p, src, nil

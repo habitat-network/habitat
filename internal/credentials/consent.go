@@ -44,7 +44,7 @@ func (s *Store) ConnectOption(
 	if !ok {
 		return ConnectOption{}, ErrNotFound
 	}
-	if _, ok := p.(RedirectConnector); ok {
+	if p.Redirect != nil {
 		var row integrationRow
 		err := s.db.WithContext(ctx).
 			Where("org_did = ? AND provider = ?", org, provider).
@@ -60,8 +60,8 @@ func (s *Store) ConnectOption(
 		}
 		return ConnectOption{}, ErrNoIntegration
 	}
-	if fc, ok := p.(FormConnector); ok {
-		return ConnectOption{Kind: ConnectForm, Fields: fc.Fields()}, nil
+	if p.Form != nil {
+		return ConnectOption{Kind: ConnectForm, Fields: p.Form.Fields()}, nil
 	}
 	return ConnectOption{}, ErrNotSupported
 }
@@ -77,11 +77,9 @@ func (s *Store) Supports(provider ProviderID, action Action) bool {
 	case ActionProxy:
 		return true
 	case ActionToken:
-		_, ok = p.(TokenExporter)
-		return ok
+		return p.Exporter != nil
 	case ActionVerify:
-		_, ok = p.(WebhookVerifier)
-		return ok
+		return p.Verifier != nil
 	}
 	return false
 }

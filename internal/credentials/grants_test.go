@@ -2,7 +2,6 @@ package credentials_test
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
@@ -24,15 +23,6 @@ type pausedSet map[credentials.ConsumerID]bool
 func (p pausedSet) Paused(_ context.Context, _ syntax.DID, c credentials.ConsumerID) (bool, error) {
 	return p[c], nil
 }
-
-// bareProvider implements only Provider.
-type bareProvider struct{}
-
-func (bareProvider) ID() credentials.ProviderID { return "bare" }
-func (bareProvider) Hosts(credentials.Params, credentials.Params) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{"api.example.com"}, nil
-}
-func (bareProvider) Authorize(*http.Request, credentials.Source) error { return nil }
 
 func newConn(
 	t *testing.T,
@@ -138,8 +128,9 @@ func TestAuthorizeMemberFailsClosedWithoutMembership(t *testing.T) {
 }
 
 func TestAuthorizeExternalConsumerDeniedPrivateProvider(t *testing.T) {
-	fake := credtest.NewFake("generic-api-key", "api.example.com")
-	reg, err := credentials.NewRegistry(fake)
+	p := credtest.NewFake("generic-api-key", "api.example.com").Provider()
+	p.Private = true
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	id := newConn(t, s, orgA, "", "generic-api-key")

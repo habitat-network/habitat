@@ -18,12 +18,13 @@ const ID credentials.ProviderID = "ollama"
 type provider struct{ helpers.APIKey }
 
 // New returns the ollama provider.
-func New() credentials.Provider { return provider{} }
-
-func (provider) ID() credentials.ProviderID { return ID }
+func New() credentials.Provider {
+	p := provider{}
+	return credentials.Provider{ID: ID, Private: true, Hosts: p.Hosts, Authorizer: p, Form: p}
+}
 
 // Hosts is the host of the connection's baseUrl param, which is required.
-func (provider) Hosts(params, _ credentials.Params) ([]credentials.HostRule, error) {
+func (provider) Hosts(params credentials.Params) ([]credentials.HostRule, error) {
 	return helpers.BaseURLHosts(params, "")
 }
 

@@ -47,7 +47,7 @@ type BaseURLAPIKey struct {
 }
 
 // Hosts is the host of the baseUrl param, or DefaultHost.
-func (b BaseURLAPIKey) Hosts(params, _ credentials.Params) ([]credentials.HostRule, error) {
+func (b BaseURLAPIKey) Hosts(params credentials.Params) ([]credentials.HostRule, error) {
 	return BaseURLHosts(params, b.DefaultHost)
 }
 
@@ -67,7 +67,7 @@ func (b BaseURLAPIKey) Submit(
 	if v := values[BaseURLParam]; v != "" {
 		params = credentials.Params{BaseURLParam: v}
 	}
-	if _, err := b.Hosts(params, nil); err != nil {
+	if _, err := b.Hosts(params); err != nil {
 		return credentials.Credential{}, nil, err
 	}
 	cred, _, err := b.APIKey.Submit(ctx, values, in)

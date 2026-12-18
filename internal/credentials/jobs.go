@@ -139,7 +139,7 @@ func (s *Store) refreshIdle(ctx context.Context, row connectionRow) bool {
 	if !ok {
 		return false
 	}
-	if _, ok := p.(Refresher); !ok {
+	if p.Refresher == nil {
 		return false
 	}
 	client := s.ownerClient(syntax.DID(row.MemberDID))

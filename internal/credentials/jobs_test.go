@@ -62,7 +62,7 @@ func TestReencrypt(t *testing.T) {
 	db := testutil.NewDB(t, credentials.Models())
 	flows := kvtestutil.NewEncrypted(t)
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	reg, err := credentials.NewRegistry(fake)
+	reg, err := credentials.NewRegistry(fake.Provider())
 	require.NoError(t, err)
 
 	k, err := encrypt.GenerateKeyset()

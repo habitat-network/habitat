@@ -64,11 +64,11 @@ func TestBaseURLHosts(t *testing.T) {
 func TestBaseURLAPIKey(t *testing.T) {
 	b := helpers.BaseURLAPIKey{DefaultHost: "api.example.com"}
 
-	got, err := b.Hosts(nil, nil)
+	got, err := b.Hosts(nil)
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"api.example.com"}, got)
 
-	got, err = b.Hosts(credentials.Params{"baseUrl": "https://p.example.com"}, nil)
+	got, err = b.Hosts(credentials.Params{"baseUrl": "https://p.example.com"})
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"p.example.com"}, got)
 

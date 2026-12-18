@@ -12,9 +12,10 @@ import (
 
 func TestGenericAPIKeyHostValidation(t *testing.T) {
 	p := genericapikey.New()
-	require.Equal(t, credentials.ProviderID("generic-api-key"), p.ID())
-	fc, ok := p.(credentials.FormConnector)
-	require.True(t, ok)
+	require.Equal(t, credentials.ProviderID("generic-api-key"), p.ID)
+	require.True(t, p.Private)
+	fc := p.Form
+	require.NotNil(t, fc)
 
 	cases := []struct {
 		host string
@@ -41,19 +42,20 @@ func TestGenericAPIKeyHostValidation(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, credentials.Params{"host": c.host}, params)
-			rules, err := p.Hosts(params, nil)
+			rules, err := p.Hosts(params)
 			require.NoError(t, err)
 			require.Equal(t, []credentials.HostRule{"api.example.com"}, rules)
 
 			r, _ := http.NewRequest(http.MethodGet, "https://api.example.com", http.NoBody)
-			require.NoError(t, p.Authorize(r, credentials.Source{Credential: cred, Params: params}))
+			src := credentials.Source{Credential: cred, Params: params}
+			require.NoError(t, p.Authorizer.Authorize(r, src))
 			require.Equal(t, "Bearer k", r.Header.Get("Authorization"))
 		})
 	}
 
-	_, err := p.Hosts(credentials.Params{"host": "*.x.com"}, nil)
+	_, err := p.Hosts(credentials.Params{"host": "*.x.com"})
 	require.Error(t, err)
-	_, err = p.Hosts(nil, nil)
+	_, err = p.Hosts(nil)
 	require.Error(t, err)
 
 	names := map[string]bool{}

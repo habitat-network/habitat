@@ -1,17 +1,37 @@
 package credentials
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-type stubProvider struct{ id ProviderID }
+// stubConn is a connector and authorizer that does nothing.
+type stubConn struct{}
 
-func (s stubProvider) ID() ProviderID                         { return s.id }
-func (stubProvider) Hosts(Params, Params) ([]HostRule, error) { return nil, nil }
-func (stubProvider) Authorize(*http.Request, Source) error    { return nil }
+func (stubConn) Authorize(*http.Request, Source) error { return nil }
+func (stubConn) Fields() []Field                       { return nil }
+func (stubConn) Submit(context.Context, map[string]string, IntegrationConfig) (
+	Credential, Params, error,
+) {
+	return Credential{}, nil, nil
+}
+func (stubConn) Begin(context.Context, BeginInput) (string, []byte, error) { return "", nil, nil }
+func (stubConn) Complete(context.Context, CompleteInput) (Credential, Params, error) {
+	return Credential{}, nil, nil
+}
+
+// stub is a valid form provider with the given ID.
+func stub(id ProviderID) Provider {
+	return Provider{
+		ID:         id,
+		Hosts:      func(Params) ([]HostRule, error) { return []HostRule{"api.example.com"}, nil },
+		Authorizer: stubConn{},
+		Form:       stubConn{},
+	}
+}
 
 func TestHostRuleMatches(t *testing.T) {
 	tests := []struct {
@@ -44,30 +64,83 @@ func TestHostRuleMatches(t *testing.T) {
 	}
 }
 
-func TestRegistryRejectsDuplicate(t *testing.T) {
-	_, err := NewRegistry(stubProvider{"a"}, stubProvider{"a"})
-	require.Error(t, err)
+func TestNewRegistryRejects(t *testing.T) {
+	with := func(f func(*Provider)) Provider {
+		p := stub("a.example")
+		f(&p)
+		return p
+	}
+	tests := []struct {
+		name      string
+		providers []Provider
+	}{
+		{"empty ID", []Provider{with(func(p *Provider) { p.ID = "" })}},
+		{"duplicate ID", []Provider{stub("a.example"), stub("a.example")}},
+		{"no authorizer", []Provider{with(func(p *Provider) { p.Authorizer = nil })}},
+		{"no hosts", []Provider{with(func(p *Provider) { p.Hosts = nil })}},
+		{"no connector", []Provider{with(func(p *Provider) { p.Form = nil })}},
+		{"redirect without app", []Provider{with(func(p *Provider) { p.Redirect = stubConn{} })}},
+		{"mcp url host not covered", []Provider{with(func(p *Provider) {
+			p.MCPURL = "https://mcp.example.com/mcp"
+		})}},
+		{"mcp url unparseable", []Provider{with(func(p *Provider) { p.MCPURL = "://" })}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewRegistry(tt.providers...)
+			require.Error(t, err)
+		})
+	}
+}
 
-	_, err = NewRegistry(stubProvider{""})
-	require.Error(t, err)
-
-	r, err := NewRegistry(stubProvider{"a"}, stubProvider{"b"})
+func TestNewRegistryAccepts(t *testing.T) {
+	_, err := NewRegistry(
+		stub("form.example"),
+		Provider{
+			ID: "redirect.example", App: "app",
+			Hosts: func(Params) ([]HostRule, error) {
+				return []HostRule{"api.example.com", "*.mcp.example.com"}, nil
+			},
+			MCPURL:     "https://x.mcp.example.com/mcp",
+			Authorizer: stubConn{},
+			Redirect:   stubConn{},
+		},
+		Provider{
+			ID:      "private",
+			Hosts:   func(Params) ([]HostRule, error) { return nil, nil },
+			Private: true, Authorizer: stubConn{}, Redirect: stubConn{},
+		},
+	)
 	require.NoError(t, err)
-	p, ok := r.Get("a")
+}
+
+func TestRegistryGet(t *testing.T) {
+	r, err := NewRegistry(stub("a.example"), stub("b.example"))
+	require.NoError(t, err)
+	p, ok := r.Get("a.example")
 	require.True(t, ok)
-	require.Equal(t, ProviderID("a"), p.ID())
+	require.Equal(t, ProviderID("a.example"), p.ID)
 	_, ok = r.Get("missing")
 	require.False(t, ok)
 }
 
-func TestRegistryRequestable(t *testing.T) {
-	reg, err := NewRegistry(
-		stubProvider{id: "openai.com"},
-		stubProvider{id: "mcp"},
-	)
+func TestRegistryAllSorted(t *testing.T) {
+	r, err := NewRegistry(stub("c.example"), stub("a.example"), stub("b.example"))
+	require.NoError(t, err)
+	var ids []ProviderID
+	for _, p := range r.All() {
+		ids = append(ids, p.ID)
+	}
+	require.Equal(t, []ProviderID{"a.example", "b.example", "c.example"}, ids)
+}
+
+func TestRequestableIsNotPrivate(t *testing.T) {
+	mcp := stub("mcp")
+	mcp.Private = true
+	reg, err := NewRegistry(stub("openai.com"), mcp)
 	require.NoError(t, err)
 
-	require.True(t, reg.Requestable("openai.com"), "registered domain")
-	require.False(t, reg.Requestable("mcp"), "registered but not a domain")
-	require.False(t, reg.Requestable("nosuch.example"), "unregistered domain")
+	require.True(t, reg.Requestable("openai.com"), "registered, not private")
+	require.False(t, reg.Requestable("mcp"), "private")
+	require.False(t, reg.Requestable("nosuch.example"), "unregistered")
 }

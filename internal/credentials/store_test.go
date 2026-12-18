@@ -25,7 +25,7 @@ func newStore(
 ) (*credentials.Store, *gorm.DB, *credtest.FakeProvider) {
 	t.Helper()
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	reg, err := credentials.NewRegistry(fake)
+	reg, err := credentials.NewRegistry(fake.Provider())
 	require.NoError(t, err)
 	s, db := newStoreOn(t, reg, opts...)
 	return s, db, fake
@@ -287,48 +287,23 @@ func TestDeleteConnection(t *testing.T) {
 	require.ErrorIs(t, err, credentials.ErrNotFound)
 }
 
-// configHosts derives its hosts from the integration's config.
-type configHosts struct{ *credtest.FakeProvider }
-
-func (configHosts) Hosts(
-	_ credentials.Params,
-	config credentials.Params,
-) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{credentials.HostRule(config["host"])}, nil
-}
-
-func TestPutIntegrationRefusesHostChange(t *testing.T) {
-	reg, err := credentials.NewRegistry(configHosts{credtest.NewFake("fake.example", "")})
-	require.NoError(t, err)
-	s := newStoreWithRegistry(t, reg)
+func TestPutIntegrationEvents(t *testing.T) {
+	s, _, _ := newStore(t)
 	in := credentials.NewIntegration{
 		Provider: "fake.example", Name: "app", Actor: alice,
 		Config: credentials.Params{"host": "api.example.com"},
 	}
-	integ, err := s.PutIntegration(t.Context(), orgA, in)
+	_, err := s.PutIntegration(t.Context(), orgA, in)
 	require.NoError(t, err)
 	ev := lastEvent(t, s, orgA)
 	require.Equal(t, "integration_create", ev.Action)
 	require.Equal(t, alice, ev.Actor)
 
-	// With no connection on it, the host may change.
 	in.Config = credentials.Params{"host": "api2.example.com"}
 	_, err = s.PutIntegration(t.Context(), orgA, in)
 	require.NoError(t, err)
 	require.Equal(t, "integration_update", lastEvent(t, s, orgA).Action)
-
-	_, err = s.InsertConnection(t.Context(), orgA, "", "fake.example", integ.ID, "c", nil,
-		credentials.Credential{Data: []byte("t")})
-	require.NoError(t, err)
-	in.Config = credentials.Params{"host": "evil.example.com"}
-	_, err = s.PutIntegration(t.Context(), orgA, in)
-	require.ErrorIs(t, err, credentials.ErrHostChanged)
 	list, err := s.ListIntegrations(t.Context(), orgA)
 	require.NoError(t, err)
 	require.Equal(t, "api2.example.com", list[0].Config["host"])
-
-	// A change that keeps the hosts is allowed.
-	in.Config = credentials.Params{"host": "api2.example.com", "header": "X-Key"}
-	_, err = s.PutIntegration(t.Context(), orgA, in)
-	require.NoError(t, err)
 }

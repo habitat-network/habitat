@@ -49,15 +49,20 @@ func TestConnectWithFormStoresEncrypted(t *testing.T) {
 	require.Equal(t, "sekret-token", string(src.Credential.Data))
 }
 
-type noForm struct{ credentials.Provider }
-
 func TestConnectWithFormUnsupported(t *testing.T) {
-	fake := credtest.NewFake("fake.example", "api.example.com")
-	reg, err := credentials.NewRegistry(noForm{fake})
+	redirectOnly := credtest.NewFake("fake.example", "api.example.com").Provider()
+	redirectOnly.Form = nil
+	reg, err := credentials.NewRegistry(redirectOnly)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	_, err = s.ConnectWithForm(t.Context(), formInput(), nil)
 	require.ErrorIs(t, err, credentials.ErrNotSupported)
+
+	formOnly := credtest.NewFake("fake.example", "api.example.com").Provider()
+	formOnly.Redirect = nil
+	reg, err = credentials.NewRegistry(formOnly)
+	require.NoError(t, err)
+	s = newStoreWithRegistry(t, reg)
 	_, err = s.StartConnection(t.Context(), formInput(), "https://pear/cb")
 	require.ErrorIs(t, err, credentials.ErrNotSupported)
 }
@@ -149,17 +154,12 @@ func TestReconnectReplacesCredential(t *testing.T) {
 	require.ErrorIs(t, err, credentials.ErrNotFound)
 }
 
-type paramHosts struct{ *credtest.FakeProvider }
-
-func (paramHosts) Hosts(
-	params credentials.Params,
-	_ credentials.Params,
-) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
-}
-
 func TestReconnectHostChanged(t *testing.T) {
-	reg, err := credentials.NewRegistry(paramHosts{credtest.NewFake("fake.example", "")})
+	p := credtest.NewFake("fake.example", "").Provider()
+	p.Hosts = func(params credentials.Params) ([]credentials.HostRule, error) {
+		return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
+	}
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	in := formInput()
@@ -180,7 +180,8 @@ func TestReconnectHostChanged(t *testing.T) {
 	require.NoError(t, err)
 }
 
-type hooked struct{ *credtest.FakeProvider }
+// hooked is a ConnectHook that adds a param.
+type hooked struct{}
 
 func (hooked) AfterConnect(
 	_ context.Context,
@@ -195,7 +196,9 @@ func (hooked) AfterConnect(
 }
 
 func TestAfterConnectParamsSaved(t *testing.T) {
-	reg, err := credentials.NewRegistry(hooked{credtest.NewFake("fake.example", "api.example.com")})
+	p := credtest.NewFake("fake.example", "api.example.com").Provider()
+	p.AfterConnect = hooked{}
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	in := formInput()
@@ -208,14 +211,10 @@ func TestAfterConnectParamsSaved(t *testing.T) {
 	require.Equal(t, conn.Params, got.Params)
 }
 
-type noHosts struct{ *credtest.FakeProvider }
-
-func (noHosts) Hosts(credentials.Params, credentials.Params) ([]credentials.HostRule, error) {
-	return nil, nil
-}
-
 func TestConnectRequiresHosts(t *testing.T) {
-	reg, err := credentials.NewRegistry(noHosts{credtest.NewFake("fake.example", "api.example.com")})
+	p := credtest.NewFake("fake.example", "api.example.com").Provider()
+	p.Hosts = func(credentials.Params) ([]credentials.HostRule, error) { return nil, nil }
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	_, err = s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
@@ -262,8 +261,10 @@ func (p nilParams) Complete(
 }
 
 func TestRedirectFlowKeepsParams(t *testing.T) {
-	reg, err := credentials.NewRegistry(
-		nilParams{credtest.NewFake("fake.example", "api.example.com")})
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	p := fake.Provider()
+	p.Redirect = nilParams{fake}
+	reg, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg)
 	in := formInput()
@@ -328,7 +329,9 @@ func TestAfterConnectClientAppliesCredential(t *testing.T) {
 		url:          ts.URL + "/auth.test",
 		otherURL:     "https://localhost" + port + "/",
 	}
-	reg, err := credentials.NewRegistry(p)
+	prov := p.Provider()
+	prov.AfterConnect = p
+	reg, err := credentials.NewRegistry(prov)
 	require.NoError(t, err)
 	wrong := &http.Client{Transport: failingTransport{}}
 

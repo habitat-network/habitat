@@ -15,17 +15,20 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 )
 
-// oauthProvider is a provider built on the OAuth2 helper whose host is a
-// connection parameter.
-type oauthProvider struct{ helpers.OAuth2 }
-
-func (oauthProvider) ID() credentials.ProviderID { return "oauth" }
-
-func (oauthProvider) Hosts(
-	params credentials.Params,
-	_ credentials.Params,
-) ([]credentials.HostRule, error) {
-	return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
+// oauthProvider is a provider built on o whose host is a connection
+// parameter.
+func oauthProvider(o helpers.OAuth2) credentials.Provider {
+	return credentials.Provider{
+		ID:  "oauth",
+		App: "oauth",
+		Hosts: func(params credentials.Params) ([]credentials.HostRule, error) {
+			return []credentials.HostRule{credentials.HostRule(params["host"])}, nil
+		},
+		Authorizer: o,
+		Redirect:   o,
+		Refresher:  o,
+		Exporter:   o,
+	}
 }
 
 // oauthSource is a source's token endpoint and API.
@@ -71,9 +74,9 @@ func (o *oauthSource) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestOAuth2ConnectUseAudit(t *testing.T) {
 	source := &oauthSource{}
 	ts, _ := newServer(t, source.ServeHTTP)
-	reg, err := credentials.NewRegistry(oauthProvider{helpers.OAuth2{
+	reg, err := credentials.NewRegistry(oauthProvider(helpers.OAuth2{
 		AuthURL: ts.URL + "/authorize", TokenURL: ts.URL + "/token", PKCE: true,
-	}})
+	}))
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg, credentials.WithHTTPClients(ts.Client(), ts.Client()))
 	ctx := t.Context()

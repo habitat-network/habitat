@@ -12,7 +12,8 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 )
 
-// FakeProvider implements Provider and every optional interface.
+// FakeProvider implements every provider capability. Provider returns it as a
+// credentials.Provider.
 type FakeProvider struct {
 	PID credentials.ProviderID
 	// Host is the single host Hosts allows.
@@ -41,14 +42,28 @@ type errNotExportable struct{}
 
 func (errNotExportable) Error() string { return "credtest: token export disabled" }
 
-// ID returns PID.
-func (f *FakeProvider) ID() credentials.ProviderID { return f.PID }
+// Provider returns PID with every capability field set to f. It signs in
+// through the app "fake".
+func (f *FakeProvider) Provider() credentials.Provider {
+	return credentials.Provider{
+		ID:           f.PID,
+		Name:         "Fake",
+		App:          "fake",
+		Hosts:        f.Hosts,
+		Authorizer:   f,
+		Redirect:     f,
+		Form:         f,
+		Refresher:    f,
+		Exporter:     f,
+		Verifier:     f,
+		TLS:          f,
+		AfterConnect: f,
+		Disconnecter: f,
+	}
+}
 
 // Hosts returns the single rule Host.
-func (f *FakeProvider) Hosts(
-	credentials.Params,
-	credentials.Params,
-) ([]credentials.HostRule, error) {
+func (f *FakeProvider) Hosts(credentials.Params) ([]credentials.HostRule, error) {
 	return []credentials.HostRule{credentials.HostRule(f.Host)}, nil
 }
 
@@ -149,7 +164,7 @@ func (f *FakeProvider) BeforeDelete(context.Context, *http.Client, credentials.S
 }
 
 var (
-	_ credentials.Provider          = (*FakeProvider)(nil)
+	_ credentials.Authorizer        = (*FakeProvider)(nil)
 	_ credentials.RedirectConnector = (*FakeProvider)(nil)
 	_ credentials.FormConnector     = (*FakeProvider)(nil)
 	_ credentials.TLSConfigurer     = (*FakeProvider)(nil)

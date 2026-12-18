@@ -243,8 +243,8 @@ func TestMCPProviderInvalidGrantNeedsReauth(t *testing.T) {
 
 func TestMCPProviderTokenForm(t *testing.T) {
 	f := setup(t, nil)
-	fc, ok := mcpprovider.New().(credentials.FormConnector)
-	require.True(t, ok)
+	fc := mcpprovider.New().Form
+	require.NotNil(t, fc)
 	require.Equal(t,
 		[]credentials.Field{{Name: "token", Label: "Access token", Secret: true}}, fc.Fields())
 	seen := make(chan string, 1)
@@ -273,15 +273,16 @@ func TestMCPProviderTokenForm(t *testing.T) {
 
 func TestMCPProviderHostsRequiresURL(t *testing.T) {
 	p := mcpprovider.New()
-	rules, err := p.Hosts(credentials.Params{"url": "http://127.0.0.1:8080/mcp"}, nil)
+	require.True(t, p.Private)
+	rules, err := p.Hosts(credentials.Params{"url": "http://127.0.0.1:8080/mcp"})
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"127.0.0.1"}, rules)
 
 	for _, u := range []string{"", "mcp.example.com", "ftp://x.example.com", "https://u:p@x.com/"} {
-		_, err := p.Hosts(credentials.Params{"url": u}, nil)
+		_, err := p.Hosts(credentials.Params{"url": u})
 		require.Error(t, err, u)
 	}
-	_, err = p.Hosts(nil, nil)
+	_, err = p.Hosts(nil)
 	require.Error(t, err)
 }
 
@@ -295,8 +296,8 @@ func TestMCPProviderBeginUsesDiscoveredScopes(t *testing.T) {
 }
 
 func TestMCPProviderBeginNeedsEndpoints(t *testing.T) {
-	rc, ok := mcpprovider.New().(credentials.RedirectConnector)
-	require.True(t, ok)
+	rc := mcpprovider.New().Redirect
+	require.NotNil(t, rc)
 	_, _, err := rc.Begin(context.Background(), credentials.BeginInput{})
 	require.Error(t, err)
 }

@@ -21,13 +21,12 @@ type provider struct{ helpers.APIKey }
 
 // New returns the google provider.
 func New() credentials.Provider {
-	return provider{helpers.APIKey{Header: "x-goog-api-key", Format: "%s"}}
+	p := provider{helpers.APIKey{Header: "x-goog-api-key", Format: "%s"}}
+	return credentials.Provider{ID: ID, Hosts: p.Hosts, Authorizer: p, Form: p}
 }
 
-func (provider) ID() credentials.ProviderID { return ID }
-
 // Hosts is the Google AI API host. A baseUrl is an error.
-func (provider) Hosts(params, _ credentials.Params) ([]credentials.HostRule, error) {
+func (provider) Hosts(params credentials.Params) ([]credentials.HostRule, error) {
 	if params[helpers.BaseURLParam] != "" {
 		return nil, errors.New("google: base URL is not supported")
 	}

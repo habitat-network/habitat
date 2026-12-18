@@ -14,7 +14,7 @@ func (s *Store) LoadSource(
 ) (Provider, Source, error) {
 	row, err := s.getRow(ctx, org, id)
 	if err != nil {
-		return nil, Source{}, err
+		return Provider{}, Source{}, err
 	}
 	return s.loadSource(ctx, row)
 }
@@ -50,7 +50,7 @@ func (s *Store) Fresh(
 ) (Provider, Source, error) {
 	row, err := s.getRow(ctx, org, id)
 	if err != nil {
-		return nil, Source{}, err
+		return Provider{}, Source{}, err
 	}
 	return s.fresh(ctx, row, force)
 }

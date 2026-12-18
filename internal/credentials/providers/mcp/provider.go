@@ -40,13 +40,24 @@ const maxTokenResponseBytes = 1 << 20
 type provider struct{}
 
 // New returns the mcp provider.
-func New() credentials.Provider { return provider{} }
-
-func (provider) ID() credentials.ProviderID { return ID }
+// It is Private: only pear's MCP gateway uses its connections, and each
+// server is its own OAuth app, so it has no App.
+func New() credentials.Provider {
+	p := provider{}
+	return credentials.Provider{
+		ID:         ID,
+		Private:    true,
+		Hosts:      p.Hosts,
+		Authorizer: p,
+		Redirect:   p,
+		Form:       p,
+		Refresher:  p,
+	}
+}
 
 // Hosts is the hostname (port ignored, as HostRule.Matches ignores it) of the connection's "url" param. Private and loopback
 // hosts are allowed: only internal consumers use these connections.
-func (provider) Hosts(params, _ credentials.Params) ([]credentials.HostRule, error) {
+func (provider) Hosts(params credentials.Params) ([]credentials.HostRule, error) {
 	u, err := url.Parse(params["url"])
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return nil, errors.New("mcp: url must be an absolute http or https URL")

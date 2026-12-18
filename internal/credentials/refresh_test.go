@@ -51,7 +51,7 @@ func newRefreshEnv(t *testing.T) *refreshEnv {
 func newRefreshEnvOn(t *testing.T, db *gorm.DB) *refreshEnv {
 	t.Helper()
 	fake := credtest.NewFake("fake.example", "api.example.com")
-	reg, err := credentials.NewRegistry(fake)
+	reg, err := credentials.NewRegistry(fake.Provider())
 	require.NoError(t, err)
 	return &refreshEnv{
 		t:      t,
@@ -153,7 +153,7 @@ func TestFreshSkipsWhenNotDue(t *testing.T) {
 }
 
 func TestFreshNotRefresherLoadsSource(t *testing.T) {
-	reg, err := credentials.NewRegistry(bareProvider{})
+	reg, err := credentials.NewRegistry(formOnly(credtest.NewFake("bare", "api.example.com")))
 	require.NoError(t, err)
 	s := newStoreWithRegistry(t, reg, credentials.WithClock(func() time.Time { return refreshNow }))
 	id, err := s.InsertConnection(t.Context(), orgA, "", "bare", "", "c", nil,
