@@ -105,30 +105,8 @@ export const runnerFor = (env: Env, id: ConnectorId) =>
   Effect.promise(async (): Promise<Runner> => {
     if (id === "slack")
       return hostedRunner(env, (await import("./slack")).slack);
-    if (id === "github") {
-      const m = await import("./github");
-      return {
-        connection: async (org) =>
-          (
-            (await m.githubGroup(env, org).getSetting("source")) as
-              { connection?: string } | undefined
-          )?.connection,
-        running: (org) => m.githubRegistry(env).hasGroup(org),
-        start: async (org, connection) => {
-          await m.githubGroup(env, org).setSetting("source", { connection });
-          await m.githubRegistry(env).addGroup(org);
-          // A webhook route that can't be read must not keep the group
-          // from its first crawl: the next crawl retries it.
-          await m.refreshGitHubWebhookAccount(env, org).catch((err: unknown) =>
-            console.error("github: refreshing the webhook account failed", {
-              org,
-              error: err instanceof Error ? err.message : String(err),
-            }),
-          );
-          await m.enqueueGitHub(env, org, m.githubCrawlStart());
-        },
-      };
-    }
+    if (id === "github")
+      return hostedRunner(env, (await import("./github")).github);
     if (id === "drive") {
       const m = await import("./drive");
       return {

@@ -59,8 +59,8 @@ export default {
     if (slack.slack.isWebhook(url)) {
       return slack.slack.handleWebhook(request, env);
     }
-    if (github.isGitHubWebhook(url)) {
-      return github.handleGitHubWebhook(request, env);
+    if (github.github.isWebhook(url)) {
+      return github.github.handleWebhook(request, env);
     }
     return startEntry.fetch(request);
   },
@@ -68,7 +68,7 @@ export default {
     if (
       !(await reference.handleReferenceQueue(batch, env)) &&
       !(await slack.slack.handleQueue(batch, env)) &&
-      !(await github.handleGitHubQueue(batch, env)) &&
+      !(await github.github.handleQueue(batch, env)) &&
       !(await drive.handleDriveQueue(batch, env)) &&
       !(await notion.handleNotionQueue(batch, env))
     ) {
@@ -83,7 +83,7 @@ export default {
     if (controller.cron === DRIVE_POLL_CRON) return;
     await reference.crawlReferenceGroups(env);
     await slack.slack.crawlGroups(env);
-    await github.crawlGitHubGroups(env);
+    await github.github.crawlGroups(env);
     await drive.crawlDriveGroups(env);
   },
 } satisfies ExportedHandler<Env>;
