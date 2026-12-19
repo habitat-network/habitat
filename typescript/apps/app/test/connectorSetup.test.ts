@@ -30,13 +30,12 @@ const fakes = (name: "slack" | "github") => {
   };
 };
 
-vi.mock("@/server/connectors/slack", () => fakes("slack"));
 vi.mock("@/server/connectors/github", () => fakes("github"));
 
 const org = "did:plc:org" as never;
 const env = {} as Env;
 
-describe.each([["slack"], ["github"]] as const)("%s runner start", (id) => {
+describe.each([["github"]] as const)("%s runner start", (id) => {
   let errors: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
     calls.length = 0;

@@ -15,6 +15,7 @@ import {
   type ConnectorId,
   type ConnectorSpec,
 } from "./catalog";
+import type { Hosted } from "./host";
 
 // What happens to the group's connectors when an admin authorizes the
 // group (completeOAuth in fns/auth.ts), and the page's view of them.
@@ -94,32 +95,16 @@ interface Runner {
   start(org: DidString, connection: string | undefined): Promise<void>;
 }
 
+const hostedRunner = <B>(env: Env, hosted: Hosted<B>): Runner => ({
+  connection: (org) => hosted.connection(env, org),
+  running: (org) => hosted.running(env, org),
+  start: (org, connection) => hosted.start(env, org, connection),
+});
+
 export const runnerFor = (env: Env, id: ConnectorId) =>
   Effect.promise(async (): Promise<Runner> => {
-    if (id === "slack") {
-      const m = await import("./slack");
-      return {
-        connection: async (org) =>
-          (
-            (await m.slackGroup(env, org).getSetting("source")) as
-              { connection?: string } | undefined
-          )?.connection,
-        running: (org) => m.slackRegistry(env).hasGroup(org),
-        start: async (org, connection) => {
-          await m.slackGroup(env, org).setSetting("source", { connection });
-          await m.slackRegistry(env).addGroup(org);
-          // A webhook route that can't be read must not keep the group
-          // from its first crawl: the next crawl retries it.
-          await m.refreshSlackWebhookAccount(env, org).catch((err: unknown) =>
-            console.error("slack: refreshing the webhook account failed", {
-              org,
-              error: err instanceof Error ? err.message : String(err),
-            }),
-          );
-          await m.enqueueSlack(env, org, m.slackCrawlStart());
-        },
-      };
-    }
+    if (id === "slack")
+      return hostedRunner(env, (await import("./slack")).slack);
     if (id === "github") {
       const m = await import("./github");
       return {
