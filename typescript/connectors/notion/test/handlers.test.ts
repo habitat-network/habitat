@@ -91,12 +91,20 @@ function sourcesOf(o: Org, seen?: string[]): NotionSources {
   };
 }
 
-function harness(o: Org, opts: { shuffle?: boolean; seed?: number; seen?: string[] } = {}) {
-  const h = new Harness<NotionBody>(createNotionConnector({ sources: () => sourcesOf(o, opts.seen) }), {
-    group: GROUP,
-    shuffle: opts.shuffle,
-    seed: opts.seed,
-  });
+function harness(
+  o: Org,
+  opts: { shuffle?: boolean; seed?: number; seen?: string[]; trace?: NotionBody[] } = {},
+) {
+  const connector = createNotionConnector({ sources: () => sourcesOf(o, opts.seen) });
+  // Records each content message as it runs.
+  const traced: typeof connector = {
+    ...connector,
+    handleContent: async (ctx, body) => {
+      opts.trace?.push(body);
+      return connector.handleContent(ctx, body);
+    },
+  };
+  const h = new Harness<NotionBody>(traced, { group: GROUP, shuffle: opts.shuffle, seed: opts.seed });
   h.state.setSetting("source", { pageSize: 2 });
   return h;
 }
@@ -118,6 +126,18 @@ function view(h: Harness<NotionBody>): Record<string, string[]> {
     out[readers] = titles;
   }
   return out;
+}
+
+/** What syncs left in GroupState besides the pages and spaces they mirror. */
+function bookkeeping(h: Harness<NotionBody>): string[] {
+  const sql = h.state["sql"];
+  const known = sql.exec<{ scope: string; key: string }>(
+    "SELECT scope, key FROM connector_known WHERE scope NOT IN ('pages', 'spaces')",
+  );
+  const settings = sql.exec<{ key: string }>(
+    "SELECT key FROM connector_settings WHERE key LIKE 'via:%' OR key LIKE 'edited:%'",
+  );
+  return [...known.map((r) => `${r.scope} ${r.key}`), ...settings.map((r) => r.key)];
 }
 
 const space = async (h: Harness<NotionBody>, readers: Did[]) =>
@@ -243,6 +263,89 @@ describe("notion connector", () => {
       [ALICE]: ["Alice's plan", "Handbook", "Plan details"],
       [BOB]: ["Bob's notes"],
     });
+    expect(bookkeeping(h)).toEqual([]);
+  });
+
+  it("syncs in bounded steps: one search page per message, then one settle", async () => {
+    const o = seedOrg();
+    // Bob gets a third page, so each member's search takes three pages of one.
+    o.p.e = o.n.addPage({ title: "Bob's todo" });
+    o.n.share(EMAIL[BOB]!, o.p.e);
+    const trace: NotionBody[] = [];
+    const h = harness(o, { trace });
+    h.state.setSetting("source", { pageSize: 1 });
+    await sync(h);
+    const steps = trace.map((b) => b.t);
+    expect(steps).toEqual(["sync", ...Array(6).fill("sync.list"), "sync.settle"]);
+    const lists = trace.filter((b) => b.t === "sync.list");
+    expect(lists.filter((b) => b.connection === "conn-alice")).toHaveLength(3);
+    expect(lists.filter((b) => b.connection === "conn-bob")).toHaveLength(3);
+    expect(view(h)).toEqual({
+      [`${ALICE},${BOB}`]: ["Handbook"],
+      [ALICE]: ["Alice's plan", "Plan details"],
+      [BOB]: ["Bob's notes", "Bob's todo"],
+    });
+    const both = h.pear.spaces.get(await space(h, [ALICE, BOB]))!;
+    expect([...both.relations.users].sort()).toEqual([ALICE, BOB]);
+    expect(h.state.identities()).toEqual({ "conn-alice": ALICE, "conn-bob": BOB });
+  });
+
+  it("keeps a message queued before the change meaning start a sync", () => {
+    expect(syncStart()).toEqual([{ lane: "content", body: { t: "sync" } }]);
+  });
+
+  it("skips a connection that is unavailable when listed, and still settles", async () => {
+    const o = seedOrg();
+    const trace: NotionBody[] = [];
+    const h = harness(o, { trace });
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    // Bob's connection goes after the sync starts, before his search runs.
+    await h.drain(1);
+    o.connections = o.connections.map((c) => (c.id === "conn-bob" ? { ...c, account: undefined } : c));
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
+    const bob = trace.filter((b) => b.t === "sync.list" && b.connection === "conn-bob");
+    expect(bob).toHaveLength(1);
+    expect(trace.filter((b) => b.t === "sync.settle")).toHaveLength(1);
+    expect(view(h)).toEqual({ [ALICE]: ["Alice's plan", "Handbook", "Plan details"] });
+  });
+
+  it("a newer sync supersedes one still listing: the older one's messages do nothing", async () => {
+    const o = seedOrg();
+    const seen: string[] = [];
+    const trace: NotionBody[] = [];
+    const h = harness(o, { seen, trace });
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    // The sync and alice's first search page run; the rest wait.
+    await h.drain(2);
+    const stale = h.queues.content.splice(0);
+    expect(stale.map((m) => (m.body as NotionBody).t)).toEqual(["sync.list", "sync.list"]);
+    const older = (stale[0]!.body as { sync: string }).sync;
+
+    o.n.unshare(EMAIL[BOB]!, o.p.a!);
+    await sync(h);
+    const after = view(h);
+    expect(after).toEqual({
+      [ALICE]: ["Alice's plan", "Handbook", "Plan details"],
+      [BOB]: ["Bob's notes"],
+    });
+
+    // The older sync's waiting messages, and a settle for it, arrive late.
+    seen.length = 0;
+    for (const m of stale) h.enqueue(m.lane, m.body);
+    h.enqueue("content", { t: "sync.settle", sync: older } satisfies NotionBody);
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
+    expect(seen).toEqual([]);
+    expect(view(h)).toEqual(after);
+    expect(bookkeeping(h)).toEqual([]);
+  });
+
+  it("leaves no sync bookkeeping behind once settled", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    expect(bookkeeping(h)).toEqual([]);
   });
 
   it("keys a reader set's space the same whatever the order", async () => {

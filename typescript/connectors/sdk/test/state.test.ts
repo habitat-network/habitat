@@ -53,6 +53,18 @@ describe("known items", () => {
     expect(state.isKnown("c1", "m1")).toBe(false);
   });
 
+  it("keys lists a scope's items, sorted, and no other scope's", () => {
+    const { state } = setup();
+    expect(state.keys("c1")).toEqual([]);
+    state.remember("c1", "m2");
+    state.remember("c1", "m1");
+    state.remember("c1/t", "x");
+    state.remember("c2", "y");
+    expect(state.keys("c1")).toEqual(["m1", "m2"]);
+    state.forget("c1", "m1");
+    expect(state.keys("c1")).toEqual(["m2"]);
+  });
+
   it("forgetScope drops a scope's items and crawls, and no other scope's", () => {
     const { state } = setup();
     state.remember("messages:C1", "m1");

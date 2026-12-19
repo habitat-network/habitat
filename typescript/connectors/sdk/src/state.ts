@@ -21,6 +21,7 @@ export interface AsyncGroupState {
   forget(scope: string, key: string): Promise<void>;
   forgetScope(scope: string): Promise<void>;
   isKnown(scope: string, key: string): Promise<boolean>;
+  keys(scope: string): Promise<string[]>;
   beginCrawl(scope: string): Promise<string>;
   markSeen(crawlId: string, keys: string[]): Promise<void>;
   finishCrawl(crawlId: string): Promise<string[]>;
@@ -171,6 +172,16 @@ export class GroupState {
         key,
       ).length > 0
     );
+  }
+
+  /** The items of scope (not of its sub-scopes), sorted. */
+  keys(scope: string): string[] {
+    return this.sql
+      .exec<{ key: string }>(
+        "SELECT key FROM connector_known WHERE scope = ? ORDER BY key",
+        scope,
+      )
+      .map((r) => r.key);
   }
 
   /** Starts a crawl of scope, superseding any crawl of scope in progress. */
@@ -440,6 +451,7 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     forget: async (scope, key) => state.forget(scope, key),
     forgetScope: async (scope) => state.forgetScope(scope),
     isKnown: async (scope, key) => state.isKnown(scope, key),
+    keys: async (scope) => state.keys(scope),
     beginCrawl: async (scope) => state.beginCrawl(scope),
     markSeen: async (crawlId, keys) => state.markSeen(crawlId, keys),
     finishCrawl: async (crawlId) => state.finishCrawl(crawlId),

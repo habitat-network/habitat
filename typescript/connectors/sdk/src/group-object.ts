@@ -244,6 +244,9 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   isKnown(scope: string, key: string): boolean {
     return this.state.isKnown(scope, key);
   }
+  keys(scope: string): string[] {
+    return this.state.keys(scope);
+  }
   beginCrawl(scope: string): string {
     return this.state.beginCrawl(scope);
   }
@@ -288,6 +291,7 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
       forget: async (scope: string, key: string) => s.forget(scope, key),
       forgetScope: async (scope: string) => s.forgetScope(scope),
       isKnown: async (scope: string, key: string) => s.isKnown(scope, key),
+      keys: async (scope: string) => s.keys(scope),
       beginCrawl: async (scope: string) => s.beginCrawl(scope),
       markSeen: async (crawlId: string, keys: string[]) => s.markSeen(crawlId, keys),
       finishCrawl: async (crawlId: string) => s.finishCrawl(crawlId),
