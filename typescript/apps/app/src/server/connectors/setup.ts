@@ -112,15 +112,7 @@ export const runnerFor = (env: Env, id: ConnectorId) =>
     if (id === "notion") {
       // Notion reads with the members' shared connections, which its
       // sources list at each sync: it keeps no connection of its own.
-      const m = await import("./notion");
-      return {
-        connection: async () => undefined,
-        running: (org) => m.notionRegistry(env).hasGroup(org),
-        start: async (org) => {
-          await m.notionRegistry(env).addGroup(org);
-          await m.enqueueNotion(env, org, m.notionSyncStart());
-        },
-      };
+      return hostedRunner(env, (await import("./notion")).notion);
     }
     const m = await import("./reference");
     return {
