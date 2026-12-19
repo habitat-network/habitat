@@ -36,20 +36,20 @@ import type {
   Connector,
   Did,
   GroupContext,
+  IdentityAccessBody,
+  IdentityContentBody,
   Lane,
   RecordPut,
+  SourceUser,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
 import {
-  MEMBERSHIP_COLLECTION,
+  createIdentities,
   isSpaceNotFound,
-  memberEmails,
-  membersSpace,
+  matchByEmail,
   spaceUri,
   toRecordValue,
 } from "@habitat-network/connector-sdk";
-// Kept here for the tests and the app, which import them from the connector.
-export { MEMBER_EMAIL_COLLECTION, METADATA_SPACE_TYPE } from "@habitat-network/connector-sdk";
 
 import {
   GONE,
@@ -59,6 +59,13 @@ import {
   type SlackSettings,
   type SlackUser,
 } from "./source.ts";
+
+// Kept here for the tests and the app, which import them from the connector.
+export {
+  IDENTITIES_SKEY,
+  MEMBER_EMAIL_COLLECTION,
+  METADATA_SPACE_TYPE,
+} from "@habitat-network/connector-sdk";
 
 export const SPACE_TYPE = "network.habitat.connector.slack.channel";
 export const MESSAGE_COLLECTION = "network.habitat.connector.slack.message";
@@ -70,11 +77,6 @@ export const CONVERSATION_RKEY = "self";
 export const IDENTITIES_SPACE_TYPE =
   "network.habitat.connector.slack.identities";
 export const IDENTITY_COLLECTION = "network.habitat.connector.slack.identity";
-/** The identity space's key: one per group. */
-export const IDENTITIES_SKEY = "self";
-
-/** The org's metadata space, where pear records each member's verified email. */
-
 
 export type ContentBody =
   | { t: "crawl.channels"; crawl?: string; cursor?: string }
@@ -90,15 +92,13 @@ export type ContentBody =
   | { t: "reply"; channel: string; thread: string; ts: string }
   | { t: "channel"; channel: string }
   | { t: "conversation"; channel: string }
-  | { t: "identities.publish" };
+  | IdentityContentBody;
 
 export type AccessBody =
   | { t: "crawl.access"; cursor?: string }
   | { t: "channel.access"; channel: string }
   | { t: "channel.apply"; channel: string }
-  | { t: "identities.set"; map: Record<string, Did> }
-  | { t: "identities.access" }
-  | { t: "identities.match" };
+  | IdentityAccessBody;
 
 export type SlackBody = ContentBody | AccessBody;
 
@@ -111,13 +111,10 @@ const repliesScope = (channel: string) => `replies:${channel}`;
 const threadScope = (channel: string, thread: string) =>
   `${repliesScope(channel)}/${thread}`;
 const accessKey = (channel: string) => `channel:${channel}`;
-const IDENTITIES_ACCESS_KEY = "identities";
 
-/** The URI pear gives a space; for writing or deleting without creating it. */
+/** A channel's space; for writing or deleting without creating it. */
 const channelSpace = (group: Did, channel: string) =>
   spaceUri(group, SPACE_TYPE, channel);
-export const identitiesSpace = (group: Did) =>
-  spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
 
 /** Whether the connector mirrors this channel: a channel (not a DM) its bot is in. */
 export function mirrored(ch: SlackChannel): boolean {
@@ -317,28 +314,17 @@ export function suggestIdentities(
   users: SlackUser[],
   members: { did: Did; email?: string }[],
 ): Record<string, Did> {
-  const byEmail = new Map<string, Did | null>();
-  for (const m of members) {
-    const email = m.email?.trim().toLowerCase();
-    if (!email) continue;
-    byEmail.set(
-      email,
-      byEmail.has(email) && byEmail.get(email) !== m.did ? null : m.did,
-    );
-  }
-  const claims = new Map<string, string[]>();
-  for (const u of users) {
-    if (u.deleted || u.is_bot || u.is_app_user || u.id === "USLACKBOT")
-      continue;
-    const email = u.profile?.email?.trim().toLowerCase();
-    if (!email || !byEmail.get(email)) continue;
-    claims.set(email, [...(claims.get(email) ?? []), u.id]);
-  }
-  const out: Record<string, Did> = {};
-  for (const [email, ids] of claims) {
-    if (ids.length === 1) out[ids[0]!] = byEmail.get(email)!;
-  }
-  return out;
+  return matchByEmail(linkableUsers(users), members);
+}
+
+/** The Slack users who may be linked: not deactivated, a bot, an app user or Slackbot. */
+function linkableUsers(users: SlackUser[]): SourceUser[] {
+  return users
+    .filter(
+      (u) =>
+        !u.deleted && !u.is_bot && !u.is_app_user && u.id !== "USLACKBOT",
+    )
+    .map((u) => ({ id: u.id, email: u.profile?.email }));
 }
 
 // --- Records ------------------------------------------------------------
@@ -390,18 +376,23 @@ function conversationRecord(ch: SlackChannel): RecordPut {
 /** A thread parent: a message whose thread_ts is its own ts. */
 const isParent = (m: SlackMessage) => m.thread_ts === m.ts;
 
-function identityRecord(sourceId: string, did: Did): RecordPut {
-  return {
-    collection: IDENTITY_COLLECTION,
-    rkey: sourceId,
-    value: { $type: IDENTITY_COLLECTION, sourceId, did },
-  };
-}
-
 async function sourceFor(ctx: GroupContext): Promise<SlackClient> {
   const settings = await ctx.state.getSetting<SlackSettings>("source");
   return new SlackClient(ctx.source, settings?.pageSize);
 }
+
+const identities = createIdentities({
+  spaceType: IDENTITIES_SPACE_TYPE,
+  collection: IDENTITY_COLLECTION,
+  users: async (ctx) => linkableUsers(await (await sourceFor(ctx)).allUsers()),
+  // A changed mapping changes the readers of every channel staged for it.
+  restage: async (ctx, changed) => {
+    for (const channel of await ctx.state.stagedSpaces(changed)) {
+      await ctx.enqueue("access", { t: "channel.apply", channel });
+    }
+  },
+});
+export const identitiesSpace = identities.space;
 
 /** Sets readers, unless the space is gone (its content work deleted it while this ran). */
 async function setReaders(
@@ -656,30 +647,6 @@ export function createSlackConnector(): Connector<SlackBody> {
     await ctx.enqueue("content", { t: "crawl.messages", channel: ch.id });
   }
 
-  /** Writes the identity mapping as records: one per mapped Slack user. */
-  async function publishIdentities(
-    ctx: GroupContext<"content">,
-  ): Promise<void> {
-    const ids = await ctx.state.identities();
-    const space = await ctx.pear.createClosedSpace(
-      IDENTITIES_SPACE_TYPE,
-      IDENTITIES_SKEY,
-    );
-    const existing = await ctx.pear.listRecords(space, IDENTITY_COLLECTION);
-    const puts = Object.entries(ids).map(([sourceId, did]) =>
-      identityRecord(sourceId, did),
-    );
-    if (puts.length) await ctx.pear.putRecords(space, puts);
-    const stale = existing.filter((r) => !Object.hasOwn(ids, r.rkey));
-    if (stale.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        stale.map((r) => ({ collection: IDENTITY_COLLECTION, rkey: r.rkey })),
-      );
-    }
-    await ctx.enqueue("access", { t: "identities.access" });
-  }
-
   async function channelAccess(
     ctx: GroupContext<"access">,
     body: Extract<AccessBody, { t: "channel.access" }>,
@@ -763,49 +730,6 @@ export function createSlackConnector(): Connector<SlackBody> {
       });
   }
 
-  async function identitiesSetHandler(
-    ctx: GroupContext<"access">,
-    body: Extract<AccessBody, { t: "identities.set" }>,
-  ): Promise<void> {
-    const changed = await ctx.state.setIdentities(body.map);
-    for (const channel of await ctx.state.stagedSpaces(changed)) {
-      await ctx.enqueue("access", { t: "channel.apply", channel });
-    }
-    await ctx.enqueue("content", { t: "identities.publish" });
-  }
-
-  async function identitiesMatchHandler(
-    ctx: GroupContext<"access">,
-  ): Promise<void> {
-    const members = await memberEmails(ctx);
-    if (!members.length) return;
-    const source = await sourceFor(ctx);
-    const suggested = suggestIdentities(await source.allUsers(), members);
-    const current = await ctx.state.identities();
-    const added = Object.keys(suggested).filter(
-      (id) => !Object.hasOwn(current, id),
-    );
-    if (!added.length) return;
-    await identitiesSetHandler(ctx, {
-      t: "identities.set",
-      map: { ...suggested, ...current },
-    });
-  }
-
-  /** Every member of the group reads the identity space. */
-  async function identitiesAccess(ctx: GroupContext<"access">): Promise<void> {
-    const gen = await ctx.state.nextGeneration(IDENTITIES_ACCESS_KEY);
-    const memberships = await ctx.pear.listRecords(
-      membersSpace(ctx.group),
-      MEMBERSHIP_COLLECTION,
-    );
-    const readers = memberships.map((r) => r.rkey as Did).sort();
-    await setReaders(ctx, identitiesSpace(ctx.group), readers, {
-      key: IDENTITIES_ACCESS_KEY,
-      gen,
-    });
-  }
-
   return {
     async handleContent(ctx, body) {
       switch (body.t) {
@@ -823,9 +747,8 @@ export function createSlackConnector(): Connector<SlackBody> {
           return conversation(ctx, body);
         case "channel":
           return channel(ctx, body);
-        case "identities.publish":
-          return publishIdentities(ctx);
         default:
+          if (await identities.handleContent(ctx, body)) return;
           throw new Error(
             `slack connector: no content handler for ${JSON.stringify(body)}`,
           );
@@ -839,13 +762,8 @@ export function createSlackConnector(): Connector<SlackBody> {
           return channelApply(ctx, body);
         case "crawl.access":
           return crawlAccess(ctx, body);
-        case "identities.set":
-          return identitiesSetHandler(ctx, body);
-        case "identities.access":
-          return identitiesAccess(ctx);
-        case "identities.match":
-          return identitiesMatchHandler(ctx);
         default:
+          if (await identities.handleAccess(ctx, body)) return;
           throw new Error(
             `slack connector: no access handler for ${JSON.stringify(body)}`,
           );
