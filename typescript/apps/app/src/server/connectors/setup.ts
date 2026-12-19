@@ -94,7 +94,7 @@ interface Runner {
   start(org: DidString, connection: string | undefined): Promise<void>;
 }
 
-const runnerFor = (env: Env, id: ConnectorId) =>
+export const runnerFor = (env: Env, id: ConnectorId) =>
   Effect.promise(async (): Promise<Runner> => {
     if (id === "slack") {
       const m = await import("./slack");
@@ -108,7 +108,14 @@ const runnerFor = (env: Env, id: ConnectorId) =>
         start: async (org, connection) => {
           await m.slackGroup(env, org).setSetting("source", { connection });
           await m.slackRegistry(env).addGroup(org);
-          await m.refreshSlackWebhookAccount(env, org);
+          // A webhook route that can't be read must not keep the group
+          // from its first crawl: the next crawl retries it.
+          await m.refreshSlackWebhookAccount(env, org).catch((err: unknown) =>
+            console.error("slack: refreshing the webhook account failed", {
+              org,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
           await m.enqueueSlack(env, org, m.slackCrawlStart());
         },
       };
@@ -125,7 +132,14 @@ const runnerFor = (env: Env, id: ConnectorId) =>
         start: async (org, connection) => {
           await m.githubGroup(env, org).setSetting("source", { connection });
           await m.githubRegistry(env).addGroup(org);
-          await m.refreshGitHubWebhookAccount(env, org);
+          // A webhook route that can't be read must not keep the group
+          // from its first crawl: the next crawl retries it.
+          await m.refreshGitHubWebhookAccount(env, org).catch((err: unknown) =>
+            console.error("github: refreshing the webhook account failed", {
+              org,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
           await m.enqueueGitHub(env, org, m.githubCrawlStart());
         },
       };
