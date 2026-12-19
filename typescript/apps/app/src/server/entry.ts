@@ -69,7 +69,7 @@ export default {
       !(await reference.handleReferenceQueue(batch, env)) &&
       !(await slack.slack.handleQueue(batch, env)) &&
       !(await github.github.handleQueue(batch, env)) &&
-      !(await drive.handleDriveQueue(batch, env)) &&
+      !(await drive.drive.handleQueue(batch, env)) &&
       !(await notion.handleNotionQueue(batch, env))
     ) {
       throw new Error(`no consumer for queue ${batch.queue}`);
@@ -78,12 +78,12 @@ export default {
   scheduled: async (controller, env) => {
     // The short cron only reads Drive's changes feed and syncs Notion:
     // neither sends the app webhooks.
-    await drive.pollDriveGroups(env);
+    await drive.drive.pollGroups(env);
     await notion.pollNotionGroups(env);
     if (controller.cron === DRIVE_POLL_CRON) return;
     await reference.crawlReferenceGroups(env);
     await slack.slack.crawlGroups(env);
     await github.github.crawlGroups(env);
-    await drive.crawlDriveGroups(env);
+    await drive.drive.crawlGroups(env);
   },
 } satisfies ExportedHandler<Env>;

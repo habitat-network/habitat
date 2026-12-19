@@ -107,22 +107,8 @@ export const runnerFor = (env: Env, id: ConnectorId) =>
       return hostedRunner(env, (await import("./slack")).slack);
     if (id === "github")
       return hostedRunner(env, (await import("./github")).github);
-    if (id === "drive") {
-      const m = await import("./drive");
-      return {
-        connection: async (org) =>
-          (
-            (await m.driveGroup(env, org).getSetting("source")) as
-              { connection?: string } | undefined
-          )?.connection,
-        running: (org) => m.driveRegistry(env).hasGroup(org),
-        start: async (org, connection) => {
-          await m.driveGroup(env, org).setSetting("source", { connection });
-          await m.driveRegistry(env).addGroup(org);
-          await m.enqueueDrive(env, org, m.driveCrawlStart());
-        },
-      };
-    }
+    if (id === "drive")
+      return hostedRunner(env, (await import("./drive")).drive);
     if (id === "notion") {
       // Notion reads with the members' shared connections, which its
       // sources list at each sync: it keeps no connection of its own.
