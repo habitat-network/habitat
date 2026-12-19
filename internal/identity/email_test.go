@@ -167,13 +167,24 @@ func TestEmailResolverReturningMember(t *testing.T) {
 	require.Equal(t, 0, f.memberships(t))
 }
 
-func TestEmailResolverUnknownDomain(t *testing.T) {
+// An email at a domain mapped to no org gets a personal identity labeled by
+// its whole domain, like one at a personal domain.
+func TestEmailResolverUnmappedDomain(t *testing.T) {
 	f := newEmailFixture(t)
-	_, err := f.resolver.ResolveEmailIdentity(t.Context(), "alice@other.com")
-	require.ErrorIs(t, err, identity.ErrDIDNotFound)
-	_, ok, err := f.emailStore.GetDID(t.Context(), "alice@other.com")
+	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "me@my-org.com")
+	require.NoError(t, err)
+	require.Equal(t, syntax.Handle("me-my-org.example.com"), ident.Handle)
+
+	did, ok, err := f.emailStore.GetDID(t.Context(), "me@my-org.com")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, ident.DID, did)
+
+	// It joins no org by signing in.
+	_, ok, err = f.emailStore.GetOrgDID(t.Context(), ident.DID)
 	require.NoError(t, err)
 	require.False(t, ok)
+	require.Equal(t, 0, f.memberships(t))
 }
 
 // A personal email belongs to no org, but still has an identity as soon as
@@ -317,17 +328,6 @@ func TestResolveHandleEmail(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, did.String(), out.Did)
-}
-
-func TestResolveIdentityEmailUnknownDomain(t *testing.T) {
-	f := newEmailFixture(t)
-	var out struct{}
-	code := httpx_testutil.NewTestXRPCClient(t).Query(
-		emailServer(f).ResolveIdentity,
-		url.Values{"identifier": []string{"alice@other.com"}},
-		&out,
-	)
-	require.Equal(t, http.StatusBadRequest, code)
 }
 
 func TestResolveIdentityEmailDisabled(t *testing.T) {
