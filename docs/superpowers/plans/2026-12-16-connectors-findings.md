@@ -843,11 +843,20 @@ the code; 82 onward come from building it.
      over the registry's SQL. When a shared webhook finds no route for
      an account, it once asks each group that was never asked to refresh
      its account and reads the index again. A failed backfill is logged
-     and the answer is still 200. Not handled: a group whose refresh
-     keeps failing stays unrouted until pear answers.
+     and the answer is still 200. Such a webhook is not verified yet,
+     so what it can cause is bounded: the registry hands out the groups
+     to ask (`claimWebhookBackfill`), at most 20 per webhook
+     (`BACKFILL_MAX_GROUPS`), and each group at most once per 10 minutes
+     (`BACKFILL_COOLDOWN_MS`), marked as tried in the same call, whether
+     or not its account could then be read. The long cron still asks
+     every group. Not handled: a group whose refresh keeps failing stays
+     unrouted until pear answers.
 138. **The proxy can return a binary response.** The lexicon adds
      `responseEncoding` (`text` default, or `base64`) to the proxy input
-     and `encoding` to its output; other values are a 400. The SDK's
+     and `encoding` to its output; other values are a 400. The output's
+     `encoding` is required in the lexicon, so a third party validating
+     answers against it would fail against an older pear, which sends
+     none; the SDK tolerates its absence and reads the body as text. The SDK's
      `binary` request option sends it and `sourceFetch` decodes the
      bytes. Not done: Drive does not yet download binary file content
      through it, so Drive still mirrors text it can read. The 5 MiB
@@ -874,13 +883,30 @@ the code; 82 onward come from building it.
      superseded sync writes nothing, and its bookkeeping is cleared. A
      group state lease makes one settle run at a time, and a settle that
      finds it held is retried by the queue in 30 s. `setMyNotionShared`
-     enqueues a sync after pear accepts the change. Remaining:
-     - if `releaseLease` fails, a settle is blocked until the 20 minute
-       lease TTL;
-     - a waiting settle is dead-lettered after 10 refusals, and the next
+     enqueues a sync after pear accepts the change.
+     Each call to the group's state is a subrequest to its Durable
+     Object, and an invocation may make 10,000: a settle made about
+     seven per page, so past some 1,400 pages none settled. Now a search
+     page's findings are recorded in one call (`rememberAll`), the
+     settle reads them in one and makes three calls per page it writes
+     and none per unchanged page (`GroupState.batch`), and a sync's rows
+     are under one scope (`sync/<id>`), forgotten in one call. A sync
+     the earlier code left running is over (started syncs are now in
+     the scope `syncs.2`); the next settle clears its rows.
+     The host's poll enqueues `syncPoll()`, which does not supersede a
+     sync that made a step in the last 15 minutes (`SYNC_FRESH_MS`); a
+     share change, "Sync now" and a start (`syncStart()`) still do. The
+     settle lease lasts 2 minutes (`SETTLE_LEASE_MS`) and its holder
+     extends it before each page it writes and each removal, so a settle
+     that died holds the others up for 2 minutes at most. Remaining:
+     - if `releaseLease` fails, it is logged and the next settle waits
+       out the 2 minute lease;
+     - a waiting settle is dead-lettered after 10 refusals, and a later
        poll covers it;
+     - a sync whose message was lost (say, its settle dead-lettered) is
+       replaced by a poll only 15 minutes after its last step;
+     - the settle is still one queue message: it reads what the sync
+       found in one state call and must finish within one invocation;
      - `finishCrawl` forgets gone pages and spaces before deleting them,
        so a pear error there can strand a record or leave an empty
-       space (this predates the change);
-     - a settle that runs longer than the poll interval is superseded
-       by each poll, and may rarely reach its removal tail.
+       space (this predates the change).

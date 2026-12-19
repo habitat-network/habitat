@@ -100,9 +100,10 @@ type Provider struct {
 
 	Refresher Refresher
 	Exporter  TokenExporter
-	// Verifier checks a webhook is the source's, and is about the
-	// connection's own account: Habitat's app is every org's, and signs
-	// every org's webhooks with one secret.
+	// Verifier checks a webhook is the source's (its signature). It does
+	// not check whose it is: Habitat's app is every org's, and signs every
+	// org's webhooks with one secret, so the store compares the account
+	// the webhook names (WebhookEventAccount) with the connection's.
 	Verifier WebhookVerifier
 	// WebhookAccount is the source's ID of the account a connection holds,
 	// as its webhooks name it, or "" for none. An app routes the webhooks

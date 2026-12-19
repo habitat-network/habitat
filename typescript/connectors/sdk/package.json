@@ -2,7 +2,7 @@
   "name": "@habitat-network/connector-sdk",
   "version": "0.1.0",
   "private": true,
-  "description": "Build Habitat connectors on Cloudflare Workers: pear client, group state, queue runner, group Durable Object and OAuth connect.",
+  "description": "Build Habitat connectors on Cloudflare Workers: pear client, group state, queue runner and group Durable Object.",
   "type": "module",
   "exports": {
     ".": { "types": "./src/index.ts", "import": "./src/index.ts" },

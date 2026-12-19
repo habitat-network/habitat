@@ -260,8 +260,9 @@ func TestVerifyWebhook(t *testing.T) {
 }
 
 // Every org that connects through Habitat's Slack app shares its signing
-// secret, so a signature alone doesn't say whose event it is: the event
-// must be about the connection's own workspace.
+// secret, so a signature alone doesn't say whose event it is. The provider
+// reads the workspace an event names; the store refuses one that is not
+// the connection's own.
 func TestWebhookEventAccountIsTheEventsTeam(t *testing.T) {
 	p := newProvider("slack.com")
 	for name, c := range map[string]struct {

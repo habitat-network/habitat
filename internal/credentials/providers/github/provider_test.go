@@ -212,8 +212,9 @@ func TestGitHubProviderVerifiesTheWebhookSignature(t *testing.T) {
 }
 
 // Every org that installs Habitat's GitHub App shares its webhook secret, so
-// a signature alone doesn't say whose delivery it is: the delivery must be
-// about the connection's own installation.
+// a signature alone doesn't say whose delivery it is. The provider reads the
+// installation a delivery names; the store refuses one that is not the
+// connection's own.
 func TestGitHubProviderWebhookEventAccountIsTheDeliverysInstallation(t *testing.T) {
 	p := newProvider("api.github.com")
 	for name, c := range map[string]struct {
