@@ -1,13 +1,15 @@
 import type { DidString } from "@atproto/syntax";
+import { network } from "api";
 import { Effect } from "effect";
 import type { Hosted, Work } from "@/server/connectors/host";
 import { BadRequest } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
 import type { SourceUserView } from "@/server/fns/connectors";
+import { Xrpc } from "@/server/xrpc/client";
 
-// The bodies the Slack, GitHub and Drive server functions share
-// (./slackConnector.ts and its siblings keep their own createServerFn calls,
-// which TanStack Start extracts at module top level).
+// The bodies the connectors' server functions share (./slackConnector.ts
+// and its siblings keep their own createServerFn calls, which TanStack
+// Start extracts at module top level).
 
 export const reach = <A>(what: string, call: () => Promise<A>) =>
   Effect.tryPromise({
@@ -125,4 +127,51 @@ export const linkIdentities = <B>(
       hosted.enqueue(env, org, identitiesSet(map)),
     );
     return { linked: Object.keys(map).length };
+  });
+
+// setMemberShared lets the org's connectors read with the caller's own
+// connection, or stops them (pear lets only the connection's member change
+// it). A connector that reads with members' connections, running in the
+// group, then syncs at once rather than at its next poll, so what the
+// member shared, or stopped sharing, shows up or goes now.
+export const setMemberShared = <B>(
+  hosted: Hosted<B>,
+  did: DidString,
+  org: DidString,
+  id: string,
+  shared: boolean,
+  syncStart: () => Work<B>[],
+) =>
+  Effect.gen(function* () {
+    const env = yield* AppEnv;
+    const pear = (yield* Xrpc).asUser(did).atHost;
+    yield* pear.call(network.habitat.credential.setShared.main, {
+      body: { org, id, shared },
+    });
+    yield* Effect.logInfo("set a member's connection shared", {
+      org,
+      connector: hosted.id,
+      connection: id,
+      shared,
+    });
+    // The change is made: a sync that can't be queued now waits for the
+    // next poll rather than failing it.
+    yield* Effect.gen(function* () {
+      if (
+        yield* reach("reading the connector", () =>
+          hosted.registryOf(env).hasGroup(org),
+        )
+      ) {
+        yield* reach("syncing", () => hosted.enqueue(env, org, syncStart()));
+      }
+    }).pipe(
+      Effect.catchTag("BadRequest", (e) =>
+        Effect.logWarning("couldn't sync after a share change", {
+          org,
+          connector: hosted.id,
+          error: e.message,
+        }),
+      ),
+    );
+    return { shared };
   });

@@ -1,12 +1,15 @@
 import type { DidString } from "@atproto/syntax";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
+import type { Hosted, Work } from "@/server/connectors/host";
 import {
   connectorScopes,
   covers,
   enabledConnectors,
 } from "@/server/connectors/catalog";
 import { memberConnectUrl } from "@/server/connectors/memberConnect";
+import { setMemberShared } from "@/server/fns/connectorShared";
+import { AppEnv } from "@/server/effect/services";
 import { memberCanConnect, orgCanConnect } from "@/server/fns/orgClient";
 import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
@@ -119,5 +122,83 @@ describe("provider availability", () => {
         ),
       ),
     ).toBe(false);
+  });
+});
+
+describe("setMemberShared", () => {
+  const SYNC: Work<unknown>[] = [{ lane: "content", body: { t: "sync" } }];
+  const syncStart = () => SYNC;
+
+  // A pear that records setShared calls, and a hosted connector that
+  // records what it is given to enqueue.
+  function setup(opts: {
+    running: boolean;
+    pearFails?: boolean;
+    queueFails?: boolean;
+  }) {
+    const log: string[] = [];
+    const hosted = {
+      id: "notion",
+      registryOf: () => ({
+        hasGroup: async (org: string) => {
+          expect(org).toBe(ORG);
+          return opts.running;
+        },
+      }),
+      enqueue: async (_env: Env, org: DidString, work: unknown[]) => {
+        if (opts.queueFails) throw new Error("queue down");
+        log.push(`enqueue ${org} ${JSON.stringify(work)}`);
+      },
+    } as unknown as Hosted<unknown>;
+    const pear = fakeXrpc(async (req) => {
+      expect(req).toMatchObject({ as: "user", did: ALICE });
+      expect(req.path).toContain("network.habitat.credential.setShared");
+      log.push(`setShared ${req.init.body as string}`);
+      if (opts.pearFails) {
+        return Response.json(
+          { error: "ConnectionNotFound", message: "no such connection" },
+          { status: 400 },
+        );
+      }
+      return Response.json({});
+    });
+    const run = (shared: boolean) =>
+      Effect.runPromise(
+        setMemberShared(hosted, ALICE, ORG, "conn-1", shared, syncStart).pipe(
+          Effect.provide(Layer.merge(pear, Layer.succeed(AppEnv, {} as Env))),
+        ),
+      );
+    return { log, run };
+  }
+
+  it.each([true, false])(
+    "syncs the connector at once after pear sets shared to %s",
+    async (shared) => {
+      const { log, run } = setup({ running: true });
+      expect(await run(shared)).toEqual({ shared });
+      expect(log).toEqual([
+        `setShared ${JSON.stringify({ org: ORG, id: "conn-1", shared })}`,
+        `enqueue ${ORG} ${JSON.stringify(SYNC)}`,
+      ]);
+    },
+  );
+
+  it("only sets shared when the group doesn't run the connector", async () => {
+    const { log, run } = setup({ running: false });
+    expect(await run(true)).toEqual({ shared: true });
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatch(/^setShared /);
+  });
+
+  it("reports the change made when the sync can't be queued", async () => {
+    const { log, run } = setup({ running: true, queueFails: true });
+    expect(await run(false)).toEqual({ shared: false });
+    expect(log).toHaveLength(1);
+  });
+
+  it("doesn't sync when pear refuses the change", async () => {
+    const { log, run } = setup({ running: true, pearFails: true });
+    await expect(run(true)).rejects.toThrow();
+    expect(log).toHaveLength(1);
   });
 });

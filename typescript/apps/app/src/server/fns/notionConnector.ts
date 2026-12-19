@@ -13,6 +13,7 @@ import {
 import { memberCanConnect } from "@/server/fns/orgClient";
 import { enabledConnectors } from "@/server/connectors/catalog";
 import { memberConnectUrl } from "@/server/connectors/memberConnect";
+import { setMemberShared } from "@/server/fns/connectorShared";
 import {
   CLIENT_METADATA_PATH,
   trimTrailingSlashes,
@@ -171,22 +172,21 @@ export const getNotionConnector = createServerFn({ method: "GET" })
   );
 
 // setMyNotionShared lets the org's connectors read with the caller's own
-// Notion connection, or stops them. Pear lets only the connection's member
-// change it.
+// Notion connection, or stops them, and syncs the connector at once if the
+// group runs it.
 export const setMyNotionShared = createServerFn({ method: "POST" })
   .validator(orgInput({ id: Schema.String, shared: Schema.Boolean }))
   .handler(
     orgFn("connectors.notion.share", function* ({ did, org }, data) {
-      const pear = (yield* Xrpc).asUser(did).atHost;
-      yield* pear.call(network.habitat.credential.setShared.main, {
-        body: { org, id: data.id, shared: data.shared },
-      });
-      yield* Effect.logInfo("set a member's Notion connection shared", {
+      const { mod } = yield* notionModule();
+      return yield* setMemberShared(
+        mod.notion,
+        did,
         org,
-        connection: data.id,
-        shared: data.shared,
-      });
-      return { shared: data.shared };
+        data.id,
+        data.shared,
+        mod.notionSyncStart,
+      );
     }),
   );
 
