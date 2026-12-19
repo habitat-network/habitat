@@ -15,7 +15,7 @@ import {
   type ConnectorId,
   type ConnectorSpec,
 } from "./catalog";
-import type { Hosted } from "./host";
+import { HOSTED } from "./host";
 
 // What happens to the group's connectors when an admin authorizes the
 // group (completeOAuth in fns/auth.ts), and the page's view of them.
@@ -86,36 +86,8 @@ export const settleGroupSession = Effect.fn("settleGroupSession")(function* (
   return lost;
 });
 
-// Runner is how the app sets up and reads one connector's objects.
-interface Runner {
-  connection(org: DidString): Promise<string | undefined>;
-  running(org: DidString): Promise<boolean>;
-  // start's connection is undefined for a connector that reads with
-  // members' connections (ConnectorSpec.memberConnections).
-  start(org: DidString, connection: string | undefined): Promise<void>;
-}
-
-const hostedRunner = <B>(env: Env, hosted: Hosted<B>): Runner => ({
-  connection: (org) => hosted.connection(env, org),
-  running: (org) => hosted.running(env, org),
-  start: (org, connection) => hosted.start(env, org, connection),
-});
-
-export const runnerFor = (env: Env, id: ConnectorId) =>
-  Effect.promise(async (): Promise<Runner> => {
-    if (id === "slack")
-      return hostedRunner(env, (await import("./slack")).slack);
-    if (id === "github")
-      return hostedRunner(env, (await import("./github")).github);
-    if (id === "drive")
-      return hostedRunner(env, (await import("./drive")).drive);
-    if (id === "notion") {
-      // Notion reads with the members' shared connections, which its
-      // sources list at each sync: it keeps no connection of its own.
-      return hostedRunner(env, (await import("./notion")).notion);
-    }
-    return hostedRunner(env, (await import("./reference")).reference);
-  });
+// hostedOf loads the connector the app hosts for id.
+const hostedOf = (id: ConnectorId) => Effect.promise(() => HOSTED[id]());
 
 // ConnectorStatus is where one connector stands in a group:
 //   - "running": it has a connection and syncs (one that reads with
@@ -179,7 +151,7 @@ export const startConnectors = Effect.fn("startConnectors")(function* (
       : new Map<ConnectorId, string[]>();
   const out: ConnectorState[] = [];
   for (const spec of specs) {
-    const runner = yield* runnerFor(env, spec.id);
+    const hosted = yield* hostedOf(spec.id);
     const choices = usable.get(spec.id);
     if (!choices) {
       out.push({ ...view(spec), status: "notAuthorized", connection: null });
@@ -189,7 +161,9 @@ export const startConnectors = Effect.fn("startConnectors")(function* (
       // Members share their connections whenever they like, before or
       // after: the connector starts with none and reads with those its
       // sources list at each sync.
-      yield* reach(`starting ${spec.name}`, () => runner.start(org, undefined));
+      yield* reach(`starting ${spec.name}`, () =>
+        hosted.start(env, org, undefined),
+      );
       yield* Effect.logInfo("started a connector", {
         org,
         connector: spec.id,
@@ -199,7 +173,7 @@ export const startConnectors = Effect.fn("startConnectors")(function* (
       continue;
     }
     const current = yield* reach("reading the connector", () =>
-      runner.connection(org),
+      hosted.connection(env, org),
     );
     const connection =
       current && choices.includes(current) ? current : choices[0];
@@ -207,7 +181,9 @@ export const startConnectors = Effect.fn("startConnectors")(function* (
       out.push({ ...view(spec), status: "noConnection", connection: null });
       continue;
     }
-    yield* reach(`starting ${spec.name}`, () => runner.start(org, connection));
+    yield* reach(`starting ${spec.name}`, () =>
+      hosted.start(env, org, connection),
+    );
     yield* Effect.logInfo("started a connector", {
       org,
       connector: spec.id,
@@ -228,16 +204,16 @@ export const connectorStates = Effect.fn("connectorStates")(function* (
   );
   const out: ConnectorState[] = [];
   for (const spec of connectorsOf(env)) {
-    const runner = yield* runnerFor(env, spec.id);
+    const hosted = yield* hostedOf(spec.id);
     if (!covers(session?.tokenSet.scope, spec)) {
       out.push({ ...view(spec), status: "notAuthorized", connection: null });
       continue;
     }
     const running = yield* reach("reading the connector", () =>
-      runner.running(org),
+      hosted.running(env, org),
     );
     const connection = running
-      ? yield* reach("reading the connector", () => runner.connection(org))
+      ? yield* reach("reading the connector", () => hosted.connection(env, org))
       : undefined;
     out.push({
       ...view(spec),

@@ -310,3 +310,15 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
     },
   };
 }
+
+/**
+ * Every connector the app hosts, loaded when first used. entry.ts loops
+ * over these for webhooks, queues and crons; setup.ts starts and reads them.
+ */
+export const HOSTED: Record<ConnectorId, () => Promise<Hosted<unknown>>> = {
+  reference: async () => (await import("./reference")).reference,
+  slack: async () => (await import("./slack")).slack,
+  github: async () => (await import("./github")).github,
+  drive: async () => (await import("./drive")).drive,
+  notion: async () => (await import("./notion")).notion,
+};

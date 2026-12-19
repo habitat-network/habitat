@@ -9,11 +9,7 @@ import startEntry from "@tanstack/react-start/server-entry";
 import { isRunRequest } from "@/lib/apps";
 
 export { DocRoom } from "./docs/rooms/docRoom";
-import * as reference from "./connectors/reference";
-import * as drive from "./connectors/drive";
-import * as github from "./connectors/github";
-import * as notion from "./connectors/notion";
-import * as slack from "./connectors/slack";
+import { HOSTED } from "./connectors/host";
 
 export {
   ReferenceConnectorGroup,
@@ -53,37 +49,26 @@ export default {
       const runner = await import("./apps/runner");
       return runner.runApp(request, env);
     }
-    if (reference.reference.isWebhook(url)) {
-      return reference.reference.handleWebhook(request, env);
-    }
-    if (slack.slack.isWebhook(url)) {
-      return slack.slack.handleWebhook(request, env);
-    }
-    if (github.github.isWebhook(url)) {
-      return github.github.handleWebhook(request, env);
+    if (url.pathname.startsWith("/connectors/")) {
+      for (const load of Object.values(HOSTED)) {
+        const hosted = await load();
+        if (hosted.isWebhook(url)) return hosted.handleWebhook(request, env);
+      }
     }
     return startEntry.fetch(request);
   },
   queue: async (batch, env) => {
-    if (
-      !(await reference.reference.handleQueue(batch, env)) &&
-      !(await slack.slack.handleQueue(batch, env)) &&
-      !(await github.github.handleQueue(batch, env)) &&
-      !(await drive.drive.handleQueue(batch, env)) &&
-      !(await notion.notion.handleQueue(batch, env))
-    ) {
-      throw new Error(`no consumer for queue ${batch.queue}`);
+    for (const load of Object.values(HOSTED)) {
+      if (await (await load()).handleQueue(batch, env)) return;
     }
+    throw new Error(`no consumer for queue ${batch.queue}`);
   },
   scheduled: async (controller, env) => {
     // The short cron only reads Drive's changes feed and syncs Notion:
     // neither sends the app webhooks.
-    await drive.drive.pollGroups(env);
-    await notion.notion.pollGroups(env);
+    const hosted = await Promise.all(Object.values(HOSTED).map((l) => l()));
+    for (const h of hosted) await h.pollGroups(env);
     if (controller.cron === DRIVE_POLL_CRON) return;
-    await reference.reference.crawlGroups(env);
-    await slack.slack.crawlGroups(env);
-    await github.github.crawlGroups(env);
-    await drive.drive.crawlGroups(env);
+    for (const h of hosted) await h.crawlGroups(env);
   },
 } satisfies ExportedHandler<Env>;
