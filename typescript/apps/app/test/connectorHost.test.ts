@@ -1,6 +1,10 @@
 import type { DidString } from "@atproto/syntax";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BACKFILL_COOLDOWN_MS,
+  BACKFILL_MAX_GROUPS,
+} from "@habitat-network/connector-sdk";
+import {
   hostConnector,
   type HostDef,
   type Work,
@@ -18,6 +22,8 @@ let calls: string[];
 let groups: Map<string, FakeGroup>;
 let registered: Set<string>;
 let accounts: Map<string, string | null>;
+let tried: Map<string, number>;
+let now: number;
 let sent: { lane: string; group: string; body: Body }[];
 
 class FakeGroup {
@@ -65,8 +71,15 @@ const registry = {
   async groupsForWebhookAccount(account: string) {
     return [...accounts].filter(([, a]) => a === account).map(([d]) => d);
   },
-  async groupsWithoutWebhookAccount() {
-    return [...registered].filter((d) => !accounts.has(d));
+  // As the SDK's WebhookAccounts.claimBackfill, on the test's clock.
+  async claimWebhookBackfill() {
+    const due = [...registered]
+      .sort()
+      .filter((d) => !accounts.has(d))
+      .filter((d) => (tried.get(d) ?? -Infinity) <= now - BACKFILL_COOLDOWN_MS)
+      .slice(0, BACKFILL_MAX_GROUPS);
+    for (const d of due) tried.set(d, now);
+    return due;
   },
 };
 
@@ -118,6 +131,8 @@ beforeEach(() => {
   groups = new Map();
   registered = new Set();
   accounts = new Map();
+  tried = new Map();
+  now = 1_000_000;
   sent = [];
   errors = vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -312,6 +327,54 @@ describe("handleWebhook", () => {
       { org: OTHER, error: "pear down" },
     );
     expect(calls.slice(-2)).toEqual([`verify ${ORG}`, "enqueue content event"]);
+  });
+
+  it("does not ask a group whose route can't be read again until the cooldown is over", async () => {
+    registered.add(ORG).add(OTHER);
+    groupOf(ORG).account = async () => {
+      throw new Error("pear down");
+    };
+    groupOf(OTHER).account = async () => "T2";
+    const unknown = () =>
+      hosted().handleWebhook(
+        post("/connectors/slack/webhook", '{"team":"T9"}'),
+        env,
+      );
+    expect((await unknown()).status).toBe(200);
+    expect(calls).toEqual([`refresh ${ORG}`, `refresh ${OTHER}`]);
+
+    // Anyone can send these: the failing group is left alone meanwhile.
+    calls = [];
+    now += BACKFILL_COOLDOWN_MS - 1;
+    expect((await unknown()).status).toBe(200);
+    expect((await unknown()).status).toBe(200);
+    expect(calls).toEqual([]);
+
+    now += 1;
+    expect((await unknown()).status).toBe(200);
+    expect(calls).toEqual([`refresh ${ORG}`]);
+
+    // The long cron asks whatever the backfill did.
+    calls = [];
+    await hosted().crawlGroups(env);
+    expect(calls.filter((c) => c.startsWith("refresh"))).toEqual([
+      `refresh ${ORG}`,
+      `refresh ${OTHER}`,
+    ]);
+  });
+
+  it("asks at most BACKFILL_MAX_GROUPS groups for one webhook", async () => {
+    for (let i = 0; i < BACKFILL_MAX_GROUPS + 5; i++) {
+      registered.add(`did:plc:g${String(i).padStart(3, "0")}`);
+    }
+    const res = await hosted().handleWebhook(
+      post("/connectors/slack/webhook", '{"team":"T9"}'),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(calls.filter((c) => c.startsWith("refresh"))).toHaveLength(
+      BACKFILL_MAX_GROUPS,
+    );
   });
 
   it("is 404 on the shared path without a shared app", async () => {

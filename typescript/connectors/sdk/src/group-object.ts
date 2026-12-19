@@ -411,6 +411,14 @@ export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
     return this.webhookAccounts.groupsWithout() as Did[];
   }
 
+  /**
+   * The groups a shared webhook's backfill asks for their account now, each
+   * at most once per cooldown (WebhookAccounts.claimBackfill).
+   */
+  claimWebhookBackfill(): Did[] {
+    return this.webhookAccounts.claimBackfill() as Did[];
+  }
+
   listGroups(): Did[] {
     return this.ctx.storage.sql
       .exec<{ did: string }>("SELECT did FROM connector_groups ORDER BY did")

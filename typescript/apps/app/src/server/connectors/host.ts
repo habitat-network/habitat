@@ -144,7 +144,7 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
   // group connected through the org's own app), so a shared webhook's
   // backfill doesn't ask it again. Failures are logged: a route that can't
   // be read must not keep the group from its crawl, and the next crawl
-  // retries it.
+  // retries it (a shared webhook's backfill too, once its cooldown is over).
   const refreshWebhookAccount = async (env: Env, org: DidString) => {
     if (!webhook?.sharedPath) return;
     try {
@@ -257,8 +257,12 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
           account: webhook.accountOf?.(payload),
           groups: (account) => registryOf(env).groupsForWebhookAccount(account),
           // Concurrently: Slack retries a request not answered in 3 s.
+          // This webhook is not verified yet, so the registry bounds what
+          // it can cause: a few groups at once, and each group, whether or
+          // not its route could be read, once per cooldown
+          // (claimWebhookBackfill). The long cron asks every group anyway.
           backfill: async () => {
-            const orgs = await registryOf(env).groupsWithoutWebhookAccount();
+            const orgs = await registryOf(env).claimWebhookBackfill();
             await Promise.all(
               orgs.map((o) => refreshWebhookAccount(env, o as DidString)),
             );
