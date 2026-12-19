@@ -31,20 +31,20 @@ import type {
   Connector,
   Did,
   GroupContext,
+  IdentityAccessBody,
+  IdentityContentBody,
   Lane,
   RecordPut,
+  SourceUser,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
 import {
-  MEMBERSHIP_COLLECTION,
+  createIdentities,
   isSpaceNotFound,
-  memberEmails,
-  membersSpace,
+  matchByEmail,
   spaceUri,
   toRecordValue,
 } from "@habitat-network/connector-sdk";
-// Kept here for the tests and the app, which import them from the connector.
-export { MEMBER_EMAIL_COLLECTION, METADATA_SPACE_TYPE } from "@habitat-network/connector-sdk";
 
 import {
   GONE,
@@ -60,6 +60,13 @@ import {
   type ItemKind,
 } from "./source.ts";
 
+// Kept here for the tests and the app, which import them from the connector.
+export {
+  IDENTITIES_SKEY,
+  MEMBER_EMAIL_COLLECTION,
+  METADATA_SPACE_TYPE,
+} from "@habitat-network/connector-sdk";
+
 const NS = "network.habitat.connector.github";
 export const REPO_SPACE_TYPE = `${NS}.repo`;
 export const TEAM_SPACE_TYPE = `${NS}.team`;
@@ -72,11 +79,6 @@ export const TEAM_COLLECTION = `${NS}.team`;
 export const SELF_RKEY = "self";
 export const IDENTITIES_SPACE_TYPE = `${NS}.identities`;
 export const IDENTITY_COLLECTION = `${NS}.identity`;
-/** The identity space's key: one per group. */
-export const IDENTITIES_SKEY = "self";
-
-/** The org's metadata space, where pear records each member's verified email. */
-
 
 const COLLECTIONS: Record<ItemKind, string> = {
   issue: ISSUE_COLLECTION,
@@ -98,7 +100,7 @@ export type ContentBody =
   | { t: "repo"; repo: number }
   | { t: "crawl.teams"; crawl?: string; cursor?: string; fresh?: boolean }
   | { t: "team"; team: number }
-  | { t: "identities.publish" };
+  | IdentityContentBody;
 
 export type AccessBody =
   | { t: "crawl.access"; cursor?: string }
@@ -107,9 +109,7 @@ export type AccessBody =
   | { t: "repo.apply"; repo: number }
   | { t: "team.access"; team: number }
   | { t: "team.apply"; team: number }
-  | { t: "identities.set"; map: Record<string, Did> }
-  | { t: "identities.access" }
-  | { t: "identities.match" };
+  | IdentityAccessBody;
 
 export type GitHubBody = ContentBody | AccessBody;
 
@@ -131,15 +131,12 @@ const teamKey = (team: number) => `team:${team}`;
 /** The setting naming the teams with access to a repository. */
 const repoTeamsSetting = (repo: number) => `teams:${repo}`;
 const ACCOUNT_SETTING = "account";
-const IDENTITIES_ACCESS_KEY = "identities";
 
-/** The URI pear gives a space; for writing or deleting without creating it. */
+/** A repository's and a team's spaces; for writing or deleting without creating them. */
 const repoSpace = (group: Did, repo: number) =>
   spaceUri(group, REPO_SPACE_TYPE, String(repo));
 const teamSpace = (group: Did, team: number) =>
   spaceUri(group, TEAM_SPACE_TYPE, String(team));
-export const identitiesSpace = (group: Did) =>
-  spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
 
 const isOrg = (a: Account | undefined): a is Account =>
   a?.type === "Organization";
@@ -292,27 +289,14 @@ export function suggestIdentities(
   users: GitHubUser[],
   members: { did: Did; email?: string }[],
 ): Record<string, Did> {
-  const byEmail = new Map<string, Did | null>();
-  for (const m of members) {
-    const email = m.email?.trim().toLowerCase();
-    if (!email) continue;
-    byEmail.set(
-      email,
-      byEmail.has(email) && byEmail.get(email) !== m.did ? null : m.did,
-    );
-  }
-  const claims = new Map<string, string[]>();
-  for (const u of users) {
-    if (u.type === "Bot") continue;
-    const email = u.email?.trim().toLowerCase();
-    if (!email || !byEmail.get(email)) continue;
-    claims.set(email, [...(claims.get(email) ?? []), String(u.id)]);
-  }
-  const out: Record<string, Did> = {};
-  for (const [email, ids] of claims) {
-    if (ids.length === 1) out[ids[0]!] = byEmail.get(email)!;
-  }
-  return out;
+  return matchByEmail(linkableUsers(users), members);
+}
+
+/** The GitHub users who may be linked, by user id: everyone but bots. */
+function linkableUsers(users: GitHubUser[]): SourceUser[] {
+  return users
+    .filter((u) => u.type !== "Bot")
+    .map((u) => ({ id: String(u.id), email: u.email ?? undefined }));
 }
 
 // --- Records ------------------------------------------------------------
@@ -343,20 +327,50 @@ const repositoryRecord = (repo: GitHubRepo) =>
 const teamRecord = (team: GitHubTeam) =>
   record(TEAM_COLLECTION, SELF_RKEY, team);
 
-function identityRecord(sourceId: string, did: Did): RecordPut {
-  return {
-    collection: IDENTITY_COLLECTION,
-    rkey: sourceId,
-    value: { $type: IDENTITY_COLLECTION, sourceId, did },
-  };
-}
-
 const ids = (accounts: GitHubAccount[]) => accounts.map((a) => String(a.id));
 
 async function sourceFor(ctx: GroupContext): Promise<GitHubClient> {
   const settings = await ctx.state.getSetting<GitHubSettings>("source");
   return new GitHubClient(ctx.source, settings?.pageSize);
 }
+
+/** The installation account's people: an organization's members, or the user. */
+async function accountUsers(
+  ctx: GroupContext,
+  source: GitHubClient,
+): Promise<GitHubUser[]> {
+  const account = await ctx.state.getSetting<Account>(ACCOUNT_SETTING);
+  if (!account) return [];
+  const people = isOrg(account)
+    ? await source.allOrgMembers(account.login)
+    : [account];
+  if (people === GONE) return [];
+  const out: GitHubUser[] = [];
+  // Only a user's own profile has their public email.
+  for (const p of people) {
+    const user = await source.getUser(p.id);
+    if (user !== GONE) out.push(user);
+  }
+  return out;
+}
+
+const identities = createIdentities({
+  spaceType: IDENTITIES_SPACE_TYPE,
+  collection: IDENTITY_COLLECTION,
+  users: async (ctx) =>
+    linkableUsers(await accountUsers(ctx, await sourceFor(ctx))),
+  // A changed mapping changes the readers of every repository and team staged for it.
+  restage: async (ctx, changed) => {
+    for (const key of await ctx.state.stagedSpaces(changed)) {
+      const [kind, id] = key.split(":");
+      if (kind === "repo")
+        await ctx.enqueue("access", { t: "repo.apply", repo: Number(id) });
+      if (kind === "team")
+        await ctx.enqueue("access", { t: "team.apply", team: Number(id) });
+    }
+  },
+});
+export const identitiesSpace = identities.space;
 
 export function createGitHubConnector(): Connector<GitHubBody> {
   /** Records the installation's account, from a repository it can see. */
@@ -601,30 +615,6 @@ export function createGitHubConnector(): Connector<GitHubBody> {
     }
   }
 
-  /** Writes the identity mapping as records: one per mapped GitHub user. */
-  async function publishIdentities(
-    ctx: GroupContext<"content">,
-  ): Promise<void> {
-    const mapping = await ctx.state.identities();
-    const space = await ctx.pear.createClosedSpace(
-      IDENTITIES_SPACE_TYPE,
-      IDENTITIES_SKEY,
-    );
-    const existing = await ctx.pear.listRecords(space, IDENTITY_COLLECTION);
-    const puts = Object.entries(mapping).map(([sourceId, did]) =>
-      identityRecord(sourceId, did),
-    );
-    if (puts.length) await ctx.pear.putRecords(space, puts);
-    const stale = existing.filter((r) => !Object.hasOwn(mapping, r.rkey));
-    if (stale.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        stale.map((r) => ({ collection: IDENTITY_COLLECTION, rkey: r.rkey })),
-      );
-    }
-    await ctx.enqueue("access", { t: "identities.access" });
-  }
-
   // ---- access ------------------------------------------------------------
 
   async function repoAccessHandler(
@@ -797,80 +787,6 @@ export function createGitHubConnector(): Connector<GitHubBody> {
     }
   }
 
-  async function identitiesSetHandler(
-    ctx: GroupContext<"access">,
-    body: Extract<AccessBody, { t: "identities.set" }>,
-  ): Promise<void> {
-    const changed = await ctx.state.setIdentities(body.map);
-    for (const key of await ctx.state.stagedSpaces(changed)) {
-      const [kind, id] = key.split(":");
-      if (kind === "repo")
-        await ctx.enqueue("access", { t: "repo.apply", repo: Number(id) });
-      if (kind === "team")
-        await ctx.enqueue("access", { t: "team.apply", team: Number(id) });
-    }
-    await ctx.enqueue("content", { t: "identities.publish" });
-  }
-
-  /** The installation account's people: an organization's members, or the user. */
-  async function accountUsers(
-    ctx: GroupContext,
-    source: GitHubClient,
-  ): Promise<GitHubUser[]> {
-    const account = await ctx.state.getSetting<Account>(ACCOUNT_SETTING);
-    if (!account) return [];
-    const people = isOrg(account)
-      ? await source.allOrgMembers(account.login)
-      : [account];
-    if (people === GONE) return [];
-    const out: GitHubUser[] = [];
-    // Only a user's own profile has their public email.
-    for (const p of people) {
-      const user = await source.getUser(p.id);
-      if (user !== GONE) out.push(user);
-    }
-    return out;
-  }
-
-  async function identitiesMatchHandler(
-    ctx: GroupContext<"access">,
-  ): Promise<void> {
-    const members = await memberEmails(ctx);
-    if (!members.length) return;
-    const source = await sourceFor(ctx);
-    const suggested = suggestIdentities(
-      await accountUsers(ctx, source),
-      members,
-    );
-    const current = await ctx.state.identities();
-    const added = Object.keys(suggested).filter(
-      (id) => !Object.hasOwn(current, id),
-    );
-    if (!added.length) return;
-    await identitiesSetHandler(ctx, {
-      t: "identities.set",
-      map: { ...suggested, ...current },
-    });
-  }
-
-  /** Every member of the group reads the identity space. */
-  async function identitiesAccess(ctx: GroupContext<"access">): Promise<void> {
-    const gen = await ctx.state.nextGeneration(IDENTITIES_ACCESS_KEY);
-    const memberships = await ctx.pear.listRecords(
-      membersSpace(ctx.group),
-      MEMBERSHIP_COLLECTION,
-    );
-    const readers = memberships.map((r) => r.rkey as Did).sort();
-    try {
-      await ctx.pear.setMembers(identitiesSpace(ctx.group), readers, {
-        key: IDENTITIES_ACCESS_KEY,
-        gen,
-      });
-    } catch (err) {
-      if (!isSpaceNotFound(err)) throw err;
-    }
-  }
-
   return {
     async handleContent(ctx, body) {
       switch (body.t) {
@@ -886,9 +802,8 @@ export function createGitHubConnector(): Connector<GitHubBody> {
           return crawlTeams(ctx, body);
         case "team":
           return teamContent(ctx, body);
-        case "identities.publish":
-          return publishIdentities(ctx);
         default:
+          if (await identities.handleContent(ctx, body)) return;
           throw new Error(
             `github connector: no content handler for ${JSON.stringify(body)}`,
           );
@@ -922,13 +837,8 @@ export function createGitHubConnector(): Connector<GitHubBody> {
             await ctx.state.nextGeneration(key),
           );
         }
-        case "identities.set":
-          return identitiesSetHandler(ctx, body);
-        case "identities.access":
-          return identitiesAccess(ctx);
-        case "identities.match":
-          return identitiesMatchHandler(ctx);
         default:
+          if (await identities.handleAccess(ctx, body)) return;
           throw new Error(
             `github connector: no access handler for ${JSON.stringify(body)}`,
           );
