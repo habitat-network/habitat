@@ -15,10 +15,7 @@ import {
 } from "@habitat-network/connector-github";
 import { AppConnectorGroup, hostConnector } from "./host";
 
-export {
-  crawlStart as githubCrawlStart,
-  identitiesSet as githubIdentitiesSet,
-} from "@habitat-network/connector-github";
+export { identitiesSet as githubIdentitiesSet } from "@habitat-network/connector-github";
 
 // The GitHub connector (typescript/connectors/github), hosted in this Worker
 // (./host.ts): the installation token, the App's private key and its
@@ -41,7 +38,7 @@ export class GitHubConnectorRegistry extends ConnectorRegistry<Env> {}
 // GITHUB_SHARED_WEBHOOK_PATH is where Habitat's GitHub App sends every
 // installation's deliveries: its webhook URL, set once where the App is
 // configured.
-export const GITHUB_SHARED_WEBHOOK_PATH = "/connectors/github/webhook";
+const GITHUB_SHARED_WEBHOOK_PATH = "/connectors/github/webhook";
 
 const eventOf = (request: Request) =>
   request.headers.get("x-github-event") ?? "";
@@ -69,10 +66,6 @@ export const github = hostConnector<GitHubBody>({
   },
 });
 
-export const githubGroup = github.groupOf;
-export const githubRegistry = github.registryOf;
-export const enqueueGitHub = github.enqueue;
-
 /** The installation's account, as the connector recorded it on its first crawl. */
 interface Account {
   id: number;
@@ -88,7 +81,7 @@ export async function listGitHubUsers(
   env: Env,
   org: DidString,
 ): Promise<GitHubUser[]> {
-  const account = (await githubGroup(env, org).getSetting("account")) as
+  const account = (await github.groupOf(env, org).getSetting("account")) as
     Account | undefined;
   if (!account) return [];
   const source = new GitHubClient(github.sourceFetch(env, org));

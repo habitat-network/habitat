@@ -15,11 +15,7 @@ import {
 } from "@habitat-network/connector-slack";
 import { AppConnectorGroup, hostConnector } from "./host";
 
-export {
-  crawlStart as slackCrawlStart,
-  identitiesSet as slackIdentitiesSet,
-  suggestIdentities as suggestSlackIdentities,
-} from "@habitat-network/connector-slack";
+export { identitiesSet as slackIdentitiesSet } from "@habitat-network/connector-slack";
 
 // The Slack connector (typescript/connectors/slack), hosted in this Worker
 // (./host.ts): the workspace's bot token and the Slack app's signing secret
@@ -42,7 +38,7 @@ export class SlackConnectorRegistry extends ConnectorRegistry<Env> {}
 
 // SLACK_SHARED_WEBHOOK_PATH is where Habitat's Slack app sends every workspace's
 // events: its Request URL, set once where the app is configured.
-export const SLACK_SHARED_WEBHOOK_PATH = "/connectors/slack/webhook";
+const SLACK_SHARED_WEBHOOK_PATH = "/connectors/slack/webhook";
 
 export const slack = hostConnector<SlackBody>({
   id: "slack",
@@ -66,10 +62,6 @@ export const slack = hostConnector<SlackBody>({
     toWork: (_request, payload) => eventToWork(payload),
   },
 });
-
-export const slackGroup = slack.groupOf;
-export const slackRegistry = slack.registryOf;
-export const enqueueSlack = slack.enqueue;
 
 // listSlackUsers lists the workspace's users through pear's proxy, for
 // linking them to members.

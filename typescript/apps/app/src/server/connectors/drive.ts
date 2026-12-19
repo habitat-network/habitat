@@ -14,7 +14,6 @@ import {
 import { AppConnectorGroup, hostConnector } from "./host";
 
 export {
-  crawlStart as driveCrawlStart,
   identitiesSet as driveIdentitiesSet,
   pollChanges as drivePollChanges,
 } from "@habitat-network/connector-drive";
@@ -43,10 +42,6 @@ export const drive = hostConnector<DriveBody>({
   crawlStart,
   poll: pollChanges,
 });
-
-export const driveGroup = drive.groupOf;
-export const driveRegistry = drive.registryOf;
-export const enqueueDrive = drive.enqueue;
 
 // listDriveUsers lists the Workspace account's users through pear's proxy,
 // for linking them to members: Drive names a user by email.
