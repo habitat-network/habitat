@@ -146,8 +146,8 @@ func (r *EmailResolver) namespace(
 		label, ok := personalDomains[domain]
 		if !ok {
 			// Any other unmapped domain gets a personal identity too, labeled by
-			// the whole domain: plan@regal-wedding.com is
-			// "plan-regal-wedding-com". Org handles can't contain "-", so the
+			// the whole domain: me@my-org.com is
+			// "me-my-org-com". Org handles can't contain "-", so the
 			// label can't be read as an org member's.
 			label = strings.ReplaceAll(domain, ".", "-")
 		}

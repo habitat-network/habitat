@@ -171,11 +171,11 @@ func TestEmailResolverReturningMember(t *testing.T) {
 // its whole domain, like one at a personal domain.
 func TestEmailResolverUnmappedDomain(t *testing.T) {
 	f := newEmailFixture(t)
-	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "plan@regal-wedding.com")
+	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "me@my-org.com")
 	require.NoError(t, err)
 	require.Equal(t, syntax.Handle("plan-regal-wedding-com.example.com"), ident.Handle)
 
-	did, ok, err := f.emailStore.GetDID(t.Context(), "plan@regal-wedding.com")
+	did, ok, err := f.emailStore.GetDID(t.Context(), "me@my-org.com")
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, ident.DID, did)
