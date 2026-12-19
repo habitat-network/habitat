@@ -1,0 +1,312 @@
+import type { DidString } from "@atproto/syntax";
+import {
+  ConnectorGroup,
+  fromRpcError,
+  groupStubIn,
+  registryStubIn,
+  routeSharedWebhook,
+  sendEnvelopes,
+  workerContext,
+  type ConnectorRegistry,
+  type LaneQueues,
+} from "@habitat-network/connector-sdk/worker";
+import {
+  runBatch,
+  sourceFetch,
+  type Connector,
+  type Envelope,
+  type FetchHandler,
+  type Lane,
+  type SourceFetch,
+} from "@habitat-network/connector-sdk";
+import { sessionHosts } from "@/server/xrpc/transport";
+import type { ConnectorId } from "./catalog";
+
+// How this Worker hosts a connector (typescript/connectors/*): its group
+// objects reach pear with the session the app already holds for the group
+// (its GroupHost), so the source's credentials stay in pear. Each connector
+// module describes itself with a HostDef; hostConnector turns that into its
+// queue consumer, webhook route, cron work and start, which setup.ts and
+// entry.ts reach through HOSTED.
+
+/** One piece of queue work for a group. */
+export type Work<B> = { lane: Lane; body: B };
+
+/** Sends to pear as the group, through the app's GroupHost for it. */
+export function groupPearFetch(env: Env, did: string): FetchHandler {
+  const host = sessionHosts(env).group(did as DidString);
+  return (path, init) => host.fetch(path as `/${string}`, init);
+}
+
+/** A connector's group object, reaching pear through the app's GroupHost. */
+export abstract class AppConnectorGroup extends ConnectorGroup<Env> {
+  protected pearFetch(): FetchHandler {
+    return groupPearFetch(this.env, this.did);
+  }
+}
+
+export type GroupStub = DurableObjectStub<ConnectorGroup<Env>>;
+export type RegistryStub = DurableObjectStub<ConnectorRegistry<Env>>;
+
+export interface HostDef<B> {
+  id: ConnectorId;
+  connector(env: Env): Connector<B>;
+  group(env: Env): DurableObjectNamespace<ConnectorGroup<Env>>;
+  registry(env: Env): DurableObjectNamespace<ConnectorRegistry<Env>>;
+  queues(env: Env): LaneQueues<B>;
+  queueNames: readonly [access: string, content: string];
+  /** Work for a group's first crawl, and for the long cron's. */
+  crawlStart(): Work<B>[];
+  /** Whether the long cron crawls every group; default true. */
+  periodicCrawl?: boolean;
+  /** Work for the short cron; omit for none. */
+  poll?(): Work<B>[];
+  /**
+   * The source's webhooks: for a group at /connectors/<id>/webhook/<DID>,
+   * and, with sharedPath, from Habitat's own app for every org.
+   */
+  webhook?: {
+    /** Where Habitat's shared app sends every org's webhooks; omit for none. */
+    sharedPath?: `/connectors/${string}/webhook`;
+    /**
+     * An answer needing no verification (Slack's url_verification, GitHub's
+     * ping). payload is undefined when the body isn't JSON.
+     */
+    unverified?(request: Request, payload: unknown): Response | undefined;
+    /** The source account a shared webhook is about. */
+    accountOf?(payload: unknown): string | undefined;
+    toWork(request: Request, payload: unknown): Work<B>[];
+    /**
+     * Read the body as JSON only once it verified: a bad signature is 401
+     * whatever the body. Default false: 400 before verification.
+     */
+    parseAfterVerify?: boolean;
+    /** The status of an accepted webhook; default 200. */
+    acceptedStatus?: number;
+  };
+}
+
+export interface Hosted<B> {
+  id: ConnectorId;
+  groupOf(env: Env, org: DidString): GroupStub;
+  registryOf(env: Env): RegistryStub;
+  enqueue(env: Env, org: DidString, work: Work<B>[]): Promise<void>;
+  /** Runs a batch from either of the connector's queues; false for another queue's. */
+  handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<boolean>;
+  /** The long cron: every group's periodic crawl. */
+  crawlGroups(env: Env): Promise<void>;
+  /** The short cron: every group's poll. */
+  pollGroups(env: Env): Promise<void>;
+  /** The connection the group's connector reads with, if it has one. */
+  connection(env: Env, org: DidString): Promise<string | undefined>;
+  running(env: Env, org: DidString): Promise<boolean>;
+  /**
+   * Starts the connector for the group with connection, then its first
+   * crawl. connection is undefined for a connector that reads with
+   * members' connections (ConnectorSpec.memberConnections).
+   */
+  start(
+    env: Env,
+    org: DidString,
+    connection: string | undefined,
+  ): Promise<void>;
+  isWebhook(url: URL): boolean;
+  handleWebhook(request: Request, env: Env): Promise<Response>;
+  /** Requests to the group's source through pear's proxy. */
+  sourceFetch(env: Env, org: DidString): SourceFetch;
+}
+
+const errorOf = (err: unknown) =>
+  err instanceof Error ? err.message : String(err);
+
+function headersOf(request: Request): Record<string, string> {
+  const headers: Record<string, string> = {};
+  request.headers.forEach((value, name) => {
+    headers[name] = value;
+  });
+  return headers;
+}
+
+const NOT_JSON = Symbol("not JSON");
+
+export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
+  const { id, webhook } = def;
+  const queueNames = new Set<string>(def.queueNames);
+  const groupOf = (env: Env, org: DidString) =>
+    groupStubIn(def.group(env), org) as GroupStub;
+  const registryOf = (env: Env) =>
+    registryStubIn(def.registry(env)) as RegistryStub;
+  const enqueue = (env: Env, org: DidString, work: Work<B>[]) =>
+    sendEnvelopes(def.queues(env), org, work);
+
+  // refreshWebhookAccount records the account by which webhooks of
+  // Habitat's shared app reach the group, or records that none does (the
+  // group connected through the org's own app), so a shared webhook's
+  // backfill doesn't ask it again. Failures are logged: a route that can't
+  // be read must not keep the group from its crawl, and the next crawl
+  // retries it.
+  const refreshWebhookAccount = async (env: Env, org: DidString) => {
+    if (!webhook?.sharedPath) return;
+    try {
+      const account = await groupOf(env, org).sharedWebhookAccount();
+      await registryOf(env).setWebhookAccount(org, account);
+    } catch (err) {
+      console.error(`${id}: refreshing the webhook account failed`, {
+        org,
+        error: errorOf(err),
+      });
+    }
+  };
+
+  const perGroupPath = new RegExp(
+    `^/connectors/${id}/webhook/(did:[a-z]+:[a-zA-Z0-9._:%-]+)$`,
+  );
+
+  return {
+    id,
+    groupOf,
+    registryOf,
+    enqueue,
+
+    async handleQueue(batch, env) {
+      if (!queueNames.has(batch.queue)) return false;
+      const queues = def.queues(env);
+      await runBatch(
+        batch as MessageBatch<Envelope>,
+        workerContext(def.group(env), queues),
+        def.connector(env) as Connector,
+      );
+      return true;
+    },
+
+    async crawlGroups(env) {
+      if (def.periodicCrawl === false) return;
+      // Also refreshes how the shared app's webhooks reach each group: an
+      // admin may have reconnected it to another account, or another app.
+      for (const org of await registryOf(env).listGroups()) {
+        await refreshWebhookAccount(env, org as DidString);
+        await enqueue(env, org as DidString, def.crawlStart());
+      }
+    },
+
+    async pollGroups(env) {
+      if (!def.poll) return;
+      for (const org of await registryOf(env).listGroups()) {
+        await enqueue(env, org as DidString, def.poll());
+      }
+    },
+
+    async connection(env, org) {
+      const source = (await groupOf(env, org).getSetting("source")) as
+        { connection?: string } | undefined;
+      return source?.connection;
+    },
+
+    running: (env, org) => registryOf(env).hasGroup(org),
+
+    async start(env, org, connection) {
+      if (connection !== undefined) {
+        await groupOf(env, org).setSetting("source", { connection });
+      }
+      await registryOf(env).addGroup(org);
+      await refreshWebhookAccount(env, org);
+      await enqueue(env, org, def.crawlStart());
+    },
+
+    isWebhook(url) {
+      if (!webhook) return false;
+      return (
+        url.pathname === webhook.sharedPath || perGroupPath.test(url.pathname)
+      );
+    },
+
+    // handleWebhook takes one webhook request: for a group, at its own URL,
+    // or from Habitat's shared app, for the groups connected to the account
+    // it is about. Pear verifies each with the group's connection before it
+    // becomes work, and checks it is about the connection's own account.
+    async handleWebhook(request, env) {
+      if (request.method !== "POST") {
+        return new Response("method not allowed", { status: 405 });
+      }
+      const path = new URL(request.url).pathname;
+      const org = perGroupPath.exec(path)?.[1] as DidString | undefined;
+      if (!webhook || (!org && path !== webhook.sharedPath)) {
+        return new Response("not found", { status: 404 });
+      }
+      const raw = await request.text();
+      let payload: unknown;
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        payload = NOT_JSON;
+      }
+      const answer = webhook.unverified?.(
+        request,
+        payload === NOT_JSON ? undefined : payload,
+      );
+      if (answer) return answer;
+      const badBody = () => new Response("bad body", { status: 400 });
+      if (payload === NOT_JSON && !webhook.parseAfterVerify) return badBody();
+      const headers = headersOf(request);
+      const accepted = () =>
+        new Response(null, { status: webhook.acceptedStatus ?? 200 });
+
+      if (!org) {
+        if (payload === NOT_JSON) return badBody();
+        return routeSharedWebhook({
+          account: webhook.accountOf?.(payload),
+          groups: (account) => registryOf(env).groupsForWebhookAccount(account),
+          // Concurrently: Slack retries a request not answered in 3 s.
+          backfill: async () => {
+            const orgs = await registryOf(env).groupsWithoutWebhookAccount();
+            await Promise.all(
+              orgs.map((o) => refreshWebhookAccount(env, o as DidString)),
+            );
+          },
+          deliver: async (group) => {
+            const g = group as DidString;
+            const valid = await groupOf(env, g).verifyWebhook(raw, headers);
+            if (valid) await enqueue(env, g, webhook.toWork(request, payload));
+            return valid;
+          },
+        });
+      }
+
+      if (!(await registryOf(env).hasGroup(org))) {
+        return new Response("not found", { status: 404 });
+      }
+      let valid: boolean;
+      try {
+        valid = await groupOf(env, org).verifyWebhook(raw, headers);
+      } catch (err) {
+        console.error(`${id} webhook: verification failed`, {
+          org,
+          error: errorOf(err),
+        });
+        return new Response("verification unavailable", { status: 503 });
+      }
+      if (!valid) return new Response("bad signature", { status: 401 });
+      if (payload === NOT_JSON) return badBody();
+      await enqueue(env, org, webhook.toWork(request, payload));
+      return accepted();
+    },
+
+    sourceFetch(env, org) {
+      const group = groupOf(env, org);
+      return sourceFetch(async (req) => {
+        try {
+          const res = await group.sourceRequest(req);
+          return {
+            ...res,
+            headers: res.headers.map(([n, v]): [string, string] => [
+              n ?? "",
+              v ?? "",
+            ]),
+          };
+        } catch (err) {
+          throw fromRpcError(err);
+        }
+      });
+    },
+  };
+}
