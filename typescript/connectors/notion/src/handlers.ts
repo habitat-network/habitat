@@ -250,8 +250,30 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     await ctx.enqueue("content", { t: "sync.settle", sync } satisfies ContentBody);
   }
 
+  /** A newer sync took over while a settle ran. */
+  class Superseded extends Error {}
+
   async function settle(ctx: GroupContext<"content">, sync: string): Promise<void> {
-    if (!(await isCurrent(ctx, sync))) return;
+    try {
+      await settleCurrent(ctx, sync);
+    } catch (err) {
+      // It stops writing at once; the newer sync's settle decides, and
+      // clears this sync's bookkeeping.
+      if (!(err instanceof Superseded)) throw err;
+    }
+  }
+
+  /**
+   * Settles sync, throwing Superseded once it is no longer current. The
+   * check runs right before each write (to pear, to a page's home, to the
+   * access queue) and before each crawl is finished, so a settle overtaken
+   * mid-way never writes the reader sets it read before.
+   */
+  async function settleCurrent(ctx: GroupContext<"content">, sync: string): Promise<void> {
+    const current = async () => {
+      if (!(await isCurrent(ctx, sync))) throw new Superseded();
+    };
+    await current();
     const pagesCrawl = await ctx.state.beginCrawl(PAGES_SCOPE);
     const spacesCrawl = await ctx.state.beginCrawl(SPACES_SCOPE);
     const clients = new Map<string, NotionClient>();
@@ -291,16 +313,20 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       // Gone since search listed it: left unseen, so removed below.
       if (page === GONE || blocks === GONE) continue;
       if (!spaces.has(skey)) {
+        await current();
         await ctx.pear.createRelationSpace(PAGES_SPACE_TYPE, skey);
         spaces.set(skey, readers);
       }
       if (prev && prev.skey !== skey) {
         // Its readers changed: out of the old space before it is in the new one.
+        await current();
         await ctx.pear.deleteRecords(pagesSpace(ctx.group, prev.skey), [
           { collection: PAGE_COLLECTION, rkey: id },
         ]);
       }
+      await current();
       await ctx.pear.putRecords(pagesSpace(ctx.group, skey), [pageRecord(page, blocksText(blocks))]);
+      await current();
       await ctx.state.setSetting(homeSetting(id), {
         skey,
         ...(page.last_edited_time ? { edited: page.last_edited_time } : {}),
@@ -312,10 +338,13 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     // again repairs a space whose access work was lost).
     for (const [skey, readers] of spaces) {
       await ctx.state.markSeen(spacesCrawl, [skey]);
+      await current();
       await ctx.enqueue("access", { t: "space.access", skey, readers } satisfies AccessBody);
     }
 
-    // Pages no connection returns any more.
+    // Pages no connection returns any more. Once finishCrawl has forgotten
+    // them they are deleted whatever happens meanwhile, or nothing would.
+    await current();
     for (const id of await ctx.state.finishCrawl(pagesCrawl)) {
       const home = await ctx.state.getSetting<Home>(homeSetting(id));
       if (home) {
@@ -326,6 +355,7 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       await ctx.state.setSetting(homeSetting(id), undefined);
     }
     // Spaces with no page left.
+    await current();
     for (const skey of await ctx.state.finishCrawl(spacesCrawl)) {
       await ctx.pear.deleteSpace(pagesSpace(ctx.group, skey));
     }

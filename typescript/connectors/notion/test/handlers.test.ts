@@ -377,7 +377,8 @@ describe("notion connector", () => {
     o.hold = new Promise<void>((r) => (release = r));
     const connector = createNotionConnector({ sources: () => sourcesOf(o) });
     const slow = connector.handleContent(h.context("content"), older).catch(() => {});
-    await Promise.resolve();
+    // The page read takes the hold once it is waiting on it.
+    while (o.hold) await new Promise((r) => setTimeout(r, 0));
 
     // Sync N+1 runs to the end meanwhile.
     trace.length = 0;
@@ -394,6 +395,52 @@ describe("notion connector", () => {
     expect(h.deadLetters).toEqual([]);
     expect(view(h)).toEqual(after);
     expect(bookkeeping(h)).toEqual([]);
+  });
+
+  it("a settle superseded mid-way writes nothing: a member's unsharing holds", async () => {
+    const o = seedOrg();
+    o.n.unshare(EMAIL[BOB]!, o.p.a!);
+    const h = harness(o);
+    // One search page each, alice's first: the handbook is read with alice's connection.
+    h.state.setSetting("source", { pageSize: 100 });
+    await sync(h);
+    expect(view(h)[ALICE]).toContain("Handbook");
+
+    // Bob shares the handbook; sync N lists it for both, and its settle is held back.
+    o.n.share(EMAIL[BOB]!, o.p.a!);
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    while (!h.queues.content.some((m) => (m.body as NotionBody).t === "sync.settle")) {
+      await h.drain(1);
+    }
+    const i = h.queues.content.findIndex((m) => (m.body as NotionBody).t === "sync.settle");
+    const older = h.queues.content.splice(i, 1)[0]!.body as NotionBody;
+    // Settle N starts, and waits on reading the handbook to move it to both's space.
+    let release!: () => void;
+    o.hold = new Promise<void>((r) => (release = r));
+    const connector = createNotionConnector({ sources: () => sourcesOf(o) });
+    const slow = connector.handleContent(h.context("content"), older);
+    // The page read takes the hold once it is waiting on it.
+    while (o.hold) await new Promise((r) => setTimeout(r, 0));
+
+    // Bob stops sharing it again, and sync N+1 runs to the end meanwhile.
+    o.n.unshare(EMAIL[BOB]!, o.p.a!);
+    await sync(h);
+    const after = {
+      [ALICE]: ["Alice's plan", "Handbook", "Plan details"],
+      [BOB]: ["Bob's notes"],
+    };
+    expect(view(h)).toEqual(after);
+
+    // Settle N finishes: it puts nothing back where bob reads it.
+    release();
+    await slow;
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
+    expect(view(h)).toEqual(after);
+    expect(h.pear.spaces.has(await space(h, [ALICE, BOB]))).toBe(false);
+    expect(h.state.getSetting("home:" + normalizeId(o.p.a!))).toMatchObject({
+      skey: await readersKey([ALICE]),
+    });
   });
 
   it("leaves no sync bookkeeping behind once settled", async () => {
