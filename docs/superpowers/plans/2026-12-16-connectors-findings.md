@@ -810,3 +810,76 @@ the code; 82 onward come from building it.
      whose events can name a different `team_id` than the installing
      workspace; they would need routing by `enterprise_id` or
      `authorizations[]`.
+
+### Connectors simplification review
+
+134. **Pear's credential store now checks a webhook is about the
+     connection's own account.** Providers declare `WebhookEventAccount`
+     (how to read the account from an event) next to `WebhookAccount`; a
+     provider that sets only one is refused when the registry is built,
+     so it cannot accept every org's events. `VerifyWebhook` refuses with
+     `ErrInvalidSignature`, audited as denied with `wrong_account`, when
+     the signature verifies but the event names no account, the
+     connection has none, or they differ. Slack and GitHub moved their
+     in-verifier account checks into the store. Not changed: webhook
+     intake stays in the app (Ruling 1). Pear-side intake needs an
+     app-to-pear trust path, since pear can verify only for a caller
+     holding a group session. Slack Enterprise Grid org-wide installs
+     are still not routed (see 133).
+135. **Verified webhooks no longer write one audit row each.** An OK
+     `verify` event from an internal consumer is buffered and flushed
+     with the other OK events. Denied verifications are still written at
+     once. Shared-app volume was the reason pear-side intake was
+     proposed; this fixes it where it was.
+136. **A connector starts even when refreshing its webhook account
+     fails.** The Slack and GitHub setup runners log
+     `refreshing the webhook account failed` and still enqueue the first
+     crawl, so pear being unreachable at start no longer leaves the
+     group without one. The route is then set at the next periodic
+     crawl.
+137. **A group that ran before shared routing is delivered, not
+     dropped.** The account → groups index moved into `WebhookAccounts`
+     over the registry's SQL. When a shared webhook finds no route for
+     an account, it once asks each group that was never asked to refresh
+     its account and reads the index again. A failed backfill is logged
+     and the answer is still 200. Not handled: a group whose refresh
+     keeps failing stays unrouted until pear answers.
+138. **The proxy can return a binary response.** The lexicon adds
+     `responseEncoding` (`text` default, or `base64`) to the proxy input
+     and `encoding` to its output; other values are a 400. The SDK's
+     `binary` request option sends it and `sourceFetch` decodes the
+     bytes. Not done: Drive does not yet download binary file content
+     through it, so Drive still mirrors text it can read. The 5 MiB
+     proxy cap stands, so a larger file is refused as before.
+139. **The connectors share one SDK and one app definition.** Removed
+     the OAuth standalone mode nothing used (`oauth.ts`,
+     `oauth-group.ts`, the registry's OAuth state; the
+     `connector_oauth_state` table is not dropped, and the SDK's OAuth
+     dependencies are now unused in its `package.json`). Added an SDK
+     records module and an identities module (publish, set, match,
+     access; an identity source ID that is not a valid record key is
+     published under an escaped key, and Slack's and GitHub's existing
+     keys are unchanged). The app has one `hostConnector` definition
+     that produces each connector's queue, webhook, cron and start
+     logic. The three source connector server-function bodies and pages
+     share `connectorShared.ts` and `SourceConnectorCard`. Server
+     functions stay one file per connector (Ruling 2). No record, space
+     type, collection, queue or binding name changed. The e2e specs for
+     Slack, GitHub, Drive and Notion were not run as part of these
+     tasks.
+140. **Notion syncs in bounded steps, and at once when a member changes
+     what they share.** A sync is now `sync`, then one `sync.list` per
+     member connection and search page, then one `sync.settle`; a
+     superseded sync writes nothing, and its bookkeeping is cleared. A
+     group state lease makes one settle run at a time, and a settle that
+     finds it held is retried by the queue in 30 s. `setMyNotionShared`
+     enqueues a sync after pear accepts the change. Remaining:
+     - if `releaseLease` fails, a settle is blocked until the 20 minute
+       lease TTL;
+     - a waiting settle is dead-lettered after 10 refusals, and the next
+       poll covers it;
+     - `finishCrawl` forgets gone pages and spaces before deleting them,
+       so a pear error there can strand a record or leave an empty
+       space (this predates the change);
+     - a settle that runs longer than the poll interval is superseded
+       by each poll, and may rarely reach its removal tail.
