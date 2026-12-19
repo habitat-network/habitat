@@ -4,15 +4,17 @@
 // drain() runs messages one at a time, including the ones handlers enqueue,
 // until both lanes are empty. With `shuffle`, each step picks a lane and a
 // message within it from a seeded PRNG, so a test sees at-least-once,
-// out-of-order delivery reproducibly. A RateLimited error puts the message
-// back (no real delay); any other error puts it back until maxAttempts, then
+// out-of-order delivery reproducibly. A RetryAfter error (RateLimited is
+// one) puts the message back (no real delay, so a handler that waits on
+// something outside the drain is run again at once: bound such a drain with
+// maxMessages); any other error puts it back until maxAttempts, then
 // dead-letters it, as the queue's retry and dead-letter queue would.
 
 import {
   asyncGroupState,
   GroupState,
   guardedAccessPear,
-  RateLimited,
+  RetryAfter,
   type AccessPear,
   type AsyncGroupState,
   type Connector,
@@ -35,6 +37,8 @@ export interface HarnessOptions {
   /** Attempts before a failing message is dead-lettered. Default 5. */
   maxAttempts?: number;
   sql?: Sql;
+  /** GroupState's clock. Default Date.now. */
+  now?: () => number;
   /**
    * The group's source, as handlers reach it through pear's credential
    * proxy. Default: every request fails.
@@ -50,7 +54,7 @@ export interface HarnessOptions {
 export interface QueuedMessage {
   lane: Lane;
   body: unknown;
-  /** Failed attempts so far (RateLimited aside). */
+  /** Failed attempts so far (RetryAfter aside). */
   attempts: number;
 }
 
@@ -85,7 +89,7 @@ export class Harness<B = unknown> {
   readonly state: GroupState;
   readonly asyncState: AsyncGroupState;
   readonly queues: Record<Lane, QueuedMessage[]> = { access: [], content: [] };
-  /** Every failed run, RateLimited included. */
+  /** Every failed run, RetryAfter included. */
   readonly failures: Failure[] = [];
   /** Messages that failed maxAttempts times. */
   readonly deadLetters: QueuedMessage[] = [];
@@ -108,7 +112,7 @@ export class Harness<B = unknown> {
         throw new Error(`harness: no source configured (request for ${path})`);
       });
     if (opts.shuffle) this.random = prng(opts.seed ?? 1);
-    this.state = new GroupState(opts.sql ?? memorySql());
+    this.state = new GroupState(opts.sql ?? memorySql(), opts.now);
     this.asyncState = asyncGroupState(this.state);
     const allowed =
       opts.allowedReaders ??
@@ -168,7 +172,7 @@ export class Harness<B = unknown> {
         }
       } catch (error) {
         this.failures.push({ lane: msg.lane, body: msg.body, error });
-        if (error instanceof RateLimited) {
+        if (error instanceof RetryAfter) {
           this.queues[msg.lane].push(msg);
         } else if (++msg.attempts >= this.maxAttempts) {
           this.deadLetters.push(msg);

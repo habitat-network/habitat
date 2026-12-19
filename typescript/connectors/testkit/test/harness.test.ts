@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   RateLimited,
+  RetryAfter,
   type AccessPear,
   type Connector,
   type ContentPear,
@@ -207,6 +208,30 @@ describe("drain", () => {
     expect(out.remaining).toBe(0);
     expect(h.failures.filter((f) => f.error instanceof RateLimited)).toHaveLength(2);
     expect(h.deadLetters).toEqual([{ lane: "access", body: "broken", attempts: 3 }]);
+  });
+
+  it("RetryAfter puts the message back without counting an attempt", async () => {
+    let busy = 7;
+    const c: Connector<string> = {
+      async handleAccess() {},
+      async handleContent() {
+        if (busy-- > 0) throw new RetryAfter(30, "busy");
+      },
+    };
+    const h = new Harness(c, { maxAttempts: 3 });
+    h.enqueue("content", "later");
+    const out = await h.drain();
+    expect(out).toEqual({ processed: 8, remaining: 0 });
+    expect(h.deadLetters).toEqual([]);
+  });
+
+  it("runs GroupState on the clock it is given", () => {
+    let t = 1_000;
+    const h = new Harness(toy, { now: () => t });
+    expect(h.state.acquireLease("k", "a", 10)).toBe(true);
+    expect(h.state.acquireLease("k", "b", 10)).toBe(false);
+    t += 10;
+    expect(h.state.acquireLease("k", "b", 10)).toBe(true);
   });
 
   it("access results go through the generation guard", async () => {

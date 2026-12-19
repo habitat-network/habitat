@@ -215,6 +215,46 @@ describe("generations", () => {
   });
 });
 
+describe("leases", () => {
+  it("one holder at a time: a second is refused until the first releases", () => {
+    const { state } = setup();
+    expect(state.acquireLease("settle", "a", 60_000)).toBe(true);
+    expect(state.acquireLease("settle", "b", 60_000)).toBe(false);
+    // Another key is another lease.
+    expect(state.acquireLease("other", "b", 60_000)).toBe(true);
+    state.releaseLease("settle", "a");
+    expect(state.acquireLease("settle", "b", 60_000)).toBe(true);
+  });
+
+  it("only the holder releases", () => {
+    const { state } = setup();
+    expect(state.acquireLease("settle", "a", 60_000)).toBe(true);
+    state.releaseLease("settle", "b");
+    expect(state.acquireLease("settle", "b", 60_000)).toBe(false);
+  });
+
+  it("a lease its holder never released is taken once it expires", () => {
+    const { state, tick } = setup();
+    expect(state.acquireLease("settle", "a", 60_000)).toBe(true);
+    tick(59_999);
+    expect(state.acquireLease("settle", "b", 60_000)).toBe(false);
+    tick(1);
+    expect(state.acquireLease("settle", "b", 60_000)).toBe(true);
+    // The late holder's release does not free the new holder's lease.
+    state.releaseLease("settle", "a");
+    expect(state.acquireLease("settle", "c", 60_000)).toBe(false);
+  });
+
+  it("the holder acquiring again extends its lease", () => {
+    const { state, tick } = setup();
+    expect(state.acquireLease("settle", "a", 60_000)).toBe(true);
+    tick(30_000);
+    expect(state.acquireLease("settle", "a", 60_000)).toBe(true);
+    tick(59_999);
+    expect(state.acquireLease("settle", "b", 60_000)).toBe(false);
+  });
+});
+
 describe("asyncGroupState", () => {
   it("exposes the same state as promises", async () => {
     const { state } = setup();

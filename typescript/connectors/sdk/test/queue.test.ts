@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   RateLimited,
+  RetryAfter,
   type Connector,
   type Envelope,
   type GroupContext,
@@ -97,6 +98,22 @@ describe("runBatch", () => {
     expect(m.retries).toHaveLength(1);
     expect(m.retries[0]!.delaySeconds).toBeGreaterThanOrEqual(7);
     expect(calls).toEqual([]);
+  });
+
+  it("a handler that asks to run later is retried after its delay, and not logged as failed", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const connector: Connector = {
+      async handleContent() {
+        throw new RetryAfter(30, "busy");
+      },
+      handleAccess: async () => {},
+    };
+    const m = message({ group: GROUP, lane: "content", body: {} }, 4);
+    await runBatch({ messages: [m] }, contextFor(fakePear().pear), connector);
+    expect(m.acked).toBe(0);
+    expect(m.retries).toEqual([{ delaySeconds: 30 }]);
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 
   it("one failing message does not fail its batch-mates", async () => {

@@ -262,6 +262,12 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   claimGeneration(key: string, gen: number): boolean {
     return this.state.claimGeneration(key, gen);
   }
+  acquireLease(key: string, holder: string, ttlMs: number): boolean {
+    return this.state.acquireLease(key, holder, ttlMs);
+  }
+  releaseLease(key: string, holder: string): void {
+    this.state.releaseLease(key, holder);
+  }
   setIdentities(map: Record<string, Did>): string[] {
     return this.state.setIdentities(map);
   }
@@ -297,6 +303,9 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
       finishCrawl: async (crawlId: string) => s.finishCrawl(crawlId),
       nextGeneration: async (key: string) => s.nextGeneration(key),
       claimGeneration: async (key: string, gen: number) => s.claimGeneration(key, gen),
+      acquireLease: async (key: string, holder: string, ttlMs: number) =>
+        s.acquireLease(key, holder, ttlMs),
+      releaseLease: async (key: string, holder: string) => s.releaseLease(key, holder),
       setIdentities: async (map: Record<string, Did>) => s.setIdentities(map),
       identities: async () => s.identities(),
       stageReaders: async (space: string, ids: string[] | "all") => s.stageReaders(space, ids),

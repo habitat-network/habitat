@@ -3,7 +3,7 @@
 // handled on its own, so one failure never fails its batch-mates.
 // Dead-lettering is the queue's own max_retries + dead_letter_queue.
 
-import { RateLimited, type Connector, type Envelope, type GroupContext } from "./context.ts";
+import { RetryAfter, type Connector, type Envelope, type GroupContext } from "./context.ts";
 
 /** The part of Cloudflare's `Message<T>` the runner uses. */
 export interface QueueMessage<T> {
@@ -19,7 +19,7 @@ export interface QueueBatch<T> {
   readonly messages: readonly QueueMessage<T>[];
 }
 
-/** Backoff for errors other than RateLimited, in seconds. */
+/** Backoff for errors other than RetryAfter (RateLimited is one), in seconds. */
 export const MAX_BACKOFF_SECONDS = 300;
 /** Cloudflare Queues' largest delaySeconds on retry: 24 hours. */
 export const MAX_DELAY_SECONDS = 24 * 60 * 60;
@@ -27,7 +27,7 @@ export const MAX_DELAY_SECONDS = 24 * 60 * 60;
 /** The retry delay for a message that failed with err on its nth attempt. */
 export function retryDelaySeconds(err: unknown, attempts: number): number {
   const seconds =
-    err instanceof RateLimited
+    err instanceof RetryAfter
       ? err.retryAfterSeconds
       : Math.min(2 ** Math.max(attempts, 0), MAX_BACKOFF_SECONDS);
   // Queues wants a positive integer; round up so the source's delay is met.
@@ -56,7 +56,7 @@ export async function runMessage(
     message.ack();
   } catch (err) {
     const delaySeconds = retryDelaySeconds(err, message.attempts);
-    if (!(err instanceof RateLimited)) {
+    if (!(err instanceof RetryAfter)) {
       console.error("connector message failed", {
         attempts: message.attempts,
         delaySeconds,

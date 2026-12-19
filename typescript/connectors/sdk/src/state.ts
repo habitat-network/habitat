@@ -27,6 +27,8 @@ export interface AsyncGroupState {
   finishCrawl(crawlId: string): Promise<string[]>;
   nextGeneration(key: string): Promise<number>;
   claimGeneration(key: string, gen: number): Promise<boolean>;
+  acquireLease(key: string, holder: string, ttlMs: number): Promise<boolean>;
+  releaseLease(key: string, holder: string): Promise<void>;
   setIdentities(map: Record<string, Did>): Promise<string[]>;
   identities(): Promise<Record<string, Did>>;
   stageReaders(space: string, sourceIds: string[] | "all"): Promise<void>;
@@ -69,6 +71,12 @@ const SCHEMA = [
     key TEXT PRIMARY KEY,
     issued INTEGER NOT NULL DEFAULT 0,
     claimed INTEGER NOT NULL DEFAULT 0
+  )`,
+  // Who holds each lease, and until when (wall-clock ms).
+  `CREATE TABLE IF NOT EXISTS connector_leases (
+    key TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
   )`,
   // Source account id → member DID, as last received.
   `CREATE TABLE IF NOT EXISTS connector_identities (
@@ -304,6 +312,37 @@ export class GroupState {
   }
 
   /**
+   * Takes the lease on key for holder, for ttlMs: true if nobody else holds
+   * it, or their lease expired. Work that must not overlap itself in a group
+   * runs under one: a single call, so two callers never both get true. The
+   * holder releases it when done; the expiry only frees a lease whose holder
+   * died, so ttlMs is longer than the work can run. The holder taking it
+   * again extends it.
+   */
+  acquireLease(key: string, holder: string, ttlMs: number): boolean {
+    const now = this.now();
+    const held = this.sql.exec<{ holder: string; expires_at: number }>(
+      "SELECT holder, expires_at FROM connector_leases WHERE key = ?",
+      key,
+    )[0];
+    if (held && held.holder !== holder && held.expires_at > now) return false;
+    this.sql.exec(
+      `INSERT INTO connector_leases (key, holder, expires_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE
+         SET holder = excluded.holder, expires_at = excluded.expires_at`,
+      key,
+      holder,
+      now + ttlMs,
+    );
+    return true;
+  }
+
+  /** Gives up holder's lease on key; another holder's lease stays. */
+  releaseLease(key: string, holder: string): void {
+    this.sql.exec("DELETE FROM connector_leases WHERE key = ? AND holder = ?", key, holder);
+  }
+
+  /**
    * Replaces the source account → member DID mapping and returns the source
    * ids whose DID was added, removed or changed, sorted.
    */
@@ -457,6 +496,8 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     finishCrawl: async (crawlId) => state.finishCrawl(crawlId),
     nextGeneration: async (key) => state.nextGeneration(key),
     claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
+    acquireLease: async (key, holder, ttlMs) => state.acquireLease(key, holder, ttlMs),
+    releaseLease: async (key, holder) => state.releaseLease(key, holder),
     setIdentities: async (map) => state.setIdentities(map),
     identities: async () => state.identities(),
     stageReaders: async (space, ids) => state.stageReaders(space, ids),

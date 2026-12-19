@@ -59,13 +59,24 @@ export interface Connector<B = unknown> {
   handleAccess(ctx: GroupContext<"access">, body: B): Promise<void>;
 }
 
-/** Thrown by a handler when the source rate-limits it. */
-export class RateLimited extends Error {
+/**
+ * Thrown by a handler whose message should run again after a delay, and has
+ * not failed: the queue retries it then, without logging an error.
+ */
+export class RetryAfter extends Error {
   readonly retryAfterSeconds: number;
   constructor(retryAfterSeconds: number, message?: string) {
-    super(message ?? `rate limited; retry after ${retryAfterSeconds}s`);
-    this.name = "RateLimited";
+    super(message ?? `retry after ${retryAfterSeconds}s`);
+    this.name = "RetryAfter";
     this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** Thrown by a handler when the source rate-limits it. */
+export class RateLimited extends RetryAfter {
+  constructor(retryAfterSeconds: number, message?: string) {
+    super(retryAfterSeconds, message ?? `rate limited; retry after ${retryAfterSeconds}s`);
+    this.name = "RateLimited";
   }
 
   /**

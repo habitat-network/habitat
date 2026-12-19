@@ -70,6 +70,10 @@ export function stubState(stub: GroupStub): AsyncGroupState {
     finishCrawl: (crawlId) => stub.finishCrawl(crawlId),
     nextGeneration: (key) => stub.nextGeneration(key),
     claimGeneration: (key, gen) => stub.claimGeneration(key, gen),
+    acquireLease: (key, holder, ttlMs) => stub.acquireLease(key, holder, ttlMs),
+    releaseLease: async (key, holder) => {
+      await stub.releaseLease(key, holder);
+    },
     setIdentities: (map) => stub.setIdentities(map),
     identities: () => stub.identities(),
     stageReaders: async (space, ids) => {
