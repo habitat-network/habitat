@@ -27,6 +27,8 @@ interface Org {
   p: Record<string, string>;
   /** The group's usable connections, as listUsable would answer. */
   connections: NotionConnection[];
+  /** When set, the next page read waits for it (once). */
+  hold?: Promise<void>;
 }
 
 /**
@@ -80,6 +82,11 @@ function sourcesOf(o: Org, seen?: string[]): NotionSources {
       const c = o.connections.find((x) => x.id === connection);
       if (!c?.account) throw new ConnectionUnavailable(`connection ${connection} is not usable`);
       seen?.push(`${connection} ${path}`);
+      if (o.hold && path.startsWith("/v1/pages/")) {
+        const hold = o.hold;
+        o.hold = undefined;
+        await hold;
+      }
       return o.n.handle(
         new Request(`https://api.notion.com${path}`, {
           method: init.method ?? "GET",
@@ -337,6 +344,54 @@ describe("notion connector", () => {
     await h.drain();
     expect(h.deadLetters).toEqual([]);
     expect(seen).toEqual([]);
+    expect(view(h)).toEqual(after);
+    expect(bookkeeping(h)).toEqual([]);
+  });
+
+  it("a settle delivered again after it succeeded changes nothing", async () => {
+    const o = seedOrg();
+    const trace: NotionBody[] = [];
+    const h = harness(o, { trace });
+    await sync(h);
+    const before = view(h);
+    const settle = trace.find((b) => b.t === "sync.settle")!;
+    h.enqueue("content", settle);
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
+    expect(view(h)).toEqual(before);
+  });
+
+  it("an older settle finishing late never lets the newer one settle again", async () => {
+    const o = seedOrg();
+    const trace: NotionBody[] = [];
+    const h = harness(o, { trace });
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    // Sync N lists; its settle is held back.
+    while (!h.queues.content.some((m) => (m.body as NotionBody).t === "sync.settle")) {
+      await h.drain(1);
+    }
+    const i = h.queues.content.findIndex((m) => (m.body as NotionBody).t === "sync.settle");
+    const older = h.queues.content.splice(i, 1)[0]!.body as NotionBody;
+    // Settle N starts and waits on its first page read.
+    let release!: () => void;
+    o.hold = new Promise<void>((r) => (release = r));
+    const connector = createNotionConnector({ sources: () => sourcesOf(o) });
+    const slow = connector.handleContent(h.context("content"), older).catch(() => {});
+    await Promise.resolve();
+
+    // Sync N+1 runs to the end meanwhile.
+    trace.length = 0;
+    await sync(h);
+    const after = view(h);
+    expect(Object.keys(after)).toHaveLength(3);
+    const newer = trace.find((b) => b.t === "sync.settle")!;
+
+    // Settle N finishes, then settle N+1 is delivered again.
+    release();
+    await slow;
+    h.enqueue("content", newer);
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
     expect(view(h)).toEqual(after);
     expect(bookkeeping(h)).toEqual([]);
   });

@@ -82,10 +82,17 @@ const homeSetting = (id: string) => `home:${id}`;
 const SYNC_GENERATION = "notion.sync";
 /** The newest sync's id; any other sync's messages do nothing. */
 const CURRENT_SYNC = "sync:current";
-/** The id of the last sync that settled, so a settle that is delivered again does nothing. */
-const SETTLED_SYNC = "sync:settled";
-/** Scope: the ids of syncs whose bookkeeping may be left. */
+/**
+ * Scope: the ids of syncs started and not yet cleared. An id leaves it only
+ * once, so a sync not in it is over, whatever any slower message does.
+ */
 const SYNCS_SCOPE = "syncs";
+/**
+ * Scope: the ids of syncs that settled, so a settle delivered again does
+ * nothing. Per id, not one setting: an older settle finishing late can't
+ * mark a newer sync unsettled.
+ */
+const SETTLED_SCOPE = "settled";
 /** Scope: the connections whose search has not finished. */
 const pendingScope = (sync: string) => `pending:${sync}`;
 /** Scope: the ids of the pages found. */
@@ -157,7 +164,8 @@ export interface NotionConnectorOptions {
 export function createNotionConnector(opts: NotionConnectorOptions): Connector<NotionBody> {
   const isCurrent = async (ctx: GroupContext, sync: string) =>
     (await ctx.state.getSetting<string>(CURRENT_SYNC)) === sync &&
-    (await ctx.state.getSetting<string>(SETTLED_SYNC)) !== sync;
+    (await ctx.state.isKnown(SYNCS_SCOPE, sync)) &&
+    !(await ctx.state.isKnown(SETTLED_SCOPE, sync));
 
   const clientFor = async (ctx: GroupContext, connection: string) => {
     const settings = await ctx.state.getSetting<NotionSettings>("source");
@@ -237,6 +245,8 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     // Two connections can finish at once and both see none pending: the
     // claim, one state call, lets exactly one of them settle.
     if (!(await ctx.state.claimGeneration(SYNC_GENERATION, Number(sync)))) return;
+    // A settle lost after the claim (the enqueue fails) is never retried:
+    // deliberate, as the next poll's sync settles instead.
     await ctx.enqueue("content", { t: "sync.settle", sync } satisfies ContentBody);
   }
 
@@ -258,7 +268,9 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
         await ctx.state.markSeen(pagesCrawl, [id]);
         continue;
       }
-      const via = (await ctx.state.getSetting<string>(viaSetting(sync, id)))!;
+      const via = await ctx.state.getSetting<string>(viaSetting(sync, id));
+      // Cleared under it by a newer sync's settle, which decides instead.
+      if (readers.length === 0 || !via) continue;
       let client = clients.get(via);
       if (!client) clients.set(via, (client = await clientFor(ctx, via)));
       let page: NotionPage | typeof GONE;
@@ -319,14 +331,22 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     }
 
     // Settled: a settle delivered again does nothing, so the bookkeeping can go.
-    await ctx.state.setSetting(SETTLED_SYNC, sync);
-    for (const older of await ctx.state.keys(SYNCS_SCOPE)) {
+    await ctx.state.remember(SETTLED_SCOPE, sync);
+    const ids = new Set([
+      ...(await ctx.state.keys(SYNCS_SCOPE)),
+      ...(await ctx.state.keys(SETTLED_SCOPE)),
+    ]);
+    for (const older of ids) {
       // A newer sync may have started meanwhile; its bookkeeping stays.
       if (Number(older) <= Number(sync)) await clearSync(ctx, older);
     }
   }
 
-  /** Forgets a sync's bookkeeping; its id goes last, so a crash midway leaves it to the next settle. */
+  /**
+   * Forgets a sync's bookkeeping. Its ids go last, so a crash midway leaves
+   * it to the next settle, and a sync no longer in SYNCS_SCOPE is never
+   * current again.
+   */
   async function clearSync(ctx: GroupContext, sync: string): Promise<void> {
     for (const id of await ctx.state.keys(foundScope(sync))) {
       await ctx.state.forgetScope(readersScope(sync, id));
@@ -336,6 +356,7 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     await ctx.state.forgetScope(foundScope(sync));
     await ctx.state.forgetScope(pendingScope(sync));
     await ctx.state.forget(SYNCS_SCOPE, sync);
+    await ctx.state.forget(SETTLED_SCOPE, sync);
   }
 
   async function spaceAccess(ctx: GroupContext<"access">, body: AccessBody): Promise<void> {
