@@ -13,11 +13,40 @@ export interface Sql {
   exec<T = Record<string, unknown>>(query: string, ...params: unknown[]): T[];
 }
 
+/**
+ * The GroupState methods batch runs. A handler that makes many small calls
+ * per item runs into the limit on subrequests per invocation (each call to
+ * the group's Durable Object is one), so it sends them several at a time.
+ */
+const BATCHABLE = [
+  "getSetting",
+  "setSetting",
+  "remember",
+  "rememberAll",
+  "forget",
+  "forgetScope",
+  "isKnown",
+  "keys",
+  "beginCrawl",
+  "markSeen",
+  "acquireLease",
+  "releaseLease",
+] as const;
+type Batchable = (typeof BATCHABLE)[number];
+
+/** One call for batch: the method's name, then its arguments. */
+export type StateCall = {
+  [M in Batchable]: [method: M, ...args: Parameters<GroupState[M]>];
+}[Batchable];
+
 /** GroupState's methods as seen across Durable Object RPC. */
 export interface AsyncGroupState {
+  /** GroupState.batch: several calls as one round trip, results in order. */
+  batch(calls: StateCall[]): Promise<unknown[]>;
   getSetting<T>(key: string): Promise<T | undefined>;
   setSetting(key: string, value: unknown): Promise<void>;
   remember(scope: string, key: string): Promise<void>;
+  rememberAll(scope: string, keys: string[]): Promise<void>;
   forget(scope: string, key: string): Promise<void>;
   forgetScope(scope: string): Promise<void>;
   isKnown(scope: string, key: string): Promise<boolean>;
@@ -119,6 +148,20 @@ export class GroupState {
     for (const stmt of SCHEMA) this.sql.exec(stmt);
   }
 
+  /**
+   * Runs the calls in order and returns each one's result: as one call on
+   * the group's Durable Object nothing else runs between them. A call that
+   * throws stops the batch there; the ones before it stay done.
+   */
+  batch(calls: StateCall[]): unknown[] {
+    return calls.map(([method, ...args]) => {
+      if (!BATCHABLE.includes(method)) {
+        throw new TypeError(`GroupState.batch can't run ${String(method)}`);
+      }
+      return (this[method] as (...a: unknown[]) => unknown)(...args);
+    });
+  }
+
   getSetting<T>(key: string): T | undefined {
     const rows = this.sql.exec<{ value: string }>(
       "SELECT value FROM connector_settings WHERE key = ?",
@@ -143,6 +186,21 @@ export class GroupState {
   /** Records a known item, as of now. */
   remember(scope: string, key: string): void {
     this.rememberAll(scope, [key]);
+  }
+
+  /** Records known items, as of now, in one statement. */
+  rememberAll(scope: string, keys: string[]): void {
+    if (keys.length === 0) return;
+    this.sql.exec(
+      `INSERT INTO connector_known (scope, key, updated_at, seq)
+       SELECT ?, value, ?, ? FROM json_each(?) WHERE true
+       ON CONFLICT (scope, key) DO UPDATE
+         SET updated_at = excluded.updated_at, seq = excluded.seq`,
+      scope,
+      this.now(),
+      this.bumpSeq(),
+      JSON.stringify(keys),
+    );
   }
 
   forget(scope: string, key: string): void {
@@ -456,19 +514,6 @@ export class GroupState {
     )[0];
   }
 
-  private rememberAll(scope: string, keys: string[]): void {
-    this.sql.exec(
-      `INSERT INTO connector_known (scope, key, updated_at, seq)
-       SELECT ?, value, ?, ? FROM json_each(?) WHERE true
-       ON CONFLICT (scope, key) DO UPDATE
-         SET updated_at = excluded.updated_at, seq = excluded.seq`,
-      scope,
-      this.now(),
-      this.bumpSeq(),
-      JSON.stringify(keys),
-    );
-  }
-
   /** A logical clock: strictly increasing, unlike wall time in a Worker. */
   private bumpSeq(): number {
     this.sql.exec(
@@ -484,9 +529,11 @@ export class GroupState {
 /** Wraps a GroupState as an AsyncGroupState (tests, and in-process use). */
 export function asyncGroupState(state: GroupState): AsyncGroupState {
   return {
+    batch: async (calls) => state.batch(calls),
     getSetting: async <T>(key: string) => state.getSetting<T>(key),
     setSetting: async (key, value) => state.setSetting(key, value),
     remember: async (scope, key) => state.remember(scope, key),
+    rememberAll: async (scope, keys) => state.rememberAll(scope, keys),
     forget: async (scope, key) => state.forget(scope, key),
     forgetScope: async (scope) => state.forgetScope(scope),
     isKnown: async (scope, key) => state.isKnown(scope, key),

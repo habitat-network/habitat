@@ -255,6 +255,47 @@ describe("leases", () => {
   });
 });
 
+describe("several at once", () => {
+  it("rememberAll records every key in one statement, and none for an empty list", () => {
+    const { sql, state } = setup();
+    state.rememberAll("found", ["b", "a", "b"]);
+    state.rememberAll("found", []);
+    expect(state.keys("found")).toEqual(["a", "b"]);
+    // As remember: a later one is newer to a crawl.
+    const crawl = state.beginCrawl("found");
+    state.rememberAll("found", ["a"]);
+    expect(state.finishCrawl(crawl)).toEqual(["b"]);
+    expect(sql.exec("SELECT COUNT(*) AS n FROM connector_known")[0]).toEqual({ n: 1 });
+  });
+
+  it("batch runs its calls in order and returns each one's result", () => {
+    const { state } = setup();
+    state.setSetting("k", { v: 1 });
+    const out = state.batch([
+      ["getSetting", "k"],
+      ["setSetting", "k", { v: 2 }],
+      ["getSetting", "k"],
+      ["getSetting", "none"],
+      ["rememberAll", "s", ["x", "y"]],
+      ["isKnown", "s", "x"],
+      ["forget", "s", "x"],
+      ["keys", "s"],
+      ["acquireLease", "l", "a", 10],
+      ["acquireLease", "l", "b", 10],
+    ]);
+    expect(out).toEqual([
+      { v: 1 }, undefined, { v: 2 }, undefined, undefined, true, undefined, ["y"], true, false,
+    ]);
+    expect(state.batch([])).toEqual([]);
+  });
+
+  it("batch refuses what is not one of its calls", () => {
+    const { state } = setup();
+    expect(() => state.batch([["constructor"] as never])).toThrow(/batch/);
+    expect(() => state.batch([["batch", []] as never])).toThrow(/batch/);
+  });
+});
+
 describe("asyncGroupState", () => {
   it("exposes the same state as promises", async () => {
     const { state } = setup();

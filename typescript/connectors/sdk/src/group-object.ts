@@ -32,7 +32,7 @@ import {
   type ReadRelations,
   type SpaceUri,
 } from "./pear.ts";
-import { GroupState, type Sql } from "./state.ts";
+import { GroupState, type Sql, type StateCall } from "./state.ts";
 import { WebhookAccounts } from "./webhook-accounts.ts";
 
 /** The bindings the SDK's Worker pieces need. */
@@ -226,6 +226,9 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
 
   // ---- GroupState (AsyncGroupState over RPC) --------------------------------
 
+  batch(calls: StateCall[]): unknown[] {
+    return this.state.batch(calls);
+  }
   getSetting(key: string): unknown {
     return this.state.getSetting(key);
   }
@@ -234,6 +237,9 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   }
   remember(scope: string, key: string): void {
     this.state.remember(scope, key);
+  }
+  rememberAll(scope: string, keys: string[]): void {
+    this.state.rememberAll(scope, keys);
   }
   forget(scope: string, key: string): void {
     this.state.forget(scope, key);
@@ -291,9 +297,11 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   private asyncState() {
     const s = this.state;
     return {
+      batch: async (calls: StateCall[]) => s.batch(calls),
       getSetting: async <T>(key: string) => s.getSetting<T>(key),
       setSetting: async (key: string, value: unknown) => s.setSetting(key, value),
       remember: async (scope: string, key: string) => s.remember(scope, key),
+      rememberAll: async (scope: string, keys: string[]) => s.rememberAll(scope, keys),
       forget: async (scope: string, key: string) => s.forget(scope, key),
       forgetScope: async (scope: string) => s.forgetScope(scope),
       isKnown: async (scope: string, key: string) => s.isKnown(scope, key),

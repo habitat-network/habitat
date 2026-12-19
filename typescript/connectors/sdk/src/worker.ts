@@ -48,12 +48,16 @@ type GroupStub = DurableObjectStub<ConnectorGroup>;
 /** AsyncGroupState over the group object's RPC. */
 export function stubState(stub: GroupStub): AsyncGroupState {
   return {
+    batch: async (calls) => (await stub.batch(calls)) as unknown[],
     getSetting: async <T>(key: string) => (await stub.getSetting(key)) as T | undefined,
     setSetting: async (key, value) => {
       await stub.setSetting(key, value);
     },
     remember: async (scope, key) => {
       await stub.remember(scope, key);
+    },
+    rememberAll: async (scope, keys) => {
+      await stub.rememberAll(scope, keys);
     },
     forget: async (scope, key) => {
       await stub.forget(scope, key);

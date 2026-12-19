@@ -234,6 +234,13 @@ describe("drain", () => {
     expect(h.state.acquireLease("k", "b", 10)).toBe(true);
   });
 
+  it("a handler's state takes several calls at once", async () => {
+    const h = new Harness(toy);
+    const state = h.context("content").state;
+    await state.rememberAll("s", ["a", "b"]);
+    expect(await state.batch([["keys", "s"], ["isKnown", "s", "c"]])).toEqual([["a", "b"], false]);
+  });
+
   it("access results go through the generation guard", async () => {
     const h = new Harness(toy, { group: GROUP, sql: memorySql() });
     h.state.setIdentities({ a: ALICE, m: MALLORY });
