@@ -7,6 +7,7 @@ import type { FetchHandler } from "@habitat-network/connector-sdk";
 import {
   createNotionConnector,
   memberConnections,
+  syncPoll,
   syncStart,
   type NotionBody,
 } from "@habitat-network/connector-notion";
@@ -51,7 +52,9 @@ export const notion = hostConnector<NotionBody>({
   queueNames: ["connector-notion-access", "connector-notion-content"],
   crawlStart: syncStart,
   periodicCrawl: false,
-  poll: syncStart,
+  // A poll leaves a sync that is still running to finish; a share change
+  // or "Sync now" (syncStart) does not wait.
+  poll: syncPoll,
 });
 
 export const notionGroup = notion.groupOf;

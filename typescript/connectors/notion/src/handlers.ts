@@ -26,13 +26,22 @@
 // `sync.settle`, which groups the pages by readers and writes. Content work
 // writes records and creates and deletes spaces; access work sets each
 // space's readers, which its key fixes, and never writes records. The host
-// polls every few minutes, offers "Sync now", and syncs when a member shares
-// or stops sharing; each enqueues syncStart(). A sync supersedes any sync
+// polls every few minutes (syncPoll()), and offers "Sync now" and syncs when
+// a member shares or stops sharing (syncStart()). A sync supersedes any sync
 // still running (setting `sync:current`): the older one's messages do
 // nothing, and its settle, if it is already running, stops at its next page.
+// A poll's sync does not, while the running one made a step in the last
+// SYNC_FRESH_MS: otherwise a sync that takes longer than the poll's interval
+// would never settle.
 // Settles never overlap: each holds the group's settle lease (GroupState's
 // acquireLease) from before its first write until its last has returned, and
 // one that finds it held is retried by the queue.
+//
+// Each call to GroupState is a subrequest to the group's Durable Object, and
+// an invocation may make a limited number (10,000 by default). So a search
+// page's findings are recorded in one call, the settle reads them in one,
+// makes at most three calls per page it writes, and a sync's bookkeeping is
+// all under one scope, forgotten in one.
 // See docs/superpowers/specs/2026-12-18-notion-connector-design.md.
 
 import type { Connector, Did, GroupContext, Lane, RecordPut } from "@habitat-network/connector-sdk";
@@ -41,6 +50,7 @@ import {
   isSpaceNotFound,
   RetryAfter,
   spaceUri,
+  type StateCall,
 } from "@habitat-network/connector-sdk";
 
 import {
@@ -62,8 +72,8 @@ export const PAGES_SPACE_TYPE = `${NS}.pages`;
 export const PAGE_COLLECTION = `${NS}.page`;
 
 export type ContentBody =
-  /** Starts a sync. */
-  | { t: "sync" }
+  /** Starts a sync; a poll's leaves a sync that is still making steps to finish. */
+  | { t: "sync"; poll?: true }
   /** One page of one member connection's search. */
   | { t: "sync.list"; sync: string; connection: string; cursor?: string }
   /** Groups the pages the sync found by readers, and writes. */
@@ -94,6 +104,14 @@ const homeSpaces = (home: Home | undefined): string[] =>
 const PAGES_SCOPE = "pages";
 const SPACES_SCOPE = "spaces";
 const homeSetting = (id: string) => `home:${id}`;
+/** How many keys or calls go to GroupState at once. */
+const STATE_CHUNK = 500;
+
+function chunks<T>(items: readonly T[], size = STATE_CHUNK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
 
 // A sync's bookkeeping, cleared when it settles. Its id is a generation of
 // SYNC_GENERATION, so claiming it picks the one message that settles it.
@@ -101,10 +119,24 @@ const SYNC_GENERATION = "notion.sync";
 /** The newest sync's id; any other sync's messages do nothing. */
 const CURRENT_SYNC = "sync:current";
 /**
+ * The current sync's last step: `{ sync, at }`, at in ms. A poll leaves a
+ * sync alone while its last step is newer than SYNC_FRESH_MS.
+ */
+const ACTIVE_SYNC = "sync:active";
+/**
+ * How long after its last step a sync still counts as running, to a poll. A
+ * step is one queue message, which runs 15 minutes at most; a sync silent
+ * for longer has lost a message, and the next poll's sync replaces it.
+ */
+export const SYNC_FRESH_MS = 15 * 60 * 1000;
+/**
  * Scope: the ids of syncs started and not yet cleared. An id leaves it only
  * once, so a sync not in it is over, whatever any slower message does.
+ * ("syncs", LEGACY_SYNCS_SCOPE, held the syncs whose findings were kept the
+ * older way: one still running when this code took over is not in this
+ * scope, so it is over, and the next sync starts afresh.)
  */
-const SYNCS_SCOPE = "syncs";
+const SYNCS_SCOPE = "syncs.2";
 /**
  * Scope: the ids of syncs that settled, so a settle delivered again does
  * nothing. Per id, not one setting: an older settle finishing late can't
@@ -112,31 +144,63 @@ const SYNCS_SCOPE = "syncs";
  */
 const SETTLED_SCOPE = "settled";
 /**
- * The lease a settle holds while it runs. A holder that died without
- * releasing it loses it after SETTLE_LEASE_MS, longer than a queue consumer
- * may run (15 minutes).
+ * The lease a settle holds while it runs, and extends before each page it
+ * writes and each removal. A holder that died without releasing it loses it
+ * SETTLE_LEASE_MS after its last extension: short, so the settles behind it
+ * (retried for about five minutes) get to run, and longer than reading one
+ * page from Notion takes.
  */
 const SETTLE_LEASE = "notion.settle";
-export const SETTLE_LEASE_MS = 20 * 60 * 1000;
+export const SETTLE_LEASE_MS = 2 * 60 * 1000;
 /** How soon a settle that found another running is tried again. */
 const SETTLE_BUSY_SECONDS = 30;
+/**
+ * Scope: nothing itself; a sync's bookkeeping is in its sub-scopes, so
+ * forgetScope drops it all in one call.
+ */
+const syncScope = (sync: string) => `sync/${sync}`;
 /** Scope: the connections whose search has not finished. */
-const pendingScope = (sync: string) => `pending:${sync}`;
-/** Scope: the ids of the pages found. */
-const foundScope = (sync: string) => `found:${sync}`;
-/** Scope: the members whose connections found a page. */
-const readersScope = (sync: string, id: string) => `found:${sync}:${id}`;
-/** Setting: the first connection that found a page, to read it with. */
-const viaSetting = (sync: string, id: string) => `via:${sync}:${id}`;
-/** Setting: a page's last_edited_time as search returned it. */
-const editedSetting = (sync: string, id: string) => `edited:${sync}:${id}`;
+const pendingScope = (sync: string) => `${syncScope(sync)}/pending`;
+/** Scope: what the searches found, one key per page and connection (foundKey). */
+const foundScope = (sync: string) => `${syncScope(sync)}/found`;
+
+/** A page as one connection's search returned it. */
+interface Found {
+  id: string;
+  /** The connection, to read the page with, and the member it stands for. */
+  connection: string;
+  member: Did;
+  /** Notion's last_edited_time. */
+  edited?: string;
+}
+
+const foundKey = (f: Found) => JSON.stringify([f.id, f.connection, f.member, f.edited ?? ""]);
+
+function parseFound(key: string): Found {
+  const [id, connection, member, edited] = JSON.parse(key) as [string, string, Did, string];
+  return { id, connection, member, ...(edited ? { edited } : {}) };
+}
+
+// The bookkeeping of syncs started before a sync's rows were all under one
+// scope: cleared by the first settle after.
+const LEGACY_SYNCS_SCOPE = "syncs";
+const legacyPendingScope = (sync: string) => `pending:${sync}`;
+const legacyFoundScope = (sync: string) => `found:${sync}`;
+const legacyReadersScope = (sync: string, id: string) => `found:${sync}:${id}`;
+const legacyViaSetting = (sync: string, id: string) => `via:${sync}:${id}`;
+const legacyEditedSetting = (sync: string, id: string) => `edited:${sync}:${id}`;
 
 /** The URI pear gives a space; for writing or deleting without creating it. */
 const pagesSpace = (group: Did, skey: string) => spaceUri(group, PAGES_SPACE_TYPE, skey);
 
-/** A sync: on start, on the host's poll, and on "Sync now". */
+/** A sync now, whatever sync is running: on start, on "Sync now", and when a member's sharing changes. */
 export function syncStart(): Work[] {
   return [{ lane: "content", body: { t: "sync" } }];
+}
+
+/** The host's poll: a sync, unless one is running and still making steps. */
+export function syncPoll(): Work[] {
+  return [{ lane: "content", body: { t: "sync", poll: true } }];
 }
 
 /**
@@ -186,27 +250,56 @@ function pageRecord(page: NotionPage, text: string): RecordPut {
 export interface NotionConnectorOptions {
   /** Where a group's Notion is read: its connections, and requests through each. */
   sources(ctx: GroupContext): NotionSources;
+  /** The clock a sync's steps are timed by, in ms. Default Date.now. */
+  now?: () => number;
 }
 
 export function createNotionConnector(opts: NotionConnectorOptions): Connector<NotionBody> {
+  const now = opts.now ?? Date.now;
+
+  /** The calls that say whether sync is the current one, and what they answered. */
+  const currentCalls = (sync: string): StateCall[] => [
+    ["getSetting", CURRENT_SYNC],
+    ["isKnown", SYNCS_SCOPE, sync],
+    ["isKnown", SETTLED_SCOPE, sync],
+  ];
+  const currentOf = (sync: string, [current, started, settled]: unknown[]) =>
+    current === sync && started === true && settled !== true;
   const isCurrent = async (ctx: GroupContext, sync: string) =>
-    (await ctx.state.getSetting<string>(CURRENT_SYNC)) === sync &&
-    (await ctx.state.isKnown(SYNCS_SCOPE, sync)) &&
-    !(await ctx.state.isKnown(SETTLED_SCOPE, sync));
+    currentOf(sync, await ctx.state.batch(currentCalls(sync)));
+  /** Records that sync made a step now. */
+  const stepCall = (sync: string): StateCall => ["setSetting", ACTIVE_SYNC, { sync, at: now() }];
 
   const clientFor = async (ctx: GroupContext, connection: string) => {
     const settings = await ctx.state.getSetting<NotionSettings>("source");
     return new NotionClient(opts.sources(ctx).fetch(connection), settings?.pageSize);
   };
 
-  async function startSync(ctx: GroupContext<"content">): Promise<void> {
+  /** Whether a sync is running and made a step within SYNC_FRESH_MS. */
+  async function syncRunning(ctx: GroupContext): Promise<boolean> {
+    const [current, active] = (await ctx.state.batch([
+      ["getSetting", CURRENT_SYNC],
+      ["getSetting", ACTIVE_SYNC],
+    ])) as [string | undefined, { sync: string; at: number } | undefined];
+    if (!current || active?.sync !== current) return false;
+    if (now() - active.at >= SYNC_FRESH_MS) return false;
+    return isCurrent(ctx, current);
+  }
+
+  async function startSync(ctx: GroupContext<"content">, poll: boolean): Promise<void> {
+    if (poll && (await syncRunning(ctx))) return;
+    // The id first: of two syncs starting together, the newer read the
+    // connections later.
+    const sync = String(await ctx.state.nextGeneration(SYNC_GENERATION));
     const connections = memberConnections(await opts.sources(ctx).connections());
     // Each connection stands for its member: the identities a reader may be.
     await ctx.state.setIdentities(Object.fromEntries(connections.map((c) => [c.id, c.member])));
-    const sync = String(await ctx.state.nextGeneration(SYNC_GENERATION));
-    await ctx.state.remember(SYNCS_SCOPE, sync);
-    for (const c of connections) await ctx.state.remember(pendingScope(sync), c.id);
-    await ctx.state.setSetting(CURRENT_SYNC, sync);
+    await ctx.state.batch([
+      ["remember", SYNCS_SCOPE, sync],
+      ["rememberAll", pendingScope(sync), connections.map((c) => c.id)],
+      ["setSetting", CURRENT_SYNC, sync],
+      stepCall(sync),
+    ]);
     if (connections.length === 0) return listed(ctx, sync);
     for (const c of connections) {
       await ctx.enqueue("content", { t: "sync.list", sync, connection: c.id } satisfies ContentBody);
@@ -226,30 +319,35 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       found = await (await clientFor(ctx, connection)).searchPages(body.cursor);
     } catch (err) {
       // Unshared, disconnected, revoked in Notion, or the member left:
-      // their connection reaches nothing now.
+      // their connection reaches nothing now, nor what its earlier search
+      // pages found.
       if (!(err instanceof ConnectionUnavailable)) throw err;
       console.warn("notion connector: connection unavailable", {
         group: ctx.group,
         connection,
         error: err.message,
       });
+      const mine = (await ctx.state.keys(foundScope(sync))).filter(
+        (key) => parseFound(key).connection === connection,
+      );
+      if (mine.length > 0) {
+        await ctx.state.batch(mine.map((key): StateCall => ["forget", foundScope(sync), key]));
+      }
       return finished(ctx, sync, connection);
     }
-    for (const page of found.items) {
-      if (inTrash(page)) continue;
-      const id = normalizeId(page.id);
-      await ctx.state.remember(foundScope(sync), id);
-      await ctx.state.remember(readersScope(sync, id), member);
-      if (!(await ctx.state.getSetting<string>(viaSetting(sync, id)))) {
-        await ctx.state.setSetting(viaSetting(sync, id), connection);
-      }
-      if (page.last_edited_time) {
-        await ctx.state.setSetting(editedSetting(sync, id), page.last_edited_time);
-      }
-    }
+    const keys = found.items
+      .filter((page) => !inTrash(page))
+      .map((page) =>
+        foundKey({ id: normalizeId(page.id), connection, member, edited: page.last_edited_time }),
+      );
+    const after = await ctx.state.batch([
+      ["rememberAll", foundScope(sync), keys],
+      ...currentCalls(sync),
+    ]);
     // Superseded while searching: what was just recorded is nobody's.
-    if (!(await isCurrent(ctx, sync))) return clearSync(ctx, sync);
+    if (!currentOf(sync, after.slice(1))) return clearSyncs(ctx, [sync]);
     if (found.nextCursor) {
+      await ctx.state.batch([stepCall(sync)]);
       await ctx.enqueue("content", {
         t: "sync.list",
         sync,
@@ -263,7 +361,7 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
 
   /** A connection's search is done; the last one to finish enqueues the settle. */
   async function finished(ctx: GroupContext<"content">, sync: string, connection: string) {
-    await ctx.state.forget(pendingScope(sync), connection);
+    await ctx.state.batch([["forget", pendingScope(sync), connection], stepCall(sync)]);
     return listed(ctx, sync);
   }
 
@@ -273,7 +371,7 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     // claim, one state call, lets exactly one of them settle.
     if (!(await ctx.state.claimGeneration(SYNC_GENERATION, Number(sync)))) return;
     // A settle lost after the claim (the enqueue fails) is never retried:
-    // deliberate, as the next poll's sync settles instead.
+    // deliberate, as a later poll's sync settles instead.
     await ctx.enqueue("content", { t: "sync.settle", sync } satisfies ContentBody);
   }
 
@@ -296,49 +394,95 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       throw new RetryAfter(SETTLE_BUSY_SECONDS, "notion connector: another settle is running");
     }
     try {
-      await settleCurrent(ctx, sync);
+      await settleCurrent(ctx, sync, holder);
     } catch (err) {
       // It stops there; the newer sync's settle decides, and clears this
       // sync's bookkeeping.
       if (!(err instanceof Superseded)) throw err;
     } finally {
-      await ctx.state.releaseLease(SETTLE_LEASE, holder);
+      try {
+        await ctx.state.releaseLease(SETTLE_LEASE, holder);
+      } catch (err) {
+        // The settle's own outcome stands; the lease runs out by itself.
+        console.error("notion connector: the settle lease was not released", {
+          group: ctx.group,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
   /**
-   * Settles sync, holding the settle lease; throws Superseded if it finds
-   * the sync no longer current. That is checked at the start, before each
-   * page's move and before the removals: a settle overtaken by a newer sync
-   * stops early rather than write reader sets that are out of date, and
-   * what it wrote till then the newer sync's settle, which runs after it,
-   * puts right.
+   * Settles sync, holding the settle lease as holder; throws Superseded if
+   * it finds the sync no longer current. That is checked at the start,
+   * before each page's move and before the removals: a settle overtaken by
+   * a newer sync stops early rather than write reader sets that are out of
+   * date, and what it wrote till then the newer sync's settle, which runs
+   * after it, puts right. Each check also extends the lease; a settle that
+   * finds it lost (it took longer than SETTLE_LEASE_MS over one page, and
+   * another settle began) stops before its next write and is run again.
    */
-  async function settleCurrent(ctx: GroupContext<"content">, sync: string): Promise<void> {
-    const current = async () => {
-      if (!(await isCurrent(ctx, sync))) throw new Superseded();
+  async function settleCurrent(
+    ctx: GroupContext<"content">,
+    sync: string,
+    holder: string,
+  ): Promise<void> {
+    const extend: StateCall = ["acquireLease", SETTLE_LEASE, holder, SETTLE_LEASE_MS];
+    const held = (ok: unknown) => {
+      if (ok !== true) {
+        throw new RetryAfter(SETTLE_BUSY_SECONDS, "notion connector: the settle lease was lost");
+      }
     };
+    /** Stops a settle that is superseded or lost the lease; else it holds the lease anew. */
+    const current = async () => {
+      const out = await ctx.state.batch([...currentCalls(sync), extend]);
+      if (!currentOf(sync, out)) throw new Superseded();
+      held(out[3]);
+    };
+    const homesOf = async (ids: string[]) => {
+      const homes = new Map<string, Home | undefined>();
+      for (const part of chunks(ids)) {
+        const out = await ctx.state.batch(
+          part.map((id): StateCall => ["getSetting", homeSetting(id)]),
+        );
+        part.forEach((id, i) => homes.set(id, out[i] as Home | undefined));
+      }
+      return homes;
+    };
+
     await current();
-    const pagesCrawl = await ctx.state.beginCrawl(PAGES_SCOPE);
-    const spacesCrawl = await ctx.state.beginCrawl(SPACES_SCOPE);
+    await ctx.state.batch([stepCall(sync)]);
+    // What the searches found, by page: its readers, and a connection and
+    // the newest edit time that found it.
+    const pages = new Map<string, { readers: Set<Did>; via: string; edited?: string }>();
+    for (const f of (await ctx.state.keys(foundScope(sync))).map(parseFound)) {
+      const page = pages.get(f.id);
+      if (!page) {
+        pages.set(f.id, { readers: new Set([f.member]), via: f.connection, edited: f.edited });
+        continue;
+      }
+      page.readers.add(f.member);
+      if (f.connection < page.via) page.via = f.connection;
+      if (f.edited && (!page.edited || f.edited > page.edited)) page.edited = f.edited;
+    }
+    const homes = await homesOf([...pages.keys()]);
     const clients = new Map<string, NotionClient>();
 
+    // The pages and spaces this settle keeps; the rest are removed below.
+    const keptPages: string[] = [];
+    const keptSpaces = new Set<string>();
     const spaces = new Map<string, Did[]>();
-    for (const id of await ctx.state.keys(foundScope(sync))) {
-      const readers = (await ctx.state.keys(readersScope(sync, id))) as Did[];
+    for (const [id, found] of pages) {
+      const readers = [...found.readers].sort();
       const skey = await readersKey(readers);
-      const prev = await ctx.state.getSetting<Home>(homeSetting(id));
-      const edited = await ctx.state.getSetting<string>(editedSetting(sync, id));
+      const prev = homes.get(id);
+      const { edited, via } = found;
       if (prev && !prev.from?.length && prev.skey === skey && edited && prev.edited === edited) {
         // Unchanged, and read by the same members.
         spaces.set(skey, readers);
-        await ctx.state.markSeen(pagesCrawl, [id]);
+        keptPages.push(id);
         continue;
       }
-      const via = await ctx.state.getSetting<string>(viaSetting(sync, id));
-      // Cleared under it by a late list of this sync, which found it
-      // superseded: the check before any write stops this settle.
-      if (readers.length === 0 || !via) continue;
       let client = clients.get(via);
       if (!client) clients.set(via, (client = await clientFor(ctx, via)));
       let page: NotionPage | typeof GONE;
@@ -351,12 +495,12 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
         // until the next sync, which reads it with another or removes it.
         if (!(err instanceof ConnectionUnavailable)) throw err;
         if (prev) {
-          await ctx.state.markSeen(pagesCrawl, [id]);
-          await ctx.state.markSeen(spacesCrawl, homeSpaces(prev));
+          keptPages.push(id);
+          for (const k of homeSpaces(prev)) keptSpaces.add(k);
         }
         continue;
       }
-      // Gone since search listed it: left unseen, so removed below.
+      // Gone since search listed it: not kept, so removed below.
       if (page === GONE || blocks === GONE) continue;
       await current();
       // The move can fail part-way and be picked up by a later settle,
@@ -365,13 +509,14 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       // be in, with no edited time: whichever settle comes next reads the
       // page again, and a crawl that no longer finds it removes it.
       const olds = homeSpaces(prev).filter((k) => k !== skey);
-      await ctx.state.markSeen(pagesCrawl, [id]);
-      await ctx.state.setSetting(homeSetting(id), {
-        skey,
-        ...(olds.length ? { from: olds } : {}),
-      } satisfies Home);
-      if (!spaces.has(skey)) {
-        await ctx.state.markSeen(spacesCrawl, [skey]);
+      const fresh = !spaces.has(skey);
+      await ctx.state.batch([
+        ["remember", PAGES_SCOPE, id],
+        ["setSetting", homeSetting(id), { skey, ...(olds.length ? { from: olds } : {}) } satisfies Home],
+        ...(fresh ? [["remember", SPACES_SCOPE, skey] satisfies StateCall] : []),
+      ]);
+      keptPages.push(id);
+      if (fresh) {
         await ctx.pear.createRelationSpace(PAGES_SPACE_TYPE, skey);
         spaces.set(skey, readers);
       }
@@ -384,53 +529,83 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       } satisfies Home);
     }
 
-    // From here on this settle removes what its sync did not find.
+    // From here on this settle removes what its sync did not find: a crawl
+    // of the pages and one of the spaces, each having seen what is kept.
+    // They begin here, past the last point a superseded settle stops at, so
+    // such a settle leaves no crawl behind.
     await current();
+    for (const skey of spaces.keys()) keptSpaces.add(skey);
+    const [pagesCrawl, spacesCrawl] = (await ctx.state.batch([
+      ["beginCrawl", PAGES_SCOPE],
+      ["beginCrawl", SPACES_SCOPE],
+    ])) as [string, string];
+    for (const part of chunks(keptPages)) await ctx.state.markSeen(pagesCrawl, part);
+    for (const part of chunks([...keptSpaces])) await ctx.state.markSeen(spacesCrawl, part);
     // Every space in use gets its readers (fixed by its key; setting them
     // again repairs a space whose access work was lost).
-    for (const [skey, readers] of spaces) {
-      await ctx.state.markSeen(spacesCrawl, [skey]);
-      await ctx.enqueue("access", { t: "space.access", skey, readers } satisfies AccessBody);
+    for (const part of chunks([...spaces])) {
+      for (const [skey, readers] of part) {
+        await ctx.enqueue("access", { t: "space.access", skey, readers } satisfies AccessBody);
+      }
+      held(await ctx.state.acquireLease(SETTLE_LEASE, holder, SETTLE_LEASE_MS));
     }
 
     // Pages no connection returns any more.
-    for (const id of await ctx.state.finishCrawl(pagesCrawl)) {
-      const home = await ctx.state.getSetting<Home>(homeSetting(id));
-      for (const skey of homeSpaces(home)) await deletePage(ctx, skey, id);
-      await ctx.state.setSetting(homeSetting(id), undefined);
+    const gone = await ctx.state.finishCrawl(pagesCrawl);
+    const goneHomes = await homesOf(gone);
+    for (const id of gone) {
+      for (const skey of homeSpaces(goneHomes.get(id))) await deletePage(ctx, skey, id);
+      held((await ctx.state.batch([extend, ["setSetting", homeSetting(id), undefined]]))[0]);
     }
     // Spaces with no page left.
     for (const skey of await ctx.state.finishCrawl(spacesCrawl)) {
       await ctx.pear.deleteSpace(pagesSpace(ctx.group, skey));
+      held(await ctx.state.acquireLease(SETTLE_LEASE, holder, SETTLE_LEASE_MS));
     }
 
     // Settled: a settle delivered again does nothing, so the bookkeeping can go.
     await ctx.state.remember(SETTLED_SCOPE, sync);
-    const ids = new Set([
-      ...(await ctx.state.keys(SYNCS_SCOPE)),
-      ...(await ctx.state.keys(SETTLED_SCOPE)),
-    ]);
-    for (const older of ids) {
-      // A newer sync may have started meanwhile; its bookkeeping stays.
-      if (Number(older) <= Number(sync)) await clearSync(ctx, older);
-    }
+    const [started, settled, legacy] = (await ctx.state.batch([
+      ["keys", SYNCS_SCOPE],
+      ["keys", SETTLED_SCOPE],
+      ["keys", LEGACY_SYNCS_SCOPE],
+    ])) as [string[], string[], string[]];
+    // A newer sync may have started meanwhile; its bookkeeping stays.
+    const older = [...new Set([...started, ...settled])].filter((n) => Number(n) <= Number(sync));
+    await clearSyncs(ctx, older);
+    for (const n of legacy) await clearLegacySync(ctx, n);
   }
 
   /**
-   * Forgets a sync's bookkeeping. Its ids go last, so a crash midway leaves
-   * it to the next settle, and a sync no longer in SYNCS_SCOPE is never
-   * current again.
+   * Forgets the syncs' bookkeeping, in one call however much each found.
+   * Its ids go last, so a crash midway leaves it to the next settle, and a
+   * sync no longer in SYNCS_SCOPE is never current again.
    */
-  async function clearSync(ctx: GroupContext, sync: string): Promise<void> {
-    for (const id of await ctx.state.keys(foundScope(sync))) {
-      await ctx.state.forgetScope(readersScope(sync, id));
-      await ctx.state.setSetting(viaSetting(sync, id), undefined);
-      await ctx.state.setSetting(editedSetting(sync, id), undefined);
-    }
-    await ctx.state.forgetScope(foundScope(sync));
-    await ctx.state.forgetScope(pendingScope(sync));
-    await ctx.state.forget(SYNCS_SCOPE, sync);
-    await ctx.state.forget(SETTLED_SCOPE, sync);
+  async function clearSyncs(ctx: GroupContext, syncs: string[]): Promise<void> {
+    if (syncs.length === 0) return;
+    await ctx.state.batch(
+      syncs.flatMap((sync): StateCall[] => [
+        ["forgetScope", syncScope(sync)],
+        ["forget", SYNCS_SCOPE, sync],
+        ["forget", SETTLED_SCOPE, sync],
+      ]),
+    );
+  }
+
+  /** Forgets what a sync started before syncScope left behind. */
+  async function clearLegacySync(ctx: GroupContext, sync: string): Promise<void> {
+    const ids = await ctx.state.keys(legacyFoundScope(sync));
+    await ctx.state.batch([
+      ...ids.flatMap((id): StateCall[] => [
+        ["forgetScope", legacyReadersScope(sync, id)],
+        ["setSetting", legacyViaSetting(sync, id), undefined],
+        ["setSetting", legacyEditedSetting(sync, id), undefined],
+      ]),
+      ["forgetScope", legacyFoundScope(sync)],
+      ["forgetScope", legacyPendingScope(sync)],
+      ["forget", SETTLED_SCOPE, sync],
+      ["forget", LEGACY_SYNCS_SCOPE, sync],
+    ]);
   }
 
   /** Deletes a page's record from a space; a space already deleted holds none. */
@@ -462,7 +637,7 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     async handleContent(ctx, body) {
       switch (body.t) {
         case "sync":
-          return startSync(ctx);
+          return startSync(ctx, body.poll === true);
         case "sync.list":
           return list(ctx, body);
         case "sync.settle":

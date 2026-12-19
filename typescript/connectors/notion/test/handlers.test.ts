@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ConnectionUnavailable,
@@ -15,6 +15,8 @@ import {
   PAGES_SPACE_TYPE,
   readersKey,
   SETTLE_LEASE_MS,
+  SYNC_FRESH_MS,
+  syncPoll,
   syncStart,
   type NotionBody,
 } from "../src/handlers.ts";
@@ -112,15 +114,27 @@ function harness(
     seen?: string[];
     trace?: NotionBody[];
     now?: () => number;
+    /** Each call a content message makes to GroupState: the message's kind, and the method. */
+    stateCalls?: StateCallSeen[];
   } = {},
 ) {
-  const connector = createNotionConnector({ sources: () => sourcesOf(o, opts.seen) });
+  const connector = createNotionConnector({ sources: () => sourcesOf(o, opts.seen), now: opts.now });
   // Records each content message as it runs.
   const traced: typeof connector = {
     ...connector,
     handleContent: async (ctx, body) => {
       opts.trace?.push(body);
-      return connector.handleContent(ctx, body);
+      const seen = opts.stateCalls;
+      if (!seen) return connector.handleContent(ctx, body);
+      const state = new Proxy(ctx.state, {
+        get: (target, method) =>
+          (...args: unknown[]) => {
+            seen.push({ t: body.t, method: String(method), args });
+            const f = target[method as keyof typeof target] as (...a: unknown[]) => unknown;
+            return f(...args);
+          },
+      });
+      return connector.handleContent({ ...ctx, state }, body);
     },
   };
   const h = new Harness<NotionBody>(traced, {
@@ -131,6 +145,12 @@ function harness(
   });
   h.state.setSetting("source", { pageSize: 2 });
   return h;
+}
+
+interface StateCallSeen {
+  t: NotionBody["t"];
+  method: string;
+  args: unknown[];
 }
 
 async function sync(h: Harness<NotionBody>): Promise<void> {
@@ -710,6 +730,8 @@ describe("notion connector", () => {
     await h.drain(20);
     expect(h.queues.content.map((m) => (m.body as NotionBody).t)).toEqual(["sync.settle"]);
     h.queues.content.length = 0;
+    // Not for long: a settle behind it is retried for about five minutes.
+    expect(SETTLE_LEASE_MS).toBeLessThanOrEqual(3 * 60 * 1000);
     t += SETTLE_LEASE_MS - 1;
     await syncBehind(h);
     // All there is: the space the dead settle made for its first page.
@@ -725,6 +747,309 @@ describe("notion connector", () => {
       [BOB]: ["Bob's notes"],
     });
     expect(bookkeeping(h)).toEqual([]);
+  });
+
+  describe("state calls", () => {
+    /** A first sync of n more pages (each third one bob's too), then a sync that finds nothing changed. */
+    async function twoSyncs(n: number) {
+      const o = seedOrg();
+      for (let i = 0; i < n; i++) {
+        const id = o.n.addPage({ title: `Page ${i}` });
+        o.n.share(EMAIL[ALICE]!, id);
+        if (i % 3 === 0) o.n.share(EMAIL[BOB]!, id);
+      }
+      const stateCalls: StateCallSeen[] = [];
+      const h = harness(o, { stateCalls });
+      h.state.setSetting("source", { pageSize: 20 });
+      await sync(h);
+      const first = stateCalls.splice(0);
+      await sync(h);
+      const pages = Object.values(view(h)).flat().length;
+      expect(pages).toBe(n + 4);
+      const of = (calls: StateCallSeen[], t: NotionBody["t"]) => calls.filter((c) => c.t === t);
+      const settle = of(first, "sync.settle");
+      // What the settle does once it has marked its sync settled: the
+      // clearing (two calls), and giving the lease back.
+      const settled = settle.findIndex((c) => c.method === "remember" && c.args[0] === "settled");
+      expect(settled).toBeGreaterThan(0);
+      return {
+        pages,
+        settle: settle.length,
+        clearing: settle.length - settled - 1,
+        list: of(first, "sync.list").length,
+        unchangedSettle: of(stateCalls, "sync.settle").length,
+      };
+    }
+
+    it("a settle makes at most three per page it writes, and clears its sync in as many whatever it found", async () => {
+      const small = await twoSyncs(40);
+      const large = await twoSyncs(160);
+      for (const r of [small, large]) {
+        expect(r.settle).toBeLessThanOrEqual(3 * r.pages + 20);
+        expect(r.clearing).toBeLessThanOrEqual(3);
+        // A search page's findings are recorded at once.
+        expect(r.list).toBeLessThanOrEqual(2 * r.pages);
+      }
+      expect(large.clearing).toBe(small.clearing);
+      // Pages that did not change cost no call each.
+      expect(small.unchangedSettle).toBeLessThanOrEqual(20);
+      expect(large.unchangedSettle).toBe(small.unchangedSettle);
+    });
+
+    it("a search page costs the same calls whatever it returns", async () => {
+      const perMessage = async (pageSize: number) => {
+        const o = seedOrg();
+        for (let i = 0; i < 60; i++) o.n.share(EMAIL[ALICE]!, o.n.addPage({ title: `Page ${i}` }));
+        const stateCalls: StateCallSeen[] = [];
+        const trace: NotionBody[] = [];
+        const h = harness(o, { stateCalls, trace });
+        h.state.setSetting("source", { pageSize });
+        await sync(h);
+        const messages = trace.filter((b) => b.t === "sync.list").length;
+        return stateCalls.filter((c) => c.t === "sync.list").length / messages;
+      };
+      expect(await perMessage(5)).toBeLessThanOrEqual(8);
+      expect(await perMessage(50)).toBeLessThanOrEqual(8);
+    });
+  });
+
+  it("a sync left running by the code before does nothing more, and its bookkeeping is cleared", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    const before = view(h);
+    // As that code left a sync that had listed one of alice's pages: its
+    // findings under scopes and settings this code does not read.
+    const old = String(h.state.nextGeneration("notion.sync"));
+    const id = normalizeId(o.p.b!);
+    h.state.remember("syncs", old);
+    h.state.remember(`pending:${old}`, "conn-bob");
+    h.state.remember(`found:${old}`, id);
+    h.state.remember(`found:${old}:${id}`, ALICE);
+    h.state.setSetting(`via:${old}:${id}`, "conn-alice");
+    h.state.setSetting(`edited:${old}:${id}`, "2026-01-01T00:00:00.000Z");
+    h.state.setSetting("sync:current", old);
+    const calls = h.pear.calls.length;
+    h.enqueue("content", { t: "sync.list", sync: old, connection: "conn-bob" } satisfies NotionBody);
+    h.enqueue("content", { t: "sync.settle", sync: old } satisfies NotionBody);
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
+    expect(h.pear.calls.slice(calls)).toEqual([]);
+    expect(view(h)).toEqual(before);
+    // The next poll starts afresh, and its settle clears what was left.
+    for (const w of syncPoll()) h.enqueue(w.lane, w.body);
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
+    expect(view(h)).toEqual(before);
+    expect(bookkeeping(h)).toEqual([]);
+  });
+
+  describe("a poll", () => {
+    const settles = (trace: NotionBody[]) =>
+      trace.flatMap((b) => (b.t === "sync.settle" ? [b.sync] : []));
+
+    /** A sync whose first search page ran; the rest of its messages wait. */
+    async function midListing(o: Org, now?: () => number) {
+      const trace: NotionBody[] = [];
+      const h = harness(o, { trace, now });
+      for (const w of syncStart()) h.enqueue(w.lane, w.body);
+      await h.drain(2);
+      const running = (h.queues.content[0]!.body as { sync: string }).sync;
+      return { h, trace, running };
+    }
+
+    it("arriving while a sync lists leaves it to settle, and starts one once it has", async () => {
+      const o = seedOrg();
+      const { h, trace, running } = await midListing(o);
+      for (const w of [...syncPoll(), ...syncPoll()]) h.enqueue(w.lane, w.body);
+      await h.drain();
+      expect(h.deadLetters).toEqual([]);
+      expect(settles(trace)).toEqual([running]);
+      expect(Object.keys(view(h))).toHaveLength(3);
+      expect(bookkeeping(h)).toEqual([]);
+
+      // Nothing is running now: the next poll syncs.
+      o.n.unshare(EMAIL[BOB]!, o.p.a!);
+      for (const w of syncPoll()) h.enqueue(w.lane, w.body);
+      await h.drain();
+      expect(settles(trace)).toHaveLength(2);
+      expect(view(h)).toEqual(BOB_UNSHARED);
+    });
+
+    it("does not hold back a member's share change, which supersedes the sync that lists", async () => {
+      const o = seedOrg();
+      const { h, trace, running } = await midListing(o);
+      o.n.unshare(EMAIL[BOB]!, o.p.a!);
+      // Ahead of the rest of the running sync's messages.
+      const rest = h.queues.content.splice(0);
+      for (const w of [...syncPoll(), ...syncStart(), ...syncPoll()]) h.enqueue(w.lane, w.body);
+      for (const m of rest) h.enqueue(m.lane, m.body);
+      await h.drain();
+      expect(h.deadLetters).toEqual([]);
+      expect(settles(trace)).toEqual([String(Number(running) + 1)]);
+      expect(view(h)).toEqual(BOB_UNSHARED);
+      expect(bookkeeping(h)).toEqual([]);
+    });
+
+    it("supersedes a sync that made no step for SYNC_FRESH_MS", async () => {
+      const o = seedOrg();
+      let t = 1_000_000;
+      const { h, trace } = await midListing(o, () => t);
+      // The sync's remaining messages are lost.
+      h.queues.content.length = 0;
+      t += SYNC_FRESH_MS - 1;
+      for (const w of syncPoll()) h.enqueue(w.lane, w.body);
+      await h.drain();
+      expect(settles(trace)).toEqual([]);
+      expect(view(h)).toEqual({});
+
+      t += 1;
+      for (const w of syncPoll()) h.enqueue(w.lane, w.body);
+      await h.drain();
+      expect(h.deadLetters).toEqual([]);
+      expect(settles(trace)).toHaveLength(1);
+      expect(Object.keys(view(h))).toHaveLength(3);
+      expect(bookkeeping(h)).toEqual([]);
+    });
+
+    it("leaves a sync that still makes steps, however long ago it started", async () => {
+      const o = seedOrg();
+      let t = 1_000_000;
+      const trace: NotionBody[] = [];
+      const h = harness(o, { trace, now: () => t });
+      h.state.setSetting("source", { pageSize: 1 });
+      for (const w of syncStart()) h.enqueue(w.lane, w.body);
+      // Each step comes just within the bound of the one before, and a poll after it.
+      let steps = 0;
+      for (; steps < 100 && h.pending() > 0; steps++) {
+        await h.drain(1);
+        const rest = h.queues.content.splice(0);
+        t += SYNC_FRESH_MS - 1;
+        for (const w of syncPoll()) h.enqueue(w.lane, w.body);
+        await h.drain();
+        for (const m of rest) h.enqueue(m.lane, m.body);
+      }
+      expect(steps).toBeGreaterThan(5);
+      expect(h.deadLetters).toEqual([]);
+      // Sync 1 listed and settled with no other started; the poll after it began the next.
+      const ran = trace.filter((b) => !(b.t === "sync" && b.poll));
+      const first = ran.findIndex((b) => b.t === "sync.settle");
+      expect(ran.slice(0, first + 1).map((b) => ("sync" in b ? b.sync : b.t))).toEqual([
+        "sync",
+        ...Array(first).fill("1"),
+      ]);
+      expect(settles(trace).slice(0, 1)).toEqual(["1"]);
+      expect(Object.keys(view(h))).toHaveLength(3);
+    });
+  });
+
+  it("drops what a connection's earlier search pages found when a later one finds it unavailable", async () => {
+    const o = seedOrg();
+    const trace: NotionBody[] = [];
+    const h = harness(o, { trace });
+    await sync(h);
+    // Bob's search takes two pages; his connection goes after the first.
+    h.state.setSetting("source", { pageSize: 1 });
+    trace.length = 0;
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    const bobs = () => trace.filter((b) => b.t === "sync.list" && b.connection === "conn-bob");
+    for (let i = 0; i < 100 && bobs().length < 1; i++) await h.drain(1);
+    expect(bobs()).toHaveLength(1);
+    o.connections = o.connections.map((c) => (c.id === "conn-bob" ? { ...c, account: undefined } : c));
+    await h.drain();
+    expect(h.deadLetters).toEqual([]);
+    expect(bobs().length).toBeGreaterThan(1);
+    // Bob reads nothing, as when his connection is unavailable from the start.
+    expect(view(h)).toEqual({ [ALICE]: ["Alice's plan", "Handbook", "Plan details"] });
+    expect(bookkeeping(h)).toEqual([]);
+  });
+
+  it("a superseded settle leaves no crawl behind", async () => {
+    const o = seedOrg();
+    const { h, settle } = await bobSharesHandbook(o);
+    let release!: () => void;
+    o.hold = new Promise<void>((r) => (release = r));
+    const connector = createNotionConnector({ sources: () => sourcesOf(o) });
+    const slow = connector.handleContent(h.context("content"), settle);
+    await held(() => !o.hold);
+    await syncBehind(h);
+    release();
+    await slow;
+    expect(h.state["sql"].exec("SELECT scope FROM connector_crawls")).toEqual([]);
+    await h.drain();
+    expect(h.state["sql"].exec("SELECT scope FROM connector_crawls")).toEqual([]);
+  });
+
+  it("a settle that fails, and then can't give the lease back, fails with its own error", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    const settle = await listedSettle(h);
+    const base = h.context("content");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ctx: GroupContext<"content"> = {
+        ...base,
+        pear: {
+          ...base.pear,
+          putRecords: async () => {
+            throw new Error("pear is down");
+          },
+        },
+        state: {
+          ...base.state,
+          releaseLease: async () => {
+            throw new Error("state is down");
+          },
+        },
+      };
+      const connector = createNotionConnector({ sources: () => sourcesOf(o) });
+      await expect(connector.handleContent(ctx, settle)).rejects.toThrow("pear is down");
+      expect(logged).toHaveBeenCalledWith("notion connector: the settle lease was not released", {
+        group: GROUP,
+        error: "state is down",
+      });
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("a long settle keeps its lease by extending it at each page: a settle behind it waits", async () => {
+    const o = seedOrg();
+    let t = 1_000_000;
+    const h = harness(o, { now: () => t });
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    const settle = await listedSettle(h);
+    const connector = createNotionConnector({ sources: () => sourcesOf(o), now: () => t });
+    const base = h.context("content");
+    // Each page takes most of the lease's time to write; while the last is
+    // written, long after the lease was first taken, the settle is
+    // delivered again.
+    const refused: unknown[] = [];
+    let puts = 0;
+    const ctx: GroupContext<"content"> = {
+      ...base,
+      pear: {
+        ...base.pear,
+        putRecords: async (...a) => {
+          t += SETTLE_LEASE_MS * 0.6;
+          if (++puts === 4) {
+            refused.push(await connector.handleContent(base, settle).catch((e: unknown) => e));
+          }
+          return base.pear.putRecords(...a);
+        },
+      },
+    };
+    await connector.handleContent(ctx, settle);
+    expect(puts).toBe(4);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toBeInstanceOf(RetryAfter);
+    expect(h.violations).toEqual([]);
+    await h.drain();
+    expect(Object.keys(view(h))).toHaveLength(3);
+    // Given back at the end: the next settle runs at once.
+    await sync(h);
+    expect(h.failures).toEqual([]);
   });
 
   it("leaves no sync bookkeeping behind once settled", async () => {
