@@ -262,26 +262,17 @@ func TestVerifyWebhook(t *testing.T) {
 // Every org that connects through Habitat's Slack app shares its signing
 // secret, so a signature alone doesn't say whose event it is: the event
 // must be about the connection's own workspace.
-func TestVerifyWebhookRefusesAnotherWorkspace(t *testing.T) {
-	p := newProvider("slack.com").Verifier
-	ts := strconv.FormatInt(now.Unix(), 10)
-	verify := func(params credentials.Params, body string) error {
-		b := []byte(body)
-		return p.VerifyWebhook(credentials.Source{Client: client(t), Params: params}, b,
-			http.Header{"X-Slack-Request-Timestamp": {ts}, "X-Slack-Signature": {sign("sign", ts, b)}})
-	}
-	ours := credentials.Params{paramTeamID: "T1"}
-	require.NoError(t, verify(ours, `{"team_id":"T1"}`))
+func TestWebhookEventAccountIsTheEventsTeam(t *testing.T) {
+	p := newProvider("slack.com")
 	for name, c := range map[string]struct {
-		params credentials.Params
-		body   string
+		body string
+		want credentials.SourceAccountID
 	}{
-		"another workspace":        {ours, `{"team_id":"T2"}`},
-		"no workspace in event":    {ours, `{"type":"event_callback"}`},
-		"no workspace on the conn": {nil, `{"team_id":"T1"}`},
-		"not json":                 {ours, `team_id=T1`},
+		"a workspace":  {`{"team_id":"T1"}`, "T1"},
+		"no workspace": {`{"type":"event_callback"}`, ""},
+		"not json":     {`team_id=T1`, ""},
 	} {
-		require.ErrorIs(t, verify(c.params, c.body), credentials.ErrInvalidSignature, name)
+		require.Equal(t, c.want, p.WebhookEventAccount([]byte(c.body)), name)
 	}
 }
 

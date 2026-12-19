@@ -214,26 +214,17 @@ func TestGitHubProviderVerifiesTheWebhookSignature(t *testing.T) {
 // Every org that installs Habitat's GitHub App shares its webhook secret, so
 // a signature alone doesn't say whose delivery it is: the delivery must be
 // about the connection's own installation.
-func TestGitHubProviderRefusesAnotherInstallationsWebhook(t *testing.T) {
-	app := newApp(t)
+func TestGitHubProviderWebhookEventAccountIsTheDeliverysInstallation(t *testing.T) {
 	p := newProvider("api.github.com")
-	verify := func(params credentials.Params, body string) error {
-		mac := hmac.New(sha256.New, []byte("whsec"))
-		mac.Write([]byte(body))
-		return p.Verifier.VerifyWebhook(credentials.Source{Client: app.client, Params: params},
-			[]byte(body), http.Header{"X-Hub-Signature-256": {"sha256=" + hex.EncodeToString(mac.Sum(nil))}})
-	}
-	ours := credentials.Params{github.InstallationParam: "42"}
-	require.NoError(t, verify(ours, `{"installation":{"id":42}}`))
 	for name, c := range map[string]struct {
-		params credentials.Params
-		body   string
+		body string
+		want credentials.SourceAccountID
 	}{
-		"another installation":        {ours, `{"installation":{"id":43}}`},
-		"no installation in delivery": {ours, `{"zen":"hi"}`},
-		"no installation on the conn": {nil, `{"installation":{"id":42}}`},
+		"an installation": {`{"installation":{"id":42}}`, "42"},
+		"no installation": {`{"zen":"hi"}`, ""},
+		"not json":        {`installation=42`, ""},
 	} {
-		require.ErrorIs(t, verify(c.params, c.body), credentials.ErrInvalidSignature, name)
+		require.Equal(t, c.want, p.WebhookEventAccount([]byte(c.body)), name)
 	}
 }
 

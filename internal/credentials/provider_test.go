@@ -80,6 +80,12 @@ func TestNewRegistryRejects(t *testing.T) {
 		{"no hosts", []Provider{with(func(p *Provider) { p.Hosts = nil })}},
 		{"no connector", []Provider{with(func(p *Provider) { p.Form = nil })}},
 		{"redirect without app", []Provider{with(func(p *Provider) { p.Redirect = stubConn{} })}},
+		{"webhook account with no event account", []Provider{with(func(p *Provider) {
+			p.WebhookAccount = func(Params) SourceAccountID { return "x" }
+		})}},
+		{"event account with no webhook account", []Provider{with(func(p *Provider) {
+			p.WebhookEventAccount = func([]byte) SourceAccountID { return "x" }
+		})}},
 		{"mcp url host not covered", []Provider{with(func(p *Provider) {
 			p.MCPURL = "https://mcp.example.com/mcp"
 		})}},

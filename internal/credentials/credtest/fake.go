@@ -4,6 +4,7 @@ package credtest
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -63,6 +64,15 @@ func (f *FakeProvider) Provider() credentials.Provider {
 		Verifier:   f,
 		WebhookAccount: func(p credentials.Params) credentials.SourceAccountID {
 			return credentials.SourceAccountID(p[WebhookAccountParam])
+		},
+		WebhookEventAccount: func(body []byte) credentials.SourceAccountID {
+			var event struct {
+				Account string `json:"account"`
+			}
+			if err := json.Unmarshal(body, &event); err != nil {
+				return ""
+			}
+			return credentials.SourceAccountID(event.Account)
 		},
 		TLS:          f,
 		AfterConnect: f,

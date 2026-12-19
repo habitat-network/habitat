@@ -109,9 +109,13 @@ type Provider struct {
 	// of Habitat's shared app by it. Nil when the source's webhooks name no
 	// account.
 	WebhookAccount func(Params) SourceAccountID
-	TLS            TLSConfigurer
-	AfterConnect   ConnectHook
-	Disconnecter   Disconnecter
+	// WebhookEventAccount is the account a webhook body names, or "" for
+	// none. Set exactly when WebhookAccount is: after the Verifier accepts
+	// a webhook, the store refuses one that names another account.
+	WebhookEventAccount func(body []byte) SourceAccountID
+	TLS                 TLSConfigurer
+	AfterConnect        ConnectHook
+	Disconnecter        Disconnecter
 }
 
 type RedirectConnector interface {
@@ -221,6 +225,9 @@ func validate(p Provider) error {
 		return fmt.Errorf("credentials: provider %q has no connector", p.ID)
 	case p.Redirect != nil && p.App == "" && !p.Private:
 		return fmt.Errorf("credentials: provider %q connects by redirect with no App", p.ID)
+	case (p.WebhookAccount == nil) != (p.WebhookEventAccount == nil):
+		return fmt.Errorf(
+			"credentials: provider %q sets only one of WebhookAccount and WebhookEventAccount", p.ID)
 	}
 	if p.MCPURL == "" {
 		return nil

@@ -137,6 +137,15 @@ func New(cfg Config) credentials.Provider {
 		WebhookAccount: func(p credentials.Params) credentials.SourceAccountID {
 			return credentials.SourceAccountID(p[paramTeamID])
 		},
+		WebhookEventAccount: func(body []byte) credentials.SourceAccountID {
+			var event struct {
+				TeamID string `json:"team_id"`
+			}
+			if err := json.Unmarshal(body, &event); err != nil {
+				return ""
+			}
+			return credentials.SourceAccountID(event.TeamID)
+		},
 	}
 }
 
@@ -410,17 +419,6 @@ func (v verifier) VerifyWebhook(src credentials.Source, body []byte, headers htt
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = fmt.Fprintf(mac, "v0:%s:%s", ts, body)
 	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return credentials.ErrInvalidSignature
-	}
-	// Habitat's app signs every workspace's events with one secret: the
-	// event must be about the connection's own workspace.
-	var event struct {
-		TeamID string `json:"team_id"`
-	}
-	if err := json.Unmarshal(body, &event); err != nil {
-		return credentials.ErrInvalidSignature
-	}
-	if want := src.Params[paramTeamID]; want == "" || event.TeamID != want {
 		return credentials.ErrInvalidSignature
 	}
 	return nil

@@ -48,6 +48,7 @@ const (
 	denyHost           = "host_not_allowed"
 	denyHeader         = "header_not_allowed"
 	denyBadSignature   = "invalid_signature"
+	denyWrongAccount   = "wrong_account"
 	denyMethod         = "method_not_allowed"
 	denyBodyTooLarge   = "body_too_large"
 	denyNotSupported   = "not_supported"
@@ -565,6 +566,16 @@ func (s *Store) VerifyWebhook(
 	err = wv.VerifyWebhook(src, body, headers)
 	switch {
 	case err == nil:
+		// The source signs every org's webhooks with one secret: the event
+		// must be about this connection's own account.
+		if p.WebhookAccount != nil {
+			want := p.WebhookAccount(src.Params)
+			if want == "" || p.WebhookEventAccount(body) != want {
+				ev.Outcome, ev.Detail = outcomeDenied, denyWrongAccount
+				s.record(ctx, ev)
+				return ErrInvalidSignature
+			}
+		}
 		ev.Outcome = outcomeOK
 		s.record(ctx, ev)
 		return nil

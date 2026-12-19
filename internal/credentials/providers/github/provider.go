@@ -138,37 +138,24 @@ func New(cfg Config) credentials.Provider {
 		Redirect:   i,
 		Form:       tokenForm{},
 		Refresher:  i,
-		Verifier: verifier{helpers.HMACWebhook{
+		Verifier: helpers.HMACWebhook{
 			Header: "X-Hub-Signature-256", Prefix: "sha256=", SecretField: webhookSecretKey,
-		}},
+		},
 		WebhookAccount: func(p credentials.Params) credentials.SourceAccountID {
 			return credentials.SourceAccountID(p[InstallationParam])
 		},
+		WebhookEventAccount: func(body []byte) credentials.SourceAccountID {
+			var delivery struct {
+				Installation struct {
+					ID json.Number `json:"id"`
+				} `json:"installation"`
+			}
+			if err := json.Unmarshal(body, &delivery); err != nil {
+				return ""
+			}
+			return credentials.SourceAccountID(delivery.Installation.ID.String())
+		},
 	}
-}
-
-// verifier checks a delivery's signature, then that it is about the
-// connection's own installation: Habitat's App signs every installation's
-// deliveries with one secret.
-type verifier struct{ sig helpers.HMACWebhook }
-
-func (v verifier) VerifyWebhook(src credentials.Source, body []byte, headers http.Header) error {
-	if err := v.sig.VerifyWebhook(src, body, headers); err != nil {
-		return err
-	}
-	var delivery struct {
-		Installation struct {
-			ID json.Number `json:"id"`
-		} `json:"installation"`
-	}
-	if err := json.Unmarshal(body, &delivery); err != nil {
-		return credentials.ErrInvalidSignature
-	}
-	want := src.Params[InstallationParam]
-	if want == "" || delivery.Installation.ID.String() != want {
-		return credentials.ErrInvalidSignature
-	}
-	return nil
 }
 
 // bearer sends the connection's token as a bearer token.
