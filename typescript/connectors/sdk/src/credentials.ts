@@ -19,6 +19,8 @@ export interface SourceRequestInit {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  /** Return the response body as bytes (pear sends it as base64), not text. */
+  binary?: boolean;
 }
 
 /** The same request as plain data, for Durable Object RPC. */
@@ -27,6 +29,7 @@ export interface SourceRequest {
   method: string;
   headers: Record<string, string>;
   body?: string;
+  binary?: boolean;
 }
 
 /** The source's answer as plain data, for Durable Object RPC. */
@@ -34,6 +37,8 @@ export interface SourceResponse {
   status: number;
   headers: [string, string][];
   body: string;
+  /** "base64" when body is a binary response, base64-encoded; absent for text. */
+  encoding?: "base64";
 }
 
 /**
@@ -80,7 +85,12 @@ export async function proxySource(
   connection: string,
   req: SourceRequest,
 ): Promise<SourceResponse> {
-  const out = await call<{ status: number; headers: { name: string; value: string }[]; body: string }>(
+  const out = await call<{
+    status: number;
+    headers: { name: string; value: string }[];
+    body: string;
+    encoding?: "text" | "base64";
+  }>(
     pear,
     "network.habitat.credential.proxy",
     {
@@ -89,12 +99,14 @@ export async function proxySource(
       path: req.path,
       headers: headerList(req.headers),
       ...(req.body !== undefined ? { body: req.body } : {}),
+      ...(req.binary ? { responseEncoding: "base64" } : {}),
     },
   );
   return {
     status: out.status,
     headers: out.headers.map((h) => [h.name, h.value]),
     body: out.body,
+    ...(out.encoding === "base64" ? { encoding: "base64" as const } : {}),
   };
 }
 
@@ -121,10 +133,12 @@ export function sourceFetch(send: (req: SourceRequest) => Promise<SourceResponse
       method: init.method ?? "GET",
       headers: init.headers ?? {},
       ...(init.body !== undefined ? { body: init.body } : {}),
+      ...(init.binary ? { binary: true } : {}),
     });
     // A Response may not carry a body with these statuses.
     const empty = res.status === 204 || res.status === 304;
-    return new Response(empty ? null : res.body, { status: res.status, headers: res.headers });
+    const body = res.encoding === "base64" ? Uint8Array.from(atob(res.body), (c) => c.charCodeAt(0)) : res.body;
+    return new Response(empty ? null : body, { status: res.status, headers: res.headers });
   };
 }
 

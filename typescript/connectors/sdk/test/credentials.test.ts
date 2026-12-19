@@ -52,6 +52,26 @@ describe("proxySource", () => {
     expect(res.headers.get("retry-after")).toBe("7");
   });
 
+  it("asks for a base64 body when binary, and sourceFetch decodes it to bytes", async () => {
+    const { pear, calls } = stubPear(() => ({
+      status: 200,
+      body: { status: 200, headers: [], body: "/wCA", encoding: "base64" },
+    }));
+    const res = await sourceFetch((req) => proxySource(pear, "c", req))("/api/file", { binary: true });
+    expect(calls[0]!.input.responseEncoding).toBe("base64");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([0xff, 0x00, 0x80]));
+  });
+
+  it("asks for text by default and leaves a text body alone", async () => {
+    const { pear, calls } = stubPear(() => ({
+      status: 200,
+      body: { status: 200, headers: [], body: "hello", encoding: "text" },
+    }));
+    const res = await sourceFetch((req) => proxySource(pear, "c", req))("/api/x");
+    expect(calls[0]!.input).not.toHaveProperty("responseEncoding");
+    expect(await res.text()).toBe("hello");
+  });
+
   it("a refused use is ConnectionUnavailable; another pear error is a PearError", async () => {
     const refused = stubPear(() => ({
       status: 400,

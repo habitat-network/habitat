@@ -3,6 +3,7 @@ package credential
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -207,6 +208,10 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "path must start with a single /", nil)
 		return
 	}
+	if input.ResponseEncoding != "" && input.ResponseEncoding != "text" && input.ResponseEncoding != "base64" {
+		httpx.WriteInvalidRequest(ctx, w, "responseEncoding must be text or base64", nil)
+		return
+	}
 	hosts, err := s.Credentials.ConnectionHosts(ctx, use.Org, use.Connection)
 	if err != nil {
 		writeUseError(w, r, "proxy", err)
@@ -250,10 +255,15 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(ctx, w, "UpstreamFailure", "the source's response is too large", http.StatusBadGateway)
 		return
 	}
+	payload, encoding := buf.String(), "text"
+	if input.ResponseEncoding == "base64" {
+		payload, encoding = base64.StdEncoding.EncodeToString(buf.Bytes()), "base64"
+	}
 	out := habitat.NetworkHabitatCredentialProxyOutput{
-		Status:  int64(resp.StatusCode),
-		Body:    buf.String(),
-		Headers: []habitat.NetworkHabitatCredentialDefsHeader{},
+		Status:   int64(resp.StatusCode),
+		Body:     payload,
+		Encoding: encoding,
+		Headers:  []habitat.NetworkHabitatCredentialDefsHeader{},
 	}
 	for name, values := range resp.Header {
 		if droppedResponseHeaders[http.CanonicalHeaderKey(name)] {

@@ -4641,6 +4641,11 @@
                   "body": {
                     "type": "string",
                     "description": "The request body, as text."
+                  },
+                  "responseEncoding": {
+                    "type": "string",
+                    "description": "How the response body is returned: text as it is (the default), or base64 for a binary body.",
+                    "default": "text"
                   }
                 }
               }
@@ -4657,7 +4662,8 @@
                   "required": [
                     "status",
                     "headers",
-                    "body"
+                    "body",
+                    "encoding"
                   ],
                   "properties": {
                     "status": {
@@ -4671,7 +4677,11 @@
                     },
                     "body": {
                       "type": "string",
-                      "description": "The response body, as text."
+                      "description": "The response body, as text or base64 per encoding."
+                    },
+                    "encoding": {
+                      "type": "string",
+                      "description": "How body is encoded: the request's responseEncoding."
                     }
                   }
                 }

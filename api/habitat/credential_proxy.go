@@ -4,17 +4,19 @@ package habitat
 
 // NetworkHabitatCredentialProxyInput represents the input for network.habitat.credential.proxy
 type NetworkHabitatCredentialProxyInput struct {
-	Body       string                               `json:"body,omitempty"`
-	Connection string                               `json:"connection"`
-	Headers    []NetworkHabitatCredentialDefsHeader `json:"headers,omitempty"`
-	Host       string                               `json:"host,omitempty"`
-	Method     string                               `json:"method"`
-	Path       string                               `json:"path"`
+	Body             string                               `json:"body,omitempty"`
+	Connection       string                               `json:"connection"`
+	Headers          []NetworkHabitatCredentialDefsHeader `json:"headers,omitempty"`
+	Host             string                               `json:"host,omitempty"`
+	Method           string                               `json:"method"`
+	Path             string                               `json:"path"`
+	ResponseEncoding string                               `json:"responseEncoding,omitempty"`
 }
 
 // NetworkHabitatCredentialProxyOutput represents the output for network.habitat.credential.proxy
 type NetworkHabitatCredentialProxyOutput struct {
-	Body    string                               `json:"body"`
-	Headers []NetworkHabitatCredentialDefsHeader `json:"headers"`
-	Status  int64                                `json:"status"`
+	Body     string                               `json:"body"`
+	Encoding string                               `json:"encoding"`
+	Headers  []NetworkHabitatCredentialDefsHeader `json:"headers"`
+	Status   int64                                `json:"status"`
 }

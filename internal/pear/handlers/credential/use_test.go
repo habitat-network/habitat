@@ -56,6 +56,11 @@ func newSource(t *testing.T) (*source, *http.Client) {
 				`"bot_user_id":"UBOT","team":{"id":"T1","name":"Acme"}}`))
 			return
 		}
+		if r.URL.Path == "/api/file" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte{0xff, 0x00, 0x80})
+			return
+		}
 		w.Header().Set("Set-Cookie", "session=1")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"path":"` + r.URL.Path + `","q":"` + r.URL.RawQuery + `"}`))
@@ -242,6 +247,26 @@ func TestCredentialUseFollowsTheAuthorizersRoles(t *testing.T) {
 	require.Equal(t, []string{"proxy"}, e.list(t)[0].Actions)
 }
 
+func TestCredentialProxyReturnsABinaryBodyAsBase64(t *testing.T) {
+	e := setup(t)
+	var out habitat.NetworkHabitatCredentialProxyOutput
+	status := httpx_testutil.NewTestXRPCClient(t).Procedure(e.ts.Handler(credential.Proxy),
+		habitat.NetworkHabitatCredentialProxyInput{
+			Connection: e.conn, Method: "GET", Path: "/api/file", ResponseEncoding: "base64",
+		}, &out)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, "base64", out.Encoding)
+	require.Equal(t, "/wCA", out.Body)
+}
+
+func TestCredentialProxyReturnsTextByDefault(t *testing.T) {
+	e := setup(t)
+	status, out, _ := e.proxy(t)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, "text", out.Encoding)
+	require.JSONEq(t, `{"path":"/api/users","q":"cursor=2"}`, out.Body)
+}
+
 func TestCredentialProxyRefusesBadRequests(t *testing.T) {
 	e := setup(t)
 	ts, src, conn := e.ts, e.src, e.conn
@@ -250,8 +275,9 @@ func TestCredentialProxyRefusesBadRequests(t *testing.T) {
 	for name, in := range map[string]habitat.NetworkHabitatCredentialProxyInput{
 		"own credential": {Connection: conn, Method: "GET", Path: "/api/users",
 			Headers: []habitat.NetworkHabitatCredentialDefsHeader{{Name: "Authorization", Value: "Bearer mine"}}},
-		"relative path": {Connection: conn, Method: "GET", Path: "api/users"},
-		"other host":    {Connection: conn, Method: "GET", Path: "//evil.example.com/x"},
+		"relative path":    {Connection: conn, Method: "GET", Path: "api/users"},
+		"unknown encoding": {Connection: conn, Method: "GET", Path: "/api/users", ResponseEncoding: "hex"},
+		"other host":       {Connection: conn, Method: "GET", Path: "//evil.example.com/x"},
 	} {
 		require.Equal(t, http.StatusBadRequest, xrpc.Procedure(ts.Handler(credential.Proxy), in, &out), name)
 	}
