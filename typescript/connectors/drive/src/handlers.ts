@@ -42,23 +42,22 @@ import type {
   Connector,
   Did,
   GroupContext,
+  IdentityAccessBody,
+  IdentityContentBody,
   Lane,
   RecordPut,
+  SourceUser,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
 import {
-  MEMBERSHIP_COLLECTION,
+  createIdentities,
   isSpaceNotFound,
+  matchByEmail,
   memberEmails,
-  membersSpace,
   metadataSpace,
-  recordKey,
   spaceUri,
   toRecordValue,
 } from "@habitat-network/connector-sdk";
-// Kept here for the tests and the app, which import them from the connector.
-export { MEMBER_EMAIL_COLLECTION, METADATA_SPACE_TYPE } from "@habitat-network/connector-sdk";
-export { recordKey as identityRkey };
 
 import {
   FOLDER_MIME,
@@ -71,6 +70,14 @@ import {
   type GoogleGroup,
   type SharedDrive,
 } from "./source.ts";
+
+// Kept here for the tests and the app, which import them from the connector.
+export {
+  IDENTITIES_SKEY,
+  MEMBER_EMAIL_COLLECTION,
+  METADATA_SPACE_TYPE,
+  recordKey as identityRkey,
+} from "@habitat-network/connector-sdk";
 
 const NS = "network.habitat.connector.drive";
 export const DRIVE_SPACE_TYPE = `${NS}.drive`;
@@ -85,11 +92,6 @@ export const GROUP_COLLECTION = `${NS}.group`;
 export const SELF_RKEY = "self";
 export const IDENTITIES_SPACE_TYPE = `${NS}.identities`;
 export const IDENTITY_COLLECTION = `${NS}.identity`;
-/** The identity space's key: one per group. */
-export const IDENTITIES_SKEY = "self";
-
-/** The org's metadata space: every member reads it, and pear records each member's verified email there. */
-
 
 /** What kind of item has a space: a shared drive, a folder or a file. */
 export type ItemKind = "drive" | "folder" | "file";
@@ -101,7 +103,7 @@ export type ContentBody =
   | { t: "drive"; id: string }
   | { t: "changes"; cursor?: string }
   | { t: "group"; email: string }
-  | { t: "identities.publish" };
+  | IdentityContentBody;
 
 export type AccessBody =
   | { t: "crawl.access"; kind?: ItemKind; cursor?: string }
@@ -110,9 +112,7 @@ export type AccessBody =
   | { t: "item.apply"; id: string }
   | { t: "group.access"; email: string }
   | { t: "group.apply"; email: string }
-  | { t: "identities.set"; map: Record<string, Did> }
-  | { t: "identities.access" }
-  | { t: "identities.match" };
+  | IdentityAccessBody;
 
 export type DriveBody = ContentBody | AccessBody;
 
@@ -154,20 +154,17 @@ const homeSetting = (id: string) => `home:${id}`;
 const relationsSetting = (id: string) => `relations:${id}`;
 /** Items waiting for a group's space before their relations can name it. */
 const waitingSetting = (email: string) => `waiting:${email}`;
-const IDENTITIES_ACCESS_KEY = "identities";
 
-/** The URI pear gives a space; for writing or deleting without creating it. */
 const SPACE_TYPES: Record<ItemKind, string> = {
   drive: DRIVE_SPACE_TYPE,
   folder: FOLDER_SPACE_TYPE,
   file: FILE_SPACE_TYPE,
 };
+/** An item's and a group's spaces; for writing or deleting without creating them. */
 const itemSpace = (group: Did, kind: ItemKind, id: string) =>
   spaceUri(group, SPACE_TYPES[kind], id);
 const groupSpace = (group: Did, id: string) =>
   spaceUri(group, GROUP_SPACE_TYPE, id);
-export const identitiesSpace = (group: Did) =>
-  spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
 
 /** The periodic sync: the changes feed's start, a full content crawl, access crawls, and the identity space's readers. */
 export function crawlStart(): Work[] {
@@ -208,18 +205,21 @@ export function identitiesSet(map: Record<string, Did>): Work[] {
 export function suggestIdentities(
   members: { did: Did; email?: string }[],
 ): Record<string, Did> {
-  const byEmail = new Map<string, Did | null>();
+  return matchByEmail(linkableUsers(members), members);
+}
+
+/**
+ * The Drive users who may be linked: one per member's verified email, its
+ * id the lowercased email. Drive names users by email, so these are the
+ * only users there are to match.
+ */
+function linkableUsers(members: { email?: string }[]): SourceUser[] {
+  const emails = new Set<string>();
   for (const m of members) {
     const email = m.email?.trim().toLowerCase();
-    if (!email) continue;
-    byEmail.set(
-      email,
-      byEmail.has(email) && byEmail.get(email) !== m.did ? null : m.did,
-    );
+    if (email) emails.add(email);
   }
-  const out: Record<string, Did> = {};
-  for (const [email, did] of byEmail) if (did) out[email] = did;
-  return out;
+  return [...emails].map((email) => ({ id: email, email }));
 }
 
 // --- Records ------------------------------------------------------------
@@ -232,14 +232,6 @@ function record(collection: string, rkey: string, value: unknown): RecordPut {
       $type: collection,
       ...(toRecordValue(value) as Record<string, unknown>),
     },
-  };
-}
-
-function identityRecord(sourceId: string, did: Did): RecordPut {
-  return {
-    collection: IDENTITY_COLLECTION,
-    rkey: recordKey(sourceId),
-    value: { $type: IDENTITY_COLLECTION, sourceId, did },
   };
 }
 
@@ -258,6 +250,23 @@ async function sourceFor(ctx: GroupContext): Promise<DriveClient> {
   const settings = await ctx.state.getSetting<DriveSettings>("source");
   return new DriveClient(ctx.source, settings?.pageSize);
 }
+
+const identities = createIdentities({
+  spaceType: IDENTITIES_SPACE_TYPE,
+  collection: IDENTITY_COLLECTION,
+  users: async (ctx) => linkableUsers(await memberEmails(ctx)),
+  // A changed mapping changes the readers of every item and group staged for it.
+  restage: async (ctx, changed) => {
+    for (const key of await ctx.state.stagedSpaces(changed)) {
+      const [kind, ...rest] = key.split(":");
+      const id = rest.join(":");
+      if (kind === "item") await ctx.enqueue("access", { t: "item.apply", id });
+      if (kind === "group")
+        await ctx.enqueue("access", { t: "group.apply", email: id });
+    }
+  },
+});
+export const identitiesSpace = identities.space;
 
 export function createDriveConnector(): Connector<DriveBody> {
   /** The admin and their domain, read from Google the first time. */
@@ -624,31 +633,6 @@ export function createDriveConnector(): Connector<DriveBody> {
     await ctx.state.setSetting(waitingSetting(email), undefined);
   }
 
-  /** Writes the identity mapping as records: one per mapped Drive user. */
-  async function publishIdentities(
-    ctx: GroupContext<"content">,
-  ): Promise<void> {
-    const mapping = await ctx.state.identities();
-    const space = await ctx.pear.createClosedSpace(
-      IDENTITIES_SPACE_TYPE,
-      IDENTITIES_SKEY,
-    );
-    const existing = await ctx.pear.listRecords(space, IDENTITY_COLLECTION);
-    const puts = Object.entries(mapping).map(([sourceId, did]) =>
-      identityRecord(sourceId, did),
-    );
-    if (puts.length) await ctx.pear.putRecords(space, puts);
-    const keep = new Set(Object.keys(mapping).map(recordKey));
-    const stale = existing.filter((r) => !keep.has(r.rkey));
-    if (stale.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        stale.map((r) => ({ collection: IDENTITY_COLLECTION, rkey: r.rkey })),
-      );
-    }
-    await ctx.enqueue("access", { t: "identities.access" });
-  }
-
   // ---- access --------------------------------------------------------------
 
   /** The space an item's readers go on, if content work made it. */
@@ -834,54 +818,6 @@ export function createDriveConnector(): Connector<DriveBody> {
     }
   }
 
-  async function identitiesSetHandler(
-    ctx: GroupContext<"access">,
-    body: Extract<AccessBody, { t: "identities.set" }>,
-  ): Promise<void> {
-    const changed = await ctx.state.setIdentities(body.map);
-    for (const key of await ctx.state.stagedSpaces(changed)) {
-      const [kind, ...rest] = key.split(":");
-      const id = rest.join(":");
-      if (kind === "item") await ctx.enqueue("access", { t: "item.apply", id });
-      if (kind === "group")
-        await ctx.enqueue("access", { t: "group.apply", email: id });
-    }
-    await ctx.enqueue("content", { t: "identities.publish" });
-  }
-
-  async function identitiesMatchHandler(
-    ctx: GroupContext<"access">,
-  ): Promise<void> {
-    const suggested = suggestIdentities(await memberEmails(ctx));
-    const current = await ctx.state.identities();
-    const added = Object.keys(suggested).filter(
-      (id) => !Object.hasOwn(current, id),
-    );
-    if (!added.length) return;
-    await identitiesSetHandler(ctx, {
-      t: "identities.set",
-      map: { ...suggested, ...current },
-    });
-  }
-
-  /** Every member of the group reads the identity space. */
-  async function identitiesAccess(ctx: GroupContext<"access">): Promise<void> {
-    const gen = await ctx.state.nextGeneration(IDENTITIES_ACCESS_KEY);
-    const memberships = await ctx.pear.listRecords(
-      membersSpace(ctx.group),
-      MEMBERSHIP_COLLECTION,
-    );
-    const readers = memberships.map((r) => r.rkey as Did).sort();
-    try {
-      await ctx.pear.setMembers(identitiesSpace(ctx.group), readers, {
-        key: IDENTITIES_ACCESS_KEY,
-        gen,
-      });
-    } catch (err) {
-      if (!isSpaceNotFound(err)) throw err;
-    }
-  }
-
   return {
     async handleContent(ctx, body) {
       switch (body.t) {
@@ -897,9 +833,8 @@ export function createDriveConnector(): Connector<DriveBody> {
           return changes(ctx, body);
         case "group":
           return groupContent(ctx, body);
-        case "identities.publish":
-          return publishIdentities(ctx);
         default:
+          if (await identities.handleContent(ctx, body)) return;
           throw new Error(
             `drive connector: no content handler for ${JSON.stringify(body)}`,
           );
@@ -927,13 +862,8 @@ export function createDriveConnector(): Connector<DriveBody> {
             body.email,
             await ctx.state.nextGeneration(groupKey(body.email)),
           );
-        case "identities.set":
-          return identitiesSetHandler(ctx, body);
-        case "identities.access":
-          return identitiesAccess(ctx);
-        case "identities.match":
-          return identitiesMatchHandler(ctx);
         default:
+          if (await identities.handleAccess(ctx, body)) return;
           throw new Error(
             `drive connector: no access handler for ${JSON.stringify(body)}`,
           );
