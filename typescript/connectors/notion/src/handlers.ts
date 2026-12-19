@@ -69,9 +69,18 @@ export type Work = { lane: Lane; body: NotionBody };
 interface Home {
   /** Its space's key. */
   skey: string;
-  /** Notion's last_edited_time when the record was written. */
+  /** Notion's last_edited_time when the record was written; none while it is being written. */
   edited?: string;
+  /**
+   * Other spaces that may still hold a copy: a move that stopped or was
+   * overtaken midway. A page with any is read and written again.
+   */
+  from?: string[];
 }
+
+/** Every space a page's record may be in. */
+const homeSpaces = (home: Home | undefined): string[] =>
+  home ? [home.skey, ...(home.from ?? [])] : [];
 
 const PAGES_SCOPE = "pages";
 const SPACES_SCOPE = "spaces";
@@ -284,7 +293,7 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       const skey = await readersKey(readers);
       const prev = await ctx.state.getSetting<Home>(homeSetting(id));
       const edited = await ctx.state.getSetting<string>(editedSetting(sync, id));
-      if (prev && prev.skey === skey && edited && prev.edited === edited) {
+      if (prev && !prev.from?.length && prev.skey === skey && edited && prev.edited === edited) {
         // Unchanged, and read by the same members.
         spaces.set(skey, readers);
         await ctx.state.markSeen(pagesCrawl, [id]);
@@ -306,31 +315,55 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
         if (!(err instanceof ConnectionUnavailable)) throw err;
         if (prev) {
           await ctx.state.markSeen(pagesCrawl, [id]);
-          await ctx.state.markSeen(spacesCrawl, [prev.skey]);
+          await ctx.state.markSeen(spacesCrawl, homeSpaces(prev));
         }
         continue;
       }
       // Gone since search listed it: left unseen, so removed below.
       if (page === GONE || blocks === GONE) continue;
+      // One check, then the move with none inside it: home names every
+      // space the record may be in, and no edited time, before the first
+      // write, so a move that stops or is overtaken midway is redone, and
+      // its stray copies removed, by the next settle.
+      await current();
+      const olds = homeSpaces(prev).filter((k) => k !== skey);
+      await ctx.state.setSetting(homeSetting(id), {
+        skey,
+        ...(olds.length ? { from: olds } : {}),
+      } satisfies Home);
       if (!spaces.has(skey)) {
-        await current();
+        // Known before it exists, so a crawl deletes it if this settle stops.
+        await ctx.state.markSeen(spacesCrawl, [skey]);
         await ctx.pear.createRelationSpace(PAGES_SPACE_TYPE, skey);
         spaces.set(skey, readers);
       }
-      if (prev && prev.skey !== skey) {
-        // Its readers changed: out of the old space before it is in the new one.
-        await current();
-        await ctx.pear.deleteRecords(pagesSpace(ctx.group, prev.skey), [
-          { collection: PAGE_COLLECTION, rkey: id },
-        ]);
+      // Out of its old spaces before it is in the new one.
+      for (const old of olds) await deletePage(ctx, old, id);
+      try {
+        await ctx.pear.putRecords(pagesSpace(ctx.group, skey), [pageRecord(page, blocksText(blocks))]);
+      } catch (err) {
+        // Only a newer settle deletes a space under it: that one decides.
+        if (isSpaceNotFound(err)) throw new Superseded();
+        throw err;
       }
-      await current();
-      await ctx.pear.putRecords(pagesSpace(ctx.group, skey), [pageRecord(page, blocksText(blocks))]);
-      await current();
+      // A newer settle may have written home meanwhile: the spaces it names
+      // may hold a copy too, all but those this move emptied.
+      const now = await ctx.state.getSetting<Home>(homeSetting(id));
+      const stray = [
+        ...(now?.from ?? []).filter((k) => !olds.includes(k)),
+        ...(now ? [now.skey] : []),
+      ].filter((k) => k !== skey);
       await ctx.state.setSetting(homeSetting(id), {
         skey,
         ...(page.last_edited_time ? { edited: page.last_edited_time } : {}),
+        ...(stray.length ? { from: [...new Set(stray)] } : {}),
       } satisfies Home);
+      if (stray.length) {
+        // Overtaken mid-move: what it wrote may be stale. Sync again now
+        // rather than at the next poll.
+        await ctx.enqueue("content", { t: "sync" } satisfies ContentBody);
+        throw new Superseded();
+      }
       await ctx.state.markSeen(pagesCrawl, [id]);
     }
 
@@ -347,16 +380,15 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     await current();
     for (const id of await ctx.state.finishCrawl(pagesCrawl)) {
       const home = await ctx.state.getSetting<Home>(homeSetting(id));
-      if (home) {
-        await ctx.pear.deleteRecords(pagesSpace(ctx.group, home.skey), [
-          { collection: PAGE_COLLECTION, rkey: id },
-        ]);
-      }
+      for (const skey of homeSpaces(home)) await deletePage(ctx, skey, id);
       await ctx.state.setSetting(homeSetting(id), undefined);
     }
-    // Spaces with no page left.
+    // Spaces with no page left. A newer settle may put pages back in one
+    // meanwhile, so each is deleted only while this settle is current; one
+    // left over, forgotten, exposes nothing.
     await current();
     for (const skey of await ctx.state.finishCrawl(spacesCrawl)) {
+      await current();
       await ctx.pear.deleteSpace(pagesSpace(ctx.group, skey));
     }
 
@@ -387,6 +419,15 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     await ctx.state.forgetScope(pendingScope(sync));
     await ctx.state.forget(SYNCS_SCOPE, sync);
     await ctx.state.forget(SETTLED_SCOPE, sync);
+  }
+
+  /** Deletes a page's record from a space; a space already deleted holds none. */
+  async function deletePage(ctx: GroupContext<"content">, skey: string, id: string): Promise<void> {
+    try {
+      await ctx.pear.deleteRecords(pagesSpace(ctx.group, skey), [{ collection: PAGE_COLLECTION, rkey: id }]);
+    } catch (err) {
+      if (!isSpaceNotFound(err)) throw err;
+    }
   }
 
   async function spaceAccess(ctx: GroupContext<"access">, body: AccessBody): Promise<void> {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ConnectionUnavailable, type Did } from "@habitat-network/connector-sdk";
+import { ConnectionUnavailable, type Did, type GroupContext } from "@habitat-network/connector-sdk";
 import { Harness } from "@habitat-network/connector-testkit";
 
 import {
@@ -146,6 +146,38 @@ function bookkeeping(h: Harness<NotionBody>): string[] {
   );
   return [...known.map((r) => `${r.scope} ${r.key}`), ...settings.map((r) => r.key)];
 }
+
+/** Waits, a bounded number of turns, until a held step is reached. */
+async function held(reached: () => boolean): Promise<void> {
+  for (let i = 0; i < 1000 && !reached(); i++) await new Promise((r) => setTimeout(r, 0));
+  expect(reached()).toBe(true);
+}
+
+/**
+ * Bob shares the handbook, which alice alone shared before, and sync N lists
+ * it for both; returns sync N's settle, not yet run. Alice's connection
+ * lists first (one search page each), so it reads the handbook.
+ */
+async function bobSharesHandbook(o: Org): Promise<{ h: Harness<NotionBody>; settle: NotionBody }> {
+  o.n.unshare(EMAIL[BOB]!, o.p.a!);
+  const h = harness(o);
+  h.state.setSetting("source", { pageSize: 100 });
+  await sync(h);
+  expect(view(h)[ALICE]).toContain("Handbook");
+  o.n.share(EMAIL[BOB]!, o.p.a!);
+  for (const w of syncStart()) h.enqueue(w.lane, w.body);
+  while (!h.queues.content.some((m) => (m.body as NotionBody).t === "sync.settle")) {
+    await h.drain(1);
+  }
+  const i = h.queues.content.findIndex((m) => (m.body as NotionBody).t === "sync.settle");
+  return { h, settle: h.queues.content.splice(i, 1)[0]!.body as NotionBody };
+}
+
+/** The end state once bob stops sharing the handbook again. */
+const BOB_UNSHARED = {
+  [ALICE]: ["Alice's plan", "Handbook", "Plan details"],
+  [BOB]: ["Bob's notes"],
+};
 
 const space = async (h: Harness<NotionBody>, readers: Did[]) =>
   h.pear.spaceUri(PAGES_SPACE_TYPE, await readersKey(readers));
@@ -377,8 +409,7 @@ describe("notion connector", () => {
     o.hold = new Promise<void>((r) => (release = r));
     const connector = createNotionConnector({ sources: () => sourcesOf(o) });
     const slow = connector.handleContent(h.context("content"), older).catch(() => {});
-    // The page read takes the hold once it is waiting on it.
-    while (o.hold) await new Promise((r) => setTimeout(r, 0));
+    await held(() => !o.hold);
 
     // Sync N+1 runs to the end meanwhile.
     trace.length = 0;
@@ -419,8 +450,7 @@ describe("notion connector", () => {
     o.hold = new Promise<void>((r) => (release = r));
     const connector = createNotionConnector({ sources: () => sourcesOf(o) });
     const slow = connector.handleContent(h.context("content"), older);
-    // The page read takes the hold once it is waiting on it.
-    while (o.hold) await new Promise((r) => setTimeout(r, 0));
+    await held(() => !o.hold);
 
     // Bob stops sharing it again, and sync N+1 runs to the end meanwhile.
     o.n.unshare(EMAIL[BOB]!, o.p.a!);
@@ -442,6 +472,64 @@ describe("notion connector", () => {
       skey: await readersKey([ALICE]),
     });
   });
+
+  it.each(["between the delete and the put", "between the put and the home write"])(
+    "a settle overtaken %s leaves nothing stale",
+    async (where) => {
+      const o = seedOrg();
+      const { h, settle } = await bobSharesHandbook(o);
+      // Settle N moves the handbook into both's space; it is held mid-move.
+      let release!: () => void;
+      const hold = new Promise<void>((r) => (release = r));
+      let waiting = false;
+      const base = h.context("content");
+      const ctx: GroupContext<"content"> = {
+        ...base,
+        pear: {
+          ...base.pear,
+          putRecords: async (...a) => {
+            if (where.startsWith("between the delete")) {
+              waiting = true;
+              await hold;
+            }
+            return base.pear.putRecords(...a);
+          },
+        },
+        state: {
+          ...base.state,
+          setSetting: async (key, value) => {
+            if (where.startsWith("between the put") && key.startsWith("home:")) {
+              if ((value as { edited?: string } | undefined)?.edited) {
+                waiting = true;
+                await hold;
+              }
+            }
+            return base.state.setSetting(key, value);
+          },
+        },
+      };
+      const connector = createNotionConnector({ sources: () => sourcesOf(o) });
+      const slow = connector.handleContent(ctx, settle);
+      await held(() => waiting);
+
+      // Bob stops sharing it again, and sync N+1 runs to the end meanwhile.
+      o.n.unshare(EMAIL[BOB]!, o.p.a!);
+      await sync(h);
+      expect(view(h)).toEqual(BOB_UNSHARED);
+
+      // Settle N finishes its move; what it wrote is undone at once.
+      release();
+      await slow;
+      await h.drain();
+      expect(h.deadLetters).toEqual([]);
+      expect(view(h)).toEqual(BOB_UNSHARED);
+      expect(h.pear.spaces.has(await space(h, [ALICE, BOB]))).toBe(false);
+      expect(bookkeeping(h)).toEqual([]);
+      // And stays undone.
+      await sync(h);
+      expect(view(h)).toEqual(BOB_UNSHARED);
+    },
+  );
 
   it("leaves no sync bookkeeping behind once settled", async () => {
     const o = seedOrg();
