@@ -205,6 +205,18 @@ export async function handleSlackWebhook(
     return routeSharedWebhook({
       account: webhookAccountOf(payload),
       groups: (account) => slackRegistry(env).groupsForWebhookAccount(account),
+      backfill: async () => {
+        for (const org of await slackRegistry(
+          env,
+        ).groupsWithoutWebhookAccount()) {
+          await refreshSlackWebhookAccount(env, org as DidString).catch((err) =>
+            console.error("slack: refreshing the webhook account failed", {
+              org,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+      },
       deliver: async (group) => {
         const g = group as DidString;
         const valid = await slackGroup(env, g).verifyWebhook(raw, headers);

@@ -11,6 +11,12 @@ export interface SharedWebhook {
   /** The groups whose connection holds `account`. */
   groups: (account: string) => Promise<string[]>;
   /**
+   * Refreshes the route index for groups never asked for their account, so
+   * a group running before shared routing shipped is found before its next
+   * crawl. Called at most once, when no group holds `account`.
+   */
+  backfill?: () => Promise<void>;
+  /**
    * Verifies the webhook with `group`'s connection and, if valid, turns it
    * into the group's work. Whether it was valid; throws when verification
    * is unavailable.
@@ -27,7 +33,19 @@ export interface SharedWebhook {
  */
 export async function routeSharedWebhook(w: SharedWebhook): Promise<Response> {
   if (!w.account) return new Response(null, { status: 200 });
-  const groups = await w.groups(w.account);
+  let groups = await w.groups(w.account);
+  if (groups.length === 0 && w.backfill) {
+    // A failing backfill must not fail the webhook: the source would
+    // disable the shared app for every org.
+    try {
+      await w.backfill();
+      groups = await w.groups(w.account);
+    } catch (err) {
+      console.error("shared webhook: backfilling routes failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
   if (groups.length === 0) return new Response(null, { status: 200 });
   let delivered = 0;
   let unavailable = 0;

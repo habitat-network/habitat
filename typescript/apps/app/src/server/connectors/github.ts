@@ -221,6 +221,19 @@ export async function handleGitHubWebhook(
     return routeSharedWebhook({
       account: webhookAccountOf(payload),
       groups: (account) => githubRegistry(env).groupsForWebhookAccount(account),
+      backfill: async () => {
+        for (const org of await githubRegistry(
+          env,
+        ).groupsWithoutWebhookAccount()) {
+          await refreshGitHubWebhookAccount(env, org as DidString).catch(
+            (err) =>
+              console.error("github: refreshing the webhook account failed", {
+                org,
+                error: err instanceof Error ? err.message : String(err),
+              }),
+          );
+        }
+      },
       deliver: async (group) => {
         const g = group as DidString;
         const valid = await githubGroup(env, g).verifyWebhook(raw, headers);

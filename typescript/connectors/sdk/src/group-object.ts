@@ -34,6 +34,7 @@ import {
   type SpaceUri,
 } from "./pear.ts";
 import { GroupState, type Sql } from "./state.ts";
+import { WebhookAccounts } from "./webhook-accounts.ts";
 
 /** The bindings the SDK's Worker pieces need. */
 export interface ConnectorEnv {
@@ -168,7 +169,10 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   async listMembers(space: SpaceUri): Promise<Did[]> {
     return rpcErrors(async () => (await this.pear()).listMembers(space));
   }
-  async listRecords(space: SpaceUri, collection: string): Promise<{ rkey: string; value: unknown }[]> {
+  async listRecords(
+    space: SpaceUri,
+    collection: string,
+  ): Promise<{ rkey: string; value: unknown }[]> {
     return rpcErrors(async () => (await this.pear()).listRecords(space, collection));
   }
 
@@ -200,7 +204,11 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
     const out: SpaceUri[] = [];
     let cursor: string | undefined;
     do {
-      const q = new URLSearchParams({ spaceDid: this.did, spaceType, limit: "100" });
+      const q = new URLSearchParams({
+        spaceDid: this.did,
+        spaceType,
+        limit: "100",
+      });
       if (cursor) q.set("cursor", cursor);
       const res = await fetchHandler(`/xrpc/com.atproto.space.listSpaces?${q}`, {
         method: "GET",
@@ -335,6 +343,8 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
 export const STATE_TTL_MS = 60 * 60 * 1000;
 
 export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
+  private readonly webhookAccounts: WebhookAccounts;
+
   constructor(ctx: DurableObjectState, env: E) {
     super(ctx, env);
     const sql = this.ctx.storage.sql;
@@ -347,15 +357,7 @@ export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
       did TEXT PRIMARY KEY,
       connected_at INTEGER NOT NULL
     )`);
-    // The source account each group's connection holds, for the groups that
-    // connected through Habitat's shared app, whose webhooks name it.
-    sql.exec(`CREATE TABLE IF NOT EXISTS connector_webhook_accounts (
-      did TEXT PRIMARY KEY,
-      account TEXT NOT NULL
-    )`);
-    sql.exec(
-      "CREATE INDEX IF NOT EXISTS connector_webhook_accounts_account ON connector_webhook_accounts (account)",
-    );
+    this.webhookAccounts = new WebhookAccounts(durableSql(sql));
   }
 
   stateGet(key: string): string | null {
@@ -397,46 +399,33 @@ export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
 
   hasGroup(did: string): boolean {
     return (
-      this.ctx.storage.sql
-        .exec("SELECT 1 FROM connector_groups WHERE did = ?", did)
-        .toArray().length > 0
+      this.ctx.storage.sql.exec("SELECT 1 FROM connector_groups WHERE did = ?", did).toArray()
+        .length > 0
     );
   }
 
   removeGroup(did: string): void {
     this.ctx.storage.sql.exec("DELETE FROM connector_groups WHERE did = ?", did);
-    this.ctx.storage.sql.exec("DELETE FROM connector_webhook_accounts WHERE did = ?", did);
+    this.webhookAccounts.forget(did);
   }
 
   /**
    * Records the account by which webhooks of Habitat's shared app reach the
-   * group (ConnectorGroup.sharedWebhookAccount); null forgets it.
+   * group (ConnectorGroup.sharedWebhookAccount); null records that it has
+   * none, which differs from never having been asked.
    */
   setWebhookAccount(did: string, account: string | null): void {
-    const sql = this.ctx.storage.sql;
-    if (account === null) {
-      sql.exec("DELETE FROM connector_webhook_accounts WHERE did = ?", did);
-      return;
-    }
-    sql.exec(
-      `INSERT INTO connector_webhook_accounts (did, account) VALUES (?, ?)
-       ON CONFLICT (did) DO UPDATE SET account = excluded.account`,
-      did,
-      account,
-    );
+    this.webhookAccounts.set(did, account);
   }
 
   /** The connected groups whose shared-app webhooks name account. */
   groupsForWebhookAccount(account: string): Did[] {
-    return this.ctx.storage.sql
-      .exec<{ did: string }>(
-        `SELECT w.did FROM connector_webhook_accounts w
-         JOIN connector_groups g ON g.did = w.did
-         WHERE w.account = ? ORDER BY w.did`,
-        account,
-      )
-      .toArray()
-      .map((r) => r.did as Did);
+    return this.webhookAccounts.groupsFor(account) as Did[];
+  }
+
+  /** The connected groups never asked for their webhook account, by did. */
+  groupsWithoutWebhookAccount(): Did[] {
+    return this.webhookAccounts.groupsWithout() as Did[];
   }
 
   listGroups(): Did[] {
@@ -457,7 +446,10 @@ export function registryStub(env: ConnectorEnv) {
 }
 
 /** A group's object in a namespace of any binding name (a host app's). */
-export function groupStubIn<G extends ConnectorGroup>(groups: DurableObjectNamespace<G>, group: Did) {
+export function groupStubIn<G extends ConnectorGroup>(
+  groups: DurableObjectNamespace<G>,
+  group: Did,
+) {
   return groups.get(groups.idFromName(group));
 }
 
