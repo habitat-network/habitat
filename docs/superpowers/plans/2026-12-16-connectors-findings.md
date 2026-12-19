@@ -832,8 +832,9 @@ the code; 82 onward come from building it.
      once. Shared-app volume was the reason pear-side intake was
      proposed; this fixes it where it was.
 136. **A connector starts even when refreshing its webhook account
-     fails.** The Slack and GitHub setup runners log
-     `refreshing the webhook account failed` and still enqueue the first
+     fails.** The connector host (`refreshWebhookAccount` in
+     `typescript/apps/app/src/server/connectors/host.ts`) logs
+     `refreshing the webhook account failed` and still enqueues the first
      crawl, so pear being unreachable at start no longer leaves the
      group without one. The route is then set at the next periodic
      crawl.
@@ -854,8 +855,9 @@ the code; 82 onward come from building it.
 139. **The connectors share one SDK and one app definition.** Removed
      the OAuth standalone mode nothing used (`oauth.ts`,
      `oauth-group.ts`, the registry's OAuth state; the
-     `connector_oauth_state` table is not dropped, and the SDK's OAuth
-     dependencies are now unused in its `package.json`). Added an SDK
+     `connector_oauth_state` table is not dropped, and the SDK's
+     `@atproto/oauth-client`, `@atproto/jwk-jose` and `internal`
+     workspace dependencies are now unused in its `package.json`). Added an SDK
      records module and an identities module (publish, set, match,
      access; an identity source ID that is not a valid record key is
      published under an escaped key, and Slack's and GitHub's existing
@@ -864,9 +866,8 @@ the code; 82 onward come from building it.
      logic. The three source connector server-function bodies and pages
      share `connectorShared.ts` and `SourceConnectorCard`. Server
      functions stay one file per connector (Ruling 2). No record, space
-     type, collection, queue or binding name changed. The e2e specs for
-     Slack, GitHub, Drive and Notion were not run as part of these
-     tasks.
+     type, collection, queue or binding name changed. The full e2e suite
+     (31 specs) passed after each of Tasks 8–11.
 140. **Notion syncs in bounded steps, and at once when a member changes
      what they share.** A sync is now `sync`, then one `sync.list` per
      member connection and search page, then one `sync.settle`; a
