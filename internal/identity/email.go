@@ -83,8 +83,8 @@ func NewEmailResolver(
 }
 
 // ResolveEmailIdentity returns the identity provisioned for email, minting
-// one if email hasn't been seen before and is at a domain mapped to an org or
-// a personal one. It returns identity.ErrDIDNotFound for any other email.
+// one if email hasn't been seen before. An email at a domain mapped to an org
+// joins that org on sign-in; any other gets a personal identity.
 // Minting alone does not add the identity to an org; see EmailResolver's doc
 // comment.
 func (r *EmailResolver) ResolveEmailIdentity(
@@ -133,8 +133,7 @@ func (r *EmailResolver) ResolveEmailIdentity(
 }
 
 // namespace returns the org an email at domain joins by signing in, and the
-// label its handle is minted under. A personal domain has no org. It returns
-// identity.ErrDIDNotFound for a domain whose emails get no identity.
+// label its handle is minted under. A domain mapped to no org is personal.
 func (r *EmailResolver) namespace(
 	ctx context.Context,
 	domain string,
@@ -146,7 +145,11 @@ func (r *EmailResolver) namespace(
 	if !ok {
 		label, ok := personalDomains[domain]
 		if !ok {
-			return "", "", identity.ErrDIDNotFound
+			// Any other unmapped domain gets a personal identity too, labeled by
+			// the whole domain: plan@regal-wedding.com is
+			// "plan-regal-wedding-com". Org handles can't contain "-", so the
+			// label can't be read as an org member's.
+			label = strings.ReplaceAll(domain, ".", "-")
 		}
 		return "", label, nil
 	}
