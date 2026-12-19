@@ -14,10 +14,12 @@
 
 - Nothing in a link is trusted: not who the member is, which org they act for, or where to send them afterwards.
 - No secret (API key, token, client secret) appears in any response body, flash value, log line, or redirect URL. Use `redact` for messages built from provider errors.
-- Session lifetimes: idle `30 * time.Minute` (unchanged), absolute `12 * time.Hour` after each person's own `signedIn.At`. Reaching it removes only that person from the list.
-- The list holds at most `maxSignedIn = 5` people, one entry per DID. Adding a sixth removes the entry with the oldest `At`.
+- Session lifetimes: idle `30 * time.Minute` (unchanged), absolute at each person's own `account.Expires`, `12 * time.Hour` after they signed in. Reaching it removes only that person from the list.
+- The list holds at most `maxSignedIn = 5` people, one entry per DID. Adding a sixth removes the entry whose `Expires` is soonest.
 - Adding to the list always calls `r.Session().Regenerate()`. Signing everyone out (or the last person) always calls `r.Session().Invalidate()`; signing out one of several only removes their entry.
-- `signedIn.DID` is a person, never a group.
+- `account.DID` is a person, never a group.
+- The session payload holds exactly two things of pear's: `accounts` (`[]account`) and `flows.owner` (a string). Flow records stay in keyval; never put flow state in the session, which is saved whole with no locking.
+- Read and write the session with `Value[T]`, `Put` and `Forget`. Never key session data by DID: keys use dot notation and a `did:web` DID contains dots.
 - `login_hint` never signs anyone in. It selects among the list, or sends the browser to sign-in.
 - A page's forms post to the URL the page was shown at, `login_hint` included; the submit acts as that person and is refused (redirect to sign-in, nothing changed) if they are no longer in the list.
 - A `return` path is valid only if it starts with `/`, its second character is neither `/` nor `\`, and it parses as a URL with no scheme and no host. Anything else becomes `/`.
@@ -45,7 +47,7 @@
 
 | File | Responsibility |
 | --- | --- |
-| `internal/oauthserver/session.go` (new) | `signedIn`, `flowOwner`, `signIn`, `accounts`, `pickAccount`, `safeReturn`, standalone sign-in, chooser and sign-out handlers |
+| `internal/oauthserver/session.go` (new) | `account`, `flowOwner`, `signIn`, `accounts`, `pickAccount`, `safeReturn`, standalone sign-in, chooser and sign-out handlers |
 | `internal/oauthserver/flows.go` | `loginHop.Return`, `credentialFlow.Page` |
 | `internal/oauthserver/return_to.go` (new) | `validReturn`, `finishURL` |
 | `internal/oauthserver/connection_page.go` (new) | connect page GET/POST, shared checks, finishing |
@@ -70,7 +72,7 @@
 - Test: `internal/oauthserver/session_test.go`
 
 **Interfaces:**
-- Produces: `func flowOwner(r *web.Request) string` — returns the value under session key `flowOwnerKey = "flow_owner"`, creating it with `randomToken(32)` (exists in `mcp.go`) on first use. On a `randomToken` error it returns `""`, which `getFlow` never matches against a stored record and `putFlow` callers must refuse: add `if browser == "" { return errors.New("no flow owner") }` to `putFlow`.
+- Produces: `func flowOwner(r *web.Request) string` — returns the value under session key `flowOwnerKey = "flows.owner"`, creating it with `randomToken(32)` (exists in `mcp.go`) on first use. On a `randomToken` error it returns `""`, which `getFlow` never matches against a stored record and `putFlow` callers must refuse: add `if browser == "" { return errors.New("no flow owner") }` to `putFlow`.
 
 - [ ] **Step 1: Write the failing tests** in `session_test.go`
 
@@ -98,20 +100,22 @@ Use a tiny `webui.New` with two test routes, as `internal/webui/webui_test.go` b
 **Interfaces:**
 - Produces:
 ```go
-type signedIn struct {
-	DID syntax.DID `json:"d"`
-	At  time.Time  `json:"t"`
+// account is one person signed in to a browser session.
+type account struct {
+	DID     syntax.DID `json:"did"`
+	Expires time.Time  `json:"expires"`
 }
-const signedInKey = "signed_in" // holds []signedIn
+const accountsKey = "accounts" // holds []account
 const signedInLifetime = 12 * time.Hour
 const maxSignedIn = 5
 
 // signIn adds did to the people signed in to this browser, or renews their
-// At, drops the oldest past maxSignedIn, and regenerates the session ID.
+// Expires (now + signedInLifetime), drops the soonest to expire past
+// maxSignedIn, and regenerates the session ID.
 func (o *OAuthServer) signIn(r *web.Request, did syntax.DID)
-// accounts returns who is signed in, newest first. It first removes, and
-// saves the removal of, anyone past signedInLifetime.
-func (o *OAuthServer) accounts(r *web.Request) []signedIn
+// accounts returns who is signed in, latest Expires first. It first
+// removes, and saves the removal of, anyone whose Expires has passed.
+func (o *OAuthServer) accounts(r *web.Request) []account
 // isSignedIn reports whether did is one of accounts.
 func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) bool
 ```
@@ -131,7 +135,7 @@ func TestSignInSetsSessionAndRegenerates(t *testing.T)
 // accounts == [the member's DID].
 func TestSignInKeepsOthers(t *testing.T)
 // A then B sign in: accounts == [B, A]. A again: still two entries, A first,
-// A's At renewed.
+// A's Expires renewed.
 func TestSignInDropsOldestPastFive(t *testing.T)
 // six people sign in at increasing o.now: the first is gone, five remain.
 func TestPlantedSessionIsAnonymousAfterSignIn(t *testing.T)
@@ -153,7 +157,7 @@ func TestGroupSignInRecordsTheAuthorizer(t *testing.T)
 The probe route is test-only: register it in the test's `Routes` func next to `o.BrowserRoutes`.
 
 - [ ] **Step 2: Run** `go test ./internal/oauthserver -run 'SignIn|SignedIn|PlantedSession|FlowSurvives'` — FAIL.
-- [ ] **Step 3: Implement** `signedIn`, `signIn`, `accounts`, `isSignedIn`, `o.now`, the two call sites, the metrics. `signIn` does `Put(signedInKey, …)` then `Regenerate()` then `o.metrics.sessionSignIn(ctx)`. Read the list with `r.Session().Value[[]signedIn](signedInKey)`.
+- [ ] **Step 3: Implement** `account`, `signIn`, `accounts`, `isSignedIn`, `o.now`, the two call sites, the metrics. `signIn` does `Put(accountsKey, …)` then `Regenerate()` then `o.metrics.sessionSignIn(ctx)`. Read the list with `r.Session().Value[[]account](accountsKey)`.
 - [ ] **Step 4: Run** `go test ./internal/oauthserver` — PASS.
 - [ ] **Step 5: Commit** `Record who is signed in to a pear session`
 

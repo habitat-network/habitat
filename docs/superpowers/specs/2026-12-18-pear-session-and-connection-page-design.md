@@ -75,27 +75,57 @@ to them with hints in the URL and gets the member back when they are done.
 
 ### What it holds
 
+The session payload has two parts, each under its own key and read and
+written with the kernel's typed session API (`Value[T]`, `Put`, `Forget`;
+see <https://laravel.com/go/docs/session>). Nothing else in pear writes to
+the session except the kernel's own CSRF token and flash data.
+
 ```go
-// signedIn is one person signed in to a browser session.
-type signedIn struct {
-	DID syntax.DID // the person, never a group
-	At  time.Time  // when they proved it
+const (
+	accountsKey  = "accounts"    // []account: who is signed in
+	flowOwnerKey = "flows.owner" // string: who owns this browser's flows
+)
+
+// account is one person signed in to a browser session.
+type account struct {
+	DID     syntax.DID `json:"did"`     // the person, never a group
+	Expires time.Time  `json:"expires"` // 12 hours after they proved it
 }
 ```
 
-The session holds a list of these, at most one per person, stored in the
-existing session payload under one key. A session with an empty list is
-anonymous, as every session is today.
+**`accounts`: who is signed in.**
 
-- At most 5 people. **(call)** Signing in a sixth removes the one whose `At`
-  is oldest.
+- A list, at most one entry per person. An empty or missing list is an
+  anonymous session, as every session is today.
+- A list, not a map keyed by DID: session keys use dot notation, and a
+  `did:web` DID contains dots.
+- At most 5 people. **(call)** Signing in a sixth removes the one whose
+  `Expires` is soonest.
 - Nobody in the list is "current". Each page decides who it acts as (see
   "Choosing who a page acts as").
+
+**`flows`: sign-in and connect flows in progress.**
+
+- The session holds only `flows.owner`, a random key. The flow records
+  themselves (`loginHop`, `loginProof`, `credentialFlow` and the rest) stay
+  in keyval, one record per flow, each stamped with the owner key.
+  **(call)**
+- They are not moved into the session because the kernel saves the whole
+  payload after each request with no locking, so two requests in one browser
+  (two tabs, or opensocial's nested sign-in) would overwrite each other's
+  flow state; and a provider `state` must be consumed exactly once, which
+  keyval does atomically and a session payload cannot.
+- Flow records are owned by the session ID today (every
+  `r.Session().ID()` in `browser.go`, `oauth_server.go` and
+  `credential_connect.go`). The owner key replaces it so that records
+  survive the session ID changing at sign-in.
+
+Everything about a flow's lifetime (10 minutes) stays where it is.
 
 ### When it is set
 
 - Whenever a person completes a sign-in at pear through any login provider,
-  they are added to the list, or their `At` is renewed if already there;
+  they are added to the list, or their `Expires` is renewed if already there;
   everyone else in the list stays:
   in the provider callback, right after the login exchange succeeds and
   where the hint cookie is set today, so every path through it is covered
@@ -105,12 +135,9 @@ anonymous, as every session is today.
 - Setting it **regenerates the session ID**. Sibling subdomains can write
   cookies on the shared parent domain, so a planted session ID must never
   become a signed-in one.
-- Flow records are owned by the session ID today (every
-  `r.Session().ID()` in `browser.go`, `oauth_server.go` and
-  `credential_connect.go`). They move to a random owner key kept in the
-  session payload. **(call)** The key is created on first use, kept when the
-  session ID is regenerated at sign-in, and gone when everyone is signed out, which ends any
-  flow in progress in that browser.
+- The flow owner key is created on first use, kept when the session ID is
+  regenerated at sign-in, and gone when everyone is signed out, which ends
+  any flow in progress in that browser. **(call)**
 - Regeneration also rotates the CSRF token, so a pear form already open in
   another tab fails once with the kernel's "page expired" response and works
   after a reload. Accepted. **(call)** The tabs share one cookie, so flows in
@@ -119,7 +146,8 @@ anonymous, as every session is today.
 ### How long it lasts
 
 - Idle: 30 minutes, the session's existing lifetime.
-- Absolute: 12 hours after each person's own `At`, whatever the activity.
+- Absolute: each person's own `Expires`, 12 hours after they signed in,
+  whatever the activity.
   **(call)** Reaching it removes only that person from the list; the others,
   and the rest of the payload, the owner key included, stay.
 - After the idle limit the session is anonymous; after a person's absolute
@@ -296,7 +324,7 @@ parameters and the form values.
     (their 12-hour limit passed, or they signed out meanwhile), nothing is
     connected and the page finishes with `error=expired`, whoever else is
     signed in. **(call)** The flow record is still
-    readable, because the owner key outlives `signedIn`, so the member is
+    readable, because the owner key outlives the account, so the member is
     still sent to the validated `return_to`.
   - Reloading the callback after it was used goes to the same place the
     first visit did: the stored `return_to`, or "Done". It connects nothing
@@ -372,7 +400,7 @@ pear session are counted in the OAuth server's metrics; no new audit table.
 
 Each step ships on its own.
 
-1. **The session.** `signedIn`, regeneration, the owner key for flow
+1. **The session.** `accounts`, regeneration, the owner key for flow
    records, the absolute lifetime, standalone sign-in and sign-out, headers.
    Nothing links to it yet; authorization flows behave as before.
 2. **The connection page**, for form and redirect providers, with the
