@@ -19,40 +19,37 @@ import type {
   Connector,
   Did,
   GroupContext,
+  IdentityAccessBody,
+  IdentityContentBody,
   Lane,
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
-import {
-  MEMBERSHIP_COLLECTION,
-  isSpaceNotFound,
-  membersSpace,
-  spaceUri,
-} from "@habitat-network/connector-sdk";
+import { createIdentities, isSpaceNotFound, spaceUri } from "@habitat-network/connector-sdk";
 
 import { GONE, SourceClient, type SourceMessage, type SourceSettings } from "./source.ts";
+
+// Kept here for the tests and the app, which import it from the connector.
+export { IDENTITIES_SKEY } from "@habitat-network/connector-sdk";
 
 export const SPACE_TYPE = "network.habitat.connector.reference.channel";
 export const MESSAGE_COLLECTION = "network.habitat.connector.reference.message";
 export const IDENTITIES_SPACE_TYPE = "network.habitat.connector.reference.identities";
 export const IDENTITY_COLLECTION = "network.habitat.connector.reference.identity";
-/** The identity space's key: one per group. */
-export const IDENTITIES_SKEY = "self";
-
 
 export type ContentBody =
   | { t: "crawl.channels"; crawl?: string; cursor?: string }
   | { t: "crawl.messages"; channel: string; crawl?: string; cursor?: string }
   | { t: "message"; channel: string; message: string }
   | { t: "channel"; channel: string }
-  | { t: "identities.publish" };
+  | IdentityContentBody;
 
 export type AccessBody =
   | { t: "crawl.access"; cursor?: string }
   | { t: "channel.access"; channel: string }
   | { t: "channel.apply"; channel: string }
-  | { t: "identities.set"; map: Record<string, Did> }
-  | { t: "identities.access" };
+  // No email matching: the admin links each source user (identitiesSet).
+  | Exclude<IdentityAccessBody, { t: "identities.match" }>;
 
 export type ReferenceBody = ContentBody | AccessBody;
 
@@ -61,12 +58,21 @@ export type Work = { lane: Lane; body: ReferenceBody };
 const CHANNELS_SCOPE = "channels";
 const messagesScope = (channel: string) => `messages:${channel}`;
 const accessKey = (channel: string) => `channel:${channel}`;
-const IDENTITIES_ACCESS_KEY = "identities";
 
-/** The URI pear gives a space; for writing or deleting without creating it. */
+/** A channel's space; for writing or deleting without creating it. */
 const channelSpace = (group: Did, channel: string) => spaceUri(group, SPACE_TYPE, channel);
-export const identitiesSpace = (group: Did) =>
-  spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
+
+const identities = createIdentities({
+  spaceType: IDENTITIES_SPACE_TYPE,
+  collection: IDENTITY_COLLECTION,
+  // A changed mapping changes the readers of every channel staged for it.
+  restage: async (ctx, changed) => {
+    for (const channel of await ctx.state.stagedSpaces(changed)) {
+      await ctx.enqueue("access", { t: "channel.apply", channel });
+    }
+  },
+});
+export const identitiesSpace = identities.space;
 
 /** Classifies one fake-source webhook event into queue work. */
 export function eventToWork(event: {
@@ -122,14 +128,6 @@ export function identitiesSet(map: Record<string, Did>): Work[] {
 /** A message record: the source's message as its API returns it. */
 function messageRecord(m: SourceMessage): RecordPut {
   return { collection: MESSAGE_COLLECTION, rkey: m.id, value: { $type: MESSAGE_COLLECTION, ...m } };
-}
-
-function identityRecord(sourceId: string, did: Did): RecordPut {
-  return {
-    collection: IDENTITY_COLLECTION,
-    rkey: sourceId,
-    value: { $type: IDENTITY_COLLECTION, sourceId, did },
-  };
 }
 
 async function sourceFor(ctx: GroupContext): Promise<SourceClient> {
@@ -262,24 +260,6 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
     await ctx.enqueue("content", { t: "crawl.messages", channel: ch.id });
   }
 
-  /** Writes the identity mapping as records: one per mapped source user. */
-  async function publishIdentities(ctx: GroupContext<"content">): Promise<void> {
-    const ids = await ctx.state.identities();
-    const space = await ctx.pear.createClosedSpace(IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
-    const existing = await ctx.pear.listRecords(space, IDENTITY_COLLECTION);
-    const puts = Object.entries(ids).map(([sourceId, did]) => identityRecord(sourceId, did));
-    if (puts.length) await ctx.pear.putRecords(space, puts);
-    const stale = existing.filter((r) => !Object.hasOwn(ids, r.rkey));
-    if (stale.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        stale.map((r) => ({ collection: IDENTITY_COLLECTION, rkey: r.rkey })),
-      );
-    }
-    // Readers wait for the space to exist (findings 20), as channels' do.
-    await ctx.enqueue("access", { t: "identities.access" });
-  }
-
   async function channelAccess(
     ctx: GroupContext<"access">,
     body: Extract<AccessBody, { t: "channel.access" }>,
@@ -343,28 +323,6 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
     if (page.nextCursor) await ctx.enqueue("access", { t: "crawl.access", cursor: page.nextCursor });
   }
 
-  async function identitiesSetHandler(
-    ctx: GroupContext<"access">,
-    body: Extract<AccessBody, { t: "identities.set" }>,
-  ): Promise<void> {
-    const changed = await ctx.state.setIdentities(body.map);
-    for (const channel of await ctx.state.stagedSpaces(changed)) {
-      await ctx.enqueue("access", { t: "channel.apply", channel });
-    }
-    await ctx.enqueue("content", { t: "identities.publish" });
-  }
-
-  /** Every member of the group reads the identity space. */
-  async function identitiesAccess(ctx: GroupContext<"access">): Promise<void> {
-    const gen = await ctx.state.nextGeneration(IDENTITIES_ACCESS_KEY);
-    const memberships = await ctx.pear.listRecords(membersSpace(ctx.group), MEMBERSHIP_COLLECTION);
-    const readers = memberships.map((r) => r.rkey as Did).sort();
-    await setReaders(ctx, identitiesSpace(ctx.group), readers, {
-      key: IDENTITIES_ACCESS_KEY,
-      gen,
-    });
-  }
-
   return {
     async handleContent(ctx, body) {
       switch (body.t) {
@@ -376,9 +334,8 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
           return message(ctx, body);
         case "channel":
           return channel(ctx, body);
-        case "identities.publish":
-          return publishIdentities(ctx);
         default:
+          if (await identities.handleContent(ctx, body)) return;
           throw new Error(`reference connector: no content handler for ${JSON.stringify(body)}`);
       }
     },
@@ -390,11 +347,8 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
           return channelApply(ctx, body);
         case "crawl.access":
           return crawlAccess(ctx, body);
-        case "identities.set":
-          return identitiesSetHandler(ctx, body);
-        case "identities.access":
-          return identitiesAccess(ctx);
         default:
+          if (await identities.handleAccess(ctx, body)) return;
           throw new Error(`reference connector: no access handler for ${JSON.stringify(body)}`);
       }
     },
