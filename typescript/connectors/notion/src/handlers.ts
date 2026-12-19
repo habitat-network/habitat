@@ -28,12 +28,20 @@
 // space's readers, which its key fixes, and never writes records. The host
 // polls every few minutes, offers "Sync now", and syncs when a member shares
 // or stops sharing; each enqueues syncStart(). A sync supersedes any sync
-// still running (setting `sync:current`), so only the newest one writes and
-// removes pages and spaces.
+// still running (setting `sync:current`): the older one's messages do
+// nothing, and its settle, if it is already running, stops at its next page.
+// Settles never overlap: each holds the group's settle lease (GroupState's
+// acquireLease) from before its first write until its last has returned, and
+// one that finds it held is retried by the queue.
 // See docs/superpowers/specs/2026-12-18-notion-connector-design.md.
 
 import type { Connector, Did, GroupContext, Lane, RecordPut } from "@habitat-network/connector-sdk";
-import { ConnectionUnavailable, isSpaceNotFound, spaceUri } from "@habitat-network/connector-sdk";
+import {
+  ConnectionUnavailable,
+  isSpaceNotFound,
+  RetryAfter,
+  spaceUri,
+} from "@habitat-network/connector-sdk";
 
 import {
   blocksText,
@@ -65,15 +73,16 @@ export type NotionBody = ContentBody | AccessBody;
 
 export type Work = { lane: Lane; body: NotionBody };
 
-/** Where a page's record is, as of the last sync that wrote it. */
+/** Where a page's record is, as of the last settle that wrote it. */
 interface Home {
   /** Its space's key. */
   skey: string;
-  /** Notion's last_edited_time when the record was written; none while it is being written. */
+  /** Notion's last_edited_time when the record was written; none while it is being moved. */
   edited?: string;
   /**
-   * Other spaces that may still hold a copy: a move that stopped or was
-   * overtaken midway. A page with any is read and written again.
+   * Other spaces that may still hold a copy: set while a move runs, so it
+   * stays only when the move failed part-way. A page with any is read and
+   * written again.
    */
   from?: string[];
 }
@@ -102,6 +111,15 @@ const SYNCS_SCOPE = "syncs";
  * mark a newer sync unsettled.
  */
 const SETTLED_SCOPE = "settled";
+/**
+ * The lease a settle holds while it runs. A holder that died without
+ * releasing it loses it after SETTLE_LEASE_MS, longer than a queue consumer
+ * may run (15 minutes).
+ */
+const SETTLE_LEASE = "notion.settle";
+export const SETTLE_LEASE_MS = 20 * 60 * 1000;
+/** How soon a settle that found another running is tried again. */
+const SETTLE_BUSY_SECONDS = 30;
 /** Scope: the connections whose search has not finished. */
 const pendingScope = (sync: string) => `pending:${sync}`;
 /** Scope: the ids of the pages found. */
@@ -262,21 +280,39 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
   /** A newer sync took over while a settle ran. */
   class Superseded extends Error {}
 
+  /**
+   * Settles sync, if it is current, under the group's settle lease: at most
+   * one settle runs in a group at a time, so what one reads of a page's home
+   * and of pear is what the one before it left. The lease goes back only
+   * once this settle's last call has returned, whether it finished, failed
+   * or was superseded. A settle that finds it held writes nothing and asks
+   * the queue to run it again shortly.
+   */
   async function settle(ctx: GroupContext<"content">, sync: string): Promise<void> {
+    // Nothing to settle, so nothing to wait for.
+    if (!(await isCurrent(ctx, sync))) return;
+    const holder = crypto.randomUUID();
+    if (!(await ctx.state.acquireLease(SETTLE_LEASE, holder, SETTLE_LEASE_MS))) {
+      throw new RetryAfter(SETTLE_BUSY_SECONDS, "notion connector: another settle is running");
+    }
     try {
       await settleCurrent(ctx, sync);
     } catch (err) {
-      // It stops writing at once; the newer sync's settle decides, and
-      // clears this sync's bookkeeping.
+      // It stops there; the newer sync's settle decides, and clears this
+      // sync's bookkeeping.
       if (!(err instanceof Superseded)) throw err;
+    } finally {
+      await ctx.state.releaseLease(SETTLE_LEASE, holder);
     }
   }
 
   /**
-   * Settles sync, throwing Superseded once it is no longer current. The
-   * check runs right before each write (to pear, to a page's home, to the
-   * access queue) and before each crawl is finished, so a settle overtaken
-   * mid-way never writes the reader sets it read before.
+   * Settles sync, holding the settle lease; throws Superseded if it finds
+   * the sync no longer current. That is checked at the start, before each
+   * page's move and before the removals: a settle overtaken by a newer sync
+   * stops early rather than write reader sets that are out of date, and
+   * what it wrote till then the newer sync's settle, which runs after it,
+   * puts right.
    */
   async function settleCurrent(ctx: GroupContext<"content">, sync: string): Promise<void> {
     const current = async () => {
@@ -300,7 +336,8 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
         continue;
       }
       const via = await ctx.state.getSetting<string>(viaSetting(sync, id));
-      // Cleared under it by a newer sync's settle, which decides instead.
+      // Cleared under it by a late list of this sync, which found it
+      // superseded: the check before any write stops this settle.
       if (readers.length === 0 || !via) continue;
       let client = clients.get(via);
       if (!client) clients.set(via, (client = await clientFor(ctx, via)));
@@ -321,74 +358,49 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       }
       // Gone since search listed it: left unseen, so removed below.
       if (page === GONE || blocks === GONE) continue;
-      // One check, then the move with none inside it: home names every
-      // space the record may be in, and no edited time, before the first
-      // write, so a move that stops or is overtaken midway is redone, and
-      // its stray copies removed, by the next settle.
       await current();
+      // The move can fail part-way and be picked up by a later settle,
+      // maybe with other readers. So before the first write the page and
+      // its new space are known, and home names every space the record may
+      // be in, with no edited time: whichever settle comes next reads the
+      // page again, and a crawl that no longer finds it removes it.
       const olds = homeSpaces(prev).filter((k) => k !== skey);
+      await ctx.state.markSeen(pagesCrawl, [id]);
       await ctx.state.setSetting(homeSetting(id), {
         skey,
         ...(olds.length ? { from: olds } : {}),
       } satisfies Home);
       if (!spaces.has(skey)) {
-        // Known before it exists, so a crawl deletes it if this settle stops.
         await ctx.state.markSeen(spacesCrawl, [skey]);
         await ctx.pear.createRelationSpace(PAGES_SPACE_TYPE, skey);
         spaces.set(skey, readers);
       }
       // Out of its old spaces before it is in the new one.
       for (const old of olds) await deletePage(ctx, old, id);
-      try {
-        await ctx.pear.putRecords(pagesSpace(ctx.group, skey), [pageRecord(page, blocksText(blocks))]);
-      } catch (err) {
-        // Only a newer settle deletes a space under it: that one decides.
-        if (isSpaceNotFound(err)) throw new Superseded();
-        throw err;
-      }
-      // A newer settle may have written home meanwhile: the spaces it names
-      // may hold a copy too, all but those this move emptied.
-      const now = await ctx.state.getSetting<Home>(homeSetting(id));
-      const stray = [
-        ...(now?.from ?? []).filter((k) => !olds.includes(k)),
-        ...(now ? [now.skey] : []),
-      ].filter((k) => k !== skey);
+      await ctx.pear.putRecords(pagesSpace(ctx.group, skey), [pageRecord(page, blocksText(blocks))]);
       await ctx.state.setSetting(homeSetting(id), {
         skey,
         ...(page.last_edited_time ? { edited: page.last_edited_time } : {}),
-        ...(stray.length ? { from: [...new Set(stray)] } : {}),
       } satisfies Home);
-      if (stray.length) {
-        // Overtaken mid-move: what it wrote may be stale. Sync again now
-        // rather than at the next poll.
-        await ctx.enqueue("content", { t: "sync" } satisfies ContentBody);
-        throw new Superseded();
-      }
-      await ctx.state.markSeen(pagesCrawl, [id]);
     }
 
+    // From here on this settle removes what its sync did not find.
+    await current();
     // Every space in use gets its readers (fixed by its key; setting them
     // again repairs a space whose access work was lost).
     for (const [skey, readers] of spaces) {
       await ctx.state.markSeen(spacesCrawl, [skey]);
-      await current();
       await ctx.enqueue("access", { t: "space.access", skey, readers } satisfies AccessBody);
     }
 
-    // Pages no connection returns any more. Once finishCrawl has forgotten
-    // them they are deleted whatever happens meanwhile, or nothing would.
-    await current();
+    // Pages no connection returns any more.
     for (const id of await ctx.state.finishCrawl(pagesCrawl)) {
       const home = await ctx.state.getSetting<Home>(homeSetting(id));
       for (const skey of homeSpaces(home)) await deletePage(ctx, skey, id);
       await ctx.state.setSetting(homeSetting(id), undefined);
     }
-    // Spaces with no page left. A newer settle may put pages back in one
-    // meanwhile, so each is deleted only while this settle is current; one
-    // left over, forgotten, exposes nothing.
-    await current();
+    // Spaces with no page left.
     for (const skey of await ctx.state.finishCrawl(spacesCrawl)) {
-      await current();
       await ctx.pear.deleteSpace(pagesSpace(ctx.group, skey));
     }
 
