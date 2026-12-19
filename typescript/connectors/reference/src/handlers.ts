@@ -23,7 +23,12 @@ import type {
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
-import { PearError } from "@habitat-network/connector-sdk";
+import {
+  MEMBERSHIP_COLLECTION,
+  isSpaceNotFound,
+  membersSpace,
+  spaceUri,
+} from "@habitat-network/connector-sdk";
 
 import { GONE, SourceClient, type SourceMessage, type SourceSettings } from "./source.ts";
 
@@ -34,8 +39,6 @@ export const IDENTITY_COLLECTION = "network.habitat.connector.reference.identity
 /** The identity space's key: one per group. */
 export const IDENTITIES_SKEY = "self";
 
-const MEMBERS_SPACE_TYPE = "org.atgrp.members";
-const MEMBERSHIP_COLLECTION = "org.atgrp.membership";
 
 export type ContentBody =
   | { t: "crawl.channels"; crawl?: string; cursor?: string }
@@ -61,13 +64,9 @@ const accessKey = (channel: string) => `channel:${channel}`;
 const IDENTITIES_ACCESS_KEY = "identities";
 
 /** The URI pear gives a space; for writing or deleting without creating it. */
-function spaceUri(group: Did, type: string, skey: string): SpaceUri {
-  return `at:space/${group}/${type}/${skey}`;
-}
 const channelSpace = (group: Did, channel: string) => spaceUri(group, SPACE_TYPE, channel);
 export const identitiesSpace = (group: Did) =>
   spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
-const membersSpace = (group: Did) => spaceUri(group, MEMBERS_SPACE_TYPE, "self");
 
 /** Classifies one fake-source webhook event into queue work. */
 export function eventToWork(event: {
@@ -148,7 +147,7 @@ async function setReaders(
   try {
     await ctx.pear.setMembers(space, readers, guard);
   } catch (err) {
-    if (err instanceof PearError && err.error === "SpaceNotFound") return;
+    if (isSpaceNotFound(err)) return;
     throw err;
   }
 }

@@ -40,7 +40,16 @@ import type {
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
-import { PearError } from "@habitat-network/connector-sdk";
+import {
+  MEMBERSHIP_COLLECTION,
+  isSpaceNotFound,
+  memberEmails,
+  membersSpace,
+  spaceUri,
+  toRecordValue,
+} from "@habitat-network/connector-sdk";
+// Kept here for the tests and the app, which import them from the connector.
+export { MEMBER_EMAIL_COLLECTION, METADATA_SPACE_TYPE } from "@habitat-network/connector-sdk";
 
 import {
   GONE,
@@ -65,11 +74,7 @@ export const IDENTITY_COLLECTION = "network.habitat.connector.slack.identity";
 export const IDENTITIES_SKEY = "self";
 
 /** The org's metadata space, where pear records each member's verified email. */
-export const METADATA_SPACE_TYPE = "network.habitat.metadata";
-export const MEMBER_EMAIL_COLLECTION = "network.habitat.member.email";
 
-const MEMBERS_SPACE_TYPE = "org.atgrp.members";
-const MEMBERSHIP_COLLECTION = "org.atgrp.membership";
 
 export type ContentBody =
   | { t: "crawl.channels"; crawl?: string; cursor?: string }
@@ -109,17 +114,10 @@ const accessKey = (channel: string) => `channel:${channel}`;
 const IDENTITIES_ACCESS_KEY = "identities";
 
 /** The URI pear gives a space; for writing or deleting without creating it. */
-function spaceUri(group: Did, type: string, skey: string): SpaceUri {
-  return `at:space/${group}/${type}/${skey}`;
-}
 const channelSpace = (group: Did, channel: string) =>
   spaceUri(group, SPACE_TYPE, channel);
 export const identitiesSpace = (group: Did) =>
   spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
-const membersSpace = (group: Did) =>
-  spaceUri(group, MEMBERS_SPACE_TYPE, "self");
-const metadataSpace = (group: Did) =>
-  spaceUri(group, METADATA_SPACE_TYPE, "self");
 
 /** Whether the connector mirrors this channel: a channel (not a DM) its bot is in. */
 export function mirrored(ch: SlackChannel): boolean {
@@ -345,23 +343,6 @@ export function suggestIdentities(
 
 // --- Records ------------------------------------------------------------
 
-/**
- * A value pear accepts: the atproto data model has no floats, so a number
- * that is not an integer is kept as its decimal string. Slack's message
- * objects are otherwise strings, integers, booleans, arrays and objects.
- */
-function toRecordValue(v: unknown): unknown {
-  if (typeof v === "number") return Number.isSafeInteger(v) ? v : String(v);
-  if (Array.isArray(v)) return v.map(toRecordValue);
-  if (v && typeof v === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v))
-      if (x !== undefined) out[k] = toRecordValue(x);
-    return out;
-  }
-  return v;
-}
-
 /** atproto record key syntax. A Slack ts ("1700000000.000200") fits as is. */
 const RKEY = /^[A-Za-z0-9._:~-]{1,512}$/;
 export function messageRkey(ts: string): string {
@@ -417,13 +398,6 @@ function identityRecord(sourceId: string, did: Did): RecordPut {
   };
 }
 
-/** A member email record's email, if it has one. */
-function emailOf(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const email = (value as { email?: unknown }).email;
-  return typeof email === "string" ? email : undefined;
-}
-
 async function sourceFor(ctx: GroupContext): Promise<SlackClient> {
   const settings = await ctx.state.getSetting<SlackSettings>("source");
   return new SlackClient(ctx.source, settings?.pageSize);
@@ -439,7 +413,7 @@ async function setReaders(
   try {
     await ctx.pear.setMembers(space, readers, guard);
   } catch (err) {
-    if (err instanceof PearError && err.error === "SpaceNotFound") return;
+    if (isSpaceNotFound(err)) return;
     throw err;
   }
 }
@@ -798,25 +772,6 @@ export function createSlackConnector(): Connector<SlackBody> {
       await ctx.enqueue("access", { t: "channel.apply", channel });
     }
     await ctx.enqueue("content", { t: "identities.publish" });
-  }
-
-  /** Members' verified emails; none while pear has not made the metadata space. */
-  async function memberEmails(
-    ctx: GroupContext,
-  ): Promise<{ did: Did; email?: string }[]> {
-    try {
-      const records = await ctx.pear.listRecords(
-        metadataSpace(ctx.group),
-        MEMBER_EMAIL_COLLECTION,
-      );
-      return records.map((r) => ({
-        did: r.rkey as Did,
-        email: emailOf(r.value),
-      }));
-    } catch (err) {
-      if (err instanceof PearError && err.error === "SpaceNotFound") return [];
-      throw err;
-    }
   }
 
   async function identitiesMatchHandler(

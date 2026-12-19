@@ -46,7 +46,19 @@ import type {
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
-import { PearError } from "@habitat-network/connector-sdk";
+import {
+  MEMBERSHIP_COLLECTION,
+  isSpaceNotFound,
+  memberEmails,
+  membersSpace,
+  metadataSpace,
+  recordKey,
+  spaceUri,
+  toRecordValue,
+} from "@habitat-network/connector-sdk";
+// Kept here for the tests and the app, which import them from the connector.
+export { MEMBER_EMAIL_COLLECTION, METADATA_SPACE_TYPE } from "@habitat-network/connector-sdk";
+export { recordKey as identityRkey };
 
 import {
   FOLDER_MIME,
@@ -77,11 +89,7 @@ export const IDENTITY_COLLECTION = `${NS}.identity`;
 export const IDENTITIES_SKEY = "self";
 
 /** The org's metadata space: every member reads it, and pear records each member's verified email there. */
-export const METADATA_SPACE_TYPE = "network.habitat.metadata";
-export const MEMBER_EMAIL_COLLECTION = "network.habitat.member.email";
 
-const MEMBERS_SPACE_TYPE = "org.atgrp.members";
-const MEMBERSHIP_COLLECTION = "org.atgrp.membership";
 
 /** What kind of item has a space: a shared drive, a folder or a file. */
 export type ItemKind = "drive" | "folder" | "file";
@@ -149,9 +157,6 @@ const waitingSetting = (email: string) => `waiting:${email}`;
 const IDENTITIES_ACCESS_KEY = "identities";
 
 /** The URI pear gives a space; for writing or deleting without creating it. */
-function spaceUri(group: Did, type: string, skey: string): SpaceUri {
-  return `at:space/${group}/${type}/${skey}`;
-}
 const SPACE_TYPES: Record<ItemKind, string> = {
   drive: DRIVE_SPACE_TYPE,
   folder: FOLDER_SPACE_TYPE,
@@ -163,10 +168,6 @@ const groupSpace = (group: Did, id: string) =>
   spaceUri(group, GROUP_SPACE_TYPE, id);
 export const identitiesSpace = (group: Did) =>
   spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
-const membersSpace = (group: Did) =>
-  spaceUri(group, MEMBERS_SPACE_TYPE, "self");
-const metadataSpace = (group: Did) =>
-  spaceUri(group, METADATA_SPACE_TYPE, "self");
 
 /** The periodic sync: the changes feed's start, a full content crawl, access crawls, and the identity space's readers. */
 export function crawlStart(): Work[] {
@@ -223,22 +224,6 @@ export function suggestIdentities(
 
 // --- Records ------------------------------------------------------------
 
-/**
- * A value pear accepts: the atproto data model has no floats, so a number
- * that is not an integer is kept as its decimal string.
- */
-function toRecordValue(v: unknown): unknown {
-  if (typeof v === "number") return Number.isSafeInteger(v) ? v : String(v);
-  if (Array.isArray(v)) return v.map(toRecordValue);
-  if (v && typeof v === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v))
-      if (x !== undefined) out[k] = toRecordValue(x);
-    return out;
-  }
-  return v;
-}
-
 function record(collection: string, rkey: string, value: unknown): RecordPut {
   return {
     collection,
@@ -250,31 +235,12 @@ function record(collection: string, rkey: string, value: unknown): RecordPut {
   };
 }
 
-/**
- * The record key of a Drive user's identity record. Drive users are keyed by
- * email, and a record key cannot hold "@", so each character outside the
- * record key alphabet, and "~" itself, becomes "~" and its hex code.
- */
-export function identityRkey(sourceId: string): string {
-  return sourceId.replace(
-    /[^A-Za-z0-9._:-]/g,
-    (c) => `~${c.codePointAt(0)!.toString(16)}~`,
-  );
-}
-
 function identityRecord(sourceId: string, did: Did): RecordPut {
   return {
     collection: IDENTITY_COLLECTION,
-    rkey: identityRkey(sourceId),
+    rkey: recordKey(sourceId),
     value: { $type: IDENTITY_COLLECTION, sourceId, did },
   };
-}
-
-/** A member email record's email, if it has one. */
-function emailOf(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const email = (value as { email?: unknown }).email;
-  return typeof email === "string" ? email : undefined;
 }
 
 const sortedIds = (ids: readonly string[] | undefined) =>
@@ -292,9 +258,6 @@ async function sourceFor(ctx: GroupContext): Promise<DriveClient> {
   const settings = await ctx.state.getSetting<DriveSettings>("source");
   return new DriveClient(ctx.source, settings?.pageSize);
 }
-
-const isSpaceNotFound = (err: unknown) =>
-  err instanceof PearError && err.error === "SpaceNotFound";
 
 export function createDriveConnector(): Connector<DriveBody> {
   /** The admin and their domain, read from Google the first time. */
@@ -675,7 +638,7 @@ export function createDriveConnector(): Connector<DriveBody> {
       identityRecord(sourceId, did),
     );
     if (puts.length) await ctx.pear.putRecords(space, puts);
-    const keep = new Set(Object.keys(mapping).map(identityRkey));
+    const keep = new Set(Object.keys(mapping).map(recordKey));
     const stale = existing.filter((r) => !keep.has(r.rkey));
     if (stale.length) {
       await ctx.pear.deleteRecords(
@@ -884,25 +847,6 @@ export function createDriveConnector(): Connector<DriveBody> {
         await ctx.enqueue("access", { t: "group.apply", email: id });
     }
     await ctx.enqueue("content", { t: "identities.publish" });
-  }
-
-  /** Members' verified emails; none while pear has not made the metadata space. */
-  async function memberEmails(
-    ctx: GroupContext,
-  ): Promise<{ did: Did; email?: string }[]> {
-    try {
-      const records = await ctx.pear.listRecords(
-        metadataSpace(ctx.group),
-        MEMBER_EMAIL_COLLECTION,
-      );
-      return records.map((r) => ({
-        did: r.rkey as Did,
-        email: emailOf(r.value),
-      }));
-    } catch (err) {
-      if (isSpaceNotFound(err)) return [];
-      throw err;
-    }
   }
 
   async function identitiesMatchHandler(

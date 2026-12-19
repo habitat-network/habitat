@@ -35,7 +35,16 @@ import type {
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
-import { PearError } from "@habitat-network/connector-sdk";
+import {
+  MEMBERSHIP_COLLECTION,
+  isSpaceNotFound,
+  memberEmails,
+  membersSpace,
+  spaceUri,
+  toRecordValue,
+} from "@habitat-network/connector-sdk";
+// Kept here for the tests and the app, which import them from the connector.
+export { MEMBER_EMAIL_COLLECTION, METADATA_SPACE_TYPE } from "@habitat-network/connector-sdk";
 
 import {
   GONE,
@@ -67,11 +76,7 @@ export const IDENTITY_COLLECTION = `${NS}.identity`;
 export const IDENTITIES_SKEY = "self";
 
 /** The org's metadata space, where pear records each member's verified email. */
-export const METADATA_SPACE_TYPE = "network.habitat.metadata";
-export const MEMBER_EMAIL_COLLECTION = "network.habitat.member.email";
 
-const MEMBERS_SPACE_TYPE = "org.atgrp.members";
-const MEMBERSHIP_COLLECTION = "org.atgrp.membership";
 
 const COLLECTIONS: Record<ItemKind, string> = {
   issue: ISSUE_COLLECTION,
@@ -129,19 +134,12 @@ const ACCOUNT_SETTING = "account";
 const IDENTITIES_ACCESS_KEY = "identities";
 
 /** The URI pear gives a space; for writing or deleting without creating it. */
-function spaceUri(group: Did, type: string, skey: string): SpaceUri {
-  return `at:space/${group}/${type}/${skey}`;
-}
 const repoSpace = (group: Did, repo: number) =>
   spaceUri(group, REPO_SPACE_TYPE, String(repo));
 const teamSpace = (group: Did, team: number) =>
   spaceUri(group, TEAM_SPACE_TYPE, String(team));
 export const identitiesSpace = (group: Did) =>
   spaceUri(group, IDENTITIES_SPACE_TYPE, IDENTITIES_SKEY);
-const membersSpace = (group: Did) =>
-  spaceUri(group, MEMBERS_SPACE_TYPE, "self");
-const metadataSpace = (group: Did) =>
-  spaceUri(group, METADATA_SPACE_TYPE, "self");
 
 const isOrg = (a: Account | undefined): a is Account =>
   a?.type === "Organization";
@@ -319,22 +317,6 @@ export function suggestIdentities(
 
 // --- Records ------------------------------------------------------------
 
-/**
- * A value pear accepts: the atproto data model has no floats, so a number
- * that is not an integer is kept as its decimal string.
- */
-function toRecordValue(v: unknown): unknown {
-  if (typeof v === "number") return Number.isSafeInteger(v) ? v : String(v);
-  if (Array.isArray(v)) return v.map(toRecordValue);
-  if (v && typeof v === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v))
-      if (x !== undefined) out[k] = toRecordValue(x);
-    return out;
-  }
-  return v;
-}
-
 function record(collection: string, rkey: string, value: unknown): RecordPut {
   return {
     collection,
@@ -369,22 +351,12 @@ function identityRecord(sourceId: string, did: Did): RecordPut {
   };
 }
 
-/** A member email record's email, if it has one. */
-function emailOf(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const email = (value as { email?: unknown }).email;
-  return typeof email === "string" ? email : undefined;
-}
-
 const ids = (accounts: GitHubAccount[]) => accounts.map((a) => String(a.id));
 
 async function sourceFor(ctx: GroupContext): Promise<GitHubClient> {
   const settings = await ctx.state.getSetting<GitHubSettings>("source");
   return new GitHubClient(ctx.source, settings?.pageSize);
 }
-
-const isSpaceNotFound = (err: unknown) =>
-  err instanceof PearError && err.error === "SpaceNotFound";
 
 export function createGitHubConnector(): Connector<GitHubBody> {
   /** Records the installation's account, from a repository it can see. */
@@ -838,25 +810,6 @@ export function createGitHubConnector(): Connector<GitHubBody> {
         await ctx.enqueue("access", { t: "team.apply", team: Number(id) });
     }
     await ctx.enqueue("content", { t: "identities.publish" });
-  }
-
-  /** Members' verified emails; none while pear has not made the metadata space. */
-  async function memberEmails(
-    ctx: GroupContext,
-  ): Promise<{ did: Did; email?: string }[]> {
-    try {
-      const records = await ctx.pear.listRecords(
-        metadataSpace(ctx.group),
-        MEMBER_EMAIL_COLLECTION,
-      );
-      return records.map((r) => ({
-        did: r.rkey as Did,
-        email: emailOf(r.value),
-      }));
-    } catch (err) {
-      if (isSpaceNotFound(err)) return [];
-      throw err;
-    }
   }
 
   /** The installation account's people: an organization's members, or the user. */

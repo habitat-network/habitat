@@ -28,7 +28,7 @@
 // See docs/superpowers/specs/2026-12-18-notion-connector-design.md.
 
 import type { Connector, Did, GroupContext, Lane, RecordPut } from "@habitat-network/connector-sdk";
-import { ConnectionUnavailable, PearError } from "@habitat-network/connector-sdk";
+import { ConnectionUnavailable, isSpaceNotFound, spaceUri } from "@habitat-network/connector-sdk";
 
 import {
   blocksText,
@@ -65,7 +65,7 @@ const SPACES_SCOPE = "spaces";
 const homeSetting = (id: string) => `home:${id}`;
 
 /** The URI pear gives a space; for writing or deleting without creating it. */
-const pagesSpace = (group: Did, skey: string) => `at:space/${group}/${PAGES_SPACE_TYPE}/${skey}`;
+const pagesSpace = (group: Did, skey: string) => spaceUri(group, PAGES_SPACE_TYPE, skey);
 
 /** A sync: on start, on the host's poll, and on "Sync now". */
 export function syncStart(): Work[] {
@@ -115,8 +115,6 @@ function pageRecord(page: NotionPage, text: string): RecordPut {
   if (page.last_edited_time) value.lastEditedTime = page.last_edited_time;
   return { collection: PAGE_COLLECTION, rkey: id, value };
 }
-
-const isSpaceNotFound = (err: unknown) => err instanceof PearError && err.error === "SpaceNotFound";
 
 export interface NotionConnectorOptions {
   /** Where a group's Notion is read: its connections, and requests through each. */
