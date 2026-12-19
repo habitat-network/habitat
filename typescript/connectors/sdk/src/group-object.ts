@@ -8,8 +8,7 @@
 // credential store with the connection the group's admin granted.
 //
 // ConnectorRegistry: a singleton holding the list of connected groups (for
-// the cron trigger) and, for a connector with its own OAuth client, pending
-// authorizations.
+// the cron trigger) and the webhook-account index.
 
 import { DurableObject } from "cloudflare:workers";
 import { guardedAccessPear, type AccessPear, type Guard } from "./context.ts";
@@ -101,9 +100,8 @@ export function fromRpcError(err: unknown): unknown {
 
 /**
  * One group's state and pear calls. pearFetch says how to reach pear as the
- * group: a connector with its own OAuth session uses OAuthConnectorGroup
- * (oauth-group.ts); one hosted in an app that already holds the group's
- * session (typescript/apps/app's GroupHost) sends through that.
+ * group: a connector hosted in an app that already holds the group's session
+ * (typescript/apps/app's GroupHost) sends through that.
  */
 export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   protected readonly did: Did;
@@ -339,53 +337,17 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
 
 // ---- Registry ------------------------------------------------------------------
 
-/** Pending authorizations older than this are dropped (as internal/oauthClient's). */
-export const STATE_TTL_MS = 60 * 60 * 1000;
-
 export class ConnectorRegistry<E = unknown> extends DurableObject<E> {
   private readonly webhookAccounts: WebhookAccounts;
 
   constructor(ctx: DurableObjectState, env: E) {
     super(ctx, env);
     const sql = this.ctx.storage.sql;
-    sql.exec(`CREATE TABLE IF NOT EXISTS connector_oauth_state (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
-    )`);
     sql.exec(`CREATE TABLE IF NOT EXISTS connector_groups (
       did TEXT PRIMARY KEY,
       connected_at INTEGER NOT NULL
     )`);
     this.webhookAccounts = new WebhookAccounts(durableSql(sql));
-  }
-
-  stateGet(key: string): string | null {
-    const row = this.ctx.storage.sql
-      .exec<{ value: string; expires_at: number }>(
-        "SELECT value, expires_at FROM connector_oauth_state WHERE key = ?",
-        key,
-      )
-      .toArray()[0];
-    if (!row || row.expires_at < Date.now()) return null;
-    return row.value;
-  }
-
-  stateSet(key: string, json: string): void {
-    const now = Date.now();
-    const sql = this.ctx.storage.sql;
-    sql.exec("DELETE FROM connector_oauth_state WHERE expires_at < ?", now);
-    sql.exec(
-      `INSERT INTO connector_oauth_state (key, value, expires_at) VALUES (?, ?, ?)
-       ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at`,
-      key,
-      json,
-      now + STATE_TTL_MS,
-    );
-  }
-
-  stateDel(key: string): void {
-    this.ctx.storage.sql.exec("DELETE FROM connector_oauth_state WHERE key = ?", key);
   }
 
   addGroup(did: string): void {

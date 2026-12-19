@@ -1,5 +1,5 @@
 // The SDK's Cloudflare Worker pieces ("@habitat-network/connector-sdk/worker"):
-// the Durable Objects, the OAuth routes, webhook verification, and the glue
+// the Durable Objects, webhook verification, and the glue
 // that runs handlers in a queue consumer against the group's Durable Object.
 // Kept apart from the main entry, which runs in Node (tests, test kit) and
 // must not import "cloudflare:workers".
@@ -17,8 +17,6 @@ import type { Did } from "./pear.ts";
 import type { AsyncGroupState } from "./state.ts";
 
 export * from "./group-object.ts";
-export * from "./oauth.ts";
-export * from "./oauth-group.ts";
 export * from "./credentials.ts";
 export * from "./webhook.ts";
 export * from "./shared-webhook.ts";
