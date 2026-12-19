@@ -53,8 +53,8 @@ export default {
       const runner = await import("./apps/runner");
       return runner.runApp(request, env);
     }
-    if (reference.isReferenceWebhook(url)) {
-      return reference.handleReferenceWebhook(request, env);
+    if (reference.reference.isWebhook(url)) {
+      return reference.reference.handleWebhook(request, env);
     }
     if (slack.slack.isWebhook(url)) {
       return slack.slack.handleWebhook(request, env);
@@ -66,7 +66,7 @@ export default {
   },
   queue: async (batch, env) => {
     if (
-      !(await reference.handleReferenceQueue(batch, env)) &&
+      !(await reference.reference.handleQueue(batch, env)) &&
       !(await slack.slack.handleQueue(batch, env)) &&
       !(await github.github.handleQueue(batch, env)) &&
       !(await drive.drive.handleQueue(batch, env)) &&
@@ -81,7 +81,7 @@ export default {
     await drive.drive.pollGroups(env);
     await notion.notion.pollGroups(env);
     if (controller.cron === DRIVE_POLL_CRON) return;
-    await reference.crawlReferenceGroups(env);
+    await reference.reference.crawlGroups(env);
     await slack.slack.crawlGroups(env);
     await github.github.crawlGroups(env);
     await drive.drive.crawlGroups(env);

@@ -114,20 +114,7 @@ export const runnerFor = (env: Env, id: ConnectorId) =>
       // sources list at each sync: it keeps no connection of its own.
       return hostedRunner(env, (await import("./notion")).notion);
     }
-    const m = await import("./reference");
-    return {
-      connection: async (org) =>
-        (
-          (await m.referenceGroup(env, org).getSetting("source")) as
-            { connection?: string } | undefined
-        )?.connection,
-      running: (org) => m.referenceRegistry(env).hasGroup(org),
-      start: async (org, connection) => {
-        await m.referenceGroup(env, org).setSetting("source", { connection });
-        await m.referenceRegistry(env).addGroup(org);
-        await m.enqueueReference(env, org, m.crawlStart());
-      },
-    };
+    return hostedRunner(env, (await import("./reference")).reference);
   });
 
 // ConnectorStatus is where one connector stands in a group:
