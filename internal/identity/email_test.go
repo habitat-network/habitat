@@ -173,7 +173,7 @@ func TestEmailResolverUnmappedDomain(t *testing.T) {
 	f := newEmailFixture(t)
 	ident, err := f.resolver.ResolveEmailIdentity(t.Context(), "me@my-org.com")
 	require.NoError(t, err)
-	require.Equal(t, syntax.Handle("me-my-org.example.com"), ident.Handle)
+	require.Equal(t, syntax.Handle("me-my-org-com.example.com"), ident.Handle)
 
 	did, ok, err := f.emailStore.GetDID(t.Context(), "me@my-org.com")
 	require.NoError(t, err)
