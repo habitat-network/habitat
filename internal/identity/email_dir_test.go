@@ -86,12 +86,13 @@ func TestEmailDirectoryLookupIdentifierEmail(t *testing.T) {
 	require.Equal(t, syntax.Handle("alice-acme.example.com"), ident.Handle)
 }
 
-func TestEmailDirectoryLookupEmailUnknownDomain(t *testing.T) {
+func TestEmailDirectoryLookupEmailUnmappedDomain(t *testing.T) {
 	f := newEmailFixture(t)
 	dir := NewEmailDirectory(identity.NewMockDirectory(), WithEmailResolver(f.resolver))
 
-	_, err := dir.LookupEmail(t.Context(), "alice@other.com")
-	require.ErrorIs(t, err, identity.ErrDIDNotFound)
+	ident, err := dir.LookupEmail(t.Context(), "alice@other.com")
+	require.NoError(t, err)
+	require.Equal(t, syntax.Handle("alice-other-com.example.com"), ident.Handle)
 }
 
 func TestEmailDirectoryLookupEmailDisabled(t *testing.T) {
