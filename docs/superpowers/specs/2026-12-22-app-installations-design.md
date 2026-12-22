@@ -33,6 +33,9 @@ token for every customer.
 - Closing a paused connector's spaces to members, or deleting its spaces on
   removal (the rest of P3 in the connectors design). Both fit on top of this.
 - Search across an org as a person.
+- Creating the customer's org during an install. The platform design covers it;
+  here the group must exist.
+- Revoking ordinary sessions of apps that never installed.
 
 ## Today
 
@@ -83,11 +86,20 @@ pear writes it, so nobody can grant access with an ordinary record write.
 | `id` | New random ID at each installation, kept when the slice changes |
 | `clientId` | The app |
 | `scopes` | The approved slice |
-| `status` | `active` or `paused` |
+| `status` | `active`, `paused` or `removed` |
 | `approvedBy`, `approvedAt` | Who last approved it, for display |
+| `removedAt` | Set on removal |
 
 Tokens name `id`. Removing the app and installing it again makes a new ID, so
 tokens from before the removal stay dead.
+
+A removed record is kept, for two reasons: the org can see who used to have
+access, and it blocks the way around removal. An app could otherwise keep an
+ordinary group session, which cannot be revoked. So **once an app has an
+installation record on a group, in any status, ordinary group sessions for
+that client on that group are refused**: at sign-in, at refresh and on use. It
+must install again. Members signing in to the app as themselves are
+unaffected.
 
 ### What an installation may hold
 
@@ -100,20 +112,33 @@ session. These are checked when it is made and again on use:
 - **No writes or management in configuration spaces** (`org.atgrp.meta`,
   `org.atgrp.members`), and never `installation` records. An app cannot change
   roles, members or its own access.
-- **No configuration methods**: `rpc:` scopes are limited to `MemberMethods`
-  and `RelationshipMethods`. The connector service needs the latter.
-- **No `credential:` management**, and credential scopes always name their
-  connections, so later connections are not included by surprise.
+- **`rpc:` scopes only for `RelationshipMethods`**, which the connector service
+  uses to set who reads a space. `ConfigureMethods` are too powerful, and
+  `MemberMethods` answer only to members, so they would not work.
+- **Credential scopes for use only, never `manage`.** An app asks for a provider,
+  as today; the stored scope names the connections picked at consent, so later
+  connections are not included by surprise.
 
-A request for anything outside this is refused when it is pushed, not silently
-narrowed **(call)**: it is a mistake in the app.
+Developer apps ask for reads. The connector service is ours and also writes. A
+developer app asking for write scopes is not blocked here; the platform decides
+what its developers may request **(call)**.
+
+A request that could never be granted is refused, not silently narrowed
+**(call)**: it is a mistake in the app. Pushing is optional and the group can
+change during sign-in, so this is checked on both ways in, and the final slice is
+checked again at approval and at the code exchange.
 
 ## Installing
 
 An app asks with `prompt=install`, next to the existing `prompt=create`. Its
 client metadata must list the JWT bearer grant type and publish a key.
 
-1. The app pushes the request, naming the group. The admin signs in as today.
+1. Pear works out the group from `login_hint`: a group's DID or handle, or a
+   work email, whose domain belongs to one org. With no usable hint, the page
+   asks for one of these. The email also says who is signing in. It is only
+   looked up at this point. A domain with no org ends the request with
+   `org_not_found`.
+   Then the admin signs in as today.
 2. Pear checks that they may install apps: a new method,
    `network.habitat.app.install`, added to `ConfigureMethods`, so admins hold it
    by default. A member who may only read data cannot install.
@@ -129,10 +154,13 @@ Otherwise a customer could edit the redirect to name another org that uses the
 same app, and the developer would connect them to that org's data. The code
 exchange cannot be edited that way.
 
-**Approving again** replaces the slice, with one exception: a requested scope
-the installation already has, but which this approver cannot grant, is kept.
-Only an explicit choice narrows an installation. Approval of a paused
-installation does not resume it **(call)**.
+**Approving again** replaces the slice:
+
+- Scopes the app no longer asks for, or the admin unticks, are dropped. The page
+  lists what will be removed.
+- Scopes the app asks for and already has, but which **this** approver cannot
+  grant, are kept. A less powerful admin does not break an installation.
+- A paused installation stays paused **(call)**.
 
 ## Getting a token
 
@@ -165,8 +193,13 @@ The token is an ordinary pear access token: `sub` is the group, plus claims for
 the installation ID, client ID and person. It lives as long as other access
 tokens, because every use is checked live anyway **(call)**.
 
-This is our own fosite grant handler. It takes over whenever the subject is a
-group; the built-in apps' path stays as it is for everything else.
+Fosite runs every handler that matches a grant type and fails on the first
+error, and it fetches a supplied `client_id` before any handler runs. So:
+
+- Our handler **replaces** the built-in JWT one and calls it for subjects that
+  are not groups, which keeps the built-in apps' path as it is.
+- Check 1 runs in `HandleToken`, before fosite sees the request. A `client_id`
+  that differs from `iss` is refused there too.
 
 **Errors.** `invalid_grant`, with a `reason` the app can act on:
 `not_installed`, `paused`, `person_not_member`. Reasons are given only after
@@ -180,24 +213,39 @@ unknown `kid`.
 
 ## Using it
 
-Today the code passes `authorizer syntax.DID` through `authn.GroupSession` and
-the `atgrp` checks. That becomes a value that is one of two things:
+An installation is a **new kind of caller** in `authn`, not a group session
+without an authorizer. What it may do is the overlap of three things, read live:
+its record's scopes, the token's scopes, and the space's own policy. A paused or
+removed record, or one with another ID, allows nothing.
 
-- a **member**, with exactly today's behaviour; or
-- an **installation**, whose permissions are its record's scopes, and none
-  while it is paused, missing or has a different ID.
+**It is refused by default.** Much of pear asks a caller only for its account
+and then trusts that account. For an installation that account would be the
+group, which owns every one of its spaces, so the slice would be ignored. An
+installation therefore reports no account (`Subject` answers no) and is not a
+group session. Each endpoint has to opt in:
 
-`LoadAccess` turns either into an `Access`. An installation has no roles and may
-assign none. Everything after it stays: a request may do what **both** the token
-and the live installation allow, and the space's own policy still applies.
-Reads, writes, space management, credentials and the change stream then follow
-without their own rules. The stream already re-checks access for every page, so
-a removed app stops receiving events without disconnecting.
+| Endpoint | Installation |
+|---|---|
+| Record, blob and repo reads, `getSnapshot`, `subscribe`, search in one space | Allowed, within the slice |
+| `listSpaces` | Allowed, once it filters by the slice. It ignores scopes today |
+| Creating, updating and deleting spaces; writing records | Allowed, where the slice says so |
+| Relationship methods, called directly | Allowed, for spaces the slice covers |
+| Credential use methods | Allowed, for the connections named |
+| Pear's MCP endpoint | Refused. It keeps only the caller's account |
+| Service auth, so every proxied call | Refused. Pear signs it as the bare group, and the receiver cannot tell it came from an app |
+| Delegation tokens, so space credentials | Refused. A credential lasts ten minutes with no re-check, which would break "effective on the next request" |
+| Everything else | Refused |
 
-Every caller that reads `session.Authorizer` has to be converted, not defaulted:
-the space create, delete, policy and write paths, and the credential use
-methods. An installation must never pass as a member, or the reverse. Using a
-closed Go type makes the compiler find them.
+Refusing service auth and delegation tokens costs nothing: an installation covers only the group's own
+spaces, which this pear hosts, so the app can always ask pear directly.
+
+In `atgrp`, the group write and space functions take an `authorizer` DID. They
+take a value instead that is either a member or an installation, a closed Go type
+so the compiler finds each use. Members behave exactly as today. An installation
+has no roles and may assign none.
+
+The stream already re-checks access for every page, so a removed app stops
+receiving events without disconnecting.
 
 The credential store's unused `ConsumerStatus` check is answered from the
 installation. Its audit names the client ID as consumer and the installation as
@@ -211,7 +259,7 @@ A token with `person` reads a space only when all of these hold now:
 2. the person is still a member of the group; and
 3. the space's policy lets the person read it.
 
-It is **read-only**: no writes, management, credentials or service tokens. It
+It is **read-only**: no writes, management, relationships or credentials. It
 cannot reach the person's own spaces or other orgs', because installations cover
 only this group's.
 
@@ -225,7 +273,7 @@ against the developer's mistakes, not against the developer.
 |---|---|
 | `network.habitat.app.listInstallations` | The org's installations: app, slice, status, approver |
 | `network.habitat.app.setInstallationPaused` | Pause or resume |
-| `network.habitat.app.removeInstallation` | Delete the record |
+| `network.habitat.app.removeInstallation` | Mark the record removed |
 
 The first is a member method, because the records are already visible to
 members. The other two are configuration methods. `GrantBuiltinMethods` gives
@@ -237,8 +285,9 @@ Northwind     Slack messages, GitHub issues   approved by dana@  12 Dec
               [Pause] [Remove]
 ```
 
-Removing an app stops access; it cannot recall what the app has already copied.
-The confirmation says so.
+Removing an app stops access; it cannot recall what the app has already copied,
+and anyone the app shared a space with keeps that access. The confirmation says
+so. The second applies only to apps granted relationship methods.
 
 ## Known limits
 
@@ -260,7 +309,8 @@ The confirmation says so.
 
 Each step ships alone.
 
-1. Member-or-installation type through `authn` and `atgrp`, no behaviour change.
+1. The new caller kind and the member-or-installation type, refused everywhere.
+   No behaviour change.
 2. The record, `prompt=install`, the code exchange and the management methods.
 3. The assertion grant, without `person`.
 4. `person`.
@@ -271,12 +321,16 @@ group sessions and the credential use methods, and would conflict otherwise.
 
 ## Testing
 
-- **Isolation:** an app installed on org A gets nothing on org B, for tokens,
-  every kind of read, writes and the stream; a scope naming another authority is
-  refused.
+- **Refused by default:** a table test over every pear route with an installation
+  token, so a new endpoint fails until someone decides. It covers the MCP
+  endpoint, proxied calls and delegation tokens.
+- **Isolation:** `listSpaces` shows only the slice; an app installed on org A gets
+  nothing on org B, for tokens, every kind of read, writes and the stream; a
+  scope naming another authority is refused.
 - **Lifetime:** the approver leaves and access continues; pause and remove act
   on a token already issued and on an open stream; a token from before a
-  reinstall stays dead.
+  reinstall stays dead; an older ordinary group session, and its refresh token,
+  stop working once the app is installed and after it is removed.
 - **Assertions:** replay, two at once, wrong audience, wrong key, long expiry,
   a non-group subject, another app's `iss`; no fetch for an uninstalled `iss`.
 - **Escalation:** no writes to roles, members or installations; no configuration
