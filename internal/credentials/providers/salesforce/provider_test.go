@@ -236,6 +236,9 @@ func TestSalesforceRefusesInstancesElsewhere(t *testing.T) {
 }
 
 func TestSalesforceProviderRegisters(t *testing.T) {
-	_, err := credentials.NewRegistry(New(Config{}))
+	p := New(Config{})
+	_, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
+	// Members share their connections with the org's connectors.
+	require.True(t, p.Shareable)
 }

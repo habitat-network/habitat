@@ -94,6 +94,9 @@ func New(cfg Config) credentials.Provider {
 		ID:   ID,
 		Name: "Salesforce",
 		App:  App,
+		// A member's connection reads what they can read in Salesforce, which
+		// is how the connector learns who reads what.
+		Shareable: true,
 		Hosts: func(p credentials.Params) ([]credentials.HostRule, error) {
 			u, err := c.instance(p)
 			if err != nil {
