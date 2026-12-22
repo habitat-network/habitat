@@ -30,12 +30,16 @@ own, Habitat can later onboard them directly with their data already there.
   per customer company. Several developers can hold separate grants on it.
 - **Pear stays the data and credential store and learns nothing about
   developers.** A new **platform service** holds developer teams, API keys,
-  customer lists, sessions and webhooks. It is an ordinary OAuth client of
-  pear, with one client per developer app and environment.
+  customer lists, app keys and webhooks. To pear, each developer app and
+  environment is its own OAuth client.
+- **An approval creates an installation in pear**, owned by the org. Apps get
+  short-lived tokens against it by signing requests with their key.
+- **Directory sync is optional per customer.** It creates members ahead of
+  sign-in, so source permissions work from the start.
 - **Connectors move out of the Habitat app** into their own service, because a
   developer's customer may never open the Habitat app.
-- **Pear needs work first**, mainly revocation, grants that outlive the admin
-  who made them, read-only credential access, and sign-in beyond Google.
+- **Pear needs work first**, mainly installations, choosing what is shared, and
+  sign-in beyond Google.
 - **Slack needs a legal answer before we build on it.** See "Vendor terms".
 
 ## What the others do
@@ -118,7 +122,7 @@ and there is no single org to onboard them into.
 
 | Approach | For | Against |
 |---|---|---|
-| **A. Platform service as OAuth client (recommended)** | Developers use an API key and REST. Pear's scopes, consent and audit apply unchanged, per developer app. | A new service that holds sessions for every customer. |
+| **A. Platform service as OAuth client (recommended)** | Developers use an API key and REST. Pear's scopes, consent and audit apply unchanged, per developer app. | A new service that holds every app's signing key. |
 | B. Developers are pear OAuth clients themselves | Almost no new backend; purest atproto. | Each developer runs client metadata, PAR, PKCE and token refresh per customer. That is the work they are paying to avoid. |
 | C. Build developers and API keys into pear | One service. | A second permission system in pear, beside scopes and roles. |
 
@@ -134,7 +138,7 @@ since they use the same grants.
    ▼                               ▼
 ┌─────────────────────────────────────────────┐
 │ Platform service (new)                      │
-│ teams · apps · keys · customers · sessions  │
+│ teams · apps · keys · customers · links     │
 │ REST API · webhooks · logs                  │      Console (new)
 └──────────────────┬──────────────────────────┘ ◀──  developers' UI
                    │ OAuth, one client per app + environment
@@ -203,9 +207,9 @@ scopes. A developer's grant covers only what they need.
 This is separate from Decision 3: what we may read is wide, what we sync is
 still the admin's choice.
 
-## Proposed: directory sync and signed assertions (not yet decided)
+## Decision 5: directory sync, optional per customer (decided)
 
-**Directory sync.** Pear reads the customer's Google Workspace, Entra or SCIM
+Pear reads the customer's Google Workspace, Entra or SCIM
 directory and creates members, roles and removals from it.
 
 - Source readers can be matched to members before anyone signs in, so a
@@ -220,7 +224,9 @@ directory and creates members, roles and removals from it.
   emails do not become members. A directory is a safe exception.
 - Drive's org connection already asks to read the Workspace user directory.
 
-**Signed assertions.** An app proves itself to pear with a JWT signed by its
+## Decision 6: apps authenticate with signed assertions (decided)
+
+An app proves itself to pear with a JWT signed by its
 own key (RFC 7523) and gets a short-lived token, instead of pear issuing a
 refresh token per customer that the platform must store.
 
@@ -228,7 +234,11 @@ refresh token per customer that the platform must store.
   Every token request and every use checks it. This gives us revocation, and
   grants that outlive the admin, in one piece.
 - The platform no longer stores a session per customer, only app keys.
-- The assertion may name one person. Pear then returns only what both the
+- **The platform holds and uses each app's key by default (call)**, so a
+  developer still only needs an API key and REST. Later a developer can
+  register their own public key and call pear directly.
+- The assertion may name one person, by work email. That person must already be
+  a member, from the directory or by signing in. Pear then returns only what both the
   grant and that person may read, so developers need not filter themselves.
   It only ever narrows, so it needs no new trust in the developer.
 - It does not replace the customer's approval.
@@ -250,7 +260,8 @@ provider. It is still an [IETF draft][i1].
   API keys, webhook endpoints and customers.
 - **Customer**: a domain plus the developer's `external_id`. Becomes linked to
   an org DID after approval.
-- **Grant**: the scopes one environment holds on one org. Pear is the source
+- **Grant**: the scopes one environment holds on one org, stored in pear as an
+  installation (Decision 6). Pear is the source
   of truth; the platform keeps a copy for display.
 - **Connection**: an authorized account at a source, in pear's credential
   store. Belongs to the org, so it survives any one developer's removal.
@@ -322,7 +333,10 @@ That does not work yet: connectors grant access only to people with a Habitat
 identity, and at a developer's customer that may be just the admin. The full
 list, by source account, sits in the connector's private storage. Proposal
 **(call)**: connectors also publish each space's source readers as a record,
-with emails where the source gives them.
+with emails where the source gives them. Where the customer turns on directory
+sync, the developer can instead ask as one person and let pear filter
+(Decisions 5 and 6); the published readers then cover only guests and people
+without a known email.
 
 ## Console
 
@@ -361,8 +375,9 @@ last did, and Remove. That belongs in the Habitat app.
 
 | Piece | Today | Needed |
 |---|---|---|
-| Revoke and pause an app | Not possible. Token revocation returns "not supported". | Blocking. P3 of the connectors design. |
-| Grants that outlive the admin | A session works only while the member who approved it stays and keeps the role. | An installation owned by the org. Reverses a "decided for now" limit in the connectors design. With several developers on one org, one departure would break them all. |
+| Installations | None. A session works only while the member who approved it stays and keeps the role, and token revocation returns "not supported". | An org-owned record of app and slice, checked on every use, that an admin can pause or remove. Covers P3 of the connectors design and reverses its "decided for now" limit on admins leaving. |
+| Signed assertions | Only for a fixed list of built-in apps, with no replay check. | Any app with an installation, limited to that installation, each assertion usable once, optionally naming a person. |
+| Directory sync | None. Members join by signing in or by invitation. | Google Workspace first, then Entra, then SCIM. Creates, updates and removes members, and maps directory groups to roles. |
 | Two grants from one approval | One consent, one client. | An install page, or two linked consents to begin with. |
 | Choosing what is shared | Consent narrows credentials only. | Pick channels, repositories and so on, and the "keep the rest" box. |
 | Holding credential use to a slice | `proxy` allows anything the token allows, and an un-narrowed scope covers future connections. | Per-request checks of what is touched, a read action, and grants to outside apps that always name connections. |
@@ -387,14 +402,14 @@ each provider has to classify its own calls.
 ### Platform service (new)
 
 - Teams, apps, environments, API keys, customers.
-- Hosted client metadata, connect links and the encrypted session store.
+- Hosted client metadata, connect links and the encrypted store of app keys.
 - The REST API, events and signed webhooks with retries.
 - Logs, usage counts and rate limits per customer.
-- Same stack as the Habitat app **(call)**: TypeScript on Workers, D1, and a
-  Durable Object per grant to keep token refresh single-threaded.
+- Same stack as the Habitat app **(call)**: TypeScript on Workers, and D1.
+  With no refresh tokens, nothing has to be kept single-threaded.
 
-This store can act on every customer of every developer, so treat it like the
-credential store: encrypted, never readable from the console, audited.
+An app's key can act on every customer that installed it, so treat this store
+like the credential store: encrypted, rotatable, never readable from the console, audited.
 
 ### Console and developer kit (new)
 
@@ -431,28 +446,32 @@ a connection would have to be private to that developer, which gives up
 
 ## Order of work
 
-1. **Foundations.** Land the connectors branch. Add revoke, pause and
-   org-owned installations. Move connectors into their own service.
+1. **Foundations.** Land the connectors branch. Build installations and signed
+   assertions in pear. Move connectors into their own service, authenticating
+   the same way.
 2. **Pilot.** One developer, one source, a few customers. Platform service with
    customers, connect links and records; no proxy. Console with Customers and
    Access. Linked consents and Google sign-in only. Check each customer's
    approver by hand, since they become admin of the permanent org. Sync by
    selected repository, with the "keep the rest" box.
-3. **Usable by strangers.** Domain proof, Microsoft sign-in, read-only
-   credentials, source readers, webhooks, logs, Issues, test mode.
-4. **General release.** Self-serve sign-up, billing, quotas, SAML, SDK and
-   docs, embedded connect.
+3. **Usable by strangers.** Google Workspace directory sync and reading as one
+   person, domain proof, Microsoft sign-in, published source readers, webhooks,
+   logs, Issues, test mode.
+4. **General release.** Credential proxy held to the slice, Entra and SCIM
+   directories, SAML, self-serve sign-up, billing, quotas, SDK and docs,
+   embedded connect.
 
 For the pilot I would use GitHub, once its terms are checked. It is already
 built, and it avoids the Slack and Google questions above.
 
 ## Open questions
 
-1. **Read-only first, or also actions such as posting to Slack?** I would start
-   read-only: the pilot can then skip handing out credentials at all.
-2. **Who pays for a sync?** I would charge each developer for the customers and
+1. **Who pays for a sync?** I would charge each developer for the customers and
    sources they have a grant on, even when two share one sync, and have Habitat
    carry the cost of anything the admin opted into.
+
+The pilot is read-only, because the proxy cannot hold a developer to their slice
+yet (Decision 4).
 
 Settled by Decision 1: the customer sees Habitat on the approval page, because
 they own the org; and synced data is kept when the last developer leaves.
