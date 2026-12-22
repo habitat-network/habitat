@@ -248,8 +248,11 @@ func seeOther(loc string) *web.Response {
 // error format.
 func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
-	requester, requestKey, stop := o.retrieveAuthorizeRequest(r)
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
+	requester, requestKey, stop := o.retrieveAuthorizeRequest(r, browser)
 	if stop != nil {
 		return stop
 	}
@@ -324,7 +327,7 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 // browser to start a request is the one that finishes it. A non-nil response
 // means stop.
 func (o *OAuthServer) retrieveAuthorizeRequest(
-	r *web.Request,
+	r *web.Request, browser BrowserID,
 ) (fosite.AuthorizeRequester, string, *web.Response) {
 	ctx := r.Context()
 	var requestKey string
@@ -384,7 +387,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 			return nil, "", web.Abortf(http.StatusBadRequest, msgClientMismatch)
 		}
 	}
-	if err := o.flows.bind(ctx, requestKey, r.Session().ID()); err != nil {
+	if err := o.flows.bind(ctx, requestKey, browser); err != nil {
 		return nil, "", web.Abortf(
 			http.StatusInternalServerError,
 			"failed to bind request: %w",
@@ -478,7 +481,10 @@ func (o *OAuthServer) resolveLoginHint(ctx context.Context, loginHint string) (s
 //   - The response cannot be generated
 func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 
 	// Resume the flow this callback's state belongs to, which may not be the
 	// most recent one if a nested sign-in ran in between.
@@ -500,7 +506,7 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 		if requester == nil {
 			return res
 		}
-		return o.continueToConsent(r, hop.RequestKey, requester, loginProof{
+		return o.continueToConsent(r, browser, hop.RequestKey, requester, loginProof{
 			RequestKey: hop.RequestKey,
 			Subject:    syntax.DID(requester.GetSession().GetSubject()),
 			Authorizer: hop.GroupAuthorizer,
@@ -544,12 +550,12 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 		if stop := o.requireGroupAuthorizer(ctx, did, proof.Authorizer); stop != nil {
 			return stop
 		}
-		return o.continueToConsent(r, hop.RequestKey, requester, proof)
+		return o.continueToConsent(r, browser, hop.RequestKey, requester, proof)
 	}
 	// The user just proved who they are: remember them for the next app.
 	// Skipped for opensocial org logins above, whose subject is the org,
 	// not the person (their own nested login sets it for them).
-	return o.continueToConsent(r, hop.RequestKey, requester, proof).
+	return o.continueToConsent(r, browser, hop.RequestKey, requester, proof).
 		WithCookie(o.loginHint.set(ctx, o.directory, did))
 }
 
@@ -557,6 +563,7 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 // for, or finishes it at once when it asks for no scopes.
 func (o *OAuthServer) continueToConsent(
 	r *web.Request,
+	browser BrowserID,
 	requestKey string,
 	requester fosite.AuthorizeRequester,
 	proof loginProof,
@@ -572,7 +579,7 @@ func (o *OAuthServer) continueToConsent(
 
 	// Consent must use this request and the account just authenticated, not an
 	// account provided in the consent URL or a later parallel sign-in.
-	if err := o.flows.saveProof(ctx, r.Session().ID(), proof); err != nil {
+	if err := o.flows.saveProof(ctx, browser, proof); err != nil {
 		o.metrics.callbackErr(ctx, err, "save_proof")
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
@@ -683,16 +690,20 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 //  2. Creates the OAuth authorization response, redirecting the user agent
 //     back to the client application with an authorization code.
 func (o *OAuthServer) consent(r *web.Request) *web.Response {
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	form, err := r.Bind[requestForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	requestKey := form.Request
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := o.pageRequest(r, browser, requestKey)
 	if stop != nil {
 		return stop
 	}
-	proof, stop := o.consentProof(r, requestKey, requester)
+	proof, stop := o.consentProof(r, browser, requestKey, requester)
 	if stop != nil {
 		return stop
 	}
@@ -705,10 +716,10 @@ func (o *OAuthServer) consent(r *web.Request) *web.Response {
 // consentProof returns who signed in for requestKey in this browser, if they
 // still may approve it. A non-nil response means stop.
 func (o *OAuthServer) consentProof(
-	r *web.Request, requestKey string, requester fosite.AuthorizeRequester,
+	r *web.Request, browser BrowserID, requestKey string, requester fosite.AuthorizeRequester,
 ) (loginProof, *web.Response) {
 	ctx := r.Context()
-	proof, ok := o.flows.proof(ctx, requestKey, r.Session().ID())
+	proof, ok := o.flows.proof(ctx, requestKey, browser)
 	if !ok || proof.Subject == "" {
 		return loginProof{}, web.Abortf(
 			http.StatusUnauthorized,
@@ -970,13 +981,16 @@ func groupOf(requester fosite.AuthorizeRequester) syntax.DID {
 // page, and sends them to sign in at their PDS.
 func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	form, err := r.Bind[handleForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	requestKey := form.Request
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := o.pageRequest(r, browser, requestKey)
 	if stop != nil {
 		return stop
 	}

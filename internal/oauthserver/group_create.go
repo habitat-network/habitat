@@ -60,13 +60,16 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 // the group, made through the creator.
 func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	form, err := r.Bind[groupForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	requestKey := form.Request
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := o.pageRequest(r, browser, requestKey)
 	if stop != nil {
 		return stop
 	}
