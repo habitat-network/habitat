@@ -97,6 +97,10 @@ type Provider struct {
 	// How an account is connected. At least one is set.
 	Redirect RedirectConnector
 	Form     FormConnector
+	// CheckLoginHost refuses a LoginHostParam the provider would not sign in
+	// at. Nil when the provider has no choice of host: a caller must then
+	// pass none.
+	CheckLoginHost func(host string) error
 
 	Refresher Refresher
 	Exporter  TokenExporter

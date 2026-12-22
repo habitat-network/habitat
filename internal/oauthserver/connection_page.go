@@ -70,6 +70,9 @@ type connectLink struct {
 	LoginHint string `json:"login_hint"`
 	// Share "1" ticks the share box by default.
 	Share string `json:"share"`
+	// LoginHost is where to sign in instead of the provider's usual host (a
+	// Salesforce sandbox's), for a provider that allows a choice.
+	LoginHost string `json:"login_host"`
 }
 
 func linkFromQuery(q url.Values) connectLink {
@@ -82,6 +85,7 @@ func linkFromQuery(q url.Values) connectLink {
 		ReturnTo:  q.Get("return_to"),
 		LoginHint: q.Get("login_hint"),
 		Share:     q.Get("share"),
+		LoginHost: q.Get("login_host"),
 	}
 }
 
@@ -91,7 +95,7 @@ func (l connectLink) path() string {
 	for k, v := range map[string]string{
 		"provider": l.Provider, "org": l.Org, "owner": l.Owner,
 		"reconnect": l.Reconnect, "client_id": l.ClientID, "return_to": l.ReturnTo,
-		"login_hint": l.LoginHint, "share": l.Share,
+		"login_hint": l.LoginHint, "share": l.Share, "login_host": l.LoginHost,
 	} {
 		if v != "" {
 			q.Set(k, v)
@@ -111,6 +115,7 @@ type connectSubmit struct {
 	ReturnTo  string `json:"return_to"`
 	LoginHint string `json:"login_hint"`
 	Share     string `json:"share"`
+	LoginHost string `json:"login_host"`
 
 	Name string `json:"name"`
 	// Shared lets the org's connectors read with a member's connection.
@@ -123,6 +128,7 @@ func (s connectSubmit) link() connectLink {
 	return connectLink{
 		Provider: s.Provider, Org: s.Org, Owner: s.Owner, Reconnect: s.Reconnect,
 		ClientID: s.ClientID, ReturnTo: s.ReturnTo, LoginHint: s.LoginHint, Share: s.Share,
+		LoginHost: s.LoginHost,
 	}
 }
 
@@ -145,6 +151,9 @@ type connectTarget struct {
 	// returnTo is the app's checked return address, "" for pear's Done page.
 	returnTo string
 	option   credentials.ConnectOption
+	// loginHost is where the member signs in, "" for the provider's usual
+	// host. The page shows it, and connecting uses it.
+	loginHost string
 }
 
 // checkConnectLink runs the connection page's checks, in order. A non-nil
@@ -179,6 +188,12 @@ func (o *OAuthServer) checkConnectLink(
 	if !ok || provider.Private || !o.credentialProviders.Requestable(providerID) {
 		return connectTarget{}, notValid
 	}
+	// Whoever wrote the link chose the login host.
+	loginHost := strings.ToLower(link.LoginHost)
+	if loginHost != "" &&
+		(provider.CheckLoginHost == nil || provider.CheckLoginHost(loginHost) != nil) {
+		return connectTarget{}, notValid
+	}
 	// 4. Org: the person is a member, checked live.
 	org, err := syntax.ParseDID(link.Org)
 	if err != nil {
@@ -192,7 +207,7 @@ func (o *OAuthServer) checkConnectLink(
 	if !member || org == person {
 		return connectTarget{}, notValid
 	}
-	t := connectTarget{person: person, org: org, provider: provider}
+	t := connectTarget{person: person, org: org, provider: provider, loginHost: loginHost}
 	// 5. Permission.
 	switch connectionOwner(link.Owner) {
 	case ownerOrg:
@@ -221,6 +236,9 @@ func (o *OAuthServer) checkConnectLink(
 			return connectTarget{}, notValid
 		}
 		t.reconnect = c.ID
+		if t.loginHost == "" && provider.CheckLoginHost != nil {
+			t.loginHost = c.Params[credentials.LoginHostParam]
+		}
 	}
 	// 7. Return: dropped, never an error, when it can't be checked.
 	t.returnTo = o.checkedReturnTo(ctx, org, link.ClientID, link.ReturnTo)
@@ -382,6 +400,7 @@ func (o *OAuthServer) connectionPage(r *web.Request) *web.Response {
 		// Only a new member connection of a Shareable provider may be shared.
 		"shareable":  t.member != "" && t.provider.Shareable && t.reconnect == "",
 		"share":      link.Share == "1",
+		"loginHost":  t.loginHost,
 		"returnHost": returnHost(t.returnTo),
 		"cancel":     finishURL(t.returnTo, connectOutcome{Provider: t.provider.ID, Error: codeCancelled}),
 	}
@@ -435,6 +454,9 @@ func (o *OAuthServer) connectionSubmit(r *web.Request) *web.Response {
 		Reconnect: t.reconnect, Actor: t.person,
 		// credentials refuses Shared on any other connection.
 		Shared: form.Shared && t.member != "" && t.provider.Shareable && t.reconnect == "",
+	}
+	if t.loginHost != "" {
+		in.Params = credentials.Params{credentials.LoginHostParam: t.loginHost}
 	}
 	names := []string{""}
 	if t.reconnect == "" {

@@ -21,6 +21,7 @@ const link = {
   client_id: "",
   return_to: "",
   login_hint: "",
+  login_host: "",
   share: "",
 };
 
@@ -43,6 +44,7 @@ function props(over: Partial<ConnectProps> = {}): ConnectProps {
     name: "fakechat.test",
     shareable: false,
     share: false,
+    loginHost: "",
     returnHost: "",
     cancel: "/ui/connections/done",
     ...over,
@@ -106,6 +108,22 @@ describe("connections/connect", () => {
     expect(
       screen.getByText("You will return to app.habitat.network"),
     ).toBeTruthy();
+  });
+
+  it("shows where the member will sign in", () => {
+    mockInertia();
+    const { rerender } = render(
+      <Connect
+        {...props({ kind: "redirect", loginHost: "test.salesforce.com" })}
+      />,
+    );
+    const label = screen.getByText("Signing in at:");
+    expect(`${label.textContent} ${label.nextSibling?.textContent}`).toBe(
+      "Signing in at: test.salesforce.com",
+    );
+
+    rerender(<Connect {...props({ kind: "redirect" })} />);
+    expect(screen.queryByText("Signing in at:")).toBeNull();
   });
 
   it("names the org's own app", () => {

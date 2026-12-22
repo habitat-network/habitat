@@ -28,6 +28,11 @@ const (
 	// report the vendor account (a Slack team name, a Google email). The
 	// store moves it to Connection.Account and never stores it in params.
 	AccountParam = "account"
+
+	// LoginHostParam is the params key of the host a redirect flow signs in
+	// at, for a provider that has a choice (Provider.CheckLoginHost). A
+	// connection keeps it, so that reconnecting signs in there again.
+	LoginHostParam = "loginHost"
 )
 
 var (
@@ -136,6 +141,9 @@ func (s *Store) StartConnection(
 	if err := checkShared(p, in); err != nil {
 		return "", err
 	}
+	if in.Params, err = s.withLoginHost(ctx, p, in); err != nil {
+		return "", err
+	}
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", fmt.Errorf("credentials: generate state: %w", err)
@@ -161,6 +169,33 @@ func (s *Store) StartConnection(
 		return "", fmt.Errorf("credentials: store connect flow: %w", err)
 	}
 	return authURL, nil
+}
+
+// withLoginHost is in's params, with the login host of the connection it
+// reconnects when it names none. Without it, a sandbox's connection would
+// sign in to production, and fail as ErrHostChanged.
+func (s *Store) withLoginHost(
+	ctx context.Context,
+	p Provider,
+	in ConnectInput,
+) (Params, error) {
+	if in.Reconnect == "" || p.CheckLoginHost == nil || in.Params[LoginHostParam] != "" {
+		return in.Params, nil
+	}
+	conn, err := s.GetConnection(ctx, in.Org, in.Reconnect)
+	if err != nil {
+		return nil, err
+	}
+	// reconnect refuses these too, but only after the sign-in, which would
+	// already have shown the connection's host.
+	if conn.Member != in.Member || conn.Provider != in.Provider {
+		return nil, ErrNotFound
+	}
+	host := conn.Params[LoginHostParam]
+	if host == "" {
+		return in.Params, nil
+	}
+	return mergeParams(in.Params, Params{LoginHostParam: host}), nil
 }
 
 // CompleteConnection finishes, for caller, the flow started with state. The

@@ -201,13 +201,15 @@ func TestSalesforceLoginHost(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			authURL, _, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
 				State: "st", RedirectURI: redirectURI, Client: client(t),
-				Params: credentials.Params{LoginHostParam: tt.param},
+				Params: credentials.Params{credentials.LoginHostParam: tt.param},
 			})
 			if tt.want == "" {
 				require.ErrorIs(t, err, ErrHost)
+				require.ErrorIs(t, p.CheckLoginHost(tt.param), ErrHost)
 				return
 			}
 			require.NoError(t, err)
+			require.NoError(t, p.CheckLoginHost(tt.param))
 			u, err := url.Parse(authURL)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, u.Host)

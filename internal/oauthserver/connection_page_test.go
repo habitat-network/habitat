@@ -13,6 +13,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
+	"github.com/habitat-network/habitat/internal/credentials/providers/salesforce"
 	db_testutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -77,8 +78,11 @@ type connectionPage struct {
 // its member is testCreator unless set.
 func newConnectionPage(t *testing.T, groups fakeGroups) connectionPage {
 	t.Helper()
+	sf := salesforce.New(salesforce.Config{})
+	sf.AfterConnect = nil // It asks Salesforce who connected.
 	reg, err := credentials.NewRegistry(
 		fakechat.New(),
+		sf,
 		credentials.Provider{
 			ID: vendorID, Name: "Vendor", App: "vendor", Shareable: true,
 			Hosts: vendorHosts, Authorizer: fakeVendor{}, Redirect: fakeVendor{},
@@ -99,7 +103,8 @@ func newConnectionPage(t *testing.T, groups fakeGroups) connectionPage {
 		keyval_testutil.NewEncrypted(t),
 		reg,
 		credentials.WithClients(map[credentials.AppID]credentials.Client{
-			"vendor": {ID: "habitat-vendor"},
+			"vendor":       {ID: "habitat-vendor"},
+			salesforce.App: {ID: "habitat-salesforce"},
 		}),
 	)
 	require.NoError(t, err)
@@ -457,6 +462,75 @@ func TestConnectionPageReconnect(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, conns, 1)
 	require.Equal(t, "org chat", conns[0].Name)
+}
+
+// signInHost submits the Salesforce page and returns the host it sends the
+// member to.
+func (p connectionPage) signInHost(t *testing.T, extra url.Values) string {
+	t.Helper()
+	res := p.submit(salesforce.ID, "member", extra, nil)
+	require.Equal(t, http.StatusConflict, res.status, res.body)
+	to, err := url.Parse(res.header.Get("X-Inertia-Location"))
+	require.NoError(t, err)
+	return to.Host
+}
+
+func TestConnectionPageCarriesTheLoginHost(t *testing.T) {
+	p := newConnectionPage(t, fakeGroups{})
+	sandbox := url.Values{"login_host": {"Test.salesforce.com"}}
+	page := p.b.visit(p.link(salesforce.ID, "member", sandbox)).
+		AssertInertia("connections/connect").
+		AssertProp("loginHost", "test.salesforce.com")
+	// Signing out and in again comes back to the same link.
+	back, err := url.Parse(page.Prop[string]("signOutReturn"))
+	require.NoError(t, err)
+	require.Contains(t, back.Query().Get("return"), "login_host=")
+	require.Equal(t, "test.salesforce.com", p.signInHost(t, sandbox))
+
+	p.b.visit(p.link(salesforce.ID, "member", nil)).AssertProp("loginHost", "")
+	require.Equal(t, salesforce.DefaultHost, p.signInHost(t, nil))
+}
+
+func TestConnectionPageRefusesALoginHostOffSalesforce(t *testing.T) {
+	p := newConnectionPage(t, fakeGroups{})
+	p.refusesLoginHost(t, salesforce.ID, "evil.example.com")
+}
+
+func TestConnectionPageRefusesALoginHostForOtherProviders(t *testing.T) {
+	p := newConnectionPage(t, fakeGroups{})
+	p.refusesLoginHost(t, vendorID, "test.salesforce.com")
+}
+
+// refusesLoginHost checks that neither the page nor its form takes host.
+func (p connectionPage) refusesLoginHost(
+	t *testing.T, provider credentials.ProviderID, host string,
+) {
+	t.Helper()
+	extra := url.Values{"login_host": {host}}
+	for _, res := range []landing{
+		p.b.step(p.link(provider, "member", extra)),
+		p.submit(provider, "member", extra, nil),
+	} {
+		require.Equal(t, http.StatusNotFound, res.status, res.body)
+		res.res.AssertInertia("Error").AssertProp("error.message", msgConnectionLink)
+	}
+}
+
+func TestConnectionPageReconnectShowsTheConnectionsOwnHost(t *testing.T) {
+	p := newConnectionPage(t, fakeGroups{})
+	made, err := p.store.ImportConnection(t.Context(), credentials.ConnectInput{
+		Org: testGroup, Member: testCreator, Provider: salesforce.ID, Name: "sandbox",
+		Actor: testCreator,
+		Params: credentials.Params{
+			credentials.LoginHostParam:  "test.salesforce.com",
+			salesforce.InstanceURLParam: "https://acme--dev.sandbox.my.salesforce.com",
+		},
+	}, credentials.Credential{Data: []byte("token")})
+	require.NoError(t, err)
+	reconnect := url.Values{"reconnect": {string(made.ID)}}
+	p.b.visit(p.link(salesforce.ID, "member", reconnect)).
+		AssertProp("loginHost", "test.salesforce.com")
+	require.Equal(t, "test.salesforce.com", p.signInHost(t, reconnect))
 }
 
 func TestConnectionPageDone(t *testing.T) {
