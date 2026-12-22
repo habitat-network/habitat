@@ -206,6 +206,94 @@
         {
           "type": "permission",
           "resource": "space",
+          "spaceType": "network.habitat.connector.gong.coverage",
+          "authority": "*",
+          "collection": [],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.calls",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.gong.call",
+            "network.habitat.connector.gong.transcript"
+          ],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.scorecards",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.answeredScorecard"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.stats",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.gong.interactionStats",
+            "network.habitat.connector.gong.aggregateActivity",
+            "network.habitat.connector.gong.dailyActivity"
+          ],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.coachings",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.coaching"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.tasks",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.task"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.catalog",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.gong.workspace",
+            "network.habitat.connector.gong.keywordTracker",
+            "network.habitat.connector.gong.aiTracker",
+            "network.habitat.connector.gong.scorecard",
+            "network.habitat.connector.gong.briefType",
+            "network.habitat.connector.gong.user",
+            "network.habitat.connector.gong.callOutcome",
+            "network.habitat.connector.gong.flow"
+          ],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.identity"],
+          "action": ["create", "update", "delete"],
+          "manage": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
           "spaceType": "network.habitat.metadata",
           "authority": "*",
           "collection": ["network.habitat.member.email"],

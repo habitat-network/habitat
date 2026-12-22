@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.coachings",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "Managers' coaching of their teams, mirrored by the Gong connector. The space key is a hash (the first 128 bits of SHA-256, in hex) of the workspace and the people in the record, the manager included. Its readers are the members whose coaching access in the workspace covers every one of those people. The space is owned by the organization and has read relations to its readers.",
+      "key": "any",
+      "title": "Gong coaching",
+      "collections": ["network.habitat.connector.gong.coaching"]
+    }
+  }
+}
