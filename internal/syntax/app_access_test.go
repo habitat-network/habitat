@@ -1,7 +1,6 @@
 package syntax
 
 import (
-	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -11,20 +10,11 @@ import (
 func TestAppAccessRkey(t *testing.T) {
 	const clientID = "https://app.example.com/client-metadata.json"
 
-	t.Run("is deterministic", func(t *testing.T) {
-		first, err := AppAccessRkey(clientID)
-		require.NoError(t, err)
-		second, err := AppAccessRkey(clientID)
-		require.NoError(t, err)
-		require.Equal(t, first, second)
-	})
-
-	t.Run("round-trips back to the client id", func(t *testing.T) {
+	t.Run("is the client id's hash", func(t *testing.T) {
+		// Pinned, since changing the derivation orphans existing records.
 		rkey, err := AppAccessRkey(clientID)
 		require.NoError(t, err)
-		decoded, err := base64.RawURLEncoding.DecodeString(rkey.String())
-		require.NoError(t, err)
-		require.Equal(t, clientID, string(decoded))
+		require.Equal(t, "sha256:91f0df295c5e62dd60aa43026d8e571ce2db9b092a10d2846b295ba572609318", rkey.String())
 	})
 
 	t.Run("distinct client ids produce distinct rkeys", func(t *testing.T) {
@@ -35,15 +25,15 @@ func TestAppAccessRkey(t *testing.T) {
 		require.NotEqual(t, rkey, other)
 	})
 
-	t.Run("rejects an empty client id", func(t *testing.T) {
-		_, err := AppAccessRkey("")
-		require.Error(t, err)
+	t.Run("accepts a client id longer than a record key", func(t *testing.T) {
+		// A loopback client id carries its scopes and redirect URIs, so it can
+		// be any length.
+		_, err := AppAccessRkey("http://localhost?scope=" + strings.Repeat("a", 1000))
+		require.NoError(t, err)
 	})
 
-	t.Run("rejects a client id too long to address as a record key", func(t *testing.T) {
-		// base64url expansion of a 1000-byte client_id is well past the
-		// atproto record key's 512-char limit.
-		_, err := AppAccessRkey(strings.Repeat("a", 1000))
+	t.Run("rejects an empty client id", func(t *testing.T) {
+		_, err := AppAccessRkey("")
 		require.Error(t, err)
 	})
 }
