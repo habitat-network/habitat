@@ -58,7 +58,7 @@ export function durableSql(sql: SqlStorage): Sql {
  */
 const PEAR_ERROR_TAG = "PearError:rpc:";
 
-async function rpcErrors<T>(f: () => Promise<T>): Promise<T> {
+export async function rpcErrors<T>(f: () => Promise<T>): Promise<T> {
   try {
     return await f();
   } catch (err) {

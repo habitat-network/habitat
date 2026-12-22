@@ -58,6 +58,7 @@ export * as quote from "./salesforce/quote.js";
 export * as quoteLineItem from "./salesforce/quoteLineItem.js";
 export * as record from "./salesforce/record.js";
 export * as recordType from "./salesforce/recordType.js";
+export * as records from "./salesforce/records.js";
 export * as report from "./salesforce/report.js";
 export * as serviceContract from "./salesforce/serviceContract.js";
 export * as solution from "./salesforce/solution.js";
