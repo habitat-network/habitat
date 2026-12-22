@@ -179,6 +179,68 @@ Two consequences in code:
   has to be built. Letting the admin pick channels or repositories also means
   listing them on the approval page after the source is connected.
 
+## Decision 4: full scopes at the source, a slice for the developer (decided)
+
+For now, Habitat's own connection to a source asks for that source's full
+scopes. A developer's grant covers only what they need.
+
+- **Why it helps.** The customer connects a source once. A second developer who
+  needs more does not send them back to Slack to approve again.
+- **Pear is then the only thing holding a developer to their slice.** The
+  source would allow anything the connection can do.
+- **Developers never receive the connection's token.** It carries the full
+  scopes. An exception needs a source that can issue a narrower one.
+- **The proxy must check each request against the slice**: which channel, which
+  repository, read or write. Today it checks only the provider, connection and
+  host. Each provider has to work out what a request touches, and refuse what
+  it cannot place. Until then developers get synced records only.
+- **The two approval screens will differ.** The source shows full access while
+  ours shows a slice, so our page must explain it.
+- **"Full" is wider than today.** Slack's org connection is read-only now, as
+  is Drive's. Existing connections must be reconnected to gain scopes. Wider
+  scopes can also mean more vendor review; see "Vendor terms".
+
+This is separate from Decision 3: what we may read is wide, what we sync is
+still the admin's choice.
+
+## Proposed: directory sync and signed assertions (not yet decided)
+
+**Directory sync.** Pear reads the customer's Google Workspace, Entra or SCIM
+directory and creates members, roles and removals from it.
+
+- Source readers can be matched to members before anyone signs in, so a
+  developer can ask what one person may read.
+- People who leave the company lose access without anyone acting in Habitat.
+- Google and Microsoft verify their customers' domains, so an admin's approval
+  there can stand in for our DNS check. An Okta tenant does not prove a domain.
+- Not covered: guests, and sources that hide emails, as GitHub often does.
+  Connectors still publish source readers for those.
+- It needs the customer's IT admin, so it must be optional.
+- Pear today adds a member only when they sign in, on purpose, so mistyped
+  emails do not become members. A directory is a safe exception.
+- Drive's org connection already asks to read the Workspace user directory.
+
+**Signed assertions.** An app proves itself to pear with a JWT signed by its
+own key (RFC 7523) and gets a short-lived token, instead of pear issuing a
+refresh token per customer that the platform must store.
+
+- The customer's approval becomes an installation in pear: org, app, slice.
+  Every token request and every use checks it. This gives us revocation, and
+  grants that outlive the admin, in one piece.
+- The platform no longer stores a session per customer, only app keys.
+- The assertion may name one person. Pear then returns only what both the
+  grant and that person may read, so developers need not filter themselves.
+  It only ever narrows, so it needs no new trust in the developer.
+- It does not replace the customer's approval.
+- Pear has this grant for a fixed list of built-in apps. It is not usable for
+  developers as it stands: it is not tied to an installation, and it does not
+  record used assertions, so one can be replayed until it expires.
+
+**Assertions from the customer's identity provider** (ID-JAG, Okta's Cross App
+Access) are a later option. They stand for a person, not an org, so they
+cannot run background sync, and the developer's app must use the same identity
+provider. It is still an [IETF draft][i1].
+
 ## Objects
 
 - **Team**: a developer company, its members and billing.
@@ -238,7 +300,6 @@ GET  /v1/customers/{id}/records?type=slack.message&cursor=…
 GET  /v1/customers/{id}/records/{record}/readers
 GET  /v1/customers/{id}/connections
 POST /v1/customers/{id}/connections/{conn}/proxy
-POST /v1/customers/{id}/connections/{conn}/token
 POST /v1/customers/{id}/connect-links
 GET  /v1/events?cursor=…
 ```
@@ -251,8 +312,8 @@ GET  /v1/events?cursor=…
 - **Records keep the source's shape**, as the connectors design decided. No
   common models across sources in v1 **(call)**. Merge competes on those, and
   they can be added on top later.
-- **Proxy is the default for credentials**; tokens only where the source
-  issues ones that expire.
+- **Credentials are used through the proxy only**, once it can hold a request to
+  the slice (Decision 4).
 
 **The developer receives the whole org's view.** An app session reads as the
 org, so it sees every synced channel in its scopes, private ones included. The
@@ -304,10 +365,10 @@ last did, and Remove. That belongs in the Habitat app.
 | Grants that outlive the admin | A session works only while the member who approved it stays and keeps the role. | An installation owned by the org. Reverses a "decided for now" limit in the connectors design. With several developers on one org, one departure would break them all. |
 | Two grants from one approval | One consent, one client. | An install page, or two linked consents to begin with. |
 | Choosing what is shared | Consent narrows credentials only. | Pick channels, repositories and so on, and the "keep the rest" box. |
-| Read-only credential use | `proxy` allows anything the token allows, and an un-narrowed scope covers future connections. | A read action, and grants to outside apps that always name connections. |
+| Holding credential use to a slice | `proxy` allows anything the token allows, and an un-narrowed scope covers future connections. | Per-request checks of what is touched, a read action, and grants to outside apps that always name connections. |
 | Sign-in | Google only. | Microsoft first, then SAML. Without it, Microsoft 365 companies cannot approve anything. |
 | Domain ownership | Unauthenticated claim; `createOrg` does not refuse public email domains itself. | Invited email, DNS proof, blocked public domains. |
-| Reading credentials by scope | `proxy`, `listUsable` and `verifyWebhook` are on the connectors branch. `getAccessToken` is designed, not built. | Merge the branch; add tokens. |
+| Reading credentials by scope | `proxy`, `listUsable` and `verifyWebhook` are on the connectors branch. `getAccessToken` is designed, not built. | Merge the branch. Leave `getAccessToken` unavailable to developers. |
 
 Read-only is harder than allowing only GET: some sources read over POST, so
 each provider has to classify its own calls.
@@ -358,8 +419,8 @@ are only what the published pages say.
   minute of up to 1,000. The credential store already lets an org register its
   own client, so that is the workable route technically, not a legal answer.
 - **Google.** Apps that handle restricted scopes on a server need a [security
-  assessment, renewed yearly][g1]. Which Drive and Gmail scopes we need
-  decides whether this applies.
+  assessment, renewed yearly][g1]. Asking for full scopes makes it likely that
+  this applies.
 - GitHub, Notion, Salesforce and Gong terms are not checked.
 
 **Developers' own OAuth apps.** Nango and WorkOS let developers supply their
@@ -373,7 +434,7 @@ a connection would have to be private to that developer, which gives up
 1. **Foundations.** Land the connectors branch. Add revoke, pause and
    org-owned installations. Move connectors into their own service.
 2. **Pilot.** One developer, one source, a few customers. Platform service with
-   customers, connect links, records and proxy. Console with Customers and
+   customers, connect links and records; no proxy. Console with Customers and
    Access. Linked consents and Google sign-in only. Check each customer's
    approver by hand, since they become admin of the permanent org. Sync by
    selected repository, with the "keep the rest" box.
@@ -414,4 +475,5 @@ they own the org; and synced data is kept when the last developer leaves.
 [w5]: https://workos.com/docs/authkit/environments.md
 [s1]: https://slack.com/terms-of-service/api
 [s2]: https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps
+[i1]: https://datatracker.ietf.org/doc/draft-ietf-oauth-identity-assertion-authz-grant/
 [g1]: https://support.google.com/cloud/answer/13465431
