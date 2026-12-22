@@ -75,58 +75,77 @@ to them with hints in the URL and gets the member back when they are done.
 
 ### What it holds
 
-The session payload has two parts, each under its own key and read and
-written with the kernel's typed session API (`Value[T]`, `Put`, `Forget`;
-see <https://laravel.com/go/docs/session>). Nothing else in pear writes to
-the session except the kernel's own CSRF token and flash data.
+Three kinds of state, kept apart because they live for different lengths of
+time and are written by different requests. This is the usual shape of an
+identity provider's session (the account chooser of Google, Keycloak's user
+session versus authentication session), not something particular to pear.
+
+| State | Where | Keyed by | Lives |
+| --- | --- | --- | --- |
+| The browser session | the session payload | the cookie's token | 30 minutes idle |
+| Signed-in accounts | a database table | browser ID + person | 12 hours each |
+| Flows in progress | keyval, as today | the flow's own ID, stamped with the browser ID | 10 minutes |
+
+**The browser session.** The cookie holds an opaque random token and nothing
+else. The payload holds one value of pear's, beside the kernel's own CSRF
+token and flash data:
 
 ```go
-const (
-	accountsKey  = "accounts"    // []account: who is signed in
-	flowOwnerKey = "flows.owner" // string: who owns this browser's flows
-)
+const browserKey = "browser" // the browser's stable ID
 
-// account is one person signed in to a browser session.
-type account struct {
-	DID     syntax.DID `json:"did"`     // the person, never a group
-	Expires time.Time  `json:"expires"` // 12 hours after they proved it
+// BrowserID names one browser's session for as long as it lasts. Unlike the
+// cookie's token it does not change when someone signs in.
+type BrowserID string
+```
+
+- Created on first use, random, never shown to the browser.
+- Everything else refers to the browser by this ID, so the cookie's token
+  can be replaced at every sign-in without anything losing its place.
+- Read and written with the kernel's typed session API (`Value[T]`, `Put`;
+  see <https://laravel.com/go/docs/session>).
+
+**Signed-in accounts.** One row per browser and person:
+
+```go
+// browserAccount is one person signed in to one browser.
+type browserAccount struct {
+	Browser         BrowserID  // primary key, with DID
+	DID             syntax.DID // the person, never a group
+	AuthenticatedAt time.Time  // when they proved it
+	ExpiresAt       time.Time  // 12 hours later
 }
 ```
 
-**`accounts`: who is signed in.**
+- Rows, not a list in the session payload. The kernel saves the whole
+  payload after each request with no locking, so two tabs signing in
+  different people at once could lose one of them; a row per person cannot.
+  Rows can also be removed from the server side. **(call)**
+- A browser with no unexpired rows is anonymous, as every session is today.
+- At most 5 people per browser. **(call)** Signing in a sixth removes the
+  one whose `AuthenticatedAt` is oldest.
+- Nobody is "current". Each page decides who it acts as (see "Choosing who a
+  page acts as").
+- Expired rows are deleted when anyone signs in. A row whose browser session
+  has idled out is unreachable, since the browser ID went with the payload,
+  and is deleted the same way once it expires.
+- `AuthenticatedAt` is kept so a later page can ask for a recent sign-in,
+  and so authorization requests can one day answer `max_age`. Nothing reads
+  it yet.
+- The table is indexed by DID so that signing a person out of every browser
+  (when they leave an org, say) is one delete. Nothing does that yet either.
 
-- A list, at most one entry per person. An empty or missing list is an
-  anonymous session, as every session is today.
-- A list, not a map keyed by DID: session keys use dot notation, and a
-  `did:web` DID contains dots.
-- At most 5 people. **(call)** Signing in a sixth removes the one whose
-  `Expires` is soonest.
-- Nobody in the list is "current". Each page decides who it acts as (see
-  "Choosing who a page acts as").
-
-**`flows`: sign-in and connect flows in progress.**
-
-- The session holds only `flows.owner`, a random key. The flow records
-  themselves (`loginHop`, `loginProof`, `credentialFlow` and the rest) stay
-  in keyval, one record per flow, each stamped with the owner key.
-  **(call)**
-- They are not moved into the session because the kernel saves the whole
-  payload after each request with no locking, so two requests in one browser
-  (two tabs, or opensocial's nested sign-in) would overwrite each other's
-  flow state; and a provider `state` must be consumed exactly once, which
-  keyval does atomically and a session payload cannot.
-- Flow records are owned by the session ID today (every
-  `r.Session().ID()` in `browser.go`, `oauth_server.go` and
-  `credential_connect.go`). The owner key replaces it so that records
-  survive the session ID changing at sign-in.
-
-Everything about a flow's lifetime (10 minutes) stays where it is.
+**Flows in progress.** Unchanged in shape: one keyval record per flow
+(`loginHop`, `loginProof`, `credentialFlow` and the rest), single-use where
+a provider `state` must be. Each is stamped with the browser that started
+it. Today that stamp is the session ID (every `r.Session().ID()` in
+`browser.go`, `oauth_server.go` and `credential_connect.go`); it becomes the
+browser ID, so records survive the token changing at sign-in.
 
 ### When it is set
 
 - Whenever a person completes a sign-in at pear through any login provider,
-  they are added to the list, or their `Expires` is renewed if already there;
-  everyone else in the list stays:
+  their row is written, or renewed if already there; everyone else signed
+  in to the browser stays:
   in the provider callback, right after the login exchange succeeds and
   where the hint cookie is set today, so every path through it is covered
   (requests with no scopes and group creation included); and at the end of
@@ -135,21 +154,20 @@ Everything about a flow's lifetime (10 minutes) stays where it is.
 - Setting it **regenerates the session ID**. Sibling subdomains can write
   cookies on the shared parent domain, so a planted session ID must never
   become a signed-in one.
-- The flow owner key is created on first use, kept when the session ID is
-  regenerated at sign-in, and gone when everyone is signed out, which ends
-  any flow in progress in that browser. **(call)**
+- The browser ID is kept when the session ID is regenerated at sign-in, and
+  gone when everyone is signed out, which ends any flow in progress in that
+  browser. **(call)**
 - Regeneration also rotates the CSRF token, so a pear form already open in
   another tab fails once with the kernel's "page expired" response and works
   after a reload. Accepted. **(call)** The tabs share one cookie, so flows in
-  other tabs keep their owner key and continue.
+  other tabs keep their browser ID and continue.
 
 ### How long it lasts
 
 - Idle: 30 minutes, the session's existing lifetime.
-- Absolute: each person's own `Expires`, 12 hours after they signed in,
-  whatever the activity.
-  **(call)** Reaching it removes only that person from the list; the others,
-  and the rest of the payload, the owner key included, stay.
+- Absolute: each person's own `ExpiresAt`, 12 hours after they signed in,
+  whatever the activity. **(call)** Reaching it ends only that person's
+  sign-in; the others, the browser ID and flows in progress stay.
 - After the idle limit the session is anonymous; after a person's absolute
   limit they are no longer signed in. The next page that needs them runs a
   sign-in. With the vendor or PDS still signed in, that is one
@@ -169,7 +187,7 @@ is short enough that being signed in is recent. **(call)**
   - It then runs the same login providers the authorization flow uses. The
     record a provider redirect comes back to (`loginHop`) names either an
     authorization request, as today, or a `return` path.
-  - On success: add the person to the list, regenerate, set the hint cookie
+  - On success: write the person's row, regenerate, set the hint cookie
     as the authorization flow does, redirect to `return` with `login_hint`
     set to the person who signed in, so the page they return to acts as
     them.
@@ -177,7 +195,8 @@ is short enough that being signed in is recent. **(call)**
 
 ### Choosing who a page acts as
 
-Every page that needs a person picks one from the list the same way. The
+Every page that needs a person picks one of the people signed in to the
+browser ("the list" below) the same way. The
 hint can only select among people who already proved themselves in this
 browser; it never signs anyone in.
 
@@ -206,8 +225,8 @@ browser; it never signs anyone in.
 
 - `POST /ui/session/sign-out` (CSRF-protected), then a redirect to a
   `return` path under the same rule.
-  - With `did`: removes that person from the list. The session, the owner
-    key and flows in progress stay. The hint cookie is cleared only if it
+  - With `did`: ends that person's sign-in. The session, the browser
+    ID and flows in progress stay. The hint cookie is cleared only if it
     names that person. Removing the last person is the same as signing
     everyone out.
   - Without: destroys the session and clears the hint cookie.
@@ -248,7 +267,7 @@ This URL shape is a public contract for apps. Every parameter is a hint.
 
 ### What pear checks, in order
 
-1. **Signed in.** Someone is in the list. Otherwise redirect to sign-in
+1. **Signed in.** Someone is signed in to this browser. Otherwise redirect to sign-in
    with `return` set to this URL and `login_hint` passed through.
 2. **Right person.** Chosen as in "Choosing who a page acts as": the hinted
    person if they are signed in; sign-in for them if they are not; the only
@@ -324,7 +343,7 @@ parameters and the form values.
     (their 12-hour limit passed, or they signed out meanwhile), nothing is
     connected and the page finishes with `error=expired`, whoever else is
     signed in. **(call)** The flow record is still
-    readable, because the owner key outlives the account, so the member is
+    readable, because the browser ID outlives the account, so the member is
     still sent to the validated `return_to`.
   - Reloading the callback after it was used goes to the same place the
     first visit did: the stored `return_to`, or "Done". It connects nothing
@@ -400,9 +419,10 @@ pear session are counted in the OAuth server's metrics; no new audit table.
 
 Each step ships on its own.
 
-1. **The session.** `accounts`, regeneration, the owner key for flow
-   records, the absolute lifetime, standalone sign-in and sign-out, headers.
-   Nothing links to it yet; authorization flows behave as before.
+1. **The session.** The browser ID, the accounts table, regeneration, flow
+   records stamped with the browser ID, the absolute lifetime, standalone
+   sign-in, the account chooser and sign-out, headers. Nothing links to it
+   yet; authorization flows behave as before.
 2. **The connection page**, for form and redirect providers, with the
    callback serving both consent and the page.
 3. **The client page** and `Provider.ClientForm`.
@@ -419,8 +439,9 @@ Each step ships on its own.
 
 ## Testing
 
-- Several people: signing in as B keeps A; the list never holds one person
-  twice; a sixth sign-in drops the oldest; A's 12 hours passing leaves B
+- Several people: signing in as B keeps A; one person is never signed in twice
+  to one browser; two tabs signing in different people at once both stay
+  signed in; a sixth sign-in drops the oldest; A's 12 hours passing leaves B
   signed in; signing out A leaves B and B's flows in progress; a hint for a
   signed-in person acts as them with no redirect; a hint for someone not
   signed in goes to sign-in and keeps the others; no hint with two people

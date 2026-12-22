@@ -4,9 +4,9 @@
 
 **Goal:** Give pear a signed-in browser session, and two pages on it (connect an account, enter an org's own OAuth client) that apps link to with hints in the URL.
 
-**Architecture:** The existing `pear_session` kernel session gains a list of signed-in people (up to 5), added to (with session-ID regeneration) wherever a login provider exchange succeeds. Nobody in the list is "current": each page picks who it acts as from the link's `login_hint`, which can only select among people already signed in. Flow records stop being owned by the session ID and are owned by a random key in the session payload, so they survive regeneration. The two pages are new Inertia routes on `OAuthServer.BrowserRoutes`; the vendor callback `/oauth/credential-callback` serves both consent and the page. Nothing in a link is trusted: every hint is re-checked against the session, live membership, role policy and the app-access record.
+**Architecture:** Three kinds of state are kept apart. The kernel session's payload holds one value, a stable `BrowserID`. Signed-in people (up to 5 per browser) are rows in a new `browser_accounts` table keyed by browser ID and DID, written (with session-ID regeneration) wherever a login provider exchange succeeds. Flow records stay in keyval and are stamped with the browser ID instead of the session ID, so they survive regeneration. Nobody signed in is "current": each page picks who it acts as from the link's `login_hint`, which can only select among people already signed in. The two pages are new Inertia routes on `OAuthServer.BrowserRoutes`; the vendor callback `/oauth/credential-callback` serves both consent and the page. Nothing in a link is trusted: every hint is re-checked against the session, live membership, role policy and the app-access record.
 
-**Tech Stack:** Go 1.26, `go.laravel.com` v0.4.0 (`web`, `session`, `inertia`, `routing`, `webtest`), keyval, `internal/credentials`, `internal/atgrp`; React + Inertia in `typescript/apps/pear-pages`; `typescript/internal`; vitest.
+**Tech Stack:** Go 1.26, `go.laravel.com` v0.4.0 (`web`, `session`, `inertia`, `routing`, `webtest`), keyval, `internal/credentials`, `internal/atgrp`, GORM with Atlas migrations (`moon run pear:migration-diff`); React + Inertia in `typescript/apps/pear-pages`; `typescript/internal`; vitest.
 
 **Spec:** `docs/superpowers/specs/2026-12-18-pear-session-and-connection-page-design.md`
 
@@ -14,12 +14,12 @@
 
 - Nothing in a link is trusted: not who the member is, which org they act for, or where to send them afterwards.
 - No secret (API key, token, client secret) appears in any response body, flash value, log line, or redirect URL. Use `redact` for messages built from provider errors.
-- Session lifetimes: idle `30 * time.Minute` (unchanged), absolute at each person's own `account.Expires`, `12 * time.Hour` after they signed in. Reaching it removes only that person from the list.
-- The list holds at most `maxSignedIn = 5` people, one entry per DID. Adding a sixth removes the entry whose `Expires` is soonest.
-- Adding to the list always calls `r.Session().Regenerate()`. Signing everyone out (or the last person) always calls `r.Session().Invalidate()`; signing out one of several only removes their entry.
-- `account.DID` is a person, never a group.
-- The session payload holds exactly two things of pear's: `accounts` (`[]account`) and `flows.owner` (a string). Flow records stay in keyval; never put flow state in the session, which is saved whole with no locking.
-- Read and write the session with `Value[T]`, `Put` and `Forget`. Never key session data by DID: keys use dot notation and a `did:web` DID contains dots.
+- Session lifetimes: idle `30 * time.Minute` (unchanged), absolute at each person's own `browserAccount.ExpiresAt`, `12 * time.Hour` after they signed in. Reaching it ends only that person's sign-in.
+- At most `maxSignedIn = 5` people per browser, one row per (browser, DID). Adding a sixth removes the row with the oldest `AuthenticatedAt`.
+- Signing in always calls `r.Session().Regenerate()`. Signing everyone out (or the last person) always deletes the browser's rows and calls `r.Session().Invalidate()`; signing out one of several only deletes their row.
+- `browserAccount.DID` is a person, never a group.
+- The session payload holds exactly one thing of pear's: `browser` (a `BrowserID`). Who is signed in lives in the `browser_accounts` table; flow records live in keyval. Never put either in the session, which is saved whole with no locking.
+- The `BrowserID` never appears in a response, a URL or a log line.
 - `login_hint` never signs anyone in. It selects among the list, or sends the browser to sign-in.
 - A page's forms post to the URL the page was shown at, `login_hint` included; the submit acts as that person and is refused (redirect to sign-in, nothing changed) if they are no longer in the list.
 - A `return` path is valid only if it starts with `/`, its second character is neither `/` nor `\`, and it parses as a URL with no scheme and no host. Anything else becomes `/`.
@@ -47,7 +47,9 @@
 
 | File | Responsibility |
 | --- | --- |
-| `internal/oauthserver/session.go` (new) | `account`, `flowOwner`, `signIn`, `accounts`, `pickAccount`, `safeReturn`, standalone sign-in, chooser and sign-out handlers |
+| `internal/oauthserver/session.go` (new) | `BrowserID`, `browserOf`, `signIn`, `accounts`, `pickAccount`, `safeReturn`, standalone sign-in, chooser and sign-out handlers |
+| `internal/oauthserver/browser_accounts.go` (new) | the `browserAccount` model and its queries |
+| `cmd/pear/migrations/{sqlite,postgres}/*_browser_accounts.sql` (generated) | the table |
 | `internal/oauthserver/flows.go` | `loginHop.Return`, `credentialFlow.Page` |
 | `internal/oauthserver/return_to.go` (new) | `validReturn`, `finishURL` |
 | `internal/oauthserver/connection_page.go` (new) | connect page GET/POST, shared checks, finishing |
@@ -64,61 +66,91 @@
 
 # Phase 1 — The session
 
-### Task 1: Flow records owned by a session key, not the session ID
+### Task 1: A stable browser ID, and flow records stamped with it
 
 **Files:**
 - Create: `internal/oauthserver/session.go`
-- Modify: every `r.Session().ID()` in `internal/oauthserver/{browser,oauth_server,credential_connect,mcp,group_create}.go` (15 sites; `grep -n "Session().ID()"`)
-- Test: `internal/oauthserver/session_test.go`
-
-**Interfaces:**
-- Produces: `func flowOwner(r *web.Request) string` — returns the value under session key `flowOwnerKey = "flows.owner"`, creating it with `randomToken(32)` (exists in `mcp.go`) on first use. On a `randomToken` error it returns `""`, which `getFlow` never matches against a stored record and `putFlow` callers must refuse: add `if browser == "" { return errors.New("no flow owner") }` to `putFlow`.
-
-- [ ] **Step 1: Write the failing tests** in `session_test.go`
-
-```go
-// A flow started before the session ID changes still belongs to the browser.
-func TestFlowOwnerSurvivesRegenerate(t *testing.T) // handler A: owner1 := flowOwner(r); r.Session().Regenerate()
-                                                    // handler B: assert flowOwner(r) == owner1, and the session cookie changed
-func TestFlowOwnerDiffersPerBrowser(t *testing.T)   // two webtest clients get different owners
-func TestFlowOwnerGoneAfterInvalidate(t *testing.T) // after r.Session().Invalidate(), flowOwner(r) != owner1
-```
-
-Use a tiny `webui.New` with two test routes, as `internal/webui/webui_test.go` builds one.
-
-- [ ] **Step 2: Run** `go test ./internal/oauthserver -run TestFlowOwner` — FAIL, `flowOwner` undefined.
-- [ ] **Step 3: Implement `flowOwner`** and replace all 15 `r.Session().ID()` call sites with `flowOwner(r)`. Update the `flowStore` doc comment: records carry the owner key, not the session ID.
-- [ ] **Step 4: Run** `go test ./internal/oauthserver` — PASS (the whole package: every existing flow test now goes through the owner key).
-- [ ] **Step 5: Commit** `Own sign-in flow records by a session key`
-
-### Task 2: The signed-in list, added to at every completed sign-in, with a 12-hour limit each
-
-**Files:**
-- Modify: `internal/oauthserver/session.go`, `internal/oauthserver/oauth_server.go` (`callback`), `internal/oauthserver/group_create.go` (`completeGroupCreate`), `internal/oauthserver/metrics.go`
+- Modify: every `r.Session().ID()` in `internal/oauthserver/{browser,oauth_server,credential_connect,mcp,group_create}.go` (15 sites; `grep -n "Session().ID()"`), `flows.go`
 - Test: `internal/oauthserver/session_test.go`
 
 **Interfaces:**
 - Produces:
 ```go
-// account is one person signed in to a browser session.
-type account struct {
-	DID     syntax.DID `json:"did"`
-	Expires time.Time  `json:"expires"`
+// BrowserID names one browser's session for as long as it lasts. Unlike the
+// cookie's token it does not change when someone signs in.
+type BrowserID string
+
+const browserKey = "browser"
+
+// browserOf returns the session's browser ID, creating it on first use.
+func browserOf(r *web.Request) (BrowserID, error)
+```
+- `browserOf` creates the ID with `randomToken(32)` (exists in `mcp.go`) and `Put`s it under `browserKey`.
+- `flowRecord.Browser`, and the `browser` parameter of `putFlow`, `getFlow` and every `flowStore` method, become `BrowserID`.
+- Each handler gets the ID once at its top: `browser, err := browserOf(r)`, answering `web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)` on error.
+
+- [ ] **Step 1: Write the failing tests** in `session_test.go`
+
+```go
+// A flow started before the session ID changes still belongs to the browser.
+func TestBrowserIDSurvivesRegenerate(t *testing.T) // handler A: id1 := browserOf(r); r.Session().Regenerate()
+                                                    // handler B: browserOf(r) == id1, and the session cookie changed
+func TestBrowserIDDiffersPerBrowser(t *testing.T)   // two webtest clients get different IDs
+func TestBrowserIDGoneAfterInvalidate(t *testing.T) // after r.Session().Invalidate(), browserOf(r) != id1
+func TestBrowserIDNotInResponse(t *testing.T)       // the ID appears in no body or header of the exchange
+```
+
+Use a tiny `webui.New` with two test routes, as `internal/webui/webui_test.go` builds one.
+
+- [ ] **Step 2: Run** `go test ./internal/oauthserver -run TestBrowserID` — FAIL, `browserOf` undefined.
+- [ ] **Step 3: Implement** `BrowserID` and `browserOf`, and replace all 15 `r.Session().ID()` call sites. Update the `flowStore` doc comment: records carry the browser ID, not the session ID.
+- [ ] **Step 4: Run** `go test ./internal/oauthserver` — PASS (the whole package: every existing flow test now goes through the browser ID).
+- [ ] **Step 5: Commit** `Stamp sign-in flow records with a stable browser ID`
+
+### Task 2: Signed-in accounts, written at every completed sign-in, 12 hours each
+
+**Files:**
+- Create: `internal/oauthserver/browser_accounts.go`, `browser_accounts_test.go`
+- Modify: `internal/oauthserver/session.go`, `oauth_server.go` (`callback`, `NewOAuthServer`), `group_create.go` (`completeGroupCreate`), `metrics.go`, the package's `Models()`
+- Generate: `moon run pear:migration-diff -- browser_accounts` (needs Docker for the Postgres replay)
+- Test: `internal/oauthserver/session_test.go`
+
+**Interfaces:**
+- Produces, in `browser_accounts.go` (queries on the package's existing `store`, which holds the `*gorm.DB`):
+```go
+// browserAccount is one person signed in to one browser.
+type browserAccount struct {
+	Browser         BrowserID  `gorm:"column:browser_id;primaryKey"`
+	DID             syntax.DID `gorm:"column:did;primaryKey;index"`
+	AuthenticatedAt time.Time
+	ExpiresAt       time.Time `gorm:"index"`
 }
-const accountsKey = "accounts" // holds []account
+func (browserAccount) TableName() string { return "browser_accounts" }
+
 const signedInLifetime = 12 * time.Hour
 const maxSignedIn = 5
 
-// signIn adds did to the people signed in to this browser, or renews their
-// Expires (now + signedInLifetime), drops the soonest to expire past
-// maxSignedIn, and regenerates the session ID.
-func (o *OAuthServer) signIn(r *web.Request, did syntax.DID)
-// accounts returns who is signed in, latest Expires first. It first
-// removes, and saves the removal of, anyone whose Expires has passed.
-func (o *OAuthServer) accounts(r *web.Request) []account
-// isSignedIn reports whether did is one of accounts.
-func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) bool
+// putAccount signs did in to browser at now, or renews them, in one
+// transaction: upsert the row, delete every expired row (any browser),
+// then delete this browser's oldest rows beyond maxSignedIn.
+func (s *store) putAccount(ctx context.Context, browser BrowserID, did syntax.DID, now time.Time) error
+// listAccounts returns browser's unexpired rows, newest AuthenticatedAt first.
+func (s *store) listAccounts(ctx context.Context, browser BrowserID, now time.Time) ([]browserAccount, error)
+// deleteAccount signs did out of browser; did "" signs everyone out.
+// It returns how many rows it removed.
+func (s *store) deleteAccount(ctx context.Context, browser BrowserID, did syntax.DID) (int64, error)
 ```
+- Produces, in `session.go`:
+```go
+// signIn records that did proved who they are in this browser and
+// regenerates the session ID.
+func (o *OAuthServer) signIn(r *web.Request, did syntax.DID) error
+// accounts returns who is signed in to this browser, newest first.
+func (o *OAuthServer) accounts(r *web.Request) ([]browserAccount, error)
+// isSignedIn reports whether did is one of accounts.
+func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) (bool, error)
+```
+- A failed `signIn` at a call site aborts with `web.Abortf(http.StatusInternalServerError, "failed to save sign-in: %w", err)`: a person is never treated as signed in when the row was not written.
 - `OAuthServer` gains `now func() time.Time`, set to `time.Now` in `NewOAuthServer`; tests in the package overwrite the field.
 - `metrics` gains `sessionSignIn(ctx)` and `sessionSignOut(ctx)` counters, named beside the existing ones.
 
@@ -129,15 +161,23 @@ func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) bool
 - [ ] **Step 1: Write the failing tests**
 
 ```go
+// browser_accounts_test.go, against the package's test database:
+func TestPutAccountUpsertsOneRowPerPerson(t *testing.T)  // same (browser, did) twice: one row, AuthenticatedAt and ExpiresAt renewed
+func TestPutAccountKeepsOthers(t *testing.T)             // A then B: listAccounts == [B, A]
+func TestPutAccountDropsOldestPastFive(t *testing.T)     // six people at increasing now: the first is gone
+func TestPutAccountPrunesExpired(t *testing.T)           // another browser's expired row is deleted by any putAccount
+func TestListAccountsHidesExpired(t *testing.T)          // now past ExpiresAt: not listed, even before pruning
+func TestListAccountsIsPerBrowser(t *testing.T)
+func TestDeleteAccount(t *testing.T)                     // one did → 1, others kept; "" → all of that browser, other browsers untouched
+func TestPutAccountConcurrentPeople(t *testing.T)        // putAccount for A and B from two goroutines: both listed
+
+// session_test.go:
 func TestSignInSetsSessionAndRegenerates(t *testing.T)
 // full authorize → provider → callback with the package fixture; assert the
 // pear_session cookie value differs before/after, and a probe route reports
 // accounts == [the member's DID].
 func TestSignInKeepsOthers(t *testing.T)
-// A then B sign in: accounts == [B, A]. A again: still two entries, A first,
-// A's Expires renewed.
-func TestSignInDropsOldestPastFive(t *testing.T)
-// six people sign in at increasing o.now: the first is gone, five remain.
+// A then B sign in: accounts == [B, A]. A again: still two entries, A first.
 func TestPlantedSessionIsAnonymousAfterSignIn(t *testing.T)
 // copy the pre-sign-in cookie into a second client; after the first signs
 // in, the second's accounts is empty.
@@ -148,8 +188,11 @@ func TestFlowSurvivesSignInInSecondTab(t *testing.T)
 // client; A's consent POST with its stale CSRF token gets 419; after
 // re-visiting A's consent page the POST succeeds.
 func TestSignedInExpiresAfterTwelveHoursEach(t *testing.T)
-// A signs in at t0, B at t0+6h. At t0+12h1s: accounts == [B]; flowOwner
-// unchanged; other session keys kept. At t0+18h1s: accounts empty.
+// A signs in at t0, B at t0+6h. At t0+12h1s: accounts == [B]; browserOf
+// unchanged. At t0+18h1s: accounts empty.
+func TestIdledOutSessionIsAnonymous(t *testing.T)
+// the session payload is deleted from keyval (as its 30-minute TTL would):
+// the next request has a new browserOf and no accounts, though the rows remain.
 func TestGroupSignInRecordsTheAuthorizer(t *testing.T)
 // opensocial flow: accounts == [authorizer], never the group DID.
 ```
@@ -157,9 +200,10 @@ func TestGroupSignInRecordsTheAuthorizer(t *testing.T)
 The probe route is test-only: register it in the test's `Routes` func next to `o.BrowserRoutes`.
 
 - [ ] **Step 2: Run** `go test ./internal/oauthserver -run 'SignIn|SignedIn|PlantedSession|FlowSurvives'` — FAIL.
-- [ ] **Step 3: Implement** `account`, `signIn`, `accounts`, `isSignedIn`, `o.now`, the two call sites, the metrics. `signIn` does `Put(accountsKey, …)` then `Regenerate()` then `o.metrics.sessionSignIn(ctx)`. Read the list with `r.Session().Value[[]account](accountsKey)`.
+- [ ] **Step 3: Implement** the model and its three queries; add `browserAccount{}` to `Models()`; then `signIn`, `accounts`, `isSignedIn`, `o.now`, the two call sites, the metrics. `signIn` does `browserOf` → `putAccount` → `Regenerate()` → `o.metrics.sessionSignIn(ctx)`.
+- [ ] **Step 3b: Generate the migration** with `moon run pear:migration-diff -- browser_accounts`; check both dialects create only `browser_accounts` and its two indexes; run `moon run pear:migration-check`. Revert the go.mod/go.sum files moon rewrote.
 - [ ] **Step 4: Run** `go test ./internal/oauthserver` — PASS.
-- [ ] **Step 5: Commit** `Record who is signed in to a pear session`
+- [ ] **Step 5: Commit** `Record who is signed in to each browser`
 
 ### Task 3: Sign in, choose an account and sign out outside an authorization request
 
@@ -196,9 +240,9 @@ func (o *OAuthServer) pickAccount(r *web.Request) (syntax.DID, *web.Response)
 - Sign-in form body: `{return, handle}`. Sign-out form body: `{return, did}`; `did` empty signs everyone out.
 
 **Behavior:**
-- `sessionSignIn`: `did := resolveLoginHint(handle)`; empty → `web.Invalid` on field `handle` with "We couldn't find that account."; `isGroupAccount(did)` → same response with "Sign in as a person, not an organization."; then `o.loginRouter.Authorize(ctx, did)`, `saveHop(state, flowOwner(r), loginHop{Return: safeReturn(form.Return), Subject: did, ProviderStateKey: key})`, redirect to the provider.
+- `sessionSignIn`: `did := resolveLoginHint(handle)`; empty → `web.Invalid` on field `handle` with "We couldn't find that account."; `isGroupAccount(did)` → same response with "Sign in as a person, not an organization."; then `o.loginRouter.Authorize(ctx, did)`, `saveHop(state, browser, loginHop{Return: safeReturn(form.Return), Subject: did, ProviderStateKey: key})`, redirect to the provider.
 - `callback`: when `hop.Return != ""`, skip `GetPARSession` and the group checks; `Exchange(ctx, hop.Subject, …)`; on `login.ErrWrongAccount` the existing 401; on success `o.signIn(r, hop.Subject)` and `seeOther(withLoginHint(hop.Return, hop.Subject)).WithCookie(o.loginHint.set(ctx, o.directory, hop.Subject))`.
-- `sessionSignOut`, `did` empty or naming the only account: `r.Session().Invalidate()`, clear the hint cookie. `did` naming one of several: remove their entry only, and clear the hint cookie only if `o.loginHint.read` names them. `did` naming nobody signed in: change nothing. Always `o.metrics.sessionSignOut(ctx)` when an entry was removed, then `seeOther(safeReturn(form.Return))`.
+- `sessionSignOut`, `did` empty or naming the only account: `deleteAccount(browser, "")`, `r.Session().Invalidate()`, clear the hint cookie. `did` naming one of several: `deleteAccount(browser, did)` only, and clear the hint cookie only if `o.loginHint.read` names them. `did` naming nobody signed in: change nothing. `o.metrics.sessionSignOut(ctx)` when a row was removed, then `seeOther(safeReturn(form.Return))`.
 
 - [ ] **Step 1: Write the failing Go tests**
 
@@ -230,8 +274,8 @@ func TestWithLoginHint(t *testing.T)        // sets, replaces and removes the ke
 func TestSessionSignInPrefillsFromHintCookie(t *testing.T)
 func TestSessionSignInRefusesGroup(t *testing.T)  // group DID: validation error, no hop saved
 func TestSessionSignInBadReturn(t *testing.T)     // return=//evil.example lands on "/"
-func TestSessionSignOut(t *testing.T)             // no did: session cookie changes, accounts empty, hint cookie cleared (MaxAge<0), flowOwner changed
-func TestSessionSignOutOne(t *testing.T)          // did=A of [A,B]: accounts == [B], flowOwner unchanged, a consent in progress still completes; hint cookie kept when it names B, cleared when it names A
+func TestSessionSignOut(t *testing.T)             // no did: session cookie changes, accounts empty, the browser's rows deleted, hint cookie cleared (MaxAge<0), browserOf changed
+func TestSessionSignOutOne(t *testing.T)          // did=A of [A,B]: accounts == [B], browserOf unchanged, a consent in progress still completes; hint cookie kept when it names B, cleared when it names A
 func TestSessionSignOutLast(t *testing.T)         // did=A of [A]: same as signing everyone out
 func TestSessionSignOutNeedsCSRF(t *testing.T)    // POST without token → 419
 ```
@@ -492,7 +536,7 @@ func (f *flowStore) setCredentialResult(ctx context.Context, browser, state, res
 - `credentialCallback`: after `credentialState`, `if flow.Page != nil { return o.connectPageCallback(r, state, flow) }`; the consent path below is unchanged.
 - `connectPageCallback`, in order:
   1. `flow.Used` → `seeOther(flow.Page.Result)` if set, else the done page. Connect nothing.
-  2. `!o.isSignedIn(r, flow.Page.Person)` → result `finish(returnTo, _, returnExpired)`, whoever else is signed in. The callback carries no hint; the person is always the record's.
+  2. `o.isSignedIn(r, flow.Page.Person)` is false (an error counts as false, logged) → result `finish(returnTo, _, returnExpired)`, whoever else is signed in. The callback carries no hint; the person is always the record's.
   3. Query has `error` → `returnDenied` when it is `access_denied`, else `returnFailed`.
   4. `CompleteConnection(ctx, flow.Page.Person, state, query)`: `ErrFlowCaller`/`ErrDenied` → `returnFailed`; other errors → `returnFailed` (logged with `redact`); success → `finish(returnTo, conn, "")`.
   5. Before returning, `setCredentialResult` with the URL being redirected to (`""` when the answer is a pear page).
