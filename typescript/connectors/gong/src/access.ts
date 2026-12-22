@@ -83,6 +83,10 @@ export class Rules {
     return [...(this.above.get(user) ?? [])];
   }
 
+  /**
+   * The workspaces where any profile lists the user, one of level "none" included. Empty for a user
+   * in no profile: nothing is known about them, so never read that as "covered everywhere".
+   */
   workspacesOf(user: string): string[] {
     const workspaces = [...this.profiles].filter(([, users]) => users.has(user));
     return workspaces.map(([workspace]) => workspace).sort();
@@ -98,7 +102,8 @@ export class Rules {
       case "all":
         return true;
       case "managers-team":
-        byLevel = subject === id || (!!managerId && under(managerId));
+        // Recorded as their own manager, they have none: their "team" would be their reports.
+        byLevel = subject === id || (!!managerId && managerId !== id && under(managerId));
         break;
       case "report-to-them":
         byLevel = subject === id || under(id);
