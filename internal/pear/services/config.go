@@ -65,14 +65,16 @@ type Config struct {
 	// Google is the OAuth app members sign in with Google through; empty
 	// turns that sign-in off.
 	Google OAuthApp
-	// CredentialGoogle, CredentialSlack, CredentialNotion and
-	// CredentialGitHub are Habitat's shared clients for the Google, Slack,
-	// Notion and GitHub apps; orgs may register their own. An empty ClientID
-	// leaves that app to orgs' own clients.
-	CredentialGoogle OAuthApp
-	CredentialSlack  SlackApp
-	CredentialNotion OAuthApp
-	CredentialGitHub GitHubApp
+	// CredentialGoogle, CredentialSlack, CredentialNotion,
+	// CredentialSalesforce, CredentialGong and CredentialGitHub are Habitat's
+	// shared clients for those vendors' apps; orgs may register their own. An
+	// empty ClientID leaves that app to orgs' own clients.
+	CredentialGoogle     OAuthApp
+	CredentialSlack      SlackApp
+	CredentialNotion     OAuthApp
+	CredentialSalesforce OAuthApp
+	CredentialGong       OAuthApp
+	CredentialGitHub     GitHubApp
 	// SourceHosts move vendors to fakes in test beds.
 	SourceHosts SourceHosts
 	// MCPTextOverrides serves the MCP server's tool text overrides.
@@ -97,6 +99,11 @@ type SourceHosts struct {
 	Google string
 	// Notion serves Notion's OAuth pages, token endpoint and API.
 	Notion string
+	// Salesforce serves Salesforce's sign-in pages and token endpoint, for
+	// connections that name no sandbox or My Domain.
+	Salesforce string
+	// Gong serves Gong's OAuth pages and token endpoint.
+	Gong string
 }
 
 // GitHubApp is a GitHub App: its client ID, the private key it signs its

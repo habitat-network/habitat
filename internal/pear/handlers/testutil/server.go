@@ -28,11 +28,13 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gong"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/salesforce"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -353,7 +355,8 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	// The providers pear serves, and the test-only fake chat source's.
 	credentialRegistry, err := credentials.NewRegistry(append(
 		google.Providers(google.Config{}),
-		slack.New(slack.Config{}), notion.New(notion.Config{}), github.New(github.Config{}),
+		slack.New(slack.Config{}), notion.New(notion.Config{}),
+		salesforce.New(salesforce.Config{}), gong.New(gong.Config{}), github.New(github.Config{}),
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
 		fakechat.New(),

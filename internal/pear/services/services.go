@@ -32,11 +32,13 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gong"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
 	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/salesforce"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/decisions"
@@ -429,6 +431,8 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		google.Providers(google.Config{Host: hosts.Google}),
 		slack.New(slack.Config{Host: hosts.Slack}),
 		notion.New(notion.Config{Host: hosts.Notion}),
+		salesforce.New(salesforce.Config{Host: hosts.Salesforce}),
+		gong.New(gong.Config{Host: hosts.Gong}),
 		github.New(github.Config{WebHost: hosts.GitHubWeb, APIHost: hosts.GitHubAPI}),
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
@@ -680,6 +684,20 @@ func habitatCredentialClients(cfg Config) (map[credentials.AppID]credentials.Cli
 			return nil, fmt.Errorf("notion: %w", err)
 		}
 		clients[notion.App] = credentials.Client{ID: n.ClientID, Secret: secret}
+	}
+	if sf := cfg.CredentialSalesforce; sf.ClientID != "" {
+		secret, err := helpers.EncodeClientSecret(sf.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("salesforce: %w", err)
+		}
+		clients[salesforce.App] = credentials.Client{ID: sf.ClientID, Secret: secret}
+	}
+	if g := cfg.CredentialGong; g.ClientID != "" {
+		secret, err := helpers.EncodeClientSecret(g.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("gong: %w", err)
+		}
+		clients[gong.App] = credentials.Client{ID: g.ClientID, Secret: secret}
 	}
 	if gh := cfg.CredentialGitHub; gh.ClientID != "" {
 		secret, err := github.EncodeSecret(github.AppSecret{

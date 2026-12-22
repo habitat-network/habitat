@@ -11,7 +11,9 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gong"
 	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
+	"github.com/habitat-network/habitat/internal/credentials/providers/salesforce"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/mcpserver"
@@ -20,60 +22,66 @@ import (
 )
 
 var (
-	fDebug                   = "debug"
-	fDomain                  = "domain"
-	fDB                      = "db"
-	fPort                    = "port"
-	fPdsCredEncryptKey       = "pds_cred_encrypt_key"
-	fCredentialKeyset        = "credential_keyset"
-	fSpaceSigningKey         = "space_signing_key"
-	fOauthServerSecret       = "oauth_server_secret"
-	fOauthClientSecret       = "oauth_client_secret"
-	fHiveDomain              = "hive_domain"
-	fGoogleClientID          = "google_client_id"
-	fGoogleClientSecret      = "google_client_secret"
-	fPdsOauthClientUri       = "pds_oauth_client_uri"
-	fUiDevProxy              = "ui_dev_proxy"
-	fUiPublicDir             = "ui_public_dir"
-	fTrustedProxies          = "trusted_proxies"
-	fPlcURL                  = "plc_url"
-	fAllowPrivateNets        = "allow_private_networks"
-	fCredentialTestProviders = "credential_test_providers"
-	fBuiltinApps             = "builtin_app"
-	fBlobBucket              = "blob_bucket"
-	fMeilisearchURL          = "meilisearch_url"
-	fMeilisearchAPIKey       = "meilisearch_api_key"
-	fSearchIndex             = "search_index"
-	fEmbedderURL             = "embedder_url"
-	fEmbedderAPIKey          = "embedder_api_key"
-	fEmbedderModel           = "embedder_model"
-	fEmbedderDimensions      = "embedder_dimensions"
-	fSemanticRatio           = "search_semantic_ratio"
-	fSearchMinScore          = "search_min_score"
-	fMCPTextOverrides        = "mcp_text_overrides"
-	fLoginHintCookieDomain   = "login_hint_cookie_domain"
-	fCredentialGoogleID      = "credential_google_client_id"
-	fCredentialGoogleSecret  = "credential_google_client_secret"
-	fCredentialSlackID       = "credential_slack_client_id"
-	fCredentialSlackSecret   = "credential_slack_client_secret"
-	fCredentialSlackSigning  = "credential_slack_signing_secret"
-	fCredentialNotionID      = "credential_notion_client_id"
-	fCredentialNotionSecret  = "credential_notion_client_secret"
-	fCredentialGitHubID      = "credential_github_client_id"
-	fCredentialGitHubKey     = "credential_github_private_key"
-	fCredentialGitHubWebhook = "credential_github_webhook_secret"
-	fCredentialGitHubSlug    = "credential_github_slug"
-	fSlackHost               = "slack_host"
-	fGitHubWebHost           = "github_web_host"
-	fGitHubAPIHost           = "github_api_host"
-	fGoogleHost              = "google_host"
-	fNotionHost              = "notion_host"
-	fDecisionsURL            = "decisions_url"
-	fDecisionsAPIKey         = "decisions_api_key"
-	fDecisionsModel          = "decisions_model"
-	fRerankURL               = "rerank_url"
-	fRerankAPIKey            = "rerank_api_key"
-	fRerankModel             = "rerank_model"
+	fDebug                      = "debug"
+	fDomain                     = "domain"
+	fDB                         = "db"
+	fPort                       = "port"
+	fPdsCredEncryptKey          = "pds_cred_encrypt_key"
+	fCredentialKeyset           = "credential_keyset"
+	fSpaceSigningKey            = "space_signing_key"
+	fOauthServerSecret          = "oauth_server_secret"
+	fOauthClientSecret          = "oauth_client_secret"
+	fHiveDomain                 = "hive_domain"
+	fGoogleClientID             = "google_client_id"
+	fGoogleClientSecret         = "google_client_secret"
+	fPdsOauthClientUri          = "pds_oauth_client_uri"
+	fUiDevProxy                 = "ui_dev_proxy"
+	fUiPublicDir                = "ui_public_dir"
+	fTrustedProxies             = "trusted_proxies"
+	fPlcURL                     = "plc_url"
+	fAllowPrivateNets           = "allow_private_networks"
+	fCredentialTestProviders    = "credential_test_providers"
+	fBuiltinApps                = "builtin_app"
+	fBlobBucket                 = "blob_bucket"
+	fMeilisearchURL             = "meilisearch_url"
+	fMeilisearchAPIKey          = "meilisearch_api_key"
+	fSearchIndex                = "search_index"
+	fEmbedderURL                = "embedder_url"
+	fEmbedderAPIKey             = "embedder_api_key"
+	fEmbedderModel              = "embedder_model"
+	fEmbedderDimensions         = "embedder_dimensions"
+	fSemanticRatio              = "search_semantic_ratio"
+	fSearchMinScore             = "search_min_score"
+	fMCPTextOverrides           = "mcp_text_overrides"
+	fLoginHintCookieDomain      = "login_hint_cookie_domain"
+	fCredentialGoogleID         = "credential_google_client_id"
+	fCredentialGoogleSecret     = "credential_google_client_secret"
+	fCredentialSlackID          = "credential_slack_client_id"
+	fCredentialSlackSecret      = "credential_slack_client_secret"
+	fCredentialSlackSigning     = "credential_slack_signing_secret"
+	fCredentialNotionID         = "credential_notion_client_id"
+	fCredentialNotionSecret     = "credential_notion_client_secret"
+	fCredentialSalesforceID     = "credential_salesforce_client_id"
+	fCredentialSalesforceSecret = "credential_salesforce_client_secret"
+	fCredentialGongID           = "credential_gong_client_id"
+	fCredentialGongSecret       = "credential_gong_client_secret"
+	fCredentialGitHubID         = "credential_github_client_id"
+	fCredentialGitHubKey        = "credential_github_private_key"
+	fCredentialGitHubWebhook    = "credential_github_webhook_secret"
+	fCredentialGitHubSlug       = "credential_github_slug"
+	fSlackHost                  = "slack_host"
+	fGitHubWebHost              = "github_web_host"
+	fGitHubAPIHost              = "github_api_host"
+	fGoogleHost                 = "google_host"
+	fNotionHost                 = "notion_host"
+	fSalesforceHost             = "salesforce_host"
+	fGongHost                   = "gong_host"
+	fDecisionsURL               = "decisions_url"
+	fDecisionsAPIKey            = "decisions_api_key"
+	fDecisionsModel             = "decisions_model"
+	fRerankURL                  = "rerank_url"
+	fRerankAPIKey               = "rerank_api_key"
+	fRerankModel                = "rerank_model"
 )
 
 func getFlags() []cli.Flag {
@@ -292,6 +300,26 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fCredentialNotionSecret),
 		},
 		&cli.StringFlag{
+			Name:    fCredentialSalesforceID,
+			Usage:   "Consumer key of Habitat's Salesforce external client app, shared by all orgs; an org can register its own client instead. Register it with pear's /oauth/credential-callback as callback URL and the api, refresh_token and openid scopes. Unset leaves Salesforce to orgs' own clients",
+			Sources: getSources(fCredentialSalesforceID),
+		},
+		&cli.StringFlag{
+			Name:    fCredentialSalesforceSecret,
+			Usage:   "Consumer secret for --" + fCredentialSalesforceID,
+			Sources: getSources(fCredentialSalesforceSecret),
+		},
+		&cli.StringFlag{
+			Name:    fCredentialGongID,
+			Usage:   "OAuth client ID of Habitat's Gong integration, shared by all orgs; an org can register its own client instead. Register it with pear's /oauth/credential-callback as redirect URI and every scope the gong provider asks for. Unset leaves Gong to orgs' own clients",
+			Sources: getSources(fCredentialGongID),
+		},
+		&cli.StringFlag{
+			Name:    fCredentialGongSecret,
+			Usage:   "OAuth client secret for --" + fCredentialGongID,
+			Sources: getSources(fCredentialGongSecret),
+		},
+		&cli.StringFlag{
 			Name:    fCredentialGitHubID,
 			Usage:   "Client ID of Habitat's GitHub App, which orgs install to connect GitHub",
 			Sources: getSources(fCredentialGitHubID),
@@ -339,6 +367,18 @@ func getFlags() []cli.Flag {
 			Usage:   "Host serving Notion's OAuth pages, token endpoint and API. A fake Notion's host in test beds",
 			Value:   notion.DefaultHost,
 			Sources: getSources(fNotionHost),
+		},
+		&cli.StringFlag{
+			Name:    fSalesforceHost,
+			Usage:   "Host serving Salesforce's sign-in pages and token endpoint, for connections that name no sandbox or My Domain. A fake Salesforce's host in test beds",
+			Value:   salesforce.DefaultHost,
+			Sources: getSources(fSalesforceHost),
+		},
+		&cli.StringFlag{
+			Name:    fGongHost,
+			Usage:   "Host serving Gong's OAuth pages and token endpoint. A fake Gong's host in test beds",
+			Value:   gong.DefaultHost,
+			Sources: getSources(fGongHost),
 		},
 		&cli.StringFlag{
 			Name:    fDecisionsURL,
@@ -451,6 +491,14 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			ClientID: cmd.String(fCredentialNotionID),
 			Secret:   cmd.String(fCredentialNotionSecret),
 		},
+		CredentialSalesforce: services.OAuthApp{
+			ClientID: cmd.String(fCredentialSalesforceID),
+			Secret:   cmd.String(fCredentialSalesforceSecret),
+		},
+		CredentialGong: services.OAuthApp{
+			ClientID: cmd.String(fCredentialGongID),
+			Secret:   cmd.String(fCredentialGongSecret),
+		},
 		CredentialGitHub: services.GitHubApp{
 			ClientID:      cmd.String(fCredentialGitHubID),
 			PrivateKey:    cmd.String(fCredentialGitHubKey),
@@ -458,11 +506,13 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			Slug:          cmd.String(fCredentialGitHubSlug),
 		},
 		SourceHosts: services.SourceHosts{
-			Slack:     cmd.String(fSlackHost),
-			GitHubWeb: cmd.String(fGitHubWebHost),
-			GitHubAPI: cmd.String(fGitHubAPIHost),
-			Google:    cmd.String(fGoogleHost),
-			Notion:    cmd.String(fNotionHost),
+			Slack:      cmd.String(fSlackHost),
+			GitHubWeb:  cmd.String(fGitHubWebHost),
+			GitHubAPI:  cmd.String(fGitHubAPIHost),
+			Google:     cmd.String(fGoogleHost),
+			Notion:     cmd.String(fNotionHost),
+			Salesforce: cmd.String(fSalesforceHost),
+			Gong:       cmd.String(fGongHost),
 		},
 		MCPTextOverrides: cmd.Bool(fMCPTextOverrides),
 		Decisions: services.Decisions{

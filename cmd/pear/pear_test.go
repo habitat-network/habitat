@@ -22,8 +22,10 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gong"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
+	"github.com/habitat-network/habitat/internal/credentials/providers/salesforce"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/pear/services"
@@ -230,6 +232,30 @@ func TestServicesHabitatCredentialClients(t *testing.T) {
 		)
 		require.NoError(t, buildServices(t, set, func(s *services.Services) {
 			opt, err := s.Credentials.ConnectOptionFor(t.Context(), org, notion.ID)
+			require.NoError(t, err)
+			require.Equal(t, credentials.ConnectRedirect, opt.Kind)
+		}))
+	})
+
+	t.Run("salesforce", func(t *testing.T) {
+		set := append(slices.Clone(flags),
+			"--credential_salesforce_client_id=salesforce-id",
+			"--credential_salesforce_client_secret=salesforce-secret",
+		)
+		require.NoError(t, buildServices(t, set, func(s *services.Services) {
+			opt, err := s.Credentials.ConnectOptionFor(t.Context(), org, salesforce.ID)
+			require.NoError(t, err)
+			require.Equal(t, credentials.ConnectRedirect, opt.Kind)
+		}))
+	})
+
+	t.Run("gong", func(t *testing.T) {
+		set := append(slices.Clone(flags),
+			"--credential_gong_client_id=gong-id",
+			"--credential_gong_client_secret=gong-secret",
+		)
+		require.NoError(t, buildServices(t, set, func(s *services.Services) {
+			opt, err := s.Credentials.ConnectOptionFor(t.Context(), org, gong.ID)
 			require.NoError(t, err)
 			require.Equal(t, credentials.ConnectRedirect, opt.Kind)
 		}))
