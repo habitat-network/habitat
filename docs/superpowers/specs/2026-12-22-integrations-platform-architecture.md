@@ -1,6 +1,6 @@
 # Integrations platform: architecture
 
-Status: draft for discussion, 2026-12-22. Not approved, nothing built. This
+Status: approved 2026-12-22; nothing built. This
 sets the overall shape and the list of pieces; each piece gets its own design.
 
 Builds on the [external connectors design][connectors] (branch
