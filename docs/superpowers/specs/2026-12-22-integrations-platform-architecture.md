@@ -46,7 +46,7 @@ own, Habitat can later onboard them directly with their data already there.
 | Unit of access | Connection | Linked account, one per category | Connected account, owned by a user or org | Grant: app × org, with scopes |
 | Customer approves through | Connect UI or link (30 min) | Merge Link, or Magic Link (up to 7 days) | Admin Portal link (5 min by API, 30 days from dashboard) | Hosted connect page or link |
 | Developer credential | Environment API key | API key + account token | API key | API key + org ID |
-| Raw credential access | Token or proxy | Not covered in the pages read | Token (Pipes) or relay | Token or proxy |
+| Raw credential access | Token or proxy | Not covered in the pages read | Token (Pipes) or relay | Proxy only, held to the slice |
 | Synced data | Records with a cursor, provider-shaped | Common models, `modified_after` | None; Pipes is credentials only | Records with a cursor, provider-shaped |
 | Source permissions | None documented | Listed on files and folders | n/a | Mirrored per space |
 | Priced on | Connections + usage | Production linked accounts | Not researched | Open |
