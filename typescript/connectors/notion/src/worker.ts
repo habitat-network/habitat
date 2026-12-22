@@ -25,7 +25,7 @@ import {
   type GroupContext,
 } from "@habitat-network/connector-sdk";
 
-import { listUsableConnections, type NotionConnection, type NotionSources } from "./source.ts";
+import { listUsableConnections, NOTION_PROVIDER, type NotionConnection, type NotionSources } from "./source.ts";
 
 /**
  * A request's outcome as plain data: RPC loses error classes, and the
@@ -40,7 +40,7 @@ export type ConnectionResult =
 export abstract class NotionConnectorGroup<E = unknown> extends ConnectorGroup<E> {
   /** The group's connections its session may use (listUsable). */
   async notionConnections(): Promise<NotionConnection[]> {
-    return listUsableConnections(this.pearFetch());
+    return listUsableConnections(this.pearFetch(), NOTION_PROVIDER);
   }
 
   /** One request to Notion through pear's proxy, with this connection's token. */

@@ -1,6 +1,6 @@
 # Salesforce connector: members sign in — design
 
-Date: 2026-12-22. Status: awaiting approval. Builds on
+Date: 2026-12-22. Status: approved 2026-12-22. Builds on
 [external connectors](./2026-12-15-external-connectors-design.md) and follows
 the [Notion connector](./2026-12-18-notion-connector-design.md), the other
 one where each member signs in. The lexicons
@@ -44,7 +44,7 @@ connection with our own copy of the sharing rules. Chosen because Salesforce
 then answers the question itself, restriction rules included. The cost is
 that a member who has not connected sees nothing.
 
-**Different fields for different people (to approve):**
+**Different fields for different people (approved 2026-12-22):**
 
 - **A. A copy per field view (recommended).** Members who read a record are
   split by which of its object's fields they can see, and each group gets its
@@ -165,12 +165,11 @@ the record may be in, so an interrupted one can be finished, as Notion does.
 
 ## What has to change elsewhere
 
-- **Pear:** `listUsable` answers an empty list both when no member shares a
-  connection and when the session may use none. The connector must tell them
-  apart, so asking about a provider the session may not use becomes an error.
-  **Notion has this problem today:** if its authorizing admin loses their
-  role, the next sync finds no connections and deletes every mirrored page.
-  This fixes both.
+- **Pear (done 2026-12-22):** a session that may use none of a provider's
+  connections is answered `NotAuthorized`, by `listUsable` when it names the
+  provider and by `proxy`, so the connector can tell that from members who
+  stopped sharing. Before this, Notion deleted every mirrored page when its
+  authorizing admin lost the role.
 - **Connector SDK:** Notion's "use any of the group's shared connections"
   moves from the Notion package into the SDK, for both to use.
 - **App:** a Salesforce section on the connectors page: connect, pick the

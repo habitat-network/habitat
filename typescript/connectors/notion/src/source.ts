@@ -17,6 +17,9 @@
 // - 401, 403 → NotionAuthError, a ConnectionUnavailable: the member revoked
 //   Habitat's access in Notion, or the token can't be refreshed. Only the
 //   member fixes it, by connecting again.
+// - Pear's NotAuthorized (the admin who authorized the group lost the role) →
+//   PearError: no one's sharing changed, so the sync stops and the pages stay
+//   as they are.
 // - Anything else → Error (the queue retries with backoff).
 
 import {
@@ -288,7 +291,7 @@ export { listUsableConnections };
 /** NotionSources over a fetch to pear as the group (in the group's Durable Object, or in process). */
 export function pearNotionSources(pear: FetchHandler): NotionSources {
   return {
-    connections: () => listUsableConnections(pear),
+    connections: () => listUsableConnections(pear, NOTION_PROVIDER),
     fetch: (connection) => sourceFetch((req) => proxySource(pear, connection, req)),
   };
 }

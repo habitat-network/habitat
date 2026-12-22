@@ -4509,6 +4509,18 @@
             "Bearer": []
           }
         ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "description": "List only this provider's connections, and answer NotAuthorized if the session may proxy through none of them, rather than an empty list.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "List only this provider's connections, and answer NotAuthorized if the session may proxy through none of them, rather than an empty list."
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -4553,6 +4565,9 @@
                         },
                         {
                           "const": "InvalidToken"
+                        },
+                        {
+                          "const": "NotAuthorized"
                         }
                       ]
                     },
@@ -4713,6 +4728,9 @@
                         },
                         {
                           "const": "ConnectionUnavailable"
+                        },
+                        {
+                          "const": "NotAuthorized"
                         }
                       ]
                     },
@@ -4948,6 +4966,9 @@
                         },
                         {
                           "const": "ConnectionUnavailable"
+                        },
+                        {
+                          "const": "NotAuthorized"
                         }
                       ]
                     },

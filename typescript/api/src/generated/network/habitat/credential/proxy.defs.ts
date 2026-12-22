@@ -26,7 +26,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Send one request to a connection's source with its credential applied, as the calling app. Only the provider's hosts are reachable; caller-set Authorization, Cookie and Proxy-Authorization headers are refused. The caller is a group's OAuth session, the connection is the group's, and the session's credential scopes and its authorizer's current roles must both allow proxy on it. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["ConnectionUnavailable"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["ConnectionUnavailable","NotAuthorized"]);
 
 export { main };
 

@@ -43,9 +43,10 @@ export interface SourceResponse {
 
 /**
  * Pear refused the use: the connection is missing, not active (it needs the
- * admin to reconnect it), or outside what the group's session or its
- * authorizer's roles allow. Retrying later is right:
- * an admin can fix any of these.
+ * admin to reconnect it), no longer shared, or not one the group's session
+ * may use though it may use others. Retrying later is right: an admin can fix
+ * any of these. A session that may use none of the provider's connections is
+ * a PearError "NotAuthorized" instead, which says nothing about this one.
  */
 export class ConnectionUnavailable extends Error {
   constructor(message: string) {
@@ -190,9 +191,18 @@ export function parseUsableConnections(body: unknown): UsableConnection[] {
   return out;
 }
 
-/** The group's connections its session may use (network.habitat.credential.listUsable). */
-export async function listUsableConnections(pear: FetchHandler): Promise<UsableConnection[]> {
-  const res = await pear("/xrpc/network.habitat.credential.listUsable", { method: "GET" });
+/**
+ * The group's connections its session may use (network.habitat.credential.listUsable).
+ * Name the provider to read an empty answer as "there are none": a session
+ * that may use none of the provider's, as when its authorizer lost the role,
+ * is then a PearError "NotAuthorized". Without one it answers empty too.
+ */
+export async function listUsableConnections(
+  pear: FetchHandler,
+  provider?: string,
+): Promise<UsableConnection[]> {
+  const query = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+  const res = await pear(`/xrpc/network.habitat.credential.listUsable${query}`, { method: "GET" });
   const text = await res.text();
   let body: { error?: string; message?: string } & Record<string, unknown> = {};
   try {

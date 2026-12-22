@@ -1,6 +1,6 @@
 # Gong connector: readers from Gong's permissions — design
 
-Date: 2026-12-22. Status: awaiting approval. Builds on
+Date: 2026-12-22. Status: approved 2026-12-22. Builds on
 [external connectors](./2026-12-15-external-connectors-design.md). The
 lexicons (`network.habitat.connector.gong.*`) and pear's `gong.io` provider
 exist.
@@ -39,7 +39,7 @@ reporting lines, participants and the private flag. People given a call by
 hand may see less in Habitat than in Gong. No other source of readers
 exists, since members cannot sign in to Gong.
 
-**How to store it (to approve):**
+**How to store it (approved 2026-12-22):**
 
 - **A. A space per person covered (recommended).** For each Gong user, one
   space lists who may see _their_ calls. A call's readers are then "whoever

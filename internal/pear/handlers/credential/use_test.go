@@ -167,6 +167,15 @@ func (e *testEnv) list(t *testing.T) []habitat.NetworkHabitatCredentialDefsConne
 	return out.Connections
 }
 
+// listOf is the error listing provider's connections answers, or "".
+func (e *testEnv) listOf(t *testing.T, provider string) string {
+	t.Helper()
+	var out struct{ Error string }
+	httpx_testutil.NewTestXRPCClient(t).Query(
+		e.ts.Handler(credential.ListUsable), url.Values{"provider": {provider}}, &out)
+	return out.Error
+}
+
 func TestCredentialAppUsesAConnectionItsScopeAllows(t *testing.T) {
 	e := setup(t)
 	status, out, _ := e.proxy(t)
@@ -203,7 +212,7 @@ func TestCredentialUseNeedsTheScope(t *testing.T) {
 	status, _, _ := e.proxy(t)
 	require.Equal(t, http.StatusOK, status)
 	status, _ = e.verify(t, "{}")
-	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, http.StatusForbidden, status)
 	require.Equal(t, []string{"proxy"}, e.list(t)[0].Actions)
 
 	// Another provider's scope, or none: nothing.
@@ -211,27 +220,33 @@ func TestCredentialUseNeedsTheScope(t *testing.T) {
 		e.src.lastAuth = ""
 		e.as(admin, app, scopes...)
 		status, _, code := e.proxy(t)
-		require.Equal(t, http.StatusBadRequest, status)
-		require.Equal(t, "ConnectionUnavailable", code)
+		require.Equal(t, http.StatusForbidden, status)
+		require.Equal(t, "NotAuthorized", code)
 		require.Empty(t, e.src.lastAuth)
 		require.Empty(t, e.list(t))
+		require.Equal(t, "NotAuthorized", e.listOf(t, fakechat))
 	}
 
 	// Narrowed at consent to another connection: not this one.
 	e.as(admin, app, "credential:"+fakechat+"?action=proxy&connection=other")
-	status, _, _ = e.proxy(t)
+	status, _, code := e.proxy(t)
 	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "ConnectionUnavailable", code)
 	require.Empty(t, e.list(t))
+	require.Empty(t, e.listOf(t, fakechat), "it may use some connection of the provider")
 }
 
 func TestCredentialUseFollowsTheAuthorizersRoles(t *testing.T) {
 	e := setup(t)
 	// Bob's roles hold no credential policy: his session's scope is not enough.
 	e.as(bob, app, useScope)
+	// The answer is not that of a connection gone: a connector would remove
+	// what it mirrored through it.
 	status, _, code := e.proxy(t)
-	require.Equal(t, http.StatusBadRequest, status)
-	require.Equal(t, "ConnectionUnavailable", code)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, "NotAuthorized", code)
 	require.Empty(t, e.list(t))
+	require.Equal(t, "NotAuthorized", e.listOf(t, fakechat))
 
 	// Given the provider by a policy on the member role, he is.
 	_, _, err := e.ts.SpaceStore.PutRecord(
@@ -245,6 +260,24 @@ func TestCredentialUseFollowsTheAuthorizersRoles(t *testing.T) {
 	status, _, _ = e.proxy(t)
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, []string{"proxy"}, e.list(t)[0].Actions)
+	require.Empty(t, e.listOf(t, fakechat))
+}
+
+func TestCredentialListUsableOfAProvider(t *testing.T) {
+	e := setup(t)
+	list := func(provider string) []habitat.NetworkHabitatCredentialDefsConnection {
+		var out habitat.NetworkHabitatCredentialListUsableOutput
+		require.Equal(t, http.StatusOK, httpx_testutil.NewTestXRPCClient(t).Query(
+			e.ts.Handler(credential.ListUsable), url.Values{"provider": {provider}}, &out))
+		return out.Connections
+	}
+	e.as(admin, app, useScope, "credential:slack.com?action=proxy")
+	require.Len(t, list(fakechat), 1)
+	require.Empty(t, list("slack.com"), "none connected")
+	// A provider this pear does not serve has no connections it could use,
+	// whatever the scope.
+	e.as(admin, app, "credential:gone.example?action=proxy")
+	require.Equal(t, "NotAuthorized", e.listOf(t, "gone.example"))
 }
 
 func TestCredentialProxyReturnsABinaryBodyAsBase64(t *testing.T) {

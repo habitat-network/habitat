@@ -20,7 +20,7 @@ import {
   syncStart,
   type NotionBody,
 } from "../src/handlers.ts";
-import type { NotionConnection, NotionSources } from "../src/source.ts";
+import { pearNotionSources, type NotionConnection, type NotionSources } from "../src/source.ts";
 import { FakeNotion } from "../src/testing/fake-notion.ts";
 
 const SEEDS = [1, 2, 3, 42];
@@ -37,6 +37,11 @@ interface Org {
   connections: NotionConnection[];
   /** When set, the next page read waits for it (once). */
   hold?: Promise<void>;
+  /**
+   * The admin who authorized the group loses the role after this many
+   * requests: from then on pear answers as `unauthorized` does.
+   */
+  unauthorizedAfter?: number;
 }
 
 /**
@@ -82,11 +87,24 @@ function seedOrg(): Org {
   };
 }
 
+/**
+ * Pear to a session whose authorizer lost the role: it may use no
+ * connection, which a listing that names no provider answers as none.
+ */
+const unauthorized = pearNotionSources(async (path) =>
+  path === "/xrpc/network.habitat.credential.listUsable"
+    ? Response.json({ connections: [] })
+    : Response.json({ error: "NotAuthorized", message: "scope or role missing" }, { status: 403 }),
+);
+
 /** Notion through pear's proxy: each connection with its account's token; an unlisted connection is unavailable. */
 function sourcesOf(o: Org, seen?: string[]): NotionSources {
   return {
-    connections: async () => structuredClone(o.connections),
+    connections: async () =>
+      o.unauthorizedAfter === 0 ? unauthorized.connections() : structuredClone(o.connections),
     fetch: (connection) => async (path, init = {}) => {
+      if (o.unauthorizedAfter === 0) return unauthorized.fetch(connection)(path, init);
+      if (o.unauthorizedAfter) o.unauthorizedAfter--;
       const c = o.connections.find((x) => x.id === connection);
       if (!c?.account) throw new ConnectionUnavailable(`connection ${connection} is not usable`);
       seen?.push(`${connection} ${path}`);
@@ -404,6 +422,32 @@ describe("notion connector", () => {
     expect(trace.filter((b) => b.t === "sync.settle")).toHaveLength(1);
     expect(view(h)).toEqual({ [ALICE]: ["Alice's plan", "Handbook", "Plan details"] });
   });
+
+  // A sync's requests here: two searches by alice, one by bob, then the reads.
+  it.each([0, 1, 2, 3])(
+    "keeps every page and reader when the authorizing admin loses the role after %i requests",
+    async (requests) => {
+      const o = seedOrg();
+      const h = harness(o);
+      await sync(h);
+      const before = view(h);
+      expect(Object.keys(before)).toHaveLength(3);
+
+      o.unauthorizedAfter = requests;
+      o.n.edit(o.p.a!, { text: "Welcome back" });
+      for (const w of syncStart()) h.enqueue(w.lane, w.body);
+      await h.drain();
+      expect(view(h)).toEqual(before);
+
+      // Authorized again, the next sync is an ordinary one.
+      o.unauthorizedAfter = undefined;
+      for (const w of syncStart()) h.enqueue(w.lane, w.body);
+      await h.drain();
+      expect(view(h)).toEqual(before);
+      const page = h.pear.records(await space(h, [ALICE, BOB]), PAGE_COLLECTION).get(normalizeId(o.p.a!));
+      expect(page).toMatchObject({ text: "Welcome back" });
+    },
+  );
 
   it("a newer sync supersedes one still listing: the older one's messages do nothing", async () => {
     const o = seedOrg();

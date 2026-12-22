@@ -148,6 +148,8 @@ describe("connections", () => {
     expect(await sources.connections()).toEqual([{ id: "c1", provider: "notion.com", member: "did:plc:a" }]);
     const res = await sources.fetch("c1")("/v1/users/me", { headers: { "notion-version": "2026-12-01" } });
     expect(await res.json()).toEqual({ ok: true });
+    // Named, so pear says when the group's session may use none of them.
+    expect(seen[0]!.path).toBe("/xrpc/network.habitat.credential.listUsable?provider=notion.com");
     expect(seen[1]).toMatchObject({
       path: "/xrpc/network.habitat.credential.proxy",
       body: { connection: "c1", method: "GET", path: "/v1/users/me", headers: [{ name: "notion-version", value: "2026-12-01" }] },

@@ -26,7 +26,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Check a webhook the caller received against the signing secret pear holds for a connection. The caller is a group's OAuth session whose credential scopes and authorizer's current roles both allow verify on the connection. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["ConnectionUnavailable"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["ConnectionUnavailable","NotAuthorized"]);
 
 export { main };
 

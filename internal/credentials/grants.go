@@ -33,6 +33,12 @@ const (
 // ErrDenied is returned (wrapped) when a use is not allowed.
 var ErrDenied = errors.New("credentials: denied")
 
+// ErrNotAuthorized is an ErrDenied that says nothing about the connection: the
+// consumer may use none of the provider's connections this way now, as when
+// the member who authorized its session lost the role. A connector that took
+// it for a connection gone would remove what it mirrored through it.
+var ErrNotAuthorized = fmt.Errorf("%w: not authorized", ErrDenied)
+
 // Denial reasons, recorded as the Detail of the denied event.
 const (
 	denyNotFound        = "not_found"
@@ -70,7 +76,8 @@ type Use struct {
 
 // Permit decides whether a use of connection, a connection of provider, may
 // perform action. It is asked on every use, so a change of scope or role
-// takes effect on the next one.
+// takes effect on the next one. An ErrNotAuthorized refuses the use as false
+// does, and is returned to the user of the connection.
 type Permit interface {
 	Allows(ctx context.Context, provider ProviderID, connection ConnectionID, action Action) (bool, error)
 }
@@ -104,6 +111,10 @@ func (s *Store) authorize(ctx context.Context, u Use, a Action) (connectionRow, 
 
 	if u.Permit != nil {
 		ok, err := u.Permit.Allows(ctx, ProviderID(row.Provider), ConnectionID(row.ID), a)
+		if errors.Is(err, ErrNotAuthorized) {
+			_, _ = deny(denyScope)
+			return connectionRow{}, err
+		}
 		if err != nil {
 			return fail(err)
 		}

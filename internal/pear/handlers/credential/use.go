@@ -36,6 +36,11 @@ var droppedResponseHeaders = map[string]bool{
 // authorizer's current roles do not both allow the action on it.
 const errUnavailable = "ConnectionUnavailable"
 
+// errNotAuthorized is the answer when the session may use none of the
+// provider's connections, whatever their state: see
+// credentials.ErrNotAuthorized.
+const errNotAuthorized = "NotAuthorized"
+
 // useActions are the actions an app may hold on a connection, in the order
 // listUsable names them.
 var useActions = []credentials.Action{
@@ -57,6 +62,9 @@ func (p sessionPermit) Allows(
 	held, err := p.held(ctx)
 	if err != nil {
 		return false, err
+	}
+	if !held.GrantsCredential(string(provider), scope.CredentialAction(action)) {
+		return false, credentials.ErrNotAuthorized
 	}
 	return held.AllowsCredential(string(provider), string(connection), scope.CredentialAction(action)), nil
 }
@@ -111,7 +119,9 @@ func groupUse(
 // group's active connections the calling session may use, each with the
 // actions it may take and the provider supports, then the member connections
 // members shared with the group's connectors that the session may proxy
-// through, each with its member.
+// through, each with its member. Asked for one provider's, it refuses a
+// session that may proxy through none of them, so that a caller can tell that
+// from no connections.
 func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	session, ok := orgSession(s, w, r)
@@ -123,6 +133,13 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("session permissions: %w", err))
 		return
 	}
+	asked := credentials.ProviderID(r.URL.Query().Get("provider"))
+	if asked != "" && (!s.Credentials.Supports(asked, credentials.ActionProxy) ||
+		!held.GrantsCredential(string(asked), scope.CredentialProxy)) {
+		httpx.WriteError(ctx, w, errNotAuthorized,
+			"the session may use no connection of "+string(asked), http.StatusForbidden)
+		return
+	}
 	conns, err := s.Credentials.ListConnections(ctx, session.Group, "")
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list connections: %w", err))
@@ -132,6 +149,9 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		Connections: []habitat.NetworkHabitatCredentialDefsConnection{},
 	}
 	for _, c := range conns {
+		if asked != "" && c.Provider != asked {
+			continue
+		}
 		var actions []string
 		for _, a := range useActions {
 			if s.Credentials.Supports(c.Provider, a) &&
@@ -150,6 +170,9 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, c := range shared {
+		if asked != "" && c.Provider != asked {
+			continue
+		}
 		// A shared connection is only ever proxied through.
 		if s.Credentials.Supports(c.Provider, credentials.ActionProxy) &&
 			held.AllowsCredential(string(c.Provider), string(c.ID), scope.CredentialProxy) {
@@ -180,6 +203,9 @@ func usable(
 func writeUseError(w http.ResponseWriter, r *http.Request, what string, err error) {
 	ctx := r.Context()
 	switch {
+	// Before ErrDenied, which it wraps.
+	case errors.Is(err, credentials.ErrNotAuthorized):
+		httpx.WriteError(ctx, w, errNotAuthorized, err.Error(), http.StatusForbidden)
 	case errors.Is(err, credentials.ErrDenied), errors.Is(err, credentials.ErrNotFound),
 		errors.Is(err, credentials.ErrReauthRequired):
 		httpx.WriteError(ctx, w, errUnavailable, err.Error(), http.StatusBadRequest)
