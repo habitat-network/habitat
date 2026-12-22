@@ -21,6 +21,9 @@ working credentials for the customer's Slack, GitHub, Drive and so on, and
 those tools' data already synced. They manage it from a console like those of
 Nango, Merge and WorkOS.
 
+It is also a way in for customers. Because each customer has one org of their
+own, Habitat can later onboard them directly with their data already there.
+
 ## Summary
 
 - **The customer owns the org, not the developer.** There is one Habitat org
@@ -69,11 +72,11 @@ scratch. Here a customer connects Slack to their own org once, and each
 further developer needs only approval. We also mirror who can see each item,
 which Nango does not document at all.
 
-## Decision 1: one org per customer, shared across developers
+## Decision 1: one org per customer, shared across developers (decided)
 
-You said "one org per downstream customer" and "a slice of that org's data". I
-read that as one Acme org that several developers have grants on. The code
-already points this way: an email domain maps to exactly one org
+Decided 2026-12-22: there is one Acme org, several developers hold grants on
+it, and Acme can later be onboarded into that same org. The code already points
+this way: an email domain maps to exactly one org
 (`internal/emaildomain/store.go`), though an org may have several domains.
 
 What follows from it:
@@ -87,12 +90,29 @@ What follows from it:
   squatting as unaddressed.
 - **A developer sees only their own grants.** Only the customer's admins see
   every app with access.
-- **Data is synced once per org and source.** It stops when no app with a
-  grant needs it.
+- **Data is synced once per org and source.** When the last app with a grant
+  leaves, the sync pauses and the data stays, until the customer deletes it or
+  resumes it.
 
-The alternative, a separate org per developer and customer, is easier to
-isolate and matches Nango. It loses the "connect once" advantage, syncs the
-same Slack several times, and breaks the one-domain-one-org rule.
+What later onboarding adds:
+
+- **The org is a real Habitat org from the first approval**, with the same
+  handle, roles and spaces as any other. There is no conversion step.
+- **Members should see the right things when they first sign in.** Connectors
+  already keep each space's readers by source account and apply them once an
+  account is matched to a member. An org-domain sign-in supplies the email
+  that match uses. So the data waits, closed, until its reader arrives. This
+  must be tested with a large first wave of members.
+- **The approval page must say the data stays in Acme's own org**, for Acme's
+  use as well as the developer's. Approval for one developer's app does not
+  cover that by itself.
+- **Whoever approves first becomes admin of the company's permanent org.**
+  That makes proving the domain more important, not less.
+- **"All their data" is only what was synced.** See open question 1.
+
+Rejected: a separate org per developer and customer. It is easier to isolate
+and matches Nango, but customers connect everything again for each developer,
+and there is no single org to onboard them into.
 
 ## Decision 2: the platform sits in front of pear
 
@@ -321,7 +341,8 @@ a connection would have to be private to that developer, which gives up
    org-owned installations. Move connectors into their own service.
 2. **Pilot.** One developer, one source, a few customers. Platform service with
    customers, connect links, records and proxy. Console with Customers and
-   Access. Linked consents and Google sign-in only.
+   Access. Linked consents and Google sign-in only. Check each customer's
+   approver by hand, since they become admin of the permanent org.
 3. **Usable by strangers.** Domain proof, Microsoft sign-in, read-only
    credentials, source readers, webhooks, logs, Issues, test mode.
 4. **General release.** Self-serve sign-up, billing, quotas, SAML, SDK and
@@ -332,16 +353,23 @@ built, and it avoids the Slack and Google questions above.
 
 ## Open questions
 
-1. **Is the org really shared between developers?** Everything above assumes
-   yes.
-2. **Does the customer see Habitat?** This design shows it on the approval
-   page, since they own an org with us. Hiding it would mean the developer
-   acts for the customer, which is a different consent model.
-3. **Read-only first, or also actions such as posting to Slack?** Read-only
+1. **How much do we sync when a developer asks for only a slice?** Say
+   Northwind needs two Slack channels.
+   - *Only what the grants need.* Easy to justify to the customer. Onboarding
+     then starts with part of the data and a further sync.
+   - *The whole source, with the developer seeing only their slice.* Data is
+     ready at onboarding, but we store data nobody has asked for yet, and pay
+     for it. It also sits worst with vendor terms.
+   - *The admin chooses (recommended).* Sync what the grants need, with a
+     separate, unticked "Also keep the rest of Slack ready for Acme in
+     Habitat" on the approval page.
+2. **Read-only first, or also actions such as posting to Slack?** Read-only
    lets the pilot skip handing out credentials at all.
-4. **Who pays for a sync that two developers use?**
-5. **What happens to synced data when the last developer leaves?** I would
-   pause the sync, keep the data, and let the customer delete it.
+3. **Who pays for a sync that two developers use, or that only the customer's
+   future onboarding uses?**
+
+Settled by Decision 1: the customer sees Habitat on the approval page, because
+they own the org; and synced data is kept when the last developer leaves.
 
 [n1]: https://nango.dev/docs/guides/auth/overview.md
 [n2]: https://nango.dev/docs/guides/auth/setup.md
