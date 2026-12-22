@@ -1,6 +1,7 @@
 # App installations and signed assertions
 
-Status: draft for approval, 2026-12-22. The first piece of the
+Status: approved 2026-12-22, then corrected while planning (marked
+**(corrected)**). [Plan](../plans/2026-12-22-app-installations.md). The first piece of the
 [integrations platform](./2026-12-22-integrations-platform-architecture.md)
 (its Decision 6). Choices I made that you did not state are marked **(call)**.
 
@@ -112,12 +113,16 @@ session. These are checked when it is made and again on use:
 - **No writes or management in configuration spaces** (`org.atgrp.meta`,
   `org.atgrp.members`), and never `installation` records. An app cannot change
   roles, members or its own access.
-- **`rpc:` scopes only for `RelationshipMethods`**, which the connector service
-  uses to set who reads a space. `ConfigureMethods` are too powerful, and
-  `MemberMethods` answer only to members, so they would not work.
+- **No `rpc:` scopes (corrected).** The connectors set who reads a space through
+  its member list, and pear decides that, and relationship methods called
+  directly, by whether the caller may manage the space. An `rpc:` scope would
+  add nothing, so asking for one is refused.
 - **Credential scopes for use only, never `manage`.** An app asks for a provider,
   as today; the stored scope names the connections picked at consent, so later
-  connections are not included by surprise.
+  connections are not included by surprise. Connections that members share with
+  the group's connectors are left out **(corrected)**: their scope cannot name
+  them in advance. The connector service design has to settle that before
+  Google Drive can move to an installation.
 
 Developer apps ask for reads. The connector service is ours and also writes. A
 developer app asking for write scopes is not blocked here; the platform decides
@@ -138,7 +143,9 @@ client metadata must list the JWT bearer grant type and publish a key.
    asks for one of these. The email also says who is signing in. It is only
    looked up at this point. A domain with no org ends the request with
    `org_not_found`.
-   Then the admin signs in as today.
+   Then the admin signs in as today, except that a new org's first person is let
+   through to sign-in, which makes them its admin **(corrected)**. Today's page
+   refuses anyone who is not already a member.
 2. Pear checks that they may install apps: a new method,
    `network.habitat.app.install`, added to `ConfigureMethods`, so admins hold it
    by default. A member who may only read data cannot install.
@@ -196,13 +203,14 @@ tokens, because every use is checked live anyway **(call)**.
 Fosite runs every handler that matches a grant type and fails on the first
 error, and it fetches a supplied `client_id` before any handler runs. So:
 
-- Our handler **replaces** the built-in JWT one and calls it for subjects that
-  are not groups, which keeps the built-in apps' path as it is.
-- Check 1 runs in `HandleToken`, before fosite sees the request. A `client_id`
+- `HandleToken` answers an assertion naming a group itself, before fosite sees
+  it **(corrected)**. Every other assertion goes to fosite, which keeps the
+  built-in apps' path as it is.
+- Check 1 runs first there. A `client_id`
   that differs from `iss` is refused there too.
 
 **Errors.** `invalid_grant`, with a `reason` the app can act on:
-`not_installed`, `paused`, `person_not_member`. Reasons are given only after
+`not_installed` (it was removed), `paused`, `person_not_member`. Reasons are given only after
 the signature is verified; before that the answer is a bare `invalid_grant`, so
 nobody can probe which apps an org uses. An installed app can learn whether an
 email belongs to a member. I accept that **(call)**.
@@ -229,7 +237,7 @@ group session. Each endpoint has to opt in:
 | Record, blob and repo reads, `getSnapshot`, `subscribe`, search in one space | Allowed, within the slice |
 | `listSpaces` | Allowed, once it filters by the slice. It ignores scopes today |
 | Creating, updating and deleting spaces; writing records | Allowed, where the slice says so |
-| Relationship methods, called directly | Allowed, for spaces the slice covers |
+| A space's member list; relationship methods called directly | Allowed, as far as the slice reads, writes or manages the space |
 | Credential use methods | Allowed, for the connections named |
 | Pear's MCP endpoint | Refused. It keeps only the caller's account |
 | Service auth, so every proxied call | Refused. Pear signs it as the bare group, and the receiver cannot tell it came from an app |
@@ -248,8 +256,8 @@ The stream already re-checks access for every page, so a removed app stops
 receiving events without disconnecting.
 
 The credential store's unused `ConsumerStatus` check is answered from the
-installation. Its audit names the client ID as consumer and the installation as
-actor.
+installation. Its audit names the client ID as consumer and no actor, because
+the actor field holds only accounts **(corrected)**.
 
 ### Asking as a person
 
@@ -259,7 +267,7 @@ A token with `person` reads a space only when all of these hold now:
 2. the person is still a member of the group; and
 3. the space's policy lets the person read it.
 
-It is **read-only**: no writes, management, relationships or credentials. It
+It is **read-only**: no writes, management or credentials. It
 cannot reach the person's own spaces or other orgs', because installations cover
 only this group's.
 
@@ -287,7 +295,7 @@ Northwind     Slack messages, GitHub issues   approved by dana@  12 Dec
 
 Removing an app stops access; it cannot recall what the app has already copied,
 and anyone the app shared a space with keeps that access. The confirmation says
-so. The second applies only to apps granted relationship methods.
+so. The second applies only to apps that may manage spaces.
 
 ## Known limits
 
@@ -315,6 +323,10 @@ Each step ships alone.
 3. The assertion grant, without `person`.
 4. `person`.
 5. The "Apps with access" page. No outside app may install before this ships.
+
+Before step 2, pear's MCP endpoint must stop ignoring a group session's scopes
+and authorizer. Otherwise an app's old group session could still read there after
+the app is removed. That fix is separate work.
 
 Build on the connectors branch once it lands. It already adds the client ID to
 group sessions and the credential use methods, and would conflict otherwise.
