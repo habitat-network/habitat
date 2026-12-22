@@ -108,7 +108,7 @@ What later onboarding adds:
   cover that by itself.
 - **Whoever approves first becomes admin of the company's permanent org.**
   That makes proving the domain more important, not less.
-- **"All their data" is only what was synced.** See open question 1.
+- **"All their data" is only what was synced.** See Decision 3.
 
 Rejected: a separate org per developer and customer. It is easier to isolate
 and matches Nango, but customers connect everything again for each developer,
@@ -150,6 +150,35 @@ since they use the same grants.
 └─────────────────────────────────────────────┘
 ```
 
+## Decision 3: the admin chooses how much is synced (decided)
+
+By default we sync only what the approved grants need. The approval page has a
+separate box, unticked, to also keep the rest of a source ready for the
+customer in Habitat.
+
+- **The choice belongs to the org and source, not to a developer's grant.** It
+  survives that developer leaving, and an admin can change it at any time in
+  the Habitat app.
+- **What is synced** is everything the grants cover, plus the whole source if
+  the box is ticked. A new grant widens it. When a grant goes, or the box is
+  unticked, the extra data stops updating and is kept until the customer
+  deletes it, as in Decision 1.
+- **Developers never learn the answer.** They see only what their grant covers,
+  and the console does not mention the rest.
+- **Onboarding offers it again** to customers who left it unticked.
+
+Rejected: always syncing only the slice, which leaves onboarding with partial
+data; and always syncing the whole source, which stores data nobody agreed to.
+
+Two consequences in code:
+
+- **Grants can already be this narrow.** A `space:` scope can name one space by
+  key, and a Slack channel's space key is its channel ID.
+- **Syncs cannot.** The Slack, GitHub and Drive connectors have no selection
+  setting; they mirror everything the connected account can reach. Selection
+  has to be built. Letting the admin pick channels or repositories also means
+  listing them on the approval page after the source is connected.
+
 ## Objects
 
 - **Team**: a developer company, its members and billing.
@@ -188,7 +217,9 @@ service.
 │  [ ] Drive    file names and text     [Connect]   │
 │ Actions it can take                               │
 │  [ ] Post to Slack                                │
-│ Habitat keeps this data in sync in Acme's org.    │
+│ Kept in Acme's own Habitat org                    │
+│  [ ] Also keep the rest of Slack and GitHub ready │
+│      for Acme. Northwind won't see it.            │
 │                            [Cancel]  [Approve]    │
 └───────────────────────────────────────────────────┘
 ```
@@ -272,6 +303,7 @@ last did, and Remove. That belongs in the Habitat app.
 | Revoke and pause an app | Not possible. Token revocation returns "not supported". | Blocking. P3 of the connectors design. |
 | Grants that outlive the admin | A session works only while the member who approved it stays and keeps the role. | An installation owned by the org. Reverses a "decided for now" limit in the connectors design. With several developers on one org, one departure would break them all. |
 | Two grants from one approval | One consent, one client. | An install page, or two linked consents to begin with. |
+| Choosing what is shared | Consent narrows credentials only. | Pick channels, repositories and so on, and the "keep the rest" box. |
 | Read-only credential use | `proxy` allows anything the token allows, and an un-narrowed scope covers future connections. | A read action, and grants to outside apps that always name connections. |
 | Sign-in | Google only. | Microsoft first, then SAML. Without it, Microsoft 365 companies cannot approve anything. |
 | Domain ownership | Unauthenticated claim; `createOrg` does not refuse public email domains itself. | Invited email, DNS proof, blocked public domains. |
@@ -286,7 +318,8 @@ each provider has to classify its own calls.
   OAuth client. The Habitat app then uses it like any other app. Two hosts
   must never sync the same org and source, as they would write the same
   spaces.
-- Start and stop syncs from the grants that need them.
+- Sync a chosen part of a source, and work out that part from the grants plus
+  the admin's choice (Decision 3). New work in every connector.
 - Report status, progress and errors in a form the console can show.
 - Publish source readers.
 
@@ -342,7 +375,8 @@ a connection would have to be private to that developer, which gives up
 2. **Pilot.** One developer, one source, a few customers. Platform service with
    customers, connect links, records and proxy. Console with Customers and
    Access. Linked consents and Google sign-in only. Check each customer's
-   approver by hand, since they become admin of the permanent org.
+   approver by hand, since they become admin of the permanent org. Sync by
+   selected repository, with the "keep the rest" box.
 3. **Usable by strangers.** Domain proof, Microsoft sign-in, read-only
    credentials, source readers, webhooks, logs, Issues, test mode.
 4. **General release.** Self-serve sign-up, billing, quotas, SAML, SDK and
@@ -353,20 +387,11 @@ built, and it avoids the Slack and Google questions above.
 
 ## Open questions
 
-1. **How much do we sync when a developer asks for only a slice?** Say
-   Northwind needs two Slack channels.
-   - *Only what the grants need.* Easy to justify to the customer. Onboarding
-     then starts with part of the data and a further sync.
-   - *The whole source, with the developer seeing only their slice.* Data is
-     ready at onboarding, but we store data nobody has asked for yet, and pay
-     for it. It also sits worst with vendor terms.
-   - *The admin chooses (recommended).* Sync what the grants need, with a
-     separate, unticked "Also keep the rest of Slack ready for Acme in
-     Habitat" on the approval page.
-2. **Read-only first, or also actions such as posting to Slack?** Read-only
-   lets the pilot skip handing out credentials at all.
-3. **Who pays for a sync that two developers use, or that only the customer's
-   future onboarding uses?**
+1. **Read-only first, or also actions such as posting to Slack?** I would start
+   read-only: the pilot can then skip handing out credentials at all.
+2. **Who pays for a sync?** I would charge each developer for the customers and
+   sources they have a grant on, even when two share one sync, and have Habitat
+   carry the cost of anything the admin opted into.
 
 Settled by Decision 1: the customer sees Habitat on the approval page, because
 they own the org; and synced data is kept when the last developer leaves.
