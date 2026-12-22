@@ -371,7 +371,7 @@ Desired readers, by spec:
 | spec                 | readers                                                                                                  |
 | -------------------- | -------------------------------------------------------------------------------------------------------- |
 | `coverage`           | `rules.viewers(user, workspace, "calls")`                                                                |
-| `calls`, not private | through the coverage of each of `people`, or of nobody in particular if there are none           |
+| `calls`, not private | through the coverage of each of `people`, or of nobody in particular if there are none                   |
 | `calls`, private     | `people` who `readsOwn` in the workspace                                                                 |
 | `scorecards`, `call` | the same as its `call`                                                                                   |
 | `scorecards`, others | the managers above `user`, them and `user`, or `user`; each only if they read `call`                     |
