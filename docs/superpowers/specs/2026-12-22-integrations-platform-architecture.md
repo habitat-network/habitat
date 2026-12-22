@@ -1,0 +1,364 @@
+# Integrations platform: architecture
+
+Status: draft for discussion, 2026-12-22. Not approved, nothing built. This
+sets the overall shape and the list of pieces; each piece gets its own design.
+
+Builds on the [external connectors design][connectors] (branch
+`claude/external-connectors-design`, "the connectors branch" below),
+[credential scopes](./2026-12-17-credential-scopes-design.md) and
+[credential providers](./2026-12-18-credential-providers-design.md).
+
+Choices I made that you did not state are marked **(call)**.
+
+[connectors]: https://github.com/habitat-network/habitat/blob/claude/external-connectors-design/docs/superpowers/specs/2026-12-15-external-connectors-design.md
+
+## Intent
+
+Let product developers use Habitat as their integrations backend. A developer
+adds a customer by domain. The customer approves access to a slice of their
+data over OAuth. The developer then gets two things without building either:
+working credentials for the customer's Slack, GitHub, Drive and so on, and
+those tools' data already synced. They manage it from a console like those of
+Nango, Merge and WorkOS.
+
+## Summary
+
+- **The customer owns the org, not the developer.** There is one Habitat org
+  per customer company. Several developers can hold separate grants on it.
+- **Pear stays the data and credential store and learns nothing about
+  developers.** A new **platform service** holds developer teams, API keys,
+  customer lists, sessions and webhooks. It is an ordinary OAuth client of
+  pear, with one client per developer app and environment.
+- **Connectors move out of the Habitat app** into their own service, because a
+  developer's customer may never open the Habitat app.
+- **Pear needs work first**, mainly revocation, grants that outlive the admin
+  who made them, read-only credential access, and sign-in beyond Google.
+- **Slack needs a legal answer before we build on it.** See "Vendor terms".
+
+## What the others do
+
+| | Nango | Merge | WorkOS | Habitat (proposed) |
+|---|---|---|---|---|
+| Customer is | Tags on a connection | Fields on a linked account | An organization with domains | An org the customer owns |
+| Unit of access | Connection | Linked account, one per category | Connected account, owned by a user or org | Grant: app × org, with scopes |
+| Customer approves through | Connect UI or link (30 min) | Merge Link, or Magic Link (up to 7 days) | Admin Portal link (5 min by API, 30 days from dashboard) | Hosted connect page or link |
+| Developer credential | Environment API key | API key + account token | API key | API key + org ID |
+| Raw credential access | Token or proxy | Not covered in the pages read | Token (Pipes) or relay | Token or proxy |
+| Synced data | Records with a cursor, provider-shaped | Common models, `modified_after` | None; Pipes is credentials only | Records with a cursor, provider-shaped |
+| Source permissions | None documented | Listed on files and folders | n/a | Mirrored per space |
+| Priced on | Connections + usage | Production linked accounts | Not researched | Open |
+
+Sources: Nango [overview][n1], [setup][n2], [tags][n3], [records][n4],
+[webhooks][n5], [pricing][n6]. Merge [linked accounts][m1], [Magic Link][m2],
+[sync practice][m3], [file object][m4], [pricing][m5]. WorkOS [Admin
+Portal][w1], [domain verification][w2], [Pipes][w3], [events][w4],
+[environments][w5].
+
+**Worth copying**
+
+- WorkOS: the organization as the main object, a developer-supplied
+  `external_id`, hosted setup links, and an ordered events API beside
+  webhooks, which arrive in no fixed order.
+- Nango: test and live environments that share nothing, reconnecting without
+  changing the connection ID, and a log of every operation per connection.
+- Merge: an Issues page that lists what is broken across customers, and
+  scopes with app-wide defaults.
+
+**Where we differ.** In all three, each developer's customer connects from
+scratch. Here a customer connects Slack to their own org once, and each
+further developer needs only approval. We also mirror who can see each item,
+which Nango does not document at all.
+
+## Decision 1: one org per customer, shared across developers
+
+You said "one org per downstream customer" and "a slice of that org's data". I
+read that as one Acme org that several developers have grants on. The code
+already points this way: an email domain maps to exactly one org
+(`internal/emaildomain/store.go`), though an org may have several domains.
+
+What follows from it:
+
+- **Adding a domain gives the developer nothing.** It creates a pending entry
+  in their list. The console must look the same whether or not Acme already
+  has an org, or it tells developers who our customers are.
+- **The pear org is created when the customer first signs in, not when the
+  developer types the domain (call).** Otherwise any developer can reserve
+  names. `createOrg` is unauthenticated today and its own design notes
+  squatting as unaddressed.
+- **A developer sees only their own grants.** Only the customer's admins see
+  every app with access.
+- **Data is synced once per org and source.** It stops when no app with a
+  grant needs it.
+
+The alternative, a separate org per developer and customer, is easier to
+isolate and matches Nango. It loses the "connect once" advantage, syncs the
+same Slack several times, and breaks the one-domain-one-org rule.
+
+## Decision 2: the platform sits in front of pear
+
+| Approach | For | Against |
+|---|---|---|
+| **A. Platform service as OAuth client (recommended)** | Developers use an API key and REST. Pear's scopes, consent and audit apply unchanged, per developer app. | A new service that holds sessions for every customer. |
+| B. Developers are pear OAuth clients themselves | Almost no new backend; purest atproto. | Each developer runs client metadata, PAR, PKCE and token refresh per customer. That is the work they are paying to avoid. |
+| C. Build developers and API keys into pear | One service. | A second permission system in pear, beside scopes and roles. |
+
+With A, the platform publishes client metadata for each app and environment,
+for example `https://connect.habitat.network/clients/<id>/metadata.json`.
+Consent at pear then shows the developer's name and logo, and pear's audit
+names the developer's app. B can be offered later to developers who want it,
+since they use the same grants.
+
+```
+ Developer's product            Customer's admin
+   │ API key, webhooks             │ hosted connect page
+   ▼                               ▼
+┌─────────────────────────────────────────────┐
+│ Platform service (new)                      │
+│ teams · apps · keys · customers · sessions  │
+│ REST API · webhooks · logs                  │      Console (new)
+└──────────────────┬──────────────────────────┘ ◀──  developers' UI
+                   │ OAuth, one client per app + environment
+                   ▼
+┌─────────────────────────────────────────────┐
+│ Pear                                        │
+│ orgs · roles · consent · credential store   │
+│ spaces and records · change log             │
+└──────────────────▲──────────────────────────┘
+                   │ OAuth, its own client
+┌──────────────────┴──────────────────────────┐
+│ Connector service (moved out of the app)    │ ◀── Slack, GitHub, Drive…
+└─────────────────────────────────────────────┘
+```
+
+## Objects
+
+- **Team**: a developer company, its members and billing.
+- **App**: one product of theirs. Holds name, logo, and the **access profile**:
+  the sources and data types it asks for by default.
+- **Environment**: `test` or `live` on an app. Each has its own OAuth client,
+  API keys, webhook endpoints and customers.
+- **Customer**: a domain plus the developer's `external_id`. Becomes linked to
+  an org DID after approval.
+- **Grant**: the scopes one environment holds on one org. Pear is the source
+  of truth; the platform keeps a copy for display.
+- **Connection**: an authorized account at a source, in pear's credential
+  store. Belongs to the org, so it survives any one developer's removal.
+- **Sync**: one connector running for one org.
+
+The first four live in the platform, the rest in pear or the connector
+service.
+
+## Adding a customer
+
+1. The developer adds `acme.com`, by console or API, and gets a connect link.
+   They can send it or embed it in their product.
+2. Acme's admin opens it and signs in with a work email at that domain.
+3. One page asks for everything: the app, the data it wants, and any source
+   not connected yet. The admin connects those there.
+4. On approval pear records **two** grants: one for the connector service, if
+   it does not have one, and one for the developer's app.
+5. The first sync starts. The developer gets `customer.connected`, then
+   `sync.completed`.
+
+```
+┌ Northwind wants access to Acme ───────────────────┐
+│ Data it will read                                 │
+│  [x] Slack    channels and messages   Connected   │
+│  [x] GitHub   issues, pull requests   [Connect]   │
+│  [ ] Drive    file names and text     [Connect]   │
+│ Actions it can take                               │
+│  [ ] Post to Slack                                │
+│ Habitat keeps this data in sync in Acme's org.    │
+│                            [Cancel]  [Approve]    │
+└───────────────────────────────────────────────────┘
+```
+
+**Who may approve is a real gap.** Today the first person to sign in at a
+domain becomes the org's admin (`atgrp.Store.admit`). That is tolerable when
+Acme signs up by itself. It is not when developers send links to whoever they
+know there. Proposal **(call)**: the link is tied to one invited email, and
+proving the domain with a DNS record lets Acme's IT take over as admin. WorkOS
+uses the same DNS method.
+
+## Using the data and credentials
+
+```
+GET  /v1/customers/{id}/records?type=slack.message&cursor=…
+GET  /v1/customers/{id}/records/{record}/readers
+GET  /v1/customers/{id}/connections
+POST /v1/customers/{id}/connections/{conn}/proxy
+POST /v1/customers/{id}/connections/{conn}/token
+POST /v1/customers/{id}/connect-links
+GET  /v1/events?cursor=…
+```
+
+- **Records** wrap pear's `getSnapshot`, which already pages a change log
+  including deletes over plain HTTP. The log keeps only each record's latest
+  version, so readers converge on the current state but do not see history.
+- **Webhooks say that something changed, not what.** The developer then reads
+  from their cursor. Losing a webhook loses nothing.
+- **Records keep the source's shape**, as the connectors design decided. No
+  common models across sources in v1 **(call)**. Merge competes on those, and
+  they can be added on top later.
+- **Proxy is the default for credentials**; tokens only where the source
+  issues ones that expire.
+
+**The developer receives the whole org's view.** An app session reads as the
+org, so it sees every synced channel in its scopes, private ones included. The
+developer must filter for their own users, so we must give them the readers.
+That does not work yet: connectors grant access only to people with a Habitat
+identity, and at a developer's customer that may be just the admin. The full
+list, by source account, sits in the connector's private storage. Proposal
+**(call)**: connectors also publish each space's source readers as a record,
+with emails where the source gives them.
+
+## Console
+
+Sidebar: Home, Customers, Issues, Sources, Logs, Webhooks, API keys, Settings,
+with an app and test/live switch at the top.
+
+```
+Customers                                            [+ Add customer]
+Domain       ID        Slack     GitHub    Drive     Last sync
+acme.com     cus_81    Synced    Synced    Off       2 min ago
+globex.com   cus_82    Synced    Reconnect –         3 h ago
+initech.com  cus_83    Invited, not approved yet     –
+
+acme.com
+ Overview | Access | Connections | Records | Logs
+ Access     read  slack: channels, messages     approved by dana@ 12 Dec
+            read  github: issues, pull requests approved by dana@ 12 Dec
+            not granted  drive
+```
+
+- **Customer → Access** answers "which apps have granted access to what". I
+  read "apps" as sources such as Slack. Other developers' access is never
+  shown.
+- **Issues** collects what needs action: reconnects, failing syncs, declined
+  scopes, failing webhooks. Each offers a link to send to the customer.
+- **Sources** sets the access profile.
+- **Records** is a browser for debugging. Viewing customer data here should be
+  a separate team permission and be logged **(call)**.
+
+The customer needs a page too: every app with access, what it reads, when it
+last did, and Remove. That belongs in the Habitat app.
+
+## What to build
+
+### Pear
+
+| Piece | Today | Needed |
+|---|---|---|
+| Revoke and pause an app | Not possible. Token revocation returns "not supported". | Blocking. P3 of the connectors design. |
+| Grants that outlive the admin | A session works only while the member who approved it stays and keeps the role. | An installation owned by the org. Reverses a "decided for now" limit in the connectors design. With several developers on one org, one departure would break them all. |
+| Two grants from one approval | One consent, one client. | An install page, or two linked consents to begin with. |
+| Read-only credential use | `proxy` allows anything the token allows, and an un-narrowed scope covers future connections. | A read action, and grants to outside apps that always name connections. |
+| Sign-in | Google only. | Microsoft first, then SAML. Without it, Microsoft 365 companies cannot approve anything. |
+| Domain ownership | Unauthenticated claim; `createOrg` does not refuse public email domains itself. | Invited email, DNS proof, blocked public domains. |
+| Reading credentials by scope | `proxy`, `listUsable` and `verifyWebhook` are on the connectors branch. `getAccessToken` is designed, not built. | Merge the branch; add tokens. |
+
+Read-only is harder than allowing only GET: some sources read over POST, so
+each provider has to classify its own calls.
+
+### Connector service
+
+- Host the existing connector packages in their own Worker with their own
+  OAuth client. The Habitat app then uses it like any other app. Two hosts
+  must never sync the same org and source, as they would write the same
+  spaces.
+- Start and stop syncs from the grants that need them.
+- Report status, progress and errors in a form the console can show.
+- Publish source readers.
+
+### Platform service (new)
+
+- Teams, apps, environments, API keys, customers.
+- Hosted client metadata, connect links and the encrypted session store.
+- The REST API, events and signed webhooks with retries.
+- Logs, usage counts and rate limits per customer.
+- Same stack as the Habitat app **(call)**: TypeScript on Workers, D1, and a
+  Durable Object per grant to keep token refresh single-threaded.
+
+This store can act on every customer of every developer, so treat it like the
+credential store: encrypted, never readable from the console, audited.
+
+### Console and developer kit (new)
+
+- `typescript/apps/console`, reusing the shared UI components.
+- A TypeScript SDK, an embeddable connect button, and docs.
+- Test mode backed by the connectors branch's fake source, so a developer can
+  finish an integration before any real customer approves.
+
+## Vendor terms
+
+This is the largest risk outside our code. It needs a lawyer; the points below
+are only what the published pages say.
+
+- **Slack.** The [API terms][s1] bar apps offered to other organizations from
+  bulk-exporting messages and files without a further agreement, and from
+  using one organization's data to directly benefit "any third party". For
+  its Data Access and Real-Time Search APIs they also bar persistent copies
+  and indexes. A synced copy passed to a developer plausibly conflicts.
+- **Slack limits.** A commercial app outside the Marketplace gets [one
+  history request a minute, 15 messages each][s2]: at most 21,600 messages a
+  day. An app the customer creates for its own workspace gets 50+ requests a
+  minute of up to 1,000. The credential store already lets an org register its
+  own client, so that is the workable route technically, not a legal answer.
+- **Google.** Apps that handle restricted scopes on a server need a [security
+  assessment, renewed yearly][g1]. Which Drive and Gmail scopes we need
+  decides whether this applies.
+- GitHub, Notion, Salesforce and Gong terms are not checked.
+
+**Developers' own OAuth apps.** Nango and WorkOS let developers supply their
+own, for branding and to carry the vendor relationship. Our credential store
+rules this out today. I would leave it out of v1, but expect the request. Such
+a connection would have to be private to that developer, which gives up
+"connect once" for it.
+
+## Order of work
+
+1. **Foundations.** Land the connectors branch. Add revoke, pause and
+   org-owned installations. Move connectors into their own service.
+2. **Pilot.** One developer, one source, a few customers. Platform service with
+   customers, connect links, records and proxy. Console with Customers and
+   Access. Linked consents and Google sign-in only.
+3. **Usable by strangers.** Domain proof, Microsoft sign-in, read-only
+   credentials, source readers, webhooks, logs, Issues, test mode.
+4. **General release.** Self-serve sign-up, billing, quotas, SAML, SDK and
+   docs, embedded connect.
+
+For the pilot I would use GitHub, once its terms are checked. It is already
+built, and it avoids the Slack and Google questions above.
+
+## Open questions
+
+1. **Is the org really shared between developers?** Everything above assumes
+   yes.
+2. **Does the customer see Habitat?** This design shows it on the approval
+   page, since they own an org with us. Hiding it would mean the developer
+   acts for the customer, which is a different consent model.
+3. **Read-only first, or also actions such as posting to Slack?** Read-only
+   lets the pilot skip handing out credentials at all.
+4. **Who pays for a sync that two developers use?**
+5. **What happens to synced data when the last developer leaves?** I would
+   pause the sync, keep the data, and let the customer delete it.
+
+[n1]: https://nango.dev/docs/guides/auth/overview.md
+[n2]: https://nango.dev/docs/guides/auth/setup.md
+[n3]: https://nango.dev/docs/guides/auth/connection-tags-configuration-metadata.md
+[n4]: https://nango.dev/docs/guides/syncs/records-cache.md
+[n5]: https://nango.dev/docs/guides/platform/webhooks-from-nango.md
+[n6]: https://nango.dev/pricing
+[m1]: https://docs.merge.dev/merge-unified/platform-and-account-metadata/linked-accounts
+[m2]: https://docs.merge.dev/merge-unified/authentication/magic-link.md
+[m3]: https://docs.merge.dev/merge-unified/reading-data/syncing-best-practices.md
+[m4]: https://docs.merge.dev/merge-unified/filestorage/common-models/files/the-file-object.md
+[m5]: https://www.merge.dev/pricing/unified
+[w1]: https://workos.com/docs/admin-portal/guide.md
+[w2]: https://workos.com/docs/domain-verification
+[w3]: https://workos.com/docs/pipes
+[w4]: https://workos.com/docs/events/data-syncing
+[w5]: https://workos.com/docs/authkit/environments.md
+[s1]: https://slack.com/terms-of-service/api
+[s2]: https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps
+[g1]: https://support.google.com/cloud/answer/13465431
