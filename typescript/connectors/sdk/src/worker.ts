@@ -20,6 +20,7 @@ export * from "./group-object.ts";
 export * from "./credentials.ts";
 export * from "./webhook.ts";
 export * from "./shared-webhook.ts";
+export * from "./shared-connections.ts";
 
 /** The connector's two queues, by lane. */
 export type LaneQueues<B = unknown> = Record<Lane, Queue<Envelope<B>>>;

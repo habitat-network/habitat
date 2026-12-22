@@ -1,12 +1,14 @@
 import type { DidString } from "@atproto/syntax";
 import {
   ConnectorRegistry,
+  fromRpcError,
   type LaneQueues,
 } from "@habitat-network/connector-sdk/worker";
 import type { FetchHandler } from "@habitat-network/connector-sdk";
 import {
   createNotionConnector,
   memberConnections,
+  NOTION_PROVIDER,
   syncPoll,
   syncStart,
   type NotionBody,
@@ -77,7 +79,11 @@ export async function notionSharedMembers(
     env,
     org,
   ) as unknown as DurableObjectStub<NotionConnectorGroup>;
-  const all = memberConnections(await stub.notionConnections());
+  const all = memberConnections(
+    await stub.sharedConnections(NOTION_PROVIDER).catch((err: unknown) => {
+      throw fromRpcError(err);
+    }),
+  );
   const seen = new Map<string, SharedMember>();
   for (const c of all) {
     if (!seen.has(c.member)) {
