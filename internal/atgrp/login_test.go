@@ -1,6 +1,7 @@
 package atgrp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -55,6 +56,18 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 		ctx, MembersSpace(group), group, habitat_syntax.AppAccessCollection, rkey,
 	)
 	require.NoError(t, err)
+	require.Equal(t, clientID, record.Value["clientId"])
 	require.Equal(t, []any{"atproto", "space:*"}, record.Value["scopes"])
 	require.Error(t, store.RecordAppAccess(ctx, group, "", nil), "an empty client ID")
+
+	// A loopback client ID carries its scopes, so it can be longer than a
+	// record key; the approval is still recorded.
+	longClientID := "http://localhost?scope=" + strings.Repeat("a", 1000)
+	require.NoError(t, store.RecordAppAccess(ctx, group, longClientID, []string{"atproto"}))
+	rkey, err = habitat_syntax.AppAccessRkey(longClientID)
+	require.NoError(t, err)
+	_, err = repo.GetRecord(
+		ctx, MembersSpace(group), group, habitat_syntax.AppAccessCollection, rkey,
+	)
+	require.NoError(t, err)
 }
