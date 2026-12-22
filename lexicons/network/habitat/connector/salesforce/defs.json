@@ -1,0 +1,59 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.defs",
+  "defs": {
+    "attributes": {
+      "type": "object",
+      "description": "What Salesforce says of a record beside its fields.",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "The object's API name, such as Account or Invoice__c."
+        },
+        "url": {
+          "type": "string",
+          "description": "The record's path in Salesforce's REST API."
+        }
+      }
+    },
+    "address": {
+      "type": "object",
+      "description": "A Salesforce compound address.",
+      "properties": {
+        "street": {
+          "type": "string"
+        },
+        "city": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "stateCode": {
+          "type": "string"
+        },
+        "postalCode": {
+          "type": "string"
+        },
+        "country": {
+          "type": "string"
+        },
+        "countryCode": {
+          "type": "string"
+        },
+        "latitude": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "longitude": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "geocodeAccuracy": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

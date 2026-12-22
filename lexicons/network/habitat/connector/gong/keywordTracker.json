@@ -1,0 +1,86 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.keywordTracker",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Gong keyword tracker's definition (GET /v2/settings/trackers). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the tracker's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["trackerId"],
+        "properties": {
+          "trackerId": {
+            "type": "string"
+          },
+          "trackerName": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "languageKeywords": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#trackerLanguageKeyword"
+            }
+          },
+          "affiliation": {
+            "type": "string"
+          },
+          "partOfQuestion": {
+            "type": "boolean"
+          },
+          "saidAt": {
+            "type": "string"
+          },
+          "saidAtInterval": {
+            "type": "integer"
+          },
+          "saidAtUnit": {
+            "type": "string"
+          },
+          "saidInTopics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filterQuery": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string"
+          },
+          "creatorUserId": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string"
+          },
+          "updaterUserId": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "trackerLanguageKeyword": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "includeRelatedForms": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

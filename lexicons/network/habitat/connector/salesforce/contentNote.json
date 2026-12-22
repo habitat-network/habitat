@@ -1,0 +1,96 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.contentNote",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A note in Salesforce's enhanced Notes. Mirrored from Salesforce's ContentNote object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "Content": {
+            "type": "string",
+            "description": "The path of the content in Salesforce's REST API, not the content."
+          },
+          "ContentModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ContentSize": {
+            "type": "integer"
+          },
+          "ContentSizeLong": {
+            "type": "integer"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "FileExtension": {
+            "type": "string"
+          },
+          "FileType": {
+            "type": "string"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsReadOnly": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LatestContentId": {
+            "type": "string",
+            "description": "A Salesforce record id (ContentBody)."
+          },
+          "LatestPublishedVersionId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SharingPrivacy": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TextPreview": {
+            "type": "string"
+          },
+          "Title": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

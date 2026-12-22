@@ -1,0 +1,43 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.callOutcome",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A call outcome a Gong user can choose, as set up for the company (GET /v2/call-outcomes). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is chosen by the connector: Gong gives an outcome no id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["callOutcome"],
+        "properties": {
+          "callOutcome": {
+            "type": "string"
+          },
+          "displayOrder": {
+            "type": "integer"
+          },
+          "connectStatus": {
+            "type": "string",
+            "knownValues": ["CONNECTED", "NOT_CONNECTED"]
+          },
+          "sentiment": {
+            "type": "string",
+            "knownValues": ["POSITIVE", "NEGATIVE", "NEUTRAL"]
+          },
+          "todoAction": {
+            "type": "string",
+            "knownValues": ["COMPLETE", "COMPLETE_AND_REMOVE"]
+          },
+          "automation": {
+            "type": "string",
+            "knownValues": ["MARK_AS_OPT_OUT"]
+          },
+          "category": {
+            "type": "string",
+            "knownValues": ["ANSWERED", "NOT_ANSWERED"]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.opportunitySplit",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A user's share of the credit for an opportunity. Mirrored from Salesforce's OpportunitySplit object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "ArchivedTerritoryName": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "HasOpportunityLineItemSplit": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "OpportunityId": {
+            "type": "string",
+            "description": "A Salesforce record id (Opportunity)."
+          },
+          "Split": {
+            "type": "string"
+          },
+          "SplitAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SplitNote": {
+            "type": "string"
+          },
+          "SplitOwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "SplitPercentage": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SplitTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id (OpportunitySplitType)."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Territory2Id": {
+            "type": "string",
+            "description": "A Salesforce record id (Territory2)."
+          }
+        }
+      }
+    }
+  }
+}

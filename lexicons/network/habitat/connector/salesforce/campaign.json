@@ -1,0 +1,285 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.campaign",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A marketing campaign. Mirrored from Salesforce's Campaign object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "ActualCost": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AmountAllOpportunities": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AmountWonOpportunities": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BriefId": {
+            "type": "string",
+            "description": "A Salesforce record id (Record)."
+          },
+          "BudgetedCost": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "CampaignImageId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CampaignMemberRecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id (RecordType)."
+          },
+          "CampaignStage": {
+            "type": "string"
+          },
+          "CreatedByID": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "EndDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "ExpectedResponse": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ExpectedRevenue": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyActualCost": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyAmountAllOpportunities": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyAmountWonOpportunities": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyBudgetedCost": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyExpectedRevenue": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyNumberOfContacts": {
+            "type": "integer"
+          },
+          "HierarchyNumberOfConvertedLeads": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyNumberOfLeads": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyNumberOfOpportunities": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyNumberOfResponses": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyNumberOfWonOpportunities": {
+            "type": "integer"
+          },
+          "HierarchyNumberSent": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "HierarchyTotalEmailsDelivered": {
+            "type": "integer"
+          },
+          "HierarchyTotalFormSubmissions": {
+            "type": "integer"
+          },
+          "HierarchyTotalFormViews": {
+            "type": "integer"
+          },
+          "HierarchyTotalLandingPageFormSubmissions": {
+            "type": "integer"
+          },
+          "HierarchyTotalLandingPageViews": {
+            "type": "integer"
+          },
+          "HierarchyUniqueEmailOpens": {
+            "type": "integer"
+          },
+          "HierarchyUniqueEmailTrackedLinkClicks": {
+            "type": "integer"
+          },
+          "HierarchyUniqueMarketingLinkClicks": {
+            "type": "integer"
+          },
+          "IsActive": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "LastActivityDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NumberOfContacts": {
+            "type": "integer"
+          },
+          "NumberOfConvertedLeads": {
+            "type": "integer"
+          },
+          "NumberOfLeads": {
+            "type": "integer"
+          },
+          "NumberOfOpportunities": {
+            "type": "integer"
+          },
+          "NumberOfResponses": {
+            "type": "integer"
+          },
+          "NumberOfWonOpportunities": {
+            "type": "integer"
+          },
+          "NumberSent": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "ParentCampaign": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id (Campaign)."
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "StartDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Status": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TenantId": {
+            "type": "string",
+            "description": "A Salesforce record id (PardotTenant)."
+          },
+          "TotalAmountAllOpportunities": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAmountAllWonOpportunities": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalEmailsDelivered": {
+            "type": "integer"
+          },
+          "TotalFormSubmissions": {
+            "type": "integer"
+          },
+          "TotalFormViews": {
+            "type": "integer"
+          },
+          "TotalLandingPageFormSubmissions": {
+            "type": "integer"
+          },
+          "TotalLandingPageViews": {
+            "type": "integer"
+          },
+          "TotalNumberofLeads": {
+            "type": "integer"
+          },
+          "TotalNumberofOpportunities": {
+            "type": "integer"
+          },
+          "TotalNumberofResponses": {
+            "type": "integer"
+          },
+          "TotalNumberofWonOpportunities": {
+            "type": "integer"
+          },
+          "Type": {
+            "type": "string"
+          },
+          "UniqueEmailOpens": {
+            "type": "integer"
+          },
+          "UniqueEmailTrackedLinkClicks": {
+            "type": "integer"
+          },
+          "UniqueMarketingLinkClicks": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

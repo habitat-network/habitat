@@ -1,0 +1,44 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.briefType",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A kind of brief Gong can write, as set up for a workspace (GET /v2/settings/briefs). It is the setting, not a generated brief. It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the brief's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["briefId"],
+        "properties": {
+          "briefId": {
+            "type": "string"
+          },
+          "briefName": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "creator": {
+            "type": "string"
+          },
+          "creatorUserId": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

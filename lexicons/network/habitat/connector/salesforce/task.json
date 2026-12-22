@@ -1,0 +1,181 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.task",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Salesforce task: a to-do or a logged call. Mirrored from Salesforce's Task object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "ActivityDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "CallDisposition": {
+            "type": "string"
+          },
+          "CallDurationInSeconds": {
+            "type": "integer"
+          },
+          "CallObject": {
+            "type": "string"
+          },
+          "CallType": {
+            "type": "string"
+          },
+          "CompletedDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ConnectionReceivedId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ConnectionSentId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "IsArchived": {
+            "type": "boolean"
+          },
+          "IsClosed": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsHighPriority": {
+            "type": "boolean"
+          },
+          "IsRecurrence": {
+            "type": "boolean"
+          },
+          "IsReminderSet": {
+            "type": "boolean"
+          },
+          "IsVisibleInSelfService": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (Group, User)."
+          },
+          "Priority": {
+            "type": "string"
+          },
+          "RecurrenceActivityId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RecurrenceDayOfMonth": {
+            "type": "integer"
+          },
+          "RecurrenceDayOfWeekMask": {
+            "type": "integer"
+          },
+          "RecurrenceEndDateOnly": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "RecurrenceInstance": {
+            "type": "string"
+          },
+          "RecurrenceInterval": {
+            "type": "integer"
+          },
+          "RecurrenceMonthOfYear": {
+            "type": "string"
+          },
+          "RecurrenceRegeneratedType": {
+            "type": "string"
+          },
+          "RecurrenceStartDateOnly": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "RecurrenceTimeZoneSidKey": {
+            "type": "string"
+          },
+          "RecurrenceType": {
+            "type": "string"
+          },
+          "ReminderDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Status": {
+            "type": "string"
+          },
+          "Subject": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TaskSubtype": {
+            "type": "string"
+          },
+          "TaskWhoIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "Type": {
+            "type": "string"
+          },
+          "WhatCount": {
+            "type": "integer"
+          },
+          "WhatId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "WhoCount": {
+            "type": "integer"
+          },
+          "WhoId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact, Lead)."
+          }
+        }
+      }
+    }
+  }
+}

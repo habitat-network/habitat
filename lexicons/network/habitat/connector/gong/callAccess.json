@@ -1,0 +1,35 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.callAccess",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The users given access to a call through Gong's API (POST /v2/calls/users-access). It leaves out those who can open the call through their permission profile or because someone shared it in Gong. It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the call's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["callId", "users"],
+        "properties": {
+          "callId": {
+            "type": "string"
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#userAccessDetails"
+            }
+          }
+        }
+      }
+    },
+    "userAccessDetails": {
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

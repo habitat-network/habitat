@@ -1,0 +1,407 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.account",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Salesforce account: a company or person the organization does business with. Mirrored from Salesforce's Account object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountNumber": {
+            "type": "string"
+          },
+          "AccountSource": {
+            "type": "string"
+          },
+          "ActivityMetricId": {
+            "type": "string",
+            "description": "A Salesforce record id (ActivityMetric)."
+          },
+          "ActivityMetricRollupId": {
+            "type": "string",
+            "description": "A Salesforce record id (ActivityMetricRollup)."
+          },
+          "AnnualRevenue": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "BillingCity": {
+            "type": "string"
+          },
+          "BillingCountry": {
+            "type": "string"
+          },
+          "BillingCountryCode": {
+            "type": "string"
+          },
+          "BillingGeocodeAccuracy": {
+            "type": "string"
+          },
+          "BillingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingPostalCode": {
+            "type": "string"
+          },
+          "BillingState": {
+            "type": "string"
+          },
+          "BillingStateCode": {
+            "type": "string"
+          },
+          "BillingStreet": {
+            "type": "string"
+          },
+          "ChannelProgramLevelName": {
+            "type": "string"
+          },
+          "ChannelProgramName": {
+            "type": "string"
+          },
+          "CleanStatus": {
+            "type": "string"
+          },
+          "CommerceCustomerReference": {
+            "type": "string"
+          },
+          "CommerceGroupReference": {
+            "type": "string"
+          },
+          "CommerceOrganizationReference": {
+            "type": "string"
+          },
+          "ConnectionReceivedId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ConnectionSentId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "DunsNumber": {
+            "type": "string"
+          },
+          "Fax": {
+            "type": "string"
+          },
+          "FirstName": {
+            "type": "string"
+          },
+          "Industry": {
+            "type": "string"
+          },
+          "IsBuyer": {
+            "type": "boolean"
+          },
+          "IsCustomerPortal": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsPartner": {
+            "type": "boolean"
+          },
+          "IsPersonAccount": {
+            "type": "boolean"
+          },
+          "IsPriorityRecord": {
+            "type": "boolean"
+          },
+          "Jigsaw": {
+            "type": "string"
+          },
+          "JigsawCompanyId": {
+            "type": "string"
+          },
+          "LastActivityDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastName": {
+            "type": "string"
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "MasterRecordId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "MiddleName": {
+            "type": "string"
+          },
+          "NaicsCode": {
+            "type": "string"
+          },
+          "NaicsDesc": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NumberOfEmployees": {
+            "type": "integer"
+          },
+          "OperatingHoursId": {
+            "type": "string",
+            "description": "A Salesforce record id (OperatingHours)."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "Ownership": {
+            "type": "string"
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "PersonActionCadenceAssigneeId": {
+            "type": "string",
+            "description": "A Salesforce record id (Group, User)."
+          },
+          "PersonActionCadenceId": {
+            "type": "string",
+            "description": "A Salesforce record id (ActionCadence)."
+          },
+          "PersonActionCadenceState": {
+            "type": "string"
+          },
+          "PersonAssistantName": {
+            "type": "string"
+          },
+          "PersonAssistantPhone": {
+            "type": "string"
+          },
+          "PersonBirthDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "PersonContactId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "PersonDepartment": {
+            "type": "string"
+          },
+          "PersonEmail": {
+            "type": "string"
+          },
+          "PersonEmailBouncedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "PersonEmailBouncedReason": {
+            "type": "string"
+          },
+          "PersonGenderIdentity": {
+            "type": "string"
+          },
+          "PersonHasOptedOutOfEmail": {
+            "type": "boolean"
+          },
+          "PersonHomePhone": {
+            "type": "string"
+          },
+          "PersonIndividualId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "PersonLeadSource": {
+            "type": "string"
+          },
+          "PersonMailingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "PersonMailingCity": {
+            "type": "string"
+          },
+          "PersonMailingCountryCode": {
+            "type": "string"
+          },
+          "PersonMailingGeocodeAccuracy": {
+            "type": "string"
+          },
+          "PersonMailingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PersonMailingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PersonMailingStreet": {
+            "type": "string"
+          },
+          "PersonMobilePhone": {
+            "type": "string"
+          },
+          "PersonOtherCity": {
+            "type": "string"
+          },
+          "PersonOtherCountryCode": {
+            "type": "string"
+          },
+          "PersonOtherLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PersonOtherLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PersonOtherPhone": {
+            "type": "string"
+          },
+          "PersonOtherStreet": {
+            "type": "string"
+          },
+          "PersonPronouns": {
+            "type": "string"
+          },
+          "PersonReportsToId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact)."
+          },
+          "PersonScheduledResumeDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "PersonTitle": {
+            "type": "string"
+          },
+          "Phone": {
+            "type": "string"
+          },
+          "PhotoUrl": {
+            "type": "string"
+          },
+          "Rating": {
+            "type": "string"
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Salutation": {
+            "type": "string"
+          },
+          "ShippingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "ShippingCity": {
+            "type": "string"
+          },
+          "ShippingCountry": {
+            "type": "string"
+          },
+          "ShippingCountryCode": {
+            "type": "string"
+          },
+          "ShippingGeocodeAccuracy": {
+            "type": "string"
+          },
+          "ShippingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingPostalCode": {
+            "type": "string"
+          },
+          "ShippingState": {
+            "type": "string"
+          },
+          "ShippingStateCode": {
+            "type": "string"
+          },
+          "ShippingStreet": {
+            "type": "string"
+          },
+          "Sic": {
+            "type": "string"
+          },
+          "SicDesc": {
+            "type": "string"
+          },
+          "Site": {
+            "type": "string"
+          },
+          "Suffix": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TickerSymbol": {
+            "type": "string"
+          },
+          "Tradestyle": {
+            "type": "string"
+          },
+          "Type": {
+            "type": "string"
+          },
+          "Website": {
+            "type": "string"
+          },
+          "YearStarted": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
