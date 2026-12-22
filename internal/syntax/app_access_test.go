@@ -14,7 +14,11 @@ func TestAppAccessRkey(t *testing.T) {
 		// Pinned, since changing the derivation orphans existing records.
 		rkey, err := AppAccessRkey(clientID)
 		require.NoError(t, err)
-		require.Equal(t, "sha256:91f0df295c5e62dd60aa43026d8e571ce2db9b092a10d2846b295ba572609318", rkey.String())
+		require.Equal(
+			t,
+			"sha256:91f0df295c5e62dd60aa43026d8e571ce2db9b092a10d2846b295ba572609318",
+			rkey.String(),
+		)
 	})
 
 	t.Run("distinct client ids produce distinct rkeys", func(t *testing.T) {
