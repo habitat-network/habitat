@@ -1,9 +1,12 @@
 // SalesforceStore across Durable Object RPC: one method that takes a store method's name and its
 // arguments, and the store as the connector sees it from a Worker.
 
+import type { ProgressHooks, SalesforceProgress } from "./progress.ts";
 import type { SalesforceStore } from "./store.ts";
 
-type StoreMethods = Omit<SalesforceStore, "now">;
+/** Of the store and of its progress, whose names are all different. */
+type StoreMethods = Omit<SalesforceStore, "now" | "progress"> &
+  Omit<SalesforceProgress, ProgressHooks>;
 
 /** SalesforceStore as seen across Durable Object RPC. */
 export type AsyncSalesforceStore = {
@@ -12,8 +15,43 @@ export type AsyncSalesforceStore = {
   ) => Promise<ReturnType<StoreMethods[M]>>;
 };
 
+/** Those of progress.ts. */
+const PROGRESS: Record<Exclude<keyof SalesforceProgress, ProgressHooks>, true> = {
+  pause: true,
+  resume: true,
+  paused: true,
+  expire: true,
+  syncLinks: true,
+  learned: true,
+  putAside: true,
+  setOrgName: true,
+  orgNames: true,
+  beginRound: true,
+  round: true,
+  endRound: true,
+  nextTurns: true,
+  described: true,
+  savePage: true,
+  failListing: true,
+  restartListing: true,
+  describeSoon: true,
+  listingErrors: true,
+  nextPlacing: true,
+  finishObject: true,
+  trying: true,
+  tried: true,
+  placingErrors: true,
+  lossesToPlace: true,
+  placedLosses: true,
+  held: true,
+  usersToRead: true,
+  saveUsers: true,
+  people: true,
+};
+
 /** Every method a caller may name; a record, so that leaving one out does not compile. */
 const METHODS: Record<keyof AsyncSalesforceStore, true> = {
+  ...PROGRESS,
   org: true,
   setOrg: true,
   objects: true,
@@ -78,8 +116,9 @@ export function callStore(store: SalesforceStore, method: string, args: unknown[
   if (!Object.hasOwn(METHODS, method)) {
     throw new TypeError(`SalesforceStore has no method ${method}`);
   }
-  const run = store[method as keyof AsyncSalesforceStore] as (...a: unknown[]) => unknown;
-  return run.apply(store, args);
+  const of = Object.hasOwn(PROGRESS, method) ? store.progress : store;
+  const run = (of as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!;
+  return run.apply(of, args);
 }
 
 /** An AsyncSalesforceStore that sends each call, by name, through `call`. */

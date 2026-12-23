@@ -32,6 +32,7 @@ import {
 import { bits, type Bits } from "./bits.ts";
 import { collectionOf, recordValue, type Describe } from "./objects.ts";
 import { planObject, type Change, type Home, type Lot, type Plan, type Space } from "./plan.ts";
+import { REFUSED_MS } from "./progress.ts";
 import {
   batches,
   bytesOf,
@@ -58,11 +59,6 @@ const FETCH = 200;
  * records tried, one by one, to see whether a connection or a space works at all.
  */
 const MAX_TRIES = 3;
-/**
- * A session refused again after this long is taken for ended. Longer than a tick places, so it is
- * in a later one: pear may hand on a refusal while it waits to renew the token.
- */
-const REFUSED_MS = 5 * 60_000;
 /**
  * After this long nobody new waits for what only a connection that fetches nothing could fetch. The
  * last failure is to be as recent: one alone, long ago, says nothing of now.
@@ -890,6 +886,7 @@ class Placement {
       // They see fewer fields than the view has. Until that is known (describe), they still read
       // its spaces, so nothing that others fetch may go in there.
       this.blind.add(slot);
+      await this.run.store.describeSoon(slot, this.object);
       this.warnOfFetch();
     }
     if (!this.stopped) await this.failed(slot);

@@ -15,9 +15,11 @@ import {
   type SharedSources,
 } from "@habitat-network/connector-sdk";
 
+import { refreshConnections } from "./connections.ts";
 import { NS } from "./objects.ts";
 import { placeObject } from "./place.ts";
-import { queueApply, runAll, spaceOf, type Run } from "./run.ts";
+import { roundStep } from "./rounds.ts";
+import { isOver, pauseFor, queueApply, runAll, spaceOf, type Run } from "./run.ts";
 import { placeSchemas, removeObject } from "./schemas.ts";
 import { SalesforceClient } from "./source.ts";
 import type { AsyncSalesforceStore } from "./store-rpc.ts";
@@ -49,6 +51,10 @@ export function identitiesSet(map: Record<string, Did>): Work[] {
 
 /** How long a tick places records; what is left is done by the next. */
 const TICK_MS = 2 * 60_000;
+/** From the start of one round to that of the next, at least. */
+const ROUND_MS = 60 * 60_000;
+/** Connections asked at once. */
+const PARALLEL = 4;
 
 /** Gives pear one space's stored readers. */
 async function applyReaders(
@@ -80,14 +86,15 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
   const identities = createIdentities({
     spaceType: IDENTITIES_SPACE_TYPE,
     collection: IDENTITY_COLLECTION,
+    users: (ctx) => o.store(ctx).people(),
     restage: async (ctx, changed) => queueApply(ctx, await ctx.state.stagedSpaces(changed)),
   });
 
-  async function newRun(ctx: GroupContext<"content">, more: () => boolean): Promise<Run> {
+  function newRun(ctx: GroupContext<"content">, more: () => boolean) {
     const store = o.store(ctx);
     const sources = o.sources(ctx);
-    const ids = new Map((await store.connections()).map((c) => [c.slot, c.id]));
-    return {
+    const ids = new Map<number, string>();
+    const run: Run = {
       ctx,
       store,
       now,
@@ -95,29 +102,54 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
       client: (slot) => new SalesforceClient(sources.fetch(ids.get(slot)!)),
       more,
     };
+    return {
+      run,
+      refresh: async () => {
+        try {
+          await refreshConnections(run, sources);
+        } finally {
+          for (const c of await store.connections()) ids.set(c.slot, c.id);
+        }
+      },
+    };
   }
 
-  /** Until there is a schedule, every tick places what is known to need it. */
+  /**
+   * Until there is a schedule, every tick runs the round as far as it gets, begins one when the last
+   * is an hour old, and places what is known to need it.
+   */
   async function tick(ctx: GroupContext<"content">): Promise<void> {
     let limited: RetryAfter | undefined;
-    const run = await newRun(ctx, () => !limited);
+    const { run, refresh } = newRun(ctx, () => !limited);
     const { store } = run;
     /** At Salesforce's limit, the other objects still take away what people lost. */
     const step = async (work: () => Promise<unknown>) => {
       try {
         await work();
       } catch (err) {
+        await pauseFor(run, err);
         if (!(err instanceof RetryAfter)) throw err;
         limited ??= err;
       }
     };
     try {
+      await step(refresh);
+      const last = await store.round();
+      const isOld = !last || (last.finishedAt !== undefined && now() - last.startedAt >= ROUND_MS);
+      if (isOld && (await store.org()) !== undefined) await store.beginRound();
+      let over = false;
+      while (!over && !isOver(run)) {
+        await step(async () => (over = await roundStep(run, PARALLEL)));
+      }
       const chosen = await store.objects();
       const lists = [store.spaces(), store.dyingSpaces(), store.schemaSpaces()];
       const all = (await Promise.all(lists)).flat();
       const gone = new Set(all.map((s) => s.object).filter((name) => !chosen.includes(name)));
+      // Losses alone where someone's new view is to be listed first.
+      const held = new Set(await store.held());
+      const quiet: Run = { ...run, more: () => false };
       const steps = [
-        ...chosen.map((object) => () => placeObject(run, object, "changed")),
+        ...chosen.map((o) => () => placeObject(held.has(o) ? quiet : run, o, "changed")),
         ...chosen.map((object) => () => placeSchemas(run, object)),
         ...[...gone].map((object) => () => removeObject(run, object)),
       ];

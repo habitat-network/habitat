@@ -2107,12 +2107,14 @@ describe("the handlers", () => {
     bed.store.setObjects([OPP]);
     const id = bed.record(OPP, { Amount: 1 }, "anna");
     await bed.listAll(OPP);
+    bed.calm();
     bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain();
     expect(amount(bed, "anna", id)).toEqual(["1"]);
     expect(bed.reads("anna", OPP)).toHaveLength(1);
     bed.store.setReaders([{ space: bed.store.spaces()[0]!.id, readers: "" }]);
     bed.store.setObjects(["Account"]);
+    bed.calm();
     bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain();
     expect(bed.h.pear.spaces.size).toBe(0);
@@ -2129,6 +2131,7 @@ describe("the handlers", () => {
     for (const object of [OPP, "Account"]) await settle(bed, object);
     for (const id of [one!, two!]) bed.share(id, "ben", false);
     for (const object of [OPP, "Account"]) await bed.listAll(object);
+    bed.calm();
     failFetch(bed, "anna", "REQUEST_LIMIT_EXCEEDED", 403);
     bed.sf.requests.length = 0;
     bed.h.enqueue("content", { t: "tick" });

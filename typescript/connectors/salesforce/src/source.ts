@@ -11,7 +11,8 @@
 // Failures, of a call as a whole:
 // - 401, and 403 when the API is off for the member → SessionRefused, a
 //   ConnectionUnavailable: the connection reads nothing now.
-// - 403 REQUEST_LIMIT_EXCEEDED (the org's daily calls), 429, 503 → RateLimited.
+// - 403 REQUEST_LIMIT_EXCEEDED (the org's daily calls), 429 → LimitReached; 503 → RateLimited,
+//   which LimitReached is too.
 // - Another refusal with an error code → SalesforceRefused.
 // - Anything else → Error, and pear's own errors as they are.
 // A part of a Composite request that fails is that part's `error`, unless
@@ -78,6 +79,9 @@ export class SessionRefused extends ConnectionUnavailable {
     this.name = "SessionRefused";
   }
 }
+
+/** The org, or this member, made as many calls as Salesforce allows. */
+export class LimitReached extends RateLimited {}
 
 /** A record as a listing has it: its id and its SystemModstamp, as Salesforce writes them. */
 export interface Listed {
@@ -306,10 +310,12 @@ function failure(status: number, body: unknown, headers = new Headers()): Error 
   }
   const limit = codes.includes("REQUEST_LIMIT_EXCEEDED");
   if (limit || status === 429 || status === 503) {
-    return RateLimited.fromResponse(
+    const err = RateLimited.fromResponse(
       new Response(null, { headers }),
       limit ? LIMIT_RETRY_SECONDS : BUSY_RETRY_SECONDS,
     );
+    // 503 says that Salesforce is busy, or down.
+    return status === 503 && !limit ? err : new LimitReached(err.retryAfterSeconds, err.message);
   }
   const [first] = errors;
   if (first && status >= 400 && status < 500) {

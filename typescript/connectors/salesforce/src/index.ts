@@ -1,8 +1,11 @@
 export * from "./bits.ts";
+export { refreshConnections } from "./connections.ts";
 export * from "./handlers.ts";
 export * from "./objects.ts";
 export { placeObject } from "./place.ts";
 export * from "./plan.ts";
+export type { Pause } from "./progress.ts";
+export { roundStep } from "./rounds.ts";
 export { RECORDS_SPACE_TYPE, type Run } from "./run.ts";
 export { OBJECT_COLLECTION, placeSchemas, removeObject } from "./schemas.ts";
 export * from "./source.ts";

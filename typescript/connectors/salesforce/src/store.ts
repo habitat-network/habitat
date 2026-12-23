@@ -1,5 +1,6 @@
 // SalesforceStore: the connector's own tables, beside GroupState's in the group's database: the
 // connections, the field views, every known record with who reads it, and the spaces. Prefix sf_.
+// What is still to be asked of Salesforce, and how far that is, is in progress.ts.
 //
 // A record has two sets of connections. `listed` are those that Salesforce last said can read the
 // version we know (`stamp`); `target` are those who should read it in Habitat. A loss leaves both
@@ -29,6 +30,7 @@ import { bits, type Bits } from "./bits.ts";
 import { hasSlot, withoutSlot } from "./bits-sql.ts";
 import { DEFAULT_OBJECTS, usedOf, type Describe, type View } from "./objects.ts";
 import type { Change, Lot, Space } from "./plan.ts";
+import { SalesforceProgress } from "./progress.ts";
 import type { Listed } from "./source.ts";
 
 /** flags of a record: its copies are not as they should be. */
@@ -248,12 +250,15 @@ export class SalesforceStore {
   private readonly state: GroupState;
   /** The clock, for what is timed. */
   readonly now: () => number;
+  /** What is still to be asked of Salesforce. By RPC its methods are called like these. */
+  readonly progress: SalesforceProgress;
 
   constructor(sql: Sql, state: GroupState, now: () => number = Date.now) {
     this.sql = sql;
     this.state = state;
     this.now = now;
     for (const stmt of SCHEMA) this.sql.exec(stmt);
+    this.progress = new SalesforceProgress(sql, this);
   }
 
   // ---- Settings -------------------------------------------------------------
@@ -280,6 +285,7 @@ export class SalesforceStore {
     // In no view, no space takes records of the new org.
     this.sql.exec("UPDATE sf_spaces SET view = ''");
     for (const t of ["sf_slot_views", "sf_views", "sf_describes"]) this.sql.exec(`DELETE FROM ${t}`);
+    this.progress.restart();
   }
 
   /** The objects chosen to be mirrored. */
@@ -296,6 +302,8 @@ export class SalesforceStore {
       for (const slot of bits.slots(this.viewers(object))) this.leaveView(object, slot);
       this.sql.exec(`DELETE FROM sf_records WHERE object = ? AND ${IN_NO_SPACE}`, object);
     }
+    this.progress.forgetObjects(dropped);
+    this.progress.fill();
   }
 
   // ---- Connections and their views ------------------------------------------
@@ -428,6 +436,7 @@ export class SalesforceStore {
    */
   loseConnection(slot: number): void {
     for (const object of this.viewedBy(slot)) this.leaveView(object, slot);
+    this.progress.ended(slot);
   }
 
   /** Every live connection, by slot. */
@@ -479,6 +488,7 @@ export class SalesforceStore {
         dropped,
       );
     }
+    if (had?.hash !== view.hash) this.progress.viewChanged(object, slot, !had?.hash);
     this.saveView(slot, object, view, d);
     if (had?.hash && had.hash !== view.hash) {
       this.dropUnusedViews(object);
@@ -1328,6 +1338,7 @@ export class SalesforceStore {
     // Its slot is never used again, so nothing needs to know of the bits it left.
     this.sql.exec("DELETE FROM sf_slot_views WHERE slot = ?", slot);
     this.sql.exec("DELETE FROM sf_connections WHERE slot = ?", slot);
+    this.progress.forgetConnection(slot);
   }
 
   private viewedBy(slot: number): string[] {
@@ -1364,6 +1375,7 @@ export class SalesforceStore {
       object,
       slot,
     );
+    this.progress.viewLost(object, slot);
     this.leaveSpaces(object, slot);
     this.dropUnusedViews(object);
     // What was owed only for this connection's sake is owed no more.
@@ -1463,7 +1475,8 @@ export class SalesforceStore {
       if (had) this.rewriteView(object, view.hash);
     }
     if (!d) return;
-    const describer = had?.describer ?? undefined;
+    // After renameView what is kept is of the old fields, whoever described it.
+    const describer = had?.fields === fields ? (had.describer ?? undefined) : undefined;
     const taken =
       describer !== undefined &&
       describer !== slot &&

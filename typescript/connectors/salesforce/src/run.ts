@@ -14,7 +14,7 @@ import {
 
 import { NS } from "./objects.ts";
 import type { Space } from "./plan.ts";
-import type { SalesforceClient } from "./source.ts";
+import { LimitReached, type SalesforceClient } from "./source.ts";
 import type { AsyncSalesforceStore } from "./store-rpc.ts";
 
 export const RECORDS_SPACE_TYPE = `${NS}.records`;
@@ -88,6 +88,23 @@ export async function queueApply(ctx: GroupContext, keys: string[]): Promise<voi
 export const halts = (err: unknown) =>
   err instanceof RetryAfter ||
   (err instanceof PearError && (err.status === 429 || err.error === "NotAuthorized"));
+
+/** What may be logged or shown of an error: the message of a refusal can hold values. */
+export function reasonOf(err: unknown): string {
+  const { code, error, message } = err as { code?: unknown; error?: unknown; message?: string };
+  return String(code ?? error ?? message).slice(0, 300);
+}
+
+/**
+ * While the group may use no connection, or the org's calls are used up, nobody can be listed, and
+ * the time their last listing lasts stands still. Any other error is no reason for that.
+ */
+export async function pauseFor(run: Run, err: unknown): Promise<void> {
+  if (err instanceof LimitReached) await run.store.pause("limit");
+  if (err instanceof PearError && err.error === "NotAuthorized") {
+    await run.store.pause("notAuthorized");
+  }
+}
 
 /**
  * Runs each, though others fail, then throws the first failure: one space pear refuses must not
