@@ -6,8 +6,10 @@
 // IAP is enabled on the Cloud Run service itself (no load balancer):
 // https://cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run
 // Only the principals in var.riverui_accessors get through. This project has no
-// organization, so the first time IAP is turned on it may need the OAuth consent
-// screen configured (audience External) in the console; see that page's limitations.
+// organization, so IAP needs an OAuth client of ours ("Empty Google Account OAuth
+// client ID(s)/secret(s)" until it has one). The client is made in the console and
+// kept in the Secret Manager secret below; riverui-iap-oauth.sh stores it and points
+// IAP at it, so the client secret never enters Terraform state.
 
 variable "riverui_accessors" {
   description = "Principals allowed through IAP to River UI, such as \"user:someone@example.com\" or \"group:ops@example.com\". Set it in an uncommitted *.auto.tfvars file."
@@ -39,6 +41,17 @@ resource "google_artifact_registry_repository" "ghcr" {
     common_repository {
       uri = "https://ghcr.io"
     }
+  }
+}
+
+// The OAuth client IAP signs people in with: the client's JSON as downloaded from
+// Google Auth Platform > Clients. Only the secret lives here; its versions are added
+// by riverui-iap-oauth.sh, so the value stays out of state like pear's secrets.
+resource "google_secret_manager_secret" "riverui_iap_oauth_client" {
+  secret_id = "riverui-iap-oauth-client"
+
+  replication {
+    auto {}
   }
 }
 
