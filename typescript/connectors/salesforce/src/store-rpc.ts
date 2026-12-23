@@ -1,6 +1,7 @@
 // SalesforceStore across Durable Object RPC: one method that takes a store method's name and its
 // arguments, and the store as the connector sees it from a Worker.
 
+import type { AllowanceHooks, SalesforceAllowance } from "./allowance.ts";
 import type { EditsHooks, SalesforceEdits } from "./edits.ts";
 import type { ProgressHooks, SalesforceProgress } from "./progress.ts";
 import type { SalesforceStore } from "./store.ts";
@@ -8,10 +9,11 @@ import type { SalesforceStore } from "./store.ts";
 /** What the parts of the store call of each other. */
 type StoreHooks = "edited" | "giveUpOn" | "waiting" | "unasked" | "nextNumber";
 
-/** Of the store, its progress and its edits, whose names are all different. */
-type StoreMethods = Omit<SalesforceStore, "now" | "progress" | "edits" | StoreHooks> &
+/** Of the store and its parts, whose names are all different. */
+type StoreMethods = Omit<SalesforceStore, "now" | "progress" | "edits" | "schedule" | StoreHooks> &
   Omit<SalesforceProgress, ProgressHooks> &
-  Omit<SalesforceEdits, EditsHooks>;
+  Omit<SalesforceEdits, EditsHooks> &
+  Omit<SalesforceAllowance, AllowanceHooks>;
 
 /** SalesforceStore as seen across Durable Object RPC. */
 export type AsyncSalesforceStore = {
@@ -32,12 +34,15 @@ const PROGRESS: Record<Exclude<keyof SalesforceProgress, ProgressHooks>, true> =
   limited: true,
   unlimited: true,
   aside: true,
+  states: true,
+  widest: true,
   resting: true,
   setOrgName: true,
   orgNames: true,
   beginRound: true,
   round: true,
   endRound: true,
+  roundTook: true,
   nextTurns: true,
   described: true,
   savePage: true,
@@ -65,6 +70,7 @@ const EDITS: Record<Exclude<keyof SalesforceEdits, EditsHooks>, true> = {
   question: true,
   beginPoll: true,
   lastPoll: true,
+  polledAt: true,
   polledTo: true,
   pollErrors: true,
   bestSlot: true,
@@ -76,10 +82,33 @@ const EDITS: Record<Exclude<keyof SalesforceEdits, EditsHooks>, true> = {
   checkFailed: true,
 };
 
+/** Those of allowance.ts. */
+const ALLOWANCE: Record<Exclude<keyof SalesforceAllowance, AllowanceHooks>, true> = {
+  calls: true,
+  callSent: true,
+  callRefused: true,
+  sawUsage: true,
+  setPollsShort: true,
+  pollTime: true,
+  startPoll: true,
+  want: true,
+  wanted: true,
+  startRound: true,
+  numberNext: true,
+  takeTick: true,
+  inTurn: true,
+  setTurn: true,
+  applyAgain: true,
+  listIsOld: true,
+  saveList: true,
+  list: true,
+};
+
 /** Every method a caller may name; a record, so that leaving one out does not compile. */
 const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   ...PROGRESS,
   ...EDITS,
+  ...ALLOWANCE,
   org: true,
   setOrg: true,
   objects: true,
@@ -144,8 +173,10 @@ export function callStore(store: SalesforceStore, method: string, args: unknown[
   if (!Object.hasOwn(METHODS, method)) {
     throw new TypeError(`SalesforceStore has no method ${method}`);
   }
-  const isEdits = Object.hasOwn(EDITS, method);
-  const of = isEdits ? store.edits : Object.hasOwn(PROGRESS, method) ? store.progress : store;
+  let of: object = store;
+  if (Object.hasOwn(EDITS, method)) of = store.edits;
+  else if (Object.hasOwn(PROGRESS, method)) of = store.progress;
+  else if (Object.hasOwn(ALLOWANCE, method)) of = store.schedule;
   const run = (of as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!;
   return run.apply(of, args);
 }

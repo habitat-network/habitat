@@ -75,9 +75,12 @@ export const noAccess = (err: unknown): boolean =>
 
 /** Salesforce lets this member use its API no more: they, or their admin, must act. */
 export class SessionRefused extends ConnectionUnavailable {
-  constructor(message: string) {
+  /** Salesforce's errorCode, if it gave one. */
+  readonly code?: string;
+  constructor(message: string, code?: string) {
     super(message);
     this.name = "SessionRefused";
+    this.code = code;
   }
 }
 
@@ -315,7 +318,8 @@ function failure(status: number, body: unknown, headers = new Headers()): Error 
   const text = errors.map((e) => [e.code, e.message].filter(Boolean).join(": ")).join("; ");
   const what = `salesforce: HTTP ${status}${text ? ` ${text}` : ""}`;
   if (status === 401 || (status === 403 && codes.some((c) => SESSION.includes(c)))) {
-    return new SessionRefused(what);
+    const code = errors[0]?.code ?? codes.find((c) => SESSION.includes(c));
+    return new SessionRefused(what, code);
   }
   const limit = codes.includes("REQUEST_LIMIT_EXCEEDED");
   if (limit || status === 429 || status === 503) {
@@ -332,7 +336,7 @@ function failure(status: number, body: unknown, headers = new Headers()): Error 
 }
 
 /** Sforce-Limit-Info: "api-usage=18/100000", among other limits. */
-function usageOf(headers: Headers): Usage | undefined {
+export function usageOf(headers: Headers): Usage | undefined {
   const m = /(?:^|[;,\s])api-usage=(\d+)\/(\d+)/.exec(headers.get("sforce-limit-info") ?? "");
   return m ? { used: Number(m[1]), limit: Number(m[2]) } : undefined;
 }
@@ -344,7 +348,7 @@ const upstream = (err: unknown): err is PearError =>
 const tooLarge = (err: unknown): err is PearError => upstream(err) && /too large/.test(err.message);
 
 /** Whether pear or the connection refused before anything was sent to Salesforce. */
-const notSent = (err: unknown) =>
+export const notSent = (err: unknown) =>
   err instanceof ConnectionUnavailable || (err instanceof PearError && !upstream(err));
 
 function parsed(text: string): unknown {

@@ -35,12 +35,13 @@ const SCHEMA = [
     seen INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sf_pauses (reason TEXT PRIMARY KEY)`,
-  // The last round. number: goes up with each.
+  // The last round. number: goes up with each. took: how long the last one took that finished.
   `CREATE TABLE IF NOT EXISTS sf_round (
     id INTEGER PRIMARY KEY,
     number INTEGER NOT NULL,
     started INTEGER NOT NULL,
-    finished INTEGER
+    finished INTEGER,
+    took INTEGER
   )`,
   // account: the one it signed in as, by pear. known: whether Salesforce was asked since whose it is;
   // until then nothing else is asked through it. until: when it may be asked again, after it ended or
@@ -391,6 +392,28 @@ export class SalesforceProgress {
       .map((l) => l.slot);
   }
 
+  /** The connections told to wait, and those that listed something, or were found to see nothing. */
+  states(): { slot: number; waits: boolean; listed: boolean }[] {
+    return this.sql
+      .exec<{ slot: number; limited: number; listed: number }>(
+        `SELECT slot, limited, EXISTS (SELECT 1 FROM sf_listings l
+           WHERE l.slot = sf_links.slot AND (l.reach IS NOT NULL OR l.state = 'done')) AS listed
+         FROM sf_links ORDER BY slot`,
+      )
+      .map((l) => ({ slot: l.slot, waits: l.limited === 1, listed: l.listed === 1 }));
+  }
+
+  /** Of the connections that may be asked now, those that listed the most records, most first. */
+  widest(most: number): number[] {
+    const rows = this.sql.exec<{ slot: number; n: number }>(
+      "SELECT slot, SUM(IFNULL(reach, counted)) AS n FROM sf_listings GROUP BY slot",
+    );
+    const listed = new Map(rows.map((r) => [r.slot, r.n]));
+    return [...this.ready()]
+      .sort((a, b) => (listed.get(b) ?? 0) - (listed.get(a) ?? 0) || a - b)
+      .slice(0, most);
+  }
+
   /** Whether the whole org waits, so that there is nobody to ask now. */
   resting(): boolean {
     return this.paused().includes("limit") && this.ready().size === 0;
@@ -449,8 +472,15 @@ export class SalesforceProgress {
     const round = this.round();
     if (!round || round.finishedAt !== undefined || this.open().length > 0) return false;
     if (this.placings().some((p) => p.fresh !== null)) return false;
-    this.sql.exec("UPDATE sf_round SET finished = ?", this.store.now());
+    const now = this.store.now();
+    this.sql.exec("UPDATE sf_round SET finished = ?, took = ? - started", now, now);
     return true;
+  }
+
+  /** How long the last round took that came to its end, in ms. */
+  roundTook(): number | undefined {
+    const [r] = this.sql.exec<{ took: number | null }>("SELECT took FROM sf_round");
+    return r?.took ?? undefined;
   }
 
   /**

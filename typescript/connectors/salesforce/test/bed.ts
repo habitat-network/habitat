@@ -14,7 +14,12 @@ import {
 import { Harness, memorySql, type HarnessOptions } from "@habitat-network/connector-testkit";
 
 import { refreshConnections } from "../src/connections.ts";
-import { createSalesforceConnector, type SalesforceBody } from "../src/handlers.ts";
+import {
+  createSalesforceConnector,
+  type SalesforceBody,
+  type SalesforceOptions,
+  type TickLimits,
+} from "../src/handlers.ts";
 import { viewOf } from "../src/objects.ts";
 import { roundStep } from "../src/rounds.ts";
 import { spaceOf, type Run } from "../src/run.ts";
@@ -42,6 +47,8 @@ const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["nextPlacing", "lossesToPlace", "listingErrors", "placingErrors"] as const),
   ...(["usersToRead", "people", "nextEdited"] as const),
   ...(["lastPoll", "polledTo", "pollErrors", "bestSlot"] as const),
+  ...(["polledAt", "roundTook", "states", "widest", "calls", "pollTime", "wanted"] as const),
+  ...(["inTurn", "listIsOld", "list"] as const),
 ]);
 
 export interface Trouble {
@@ -101,15 +108,20 @@ export class Bed {
     fetch: (connection) => this.source(connection.replace(/^c-/, "")),
   };
   readonly connector: Connector<SalesforceBody>;
+  readonly options: SalesforceOptions;
+  /** What one tick may do, where a test wants something else than the connector. */
+  readonly limits: Partial<TickLimits> = {};
 
   /** With `inTime`, Salesforce has the clock of the connector, and stamps of whole seconds. */
   constructor({ inTime = false, ...opts }: HarnessOptions & { inTime?: boolean } = {}) {
     this.sf = new FakeSalesforce(inTime ? { now: () => this.clock, sameSecond: true } : {});
-    this.connector = createSalesforceConnector({
+    this.options = {
       store: () => this.remote,
       sources: () => this.sources,
       now: () => this.clock,
-    });
+      limits: this.limits,
+    };
+    this.connector = createSalesforceConnector(this.options);
     const { handleAccess, handleContent } = this.connector;
     this.h = new Harness<SalesforceBody>(
       {
@@ -119,6 +131,8 @@ export class Bed {
       {
         sql: this.sql,
         group: GROUP,
+        // Leases run out by the connector's clock.
+        now: () => this.clock,
         // Whoever has a connection, now or before: the store decides who of them reads.
         allowedReaders: () => [...this.sf.users.values()].map((u) => did(u.name)),
         ...opts,
@@ -172,7 +186,22 @@ export class Bed {
       this.alive();
       await ctx.enqueueAll(lane, bodies);
     };
-    return { ...ctx, pear, enqueueAll } as C;
+    const enqueue: C["enqueue"] = async (lane, body) => {
+      this.alive();
+      await ctx.enqueue(lane, body);
+    };
+    // A tick that died gives no lease back.
+    const state = Object.fromEntries(
+      Object.entries(ctx.state).map(([name, call]) => {
+        const run = call as (...args: unknown[]) => Promise<unknown>;
+        const alive = async (...args: unknown[]) => {
+          this.alive();
+          return run(...args);
+        };
+        return [name, alive];
+      }),
+    );
+    return { ...ctx, pear, enqueue, enqueueAll, state } as C;
   }
 
   revive(): void {
@@ -290,6 +319,8 @@ export class Bed {
       state.addIdentities(Object.fromEntries(this.live.map((n) => [this.user(n), did(n)]))),
     );
     this.store.progress.setOrgName(this.sf.org.id, this.sf.org);
+    const account = { name: "Account", label: "Account", custom: false, queryable: true };
+    this.store.schedule.saveList([account]);
     this.store.progress.beginRound();
     this.sql.exec("UPDATE sf_listings SET ask = 0, state = 'done'");
     this.sql.exec("UPDATE sf_placings SET fresh = NULL");

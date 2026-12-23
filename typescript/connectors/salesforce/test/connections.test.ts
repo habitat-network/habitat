@@ -95,7 +95,7 @@ describe("whose a connection is", () => {
 
   it("is asked only while there are calls and time", async () => {
     const bed = setup("anna", "ben");
-    let calls = 1;
+    let calls = 2;
     await refresh(bed, { more: () => calls-- > 0 });
     expect(asked(bed)).toEqual(["userinfo", ORG_NAME]);
     await refresh(bed, { until: bed.clock });

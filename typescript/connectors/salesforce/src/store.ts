@@ -27,6 +27,7 @@
 
 import type { Did, GroupState, Sql } from "@habitat-network/connector-sdk";
 
+import { SalesforceAllowance } from "./allowance.ts";
 import { bits, type Bits } from "./bits.ts";
 import { hasSlot, withoutSlot } from "./bits-sql.ts";
 import { isUnsettled, SalesforceEdits } from "./edits.ts";
@@ -120,7 +121,8 @@ const SCHEMA = [
   // version: when its readers last changed; applied: the version pear is known to have; given: the
   // last one pear may have, null if it was never about to be given any. missing: 1 when pear said it
   // has no such space, 2 when we are deleting it with all that is in it. schema: it holds its view's
-  // object record; holds: a hash of that record, '' when it is not known what is in it.
+  // object record; holds: a hash of that record, '' when it is not known what is in it. again: when
+  // pear was last given the readers it has.
   `CREATE TABLE IF NOT EXISTS sf_spaces (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
@@ -133,7 +135,8 @@ const SCHEMA = [
     given INTEGER,
     missing INTEGER NOT NULL DEFAULT 0,
     schema INTEGER NOT NULL DEFAULT 0,
-    holds TEXT NOT NULL DEFAULT ''
+    holds TEXT NOT NULL DEFAULT '',
+    again INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE INDEX IF NOT EXISTS sf_spaces_object ON sf_spaces (object)`,
   // Objects of which a full placement began and did not finish.
@@ -256,6 +259,8 @@ export class SalesforceStore {
   readonly progress: SalesforceProgress;
   /** What is still to be asked about edited records. The same. */
   readonly edits: SalesforceEdits;
+  /** The calls made, and what else the schedule keeps. The same. */
+  readonly schedule: SalesforceAllowance;
 
   constructor(sql: Sql, state: GroupState, now: () => number = Date.now) {
     this.sql = sql;
@@ -264,6 +269,7 @@ export class SalesforceStore {
     for (const stmt of SCHEMA) this.sql.exec(stmt);
     this.progress = new SalesforceProgress(sql, this);
     this.edits = new SalesforceEdits(sql, this);
+    this.schedule = new SalesforceAllowance(sql, this);
   }
 
   // ---- Settings -------------------------------------------------------------
@@ -291,6 +297,7 @@ export class SalesforceStore {
     this.sql.exec("UPDATE sf_spaces SET view = ''");
     for (const t of ["sf_slot_views", "sf_views", "sf_describes"]) this.sql.exec(`DELETE FROM ${t}`);
     this.progress.restart();
+    this.schedule.restart();
   }
 
   /** The objects chosen to be mirrored. */
@@ -1289,8 +1296,9 @@ export class SalesforceStore {
   applied(key: string, version: number): void {
     this.give(key, version);
     this.sql.exec(
-      "UPDATE sf_spaces SET applied = ? WHERE key = ? AND applied < ?",
+      "UPDATE sf_spaces SET applied = ?, again = ? WHERE key = ? AND applied < ?",
       version,
+      this.now(),
       key,
       version,
     );

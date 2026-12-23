@@ -2159,10 +2159,13 @@ describe("the handlers", () => {
     bed.sf.requests.length = 0;
     bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain(1);
-    expect(bed.h.failures).toMatchObject([{ error: { name: "RateLimited" } }]);
+    expect(bed.h.failures).toEqual([]);
+    expect(bed.store.progress.paused()).toEqual(["limit"]);
     expect(bed.sf.requests).toHaveLength(1);
     expect([bed.reads("ben", one!), bed.reads("ben", two!)]).toEqual([[], []]);
+    // The cron's next one goes on.
     bed.clock += 15 * 60_000;
+    bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain();
     expect([bed.reads("anna", one!).length, bed.reads("anna", two!).length]).toEqual([1, 1]);
   });

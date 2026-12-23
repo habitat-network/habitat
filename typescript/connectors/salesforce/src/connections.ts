@@ -121,6 +121,7 @@ export async function refreshConnections(run: Run, sources: SharedSources): Prom
       try {
         const about = await client(id).me();
         await store.learned(slot, about);
+        if (!run.more()) break;
         tried.add(about.org);
         // Its slot can be another now.
         const now = (await store.connections()).find((c) => c.id === id)!.slot;

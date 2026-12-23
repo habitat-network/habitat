@@ -45,7 +45,12 @@ const SCHEMA = [
     asked INTEGER NOT NULL DEFAULT 0,
     error TEXT
   )`,
-  `CREATE TABLE IF NOT EXISTS sf_last_poll (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)`,
+  // answered: when a connection last answered a poll, of the last one or one before.
+  `CREATE TABLE IF NOT EXISTS sf_last_poll (
+    id INTEGER PRIMARY KEY,
+    started INTEGER NOT NULL,
+    answered INTEGER
+  )`,
   // All but until are numbers of the count that questions have. heard: when something was last learned
   // of the object through the connection. answered: the last question about edits that it answered;
   // told: when such a question last failed, and until: when the next one may be asked. asked: the last
@@ -207,7 +212,8 @@ export class SalesforceEdits {
   beginPoll(): void {
     this.sql.exec("UPDATE sf_polls SET open = 1, tries = 0");
     this.sql.exec(
-      "INSERT OR REPLACE INTO sf_last_poll (id, started) VALUES (1, ?)",
+      `INSERT INTO sf_last_poll (id, started) VALUES (1, ?)
+       ON CONFLICT (id) DO UPDATE SET started = excluded.started`,
       this.store.now(),
     );
   }
@@ -215,6 +221,12 @@ export class SalesforceEdits {
   /** When the last poll began. */
   lastPoll(): number | undefined {
     return this.sql.exec<{ started: number }>("SELECT started FROM sf_last_poll")[0]?.started;
+  }
+
+  /** When a poll was last answered: one may begin and have no calls left to ask with. */
+  polledAt(): number | undefined {
+    const [row] = this.sql.exec<{ answered: number | null }>("SELECT answered FROM sf_last_poll");
+    return row?.answered ?? undefined;
   }
 
   /** Where the object's next poll starts, or goes on. Undefined before its first listing. */
@@ -314,6 +326,7 @@ export class SalesforceEdits {
     this.store.progress.worked(slot);
     this.store.worked(slot);
     this.store.edited(object, rows);
+    this.sql.exec("UPDATE sf_last_poll SET answered = ?", this.store.now());
     const last = rows.at(-1);
     const seen = last && last.stamp > p.seen ? last.stamp : p.seen;
     const began = p.began ?? at;

@@ -81,11 +81,15 @@ export async function queueApply(ctx: GroupContext, keys: string[]): Promise<voi
   await ctx.enqueueAll("access", bodies);
 }
 
+/** Another tick has the lease now: this one is to touch nothing more. */
+export class TickLost extends Error {}
+
 /**
  * Whether nothing more should be asked: the whole org waits, or the group's session may use none of
  * the connections. That one connection is told to wait does not get this far: see toldToWait.
  */
 export const halts = (err: unknown) =>
+  err instanceof TickLost ||
   err instanceof RetryAfter ||
   (err instanceof PearError && (err.status === 429 || err.error === "NotAuthorized"));
 

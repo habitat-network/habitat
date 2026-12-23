@@ -8,6 +8,7 @@ export { checkStep, pollStep } from "./poll.ts";
 export type { Pause } from "./progress.ts";
 export { roundStep } from "./rounds.ts";
 export { RECORDS_SPACE_TYPE, type Run } from "./run.ts";
+export * from "./schedule.ts";
 export { OBJECT_COLLECTION, placeSchemas, removeObject } from "./schemas.ts";
 export * from "./source.ts";
 export * from "./store-rpc.ts";
