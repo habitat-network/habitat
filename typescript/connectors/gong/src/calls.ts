@@ -251,16 +251,17 @@ async function mirror(
   const known = new Map((await store.call(idsOf(listed))).map((call) => [call.id, call]));
   const held = await heldCalls(store, listed);
   const isNew = (id: string) => !known.get(id)?.contentAt;
-  const wanted = listed.filter(({ metaData: { id } }) => {
-    // Not even read: that would cost requests on every run while it lasts. The first run after it
-    // finds the call as this one did.
-    if (held.has(id)) return false;
+  const toPlace = listed.filter(({ metaData: { id } }) => {
     if (isNew(id)) return true;
     const { key, contentAt } = known.get(id)!;
     if (pass.refresh && now - contentAt > REFRESH_MS) return true;
     // It came with its content, so it costs nothing; but one too large to keep still is.
     return content && key !== undefined;
   });
+  // Not even read: that would cost requests on every run while it lasts. The first run after it
+  // does, also one that lists without content: this one may be the last that sees it.
+  const wanted = toPlace.filter((call) => !held.has(call.metaData.id));
+  await store.owesContent(idsOf(toPlace.filter((call) => held.has(call.metaData.id))));
 
   // The calls that are mirrored, by where. A new one Gong does not return is not, nor one held
   // back: nor is its transcript to be.
@@ -275,6 +276,7 @@ async function mirror(
     for (const id of back) specs.delete(id);
     for (const call of placed) specs.set(call.metaData.id, specOf(call));
     await store.gotContent(idsOf(placed));
+    await store.owesContent([...back]);
   };
   if (content) await place(wanted);
   else {

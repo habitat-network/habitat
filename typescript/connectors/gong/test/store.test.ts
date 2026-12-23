@@ -28,8 +28,7 @@ function setup(now?: () => number) {
 /** Applies what is listed, as the access lane does. */
 function applyAll(store: GongStore) {
   for (const key of store.toApply(100)) {
-    store.willGive(key);
-    store.applied(key, store.readers(key)!.version);
+    store.applied(key, store.beginApply(key)!);
   }
 }
 
@@ -68,14 +67,14 @@ describe("readers", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
     expect(store.toApply(10)).toEqual(["stats/1"]);
-    store.applied("stats/1", store.readers("stats/1")!.version);
+    store.applied("stats/1", store.beginApply("stats/1")!);
     expect(store.toApply(10)).toEqual([]);
   });
 
   it("still lists a change made after the readers were read", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
-    const read = store.readers("stats/1")!.version;
+    const read = store.beginApply("stats/1")!;
     store.setReaders([row("stats/1", ["2"])]);
     store.applied("stats/1", read);
     expect(store.toApply(10)).toEqual(["stats/1"]);
@@ -127,7 +126,7 @@ describe("readers", () => {
     const { store } = setup();
     const add = () => store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
     add();
-    const old = store.readers("stats/1")!.version;
+    const old = store.beginApply("stats/1")!;
     store.dropSpaces(["stats/1"]);
     add();
     store.applied("stats/1", old);
@@ -217,6 +216,43 @@ describe("spaces", () => {
     expect(store.emptySpaces(10)).toEqual([]);
   });
 
+  it("stay while an apply may be under way, and are given readers again to end it", () => {
+    let now = 1e12;
+    const { store } = setup(() => now);
+    store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
+    expect(store.emptySpaces(10)).toEqual(["stats/1"]);
+    const first = store.beginApply("stats/1")!;
+    const second = store.beginApply("stats/1")!;
+    expect(second.gen).toBeGreaterThan(first.gen);
+    // Deleted in pear as they began, it is not forgotten either.
+    store.dropSpaces(["stats/1"]);
+    expect(store.readers("stats/1")).toBeDefined();
+    store.applied("stats/1", first);
+    expect(store.toApply(10)).toEqual([]);
+    expect(store.emptySpaces(10)).toEqual([]);
+    // The second was lost.
+    const [due] = store.toQueue();
+    expect(due!.key).toBe("stats/1");
+    store.queued([due!]);
+    expect(store.toQueue()).toEqual([]);
+    now += 10 * 60_000;
+    expect(store.toQueue()).toEqual([due]);
+    store.applied("stats/1", store.beginApply("stats/1")!);
+    expect([store.toQueue(), store.beginApply("stats/1")]).toEqual([[], undefined]);
+    expect(store.emptySpaces(10)).toEqual(["stats/1"]);
+    store.dropSpaces(["stats/1"]);
+    expect(store.readers("stats/1")).toBeUndefined();
+  });
+
+  it("have no apply under way once pear answered that one is missing", () => {
+    const { store } = setup();
+    const add = () => store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
+    add();
+    store.markMissing("stats/1", store.beginApply("stats/1")!.gen);
+    add();
+    expect(store.emptySpaces(10)).toEqual(["stats/1"]);
+  });
+
   it("never drops a coverage space", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("coverage/1:2"), spec: coverage("2") }]);
@@ -246,7 +282,7 @@ describe("waiting", () => {
     // Pear was never asked to give it readers, so nobody reads it.
     expect(waiting(store)).toBe(false);
     // Asked, but not known to have done it.
-    store.willGive("stats/1");
+    store.beginApply("stats/1");
     expect(waiting(store)).toBe(true);
     applyAll(store);
     expect(waiting(store)).toBe(false);
@@ -273,7 +309,7 @@ describe("willWrite", () => {
       { ...people(open, ["2"], [cover]), spec },
       { ...people(other, ["2"]), spec },
     ]);
-    for (const key of store.toApply(10)) store.willGive(key);
+    for (const key of store.toApply(10)) store.beginApply(key);
     applyAll(store);
     const write = (key: string) =>
       store.willWrite([{ collection: CALL, id: key, key, rkey: "a" }]);
@@ -287,6 +323,26 @@ describe("willWrite", () => {
     expect([write(open), write(other)]).toEqual([false, true]);
   });
 
+  it("refuses the spaces of a user whose member changed, before they are restaged", () => {
+    const { store, state } = setup();
+    state.setIdentities({ 1: A, 2: B });
+    for (const user of ["1", "2"]) {
+      store.addSpaces([{ ...row(`stats/${user}`, [user]), spec: stats(user) }]);
+    }
+    applyAll(store);
+    state.clearRestage(state.owedRestage());
+    const write = (user: string) =>
+      store.willWrite([{ collection: CALL, id: user, key: `stats/${user}`, rkey: "a" }]);
+    state.setIdentities({ 2: B });
+    expect([write("1"), write("2")]).toEqual([false, true]);
+    applyAll(store);
+    // Once for each change, though the restage is still owed.
+    expect(state.owedRestage().ids).toEqual(["1"]);
+    expect([write("1"), store.toQueue()]).toEqual([true, []]);
+    state.setIdentities({ 1: A, 2: B });
+    expect(store.toQueue().map((r) => r.key)).toEqual(["stats/1"]);
+  });
+
   it("goes on in a space made again with the readers pear had", () => {
     const { store } = setup();
     const add = (users: string[]) =>
@@ -294,7 +350,7 @@ describe("willWrite", () => {
     const write = () =>
       store.willWrite([{ collection: CALL, id: "a", key: "stats/1", rkey: "a" }]);
     add(["1"]);
-    store.willGive("stats/1");
+    store.beginApply("stats/1");
     applyAll(store);
     add(["1"]);
     expect(store.toApply(10)).toEqual(["stats/1"]);

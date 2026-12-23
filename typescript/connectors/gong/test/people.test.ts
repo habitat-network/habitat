@@ -542,7 +542,7 @@ describe("a first apply not known to have ended", () => {
     };
     t.onStore((method) => {
       change();
-      read = method === "readers";
+      read = method === "beginApply";
     });
     t.onPear((_, __, run) => {
       change();

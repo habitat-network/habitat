@@ -207,9 +207,10 @@ interface Listing {
 /** before runs ahead of every request: it paces and counts. */
 export class GongClient {
   private readonly source: SourceFetch;
-  private readonly before: () => Promise<void>;
+  private readonly before: (byCalls: boolean) => Promise<void>;
 
-  constructor(source: SourceFetch, before: () => Promise<void> = async () => {}) {
+  /** before: waited for before each request; byCalls: it names the calls it is about. */
+  constructor(source: SourceFetch, before: (byCalls: boolean) => Promise<void> = async () => {}) {
     this.source = source;
     this.before = before;
   }
@@ -519,7 +520,8 @@ export class GongClient {
       }
       if (params.size > 0) target += `?${params}`;
     }
-    await this.before();
+    const { callIds } = (body?.filter ?? {}) as { callIds?: string[] };
+    await this.before(callIds !== undefined);
     let res: Response;
     try {
       res = await this.source(target, {

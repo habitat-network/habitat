@@ -540,6 +540,22 @@ describe("what is asked for", () => {
     expect(t.where(id, TRANSCRIPT)).toHaveLength(1);
   });
 
+  it("has a pass without content read a change held back as it was to be written", async () => {
+    const t = await setup();
+    const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1", transcript: "hello" });
+    await t.run(recentPass);
+    t.gong.calls[0]!.content = { brief: "Changed." };
+    const key = await spaceKey(spec(["r1"]));
+    let writes = 0;
+    t.onPoint((when, what) => {
+      if (when === "before" && what === "willWrite" && ++writes === 1) t.store.touch([key]);
+    });
+    await t.run(recentPass);
+    expect(t.record(id)).toMatchObject({ content: { brief: "A brief." } });
+    await t.run(monthPass);
+    expect(t.record(id)).toMatchObject({ content: { brief: "Changed." } });
+  });
+
   it("places a call by what its content came with, if it was made private since listed", async () => {
     const t = await setup();
     const call = { primaryUserId: "r1", transcript: "hello", started: ago(3) };

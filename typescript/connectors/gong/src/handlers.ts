@@ -14,7 +14,7 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import { queueApply, tick, type PassName, type ScheduledPass } from "./schedule.ts";
-import { batches, IS_MEMBERSPACE, NS, runAll, spaceOf, type Spec } from "./spaces.ts";
+import { IS_MEMBERSPACE, NS, runAll, spaceOf, type Spec } from "./spaces.ts";
 import type { AsyncGongStore } from "./store.ts";
 
 export const IDENTITIES_SPACE_TYPE = `${NS}.identities`;
@@ -73,15 +73,11 @@ async function applyReaders(
   store: AsyncGongStore,
   key: string,
 ): Promise<void> {
-  // Taken before the readers are read, so that older ones never land last.
-  const guard = { key, gen: await ctx.state.nextGeneration(key) };
-  // Before they are read: a people pass in between must find the store waiting, or content would be
-  // written while the older readers are being given.
-  await store.willGive(key);
-  const readers = await store.readers(key);
+  const apply = await store.beginApply(key);
   // Deleted since this was queued, or applied by another message.
-  if (!readers || readers.applied) return;
-  const { version, users, through } = readers;
+  if (!apply) return;
+  const { gen, users, through } = apply;
+  const guard = { key, gen };
   const space = spaceOf(ctx.group, key);
   const kind = key.slice(0, key.indexOf("/")) as Spec["kind"];
   let given: boolean;
@@ -95,11 +91,11 @@ async function applyReaders(
   } catch (err) {
     if (!isSpaceNotFound(err)) throw err;
     // Perhaps only refused: the readers stay owed, and the next tick asks for the space again.
-    await store.markMissing(key);
+    await store.markMissing(key, gen);
     return;
   }
   // Refused, a newer apply claimed the space: it reports for itself, and may yet have failed.
-  if (given) await store.applied(key, version);
+  if (given) await store.applied(key, apply);
 }
 
 export function createGongConnector(o: GongOptions): Connector<GongBody> {
@@ -110,12 +106,8 @@ export function createGongConnector(o: GongOptions): Connector<GongBody> {
       const { persons = [] } = (await o.store(ctx).people()) ?? {};
       return persons.filter((p) => p.active).map(({ id, email }) => ({ id, email }));
     },
-    restage: async (ctx, changed) => {
-      const keys = await ctx.state.stagedSpaces(changed);
-      const store = o.store(ctx);
-      for (const part of batches(keys)) await store.touch(part);
-      await queueApply(ctx, store);
-    },
+    // The store marks the spaces itself, as a tick may come before this.
+    restage: (ctx) => queueApply(ctx, o.store(ctx)),
   });
 
   async function apply(ctx: GroupContext<"access">, keys: string[]): Promise<void> {

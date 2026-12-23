@@ -177,11 +177,13 @@ async function runDue(
 
   const spent = await store.spent();
   let requests = 0;
+  // Without those for the content and transcripts of calls: the next run asks for others.
+  let repeated = 0;
   // As if one was just sent: the last tick may have ended only now.
   let lastRequest = began;
   const clientFor = ({ name, share }: ScheduledPass) => {
     let first = true;
-    return new GongClient(ctx.source, async () => {
+    return new GongClient(ctx.source, async (byCalls) => {
       await hold();
       // A users pass starts over when cut off: stopped by its share, it might never end.
       const begun = name === "people" && !first;
@@ -192,6 +194,7 @@ async function runDue(
       if (wait > 0) await sleep(wait);
       lastRequest = clock();
       requests++;
+      if (!byCalls) repeated++;
     });
   };
 
@@ -228,7 +231,7 @@ async function runDue(
     const mark = marks[name] ?? 0;
     const now = clock();
     const { startedAt = now, run = { mark, requests: 0 } } = row.run ? row : {};
-    const before = requests;
+    const before = { requests, repeated };
     let step: Step;
     try {
       const client = clientFor(pass);
@@ -247,7 +250,8 @@ async function runDue(
       const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
       const refused = isRefusal(err);
       const at = clock();
-      const wait = Math.max(RETRY_MS, pass.spread ? evenly(requests - before, pass.share) : 0);
+      const made = requests - before.requests;
+      const wait = Math.max(RETRY_MS, pass.spread ? evenly(made, pass.share) : 0);
       const failed: PassRow = { ...row, error, retryAt: at + wait, failedMark: mark, refused };
       failed.untilMade = false;
       if (err instanceof SpacesMissing) {
@@ -263,7 +267,7 @@ async function runDue(
       continue;
     }
     const { lost } = row;
-    const used = run.requests + requests - before;
+    const used = run.requests + repeated - before.repeated;
     if ("done" in step) {
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;

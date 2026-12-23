@@ -127,8 +127,8 @@ function setup() {
     async apply(limit = 100) {
       const access = h.context("access").pear;
       for (const key of store.toApply(limit)) {
-        store.willGive(key);
-        const { users, through, version } = store.readers(key)!;
+        const begun = store.beginApply(key)!;
+        const { users, through } = begun;
         const space = spaceOf(h.group, key);
         const kind = key.split("/")[0] as Spec["kind"];
         if (IS_MEMBERSPACE[kind]) await access.setMembers(space, users);
@@ -136,7 +136,7 @@ function setup() {
           const spaces = through.map((k) => spaceOf(h.group, k));
           await access.setReadRelations(space, { users, spaces });
         }
-        store.applied(key, version);
+        store.applied(key, begun);
       }
     },
   };

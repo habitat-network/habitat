@@ -29,7 +29,9 @@ const SCHEMA = [
   // version last queued to be applied, and queued_at when, in ms. empty: no record is or may be in
   // it, so it can be deleted. A coverage space never holds any and is never empty. changed: the
   // version that last changed the readers, as making a space again does not. stale_at: since when
-  // the space is missing or applied is behind that, in ms.
+  // the space is missing or applied is behind that, in ms. applying: the generation of the last
+  // apply begun, until it is known to have ended, those before it being done or refused by then.
+  // The space is not deleted before: made again, it could get older readers from that apply.
   `CREATE TABLE IF NOT EXISTS gong_spaces (
     key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -45,6 +47,7 @@ const SCHEMA = [
     queued_at INTEGER NOT NULL DEFAULT 0,
     changed INTEGER NOT NULL DEFAULT 0,
     stale_at INTEGER NOT NULL DEFAULT 0,
+    applying INTEGER NOT NULL DEFAULT 0,
     empty INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS gong_spaces_kind ON gong_spaces (kind, key)`,
@@ -147,7 +150,7 @@ export interface PassRow {
   /** Of its last run that ended, with how long that took. */
   finishedAt?: number;
   tookMs?: number;
-  /** How many requests that run made. */
+  /** How many of its requests the next run makes again; `run` counts its own likewise. */
   requests?: number;
   /** Of its last step, if that failed: not to be run again before retryAt, unless marked since. */
   error?: string;
@@ -165,6 +168,14 @@ export interface PassRow {
 export interface ReadersRow {
   key: string;
   users: string[];
+  through: string[];
+}
+
+/** Readers to give to pear, as of a generation for the SDK's guard. */
+export interface Apply {
+  gen: number;
+  version: number;
+  users: Did[];
   through: string[];
 }
 
@@ -267,6 +278,7 @@ export class GongStore {
    * it; by default, of all. One read through such a space counts too: ask about that one as well.
    */
   staleSpaces(keys?: string[]): string[] {
+    this.markRelinked();
     const among = keys ? "AND p.key IN (SELECT value FROM json_each(?))" : "";
     return this.sql
       .exec<{ key: string }>(
@@ -352,34 +364,41 @@ export class GongStore {
       .map((r) => r.key);
   }
 
-  /**
-   * The members who should read the space, and the coverage spaces it reads through. applied: pear
-   * has them.
-   */
-  readers(
-    key: string,
-  ): { version: number; applied: boolean; users: Did[]; through: string[] } | undefined {
-    const [row] = this.sql.exec<{ version: number; applied: number; through: string }>(
-      `SELECT version, applied >= version AND missing = 0 AS applied, through
-       FROM gong_spaces WHERE key = ?`,
+  /** The members who should read the space, and the coverage spaces it reads through. */
+  readers(key: string): { version: number; users: Did[]; through: string[] } | undefined {
+    const [row] = this.sql.exec<{ version: number; through: string }>(
+      "SELECT version, through FROM gong_spaces WHERE key = ?",
       key,
     );
     if (!row) return undefined;
     return {
       version: row.version,
-      applied: row.applied === 1,
       users: this.state.stagedReaders(key) ?? [],
       through: JSON.parse(row.through) as string[],
     };
   }
 
-  /** Before asking pear to give the space readers: from now on it may have some. */
-  willGive(key: string): void {
-    this.sql.exec("UPDATE gong_spaces SET given = 1 WHERE key = ?", key);
+  /**
+   * Before asking pear to give the space its readers: from now on it may have some. Undefined when
+   * there is no such space any more, or pear has them; but one waiting to be deleted is given them
+   * again if an apply is not known to have ended. gen is for the guard. One call for all of it: a
+   * generation taken before the readers are read could bring older ones than a lower one.
+   */
+  beginApply(key: string): Apply | undefined {
+    const [due] = this.sql.exec(
+      `SELECT 1 FROM gong_spaces
+       WHERE key = ? AND (version > applied OR missing = 1 OR (empty = 1 AND applying > 0))`,
+      key,
+    );
+    if (!due) return undefined;
+    const gen = this.state.nextGeneration(key);
+    this.sql.exec("UPDATE gong_spaces SET given = 1, applying = ? WHERE key = ?", gen, key);
+    return { gen, ...this.readers(key)! };
   }
 
   /** Pear has the readers of this version, so also the space. A change since stays to apply. */
-  applied(key: string, version: number): void {
+  applied(key: string, { gen, version }: Pick<Apply, "gen" | "version">): void {
+    this.applyEnded(key, gen);
     this.sql.exec("UPDATE gong_spaces SET missing = 0, ask_at = 0 WHERE key = ?", key);
     this.sql.exec(
       "UPDATE gong_spaces SET applied = ?, stale_at = ? WHERE key = ? AND applied < ?",
@@ -404,6 +423,21 @@ export class GongStore {
     }
   }
 
+  private applyEnded(key: string, gen: number): void {
+    this.sql.exec("UPDATE gong_spaces SET applying = 0 WHERE key = ? AND applying <= ?", key, gen);
+  }
+
+  /**
+   * Marks the spaces of users whose link to a member changed, once for each change. The SDK's
+   * restage comes only in a later call, and could be lost; until then the member may still read.
+   */
+  private markRelinked(): void {
+    const { ids, seq } = this.state.owedRestage();
+    if (ids.length === 0 || seq <= (this.counter("relinked") ?? 0)) return;
+    this.touch(this.state.stagedSpaces(ids));
+    this.setCounter("relinked", seq);
+  }
+
   /** Spaces whose readers pear may not have, longest waiting first. */
   toApply(limit: number): string[] {
     return this.sql
@@ -416,13 +450,15 @@ export class GongStore {
 
   /**
    * Those of toApply to queue: not queued since their readers last changed, or so long ago that the
-   * message must be lost.
+   * message must be lost. Also those that can't be deleted before another apply.
    */
   toQueue(): { key: string; version: number }[] {
+    this.markRelinked();
     const now = this.now();
     return this.sql.exec<{ key: string; version: number }>(
       `SELECT key, version FROM gong_spaces
-       WHERE version > applied AND (queued < version OR queued_at NOT BETWEEN ? AND ?)
+       WHERE (version > applied AND queued < version)
+         OR ((version > applied OR (empty = 1 AND applying > 0)) AND queued_at NOT BETWEEN ? AND ?)
        ORDER BY version`,
       now - REQUEUE_MS + 1,
       now,
@@ -443,22 +479,24 @@ export class GongStore {
 
   /**
    * Spaces with no record in them; never a coverage space, which others read through, nor one
-   * marked missing: pear would not say whether it deleted it.
+   * marked missing: pear would not say whether it deleted it. Nor one
+   * during an apply: see applying.
    */
   emptySpaces(limit: number): string[] {
     return this.sql
       .exec<{ key: string }>(
-        "SELECT key FROM gong_spaces WHERE empty = 1 AND missing = 0 ORDER BY key LIMIT ?",
+        `SELECT key FROM gong_spaces WHERE empty = 1 AND missing = 0 AND applying = 0
+         ORDER BY key LIMIT ?`,
         limit,
       )
       .map((r) => r.key);
   }
 
-  /** Forgets spaces deleted in pear. One that is not empty stays. */
+  /** Forgets spaces deleted in pear. One that is not empty stays, or that an apply began for. */
   dropSpaces(keys: string[]): void {
     for (const key of keys) {
       const dropped = this.sql.exec(
-        "DELETE FROM gong_spaces WHERE key = ? AND empty = 1 RETURNING key",
+        "DELETE FROM gong_spaces WHERE key = ? AND empty = 1 AND applying = 0 RETURNING key",
         key,
       );
       if (dropped.length > 0) this.state.dropStaged(key);
@@ -469,8 +507,10 @@ export class GongStore {
    * Pear said it has no such space. Someone may have deleted it, with its records, so those are to
    * be written again. Or the group's session was denied, and the space is there with its old
    * readers: so it stays here, and a change of readers stays owed, until it is asked for again.
+   * gen: that was the answer to the apply of this generation.
    */
-  markMissing(key: string): void {
+  markMissing(key: string, gen?: number): void {
+    if (gen !== undefined) this.applyEnded(key, gen);
     this.sql.exec(
       `UPDATE gong_spaces SET stale_at = ${STALE_SINCE}, missing = 1 WHERE key = ?`,
       this.now(),
@@ -521,6 +561,7 @@ export class GongStore {
    * and nothing is to be written, if one of the spaces, or one it is read through, is stale.
    */
   willWrite(rows: (Copy & { rkey: string; parent?: string })[]): boolean {
+    this.markRelinked();
     const keys = JSON.stringify([...new Set(rows.map((r) => r.key))]);
     const stale = this.sql.exec(
       `WITH own AS (SELECT value AS key FROM json_each(?))
@@ -699,6 +740,14 @@ export class GongStore {
     this.sql.exec(
       "UPDATE gong_calls SET content_at = ? WHERE id IN (SELECT value FROM json_each(?))",
       this.now(),
+      JSON.stringify(ids),
+    );
+  }
+
+  /** What Gong has of the calls was not written: the next pass that lists them reads it by id. */
+  owesContent(ids: string[]): void {
+    this.sql.exec(
+      "UPDATE gong_calls SET content_at = 0 WHERE id IN (SELECT value FROM json_each(?))",
       JSON.stringify(ids),
     );
   }
@@ -1053,7 +1102,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   spaces: true,
   knownSpaces: true,
   readers: true,
-  willGive: true,
+  beginApply: true,
   applied: true,
   touch: true,
   toApply: true,
@@ -1077,6 +1126,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   gotTranscript: true,
   noTranscript: true,
   gotContent: true,
+  owesContent: true,
   leavingSpace: true,
   forgetCalls: true,
   beginWindow: true,

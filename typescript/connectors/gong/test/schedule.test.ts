@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ConnectionUnavailable,
   PearError,
+  guardedAccessPear,
   RateLimited,
   type Did,
 } from "@habitat-network/connector-sdk";
@@ -23,7 +24,7 @@ import { GongRefused } from "../src/source.ts";
 import { placeAll, spaceOf } from "../src/spaces.ts";
 import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
 import { FakeGong } from "../src/testing/fake-gong.ts";
-import { waiting, watchPuts } from "./stale.ts";
+import { waiting, wanted, watchPuts } from "./stale.ts";
 
 const NOW = Date.parse("2026-12-20T12:00:00Z");
 const MINUTE = 60_000;
@@ -51,7 +52,7 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
   const ran: string[] = [];
   const ranAt: { name: PassName; at: number }[] = [];
   let onRequest: (path: string) => unknown = () => {};
-  let onStore: (method: string) => void = () => {};
+  let onStore: (method: string) => unknown = () => {};
   const stubbed = (name: PassName): ScheduledPass => {
     const { requests = 0, steps = 1, ...given } = stubs![name]!;
     return {
@@ -78,7 +79,7 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
   const connector = createGongConnector({
     store: () =>
       storeVia(async (method, args) => {
-        onStore(method);
+        await onStore(method);
         return callStore(store, method, structuredClone(args));
       }),
     now: () => now,
@@ -116,6 +117,9 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
     wait: (ms: number) => (now += ms),
     onRequest: (f: typeof onRequest) => (onRequest = f),
     onStore: (f: typeof onStore) => (onStore = f),
+    /** Runs the access work for these spaces now, whatever else is running. */
+    apply: (...keys: string[]) =>
+      connector.handleAccess(h.context("access"), { t: "apply", keys }),
     /** A tick alone: what it queues is left. */
     tick: (body: PassName[] = []) =>
       connector.handleContent(h.context("content"), { t: "tick", now: body }),
@@ -147,7 +151,7 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
           through: [],
         })),
       );
-      if (had) for (const key of keys) store.willGive(key);
+      if (had) for (const key of keys) store.beginApply(key);
       return keys;
     },
     /** The keys queued to be applied, a list for each message. */
@@ -688,7 +692,7 @@ describe("while readers wait to be applied", () => {
     expect(t.pass("people")!.error).toBe(
       `nothing new goes into 2 spaces since ${since}: Habitat has not yet changed who reads them`,
     );
-    for (const key of t.store.toApply(5)) t.store.applied(key, t.store.readers(key)!.version);
+    for (const key of t.store.toApply(5)) t.store.applied(key, t.store.beginApply(key)!);
     expect(t.pass("people")!.error).toBeUndefined();
     // Another wait counts from its own beginning.
     t.owe(1, true);
@@ -922,6 +926,23 @@ describe("a pass that needs much of its share", () => {
     expect(starts).toBeGreaterThanOrEqual(7);
     expect(starts).toBeLessThanOrEqual(9);
     expect(t.requestedAt.filter((at) => at >= from).length).toBeLessThanOrEqual(480);
+  });
+
+  it("counts what the next run asks for again, not what was read of new calls", async () => {
+    let read = 50;
+    let runs = 0;
+    const run = async ({ client }: PassRun): Promise<Step> => {
+      runs++;
+      await client.calls({ from: iso(-DAY), to: iso(0) }, false);
+      for (; read > 0; read--) {
+        await client.callsById([`1${read}`], true);
+        await client.transcripts([`1${read}`]);
+      }
+      return { done: true };
+    };
+    const t = setup({ recent: { everyMs: HOUR, share: 200, spread: true, run } });
+    await t.cron(6 * HOUR);
+    expect(runs).toBe(6);
   });
 
   it("lasts the day too when every run fails", async () => {
@@ -1225,6 +1246,18 @@ describe("a space whose readers pear refuses to change", () => {
     for (const id of [held, old]) expect(t.where(id, TRANSCRIPT)).toHaveLength(1);
   });
 
+  it("has what changed meanwhile read once it is over, though no longer recent", async () => {
+    const t = await refused();
+    const { b } = t.calls;
+    t.gong.calls.find((x) => x.metaData.id === b)!.content = { brief: "Secret." };
+    await t.failing(2 * DAY);
+    const record = () => JSON.stringify(t.h.pear.records(t.where(b)[0]!, CALL).get(b));
+    expect(record()).not.toContain("Secret");
+    t.accept();
+    await t.failing(6 * HOUR);
+    expect(record()).toContain("Secret");
+  });
+
   it("is counted in status after 15 minutes, with those read through it", async () => {
     const t = await refused();
     const since = t.pass("people")!.error;
@@ -1294,6 +1327,230 @@ describe("any order of changes, and of what pear refuses", () => {
       expect(t.readers(id), id).toEqual([primaryUserId, ...others].map(did).sort());
     }
   }, 60_000);
+});
+
+/** A promise, and what ends it. */
+function gate() {
+  let open = () => {};
+  const passed = new Promise<void>((resolve) => (open = resolve));
+  return { open, passed };
+}
+
+/** Lets everything run that waits for no gate. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+describe("applies that overlap a change of readers", () => {
+  it("never leave the older readers, whichever began or landed first", async () => {
+    const t = await synced();
+    const key = "coverage/W1:r1";
+    const members = () => t.h.pear.effectiveReaders(spaceOf(t.h.group, key));
+    expect(members()).toEqual(["all", "m1", "r1"].map(did));
+    t.store.touch([key]);
+
+    // B has begun, but not read the readers.
+    const [b, a] = [gate(), gate()];
+    let first = true;
+    t.onStore((method) => {
+      if (method !== "beginApply" || !first) return;
+      first = false;
+      return b.passed;
+    });
+    const doneB = t.apply(key);
+    await settle();
+    // A has read the old ones, and is about to ask pear.
+    const { pear } = t.h.context("access");
+    const set = pear.setMembers;
+    pear.setMembers = async (...args) => {
+      pear.setMembers = set;
+      await a.passed;
+      return set(...args);
+    };
+    const doneA = t.apply(key);
+    await settle();
+    t.store.setReaders([{ key, users: ["r1"], through: [] }]);
+    b.open();
+    await doneB;
+    a.open();
+    await doneA;
+    // The message queued for the change.
+    await t.apply(key);
+    expect(members()).toEqual([did("r1")]);
+    expect(t.store.toApply(10)).toEqual([]);
+  });
+
+  it("let nobody read a new record in a space deleted and made again meanwhile", async () => {
+    const t = await synced();
+    // What pear is asked for, once sent, takes until the gate opens.
+    const sent = gate();
+    const raw = t.h.pear.forLane("access");
+    let asked = 0;
+    const slow = guardedAccessPear(
+      {
+        ...raw,
+        setReadRelations: async (...args: Parameters<typeof raw.setReadRelations>) => {
+          asked++;
+          await sent.passed;
+          return raw.setReadRelations(...args);
+        },
+      } as unknown as Parameters<typeof guardedAccessPear>[0],
+      t.h.asyncState,
+    );
+    const { pear } = t.h.context("access");
+    const own = pear.setReadRelations;
+    pear.setReadRelations = slow.setReadRelations;
+
+    const old = t.add("r2", 0.5);
+    t.gong.setPrivate(old, true);
+    t.wait(15 * MINUTE);
+    await t.tick();
+    const [space] = t.where(old);
+    const late = t.apply(`calls/${space!.split("/").at(-1)}`);
+    await settle();
+    expect(asked).toBe(1);
+
+    // r2 leaves; then the call goes, and its space; and another comes.
+    t.gong.users.find((user) => user.id === "r2")!.active = false;
+    t.gong.deleteCall(old);
+    t.wait(HOUR);
+    await t.tick();
+    expect(t.h.pear.spaces.get(space!)?.records.size ?? 0).toBe(0);
+    const next = t.add("r2", 0.4);
+    t.gong.setPrivate(next, true);
+    t.wait(15 * MINUTE);
+    await t.tick();
+    sent.open();
+    await late;
+    expect(t.where(next).flatMap((uri) => t.h.pear.effectiveReaders(uri))).toEqual([]);
+    pear.setReadRelations = own;
+    await t.failing(HOUR);
+    expect(t.where(next)).toEqual([space]);
+    expect(t.readers(next)).toEqual([]);
+    // No apply is under way, so now it goes with its last record.
+    t.gong.deleteCall(next);
+    await t.failing(HOUR);
+    expect(t.h.pear.spaces.has(space!)).toBe(false);
+  });
+
+  const seeds = [1, 2, 3, 4, 5, 6, 7, 8];
+  it.each(seeds)("show no record to more people, however late (%i)", async (n) => {
+    let state = n * 7919;
+    const random = (max: number) => (state = (state * 48271) % 2147483647) % max;
+    const t = await synced();
+    const { pear } = t.h.context("access");
+    const own = { ...pear };
+    // Each request to pear is under way until its gate opens.
+    let gates: ReturnType<typeof gate>[] = [];
+    let slow = true;
+    const raw = t.h.pear.forLane("access") as unknown as Record<string, Function>;
+    const later = (name: string) => async (...args: unknown[]) => {
+      if (slow) {
+        const sent = gate();
+        gates.push(sent);
+        await sent.passed;
+      }
+      return raw[name]!(...args);
+    };
+    const guarded = guardedAccessPear(
+      {
+        ...raw,
+        setMembers: later("setMembers"),
+        setReadRelations: later("setReadRelations"),
+      } as unknown as Parameters<typeof guardedAccessPear>[0],
+      t.h.asyncState,
+    );
+    Object.assign(pear, {
+      setMembers: guarded.setMembers,
+      setReadRelations: guarded.setReadRelations,
+    });
+
+    const users = t.gong.users.filter((user) => ["r1", "r2"].includes(user.id));
+    const steps = [
+      () => void t.gong.setPrivate(t.add(users[random(2)]!.id, random(20) / 10), random(2) === 0),
+      () => t.gong.calls.length > 0 &&
+        t.gong.deleteCall(t.gong.calls[random(t.gong.calls.length)]!.metaData.id),
+      () => (users[random(2)]!.active = random(2) === 0),
+      () => {
+        const linked = t.h.state.identities();
+        const { r1: _, ...rest } = linked;
+        t.h.state.setIdentities("r1" in linked ? rest : { ...rest, r1: did("r1") });
+      },
+      () => void applying.push(t.apply(...t.store.toApply(3)).catch(() => {})),
+      () => void applying.push(t.apply(...t.store.toApply(100)).catch(() => {})),
+      () => gates.splice(random(gates.length || 1), 1)[0]?.open(),
+      () => gates.splice(random(gates.length || 1), 1)[0]?.open(),
+      async () => {
+        t.wait(15 * MINUTE * (1 + random(5)));
+        await t.tick(random(2) ? ["people", "recent"] : []);
+      },
+    ];
+    const applying: Promise<unknown>[] = [];
+    /** By record, everyone who should have read it at any time since it was written. */
+    const could = new Map<object, Set<Did>>();
+    for (let i = 0; i < 300; i++) {
+      if (i > 0) await steps[random(steps.length)]!();
+      await settle();
+      for (const [uri, { type, records }] of t.h.pear.spaces) {
+        if (!type.endsWith(".calls")) continue;
+        const now = wanted(t.store, `calls/${uri.split("/").at(-1)}`);
+        for (const record of records.values()) {
+          const may = could.get(record as object) ?? new Set();
+          could.set(record as object, may);
+          for (const reader of now) may.add(reader);
+          for (const reader of t.h.pear.effectiveReaders(uri)) {
+            expect(may.has(reader), `step ${i}: ${reader} reads ${uri}`).toBe(true);
+          }
+        }
+      }
+    }
+    // A request sent before a member was unlinked lands after it: no fault of what sent it.
+    const late = t.h.pear.violations.filter((v) => !v.endsWith("is not a mapped identity"));
+    expect(late).toEqual([]);
+    slow = false;
+    for (const { open } of gates.splice(0)) open();
+    await Promise.all(applying);
+    t.h.pear.violations.length = 0;
+    Object.assign(pear, own);
+    t.h.queues.access.length = 0;
+    for (const user of users) user.active = true;
+    t.h.state.setIdentities({ ...t.h.state.identities(), r1: did("r1") });
+    await t.failing(12 * HOUR);
+    expect(waiting(t.store)).toBe(false);
+    for (const { metaData } of t.gong.calls) {
+      const { id, isPrivate, primaryUserId } = metaData as Record<string, any>;
+      const others = isPrivate ? [] : ["all", ...(primaryUserId === "r1" ? ["m1"] : [])];
+      expect(t.readers(id), id).toEqual([primaryUserId, ...others].map(did).sort());
+    }
+    const held = [...t.h.pear.spaces.values()].filter((s) => s.type.endsWith(".calls"));
+    expect(held.filter((s) => s.records.size === 0)).toEqual([]);
+  }, 60_000);
+});
+
+describe("a member unlinked", () => {
+  const unlink = (t: Awaited<ReturnType<typeof synced>>) => {
+    const { all: _, ...rest } = t.h.state.identities();
+    t.h.state.setIdentities(rest);
+  };
+
+  it("reads nothing written before their spaces are marked", async () => {
+    const t = await synced();
+    const added = t.add("r1", 0.5);
+    unlink(t);
+    t.wait(15 * MINUTE);
+    // A write they could read is a violation.
+    await t.tick();
+    expect(t.where(added)).toEqual([]);
+    await t.failing(30 * MINUTE);
+    expect(t.where(added)).toHaveLength(1);
+    expect(t.readers(added)).toEqual(["m1", "r1"].map(did));
+  });
+
+  it("loses their access by the next tick, though the message that says so was lost", async () => {
+    const t = await synced();
+    unlink(t);
+    await t.failing(10 * MINUTE);
+    expect(t.readers(t.calls.a)).toEqual(["m1", "r1"].map(did));
+    expect(t.store.toApply(10)).toEqual([]);
+  });
 });
 
 describe("working out readers", () => {
