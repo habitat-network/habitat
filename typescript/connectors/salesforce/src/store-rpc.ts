@@ -30,6 +30,9 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   gains: true,
   toCheck: true,
   check: true,
+  beginPlacing: true,
+  endPlacing: true,
+  owedPlacings: true,
   lots: true,
   inLot: true,
   mustLeave: true,
@@ -50,8 +53,10 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   missing: true,
   missingSpaces: true,
   found: true,
+  setHolds: true,
   emptySpaces: true,
   dropSpaces: true,
+  forgetObject: true,
 };
 
 /** Runs one method by name; a name that is not a store method is refused. */

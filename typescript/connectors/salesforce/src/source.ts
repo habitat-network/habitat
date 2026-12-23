@@ -51,6 +51,22 @@ export class SalesforceRefused extends Error {
   }
 }
 
+/**
+ * The codes that say the member cannot use the object at all: hidden from them, or not there. Only
+ * these take readers away. Any other refusal is about the request, or passes; INVALID_FIELD too,
+ * which says that they see other fields than we knew, not that they see nothing.
+ */
+const NO_ACCESS = new Set([
+  "INVALID_TYPE",
+  "NOT_FOUND",
+  "INSUFFICIENT_ACCESS",
+  "INSUFFICIENT_ACCESS_OR_READONLY",
+]);
+
+/** Whether Salesforce says that the member cannot use the object that was asked about. */
+export const noAccess = (err: unknown): boolean =>
+  err instanceof SalesforceRefused && NO_ACCESS.has(err.code);
+
 /** Salesforce lets this member use its API no more: they, or their admin, must act. */
 export class SessionRefused extends ConnectionUnavailable {
   constructor(message: string) {

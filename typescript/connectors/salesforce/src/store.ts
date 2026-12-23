@@ -11,7 +11,8 @@
 // CHANGED stays on a record until its copies are current and its spaces have exactly its readers,
 // so what a crash left undone is found among the changed ones. No record that is in a space and
 // not current is without it. Records that must move only because a connection's view changed, or a
-// connection went, are not flagged, as that would rewrite them all: only the full lots show those.
+// connection went, are not flagged, as that would rewrite them all: only the full lots show those,
+// so then the object is owed a full placement.
 //
 // Sets are kept with the bits of connections that are gone, as clearing them would rewrite every
 // record when a member leaves. So a set from sf_records is only read together with viewers(). Sets
@@ -97,7 +98,8 @@ const SCHEMA = [
      WHERE flags <> 0`,
   // version: when its readers last changed; applied: the version pear is known to have; given: the
   // last one pear may have, null if it was never about to be given any. missing: pear said it has
-  // no such space, which it also says when it refuses us. schema: it holds its view's object record.
+  // no such space, which it also says when it refuses us. schema: it holds its view's object
+  // record; holds: a hash of that record, '' when it is not known what is in it.
   `CREATE TABLE IF NOT EXISTS sf_spaces (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
@@ -109,9 +111,12 @@ const SCHEMA = [
     applied INTEGER NOT NULL DEFAULT 0,
     given INTEGER,
     missing INTEGER NOT NULL DEFAULT 0,
-    schema INTEGER NOT NULL DEFAULT 0
+    schema INTEGER NOT NULL DEFAULT 0,
+    holds TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE INDEX IF NOT EXISTS sf_spaces_object ON sf_spaces (object)`,
+  // Objects of which a full placement began and did not finish.
+  `CREATE TABLE IF NOT EXISTS sf_owed_placings (object TEXT PRIMARY KEY)`,
 ];
 
 const ORG = "salesforceOrg";
@@ -160,14 +165,15 @@ interface SpaceRow {
   records: number;
   settled: number;
   schema: number;
+  holds: string;
 }
 
-const SPACE = `id, key, object, view, readers, records, schema,
+const SPACE = `id, key, object, view, readers, records, schema, holds,
   missing = 0 AND (given IS NULL OR applied = version) AS settled`;
-const spaceIn = ({ schema, settled, ...r }: SpaceRow): Space => ({
+const spaceIn = ({ schema, holds, settled, ...r }: SpaceRow): Space => ({
   ...r,
   settled: settled === 1,
-  ...(schema ? { schema: true as const } : {}),
+  ...(schema ? { schema: true as const, holds } : {}),
 });
 
 const idsIn = (spaces: string) => (spaces === "" ? [] : spaces.split(",").map(Number));
@@ -329,6 +335,7 @@ export class SalesforceStore {
     if (had?.hash && had.hash !== view.hash) {
       this.dropUnusedViews(object);
       this.settleRecords(object);
+      this.beginPlacing(object, true);
     }
   }
 
@@ -524,6 +531,28 @@ export class SalesforceStore {
   }
 
   // ---- Placing --------------------------------------------------------------
+
+  /**
+   * Before a placement: whether it must be a full one, as asked, or because an earlier full one did
+   * not finish, or a view changed since. What moves for that alone is not flagged, so were it
+   * forgotten, only the next round would find it. A full one is owed until endPlacing.
+   */
+  beginPlacing(object: string, full: boolean): boolean {
+    if (full) this.sql.exec("INSERT OR IGNORE INTO sf_owed_placings (object) VALUES (?)", object);
+    return full || this.owedPlacings().includes(object);
+  }
+
+  /** A full placement did all there was to do. */
+  endPlacing(object: string): void {
+    this.sql.exec("DELETE FROM sf_owed_placings WHERE object = ?", object);
+  }
+
+  /** The objects that are owed a full placement. */
+  owedPlacings(): string[] {
+    return this.sql
+      .exec<{ object: string }>("SELECT object FROM sf_owed_placings ORDER BY object")
+      .map((r) => r.object);
+  }
 
   /**
    * The object's records by where they are and who should read them. With "changed", only those
@@ -886,20 +915,25 @@ export class SalesforceStore {
   }
 
   /**
-   * Pear has the space. Not `made`: it was there all along, with readers we may not know of. `made`:
-   * it was gone and is there again, empty, so its records are to be written again. The caller must
-   * write the object record of a schema space again: the store does not know of those.
+   * Pear has the space now, whether it was there all along or was made again: it does not say
+   * which. So its contents are to be written again, as it may be empty, but only once its readers are
+   * applied, as it may still have some we do not know of.
    */
-  found(key: string, made: boolean): void {
+  found(key: string): void {
     const [s] = this.sql.exec<{ id: number; object: string }>(
       "SELECT id, object FROM sf_spaces WHERE key = ?",
       key,
     );
     if (!s) return;
-    this.sql.exec("UPDATE sf_spaces SET missing = 0 WHERE key = ?", key);
+    this.sql.exec("UPDATE sf_spaces SET missing = 0, holds = '' WHERE id = ?", s.id);
     this.oweReaders(key);
-    if (made) this.rewrite(s.object, [s.id]);
-    else this.applying(key, 0);
+    this.applying(key, 0);
+    this.rewrite(s.object, [s.id]);
+  }
+
+  /** What the object record in a schema space is, as a hash; '' before it is written. */
+  setHolds(space: number, hash: string): void {
+    this.sql.exec("UPDATE sf_spaces SET holds = ? WHERE id = ?", hash, space);
   }
 
   /** Spaces no record is or may be in, new ones too, but for those of object records. */
@@ -919,6 +953,16 @@ export class SalesforceStore {
       "DELETE FROM sf_spaces WHERE records = 0 AND id IN (SELECT value FROM json_each(?))",
       JSON.stringify(ids),
     );
+  }
+
+  /**
+   * Every space of the object, those of object records too, was deleted in pear. Nothing is known of
+   * its records any more, nor of what was listed.
+   */
+  forgetObject(object: string): void {
+    for (const table of ["sf_records", "sf_spaces", "sf_owed_placings"]) {
+      this.sql.exec(`DELETE FROM ${table} WHERE object = ?`, object);
+    }
   }
 
   // ---- Inside ---------------------------------------------------------------
@@ -983,6 +1027,7 @@ export class SalesforceStore {
     this.dropUnusedViews(object);
     // What was owed only for this connection's sake is owed no more.
     this.settleRecords(object);
+    this.beginPlacing(object, true);
   }
 
   /** Takes the connection out of the object's spaces, but for those of one view. */

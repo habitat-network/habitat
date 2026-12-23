@@ -66,7 +66,7 @@ export const NOT_OFFERED: readonly string[] = [
   "ForecastingItem",
 ];
 
-const NS = "network.habitat.connector.salesforce";
+export const NS = "network.habitat.connector.salesforce";
 
 /** The objects with a lexicon of their own (lexicons/network/habitat/connector/salesforce). */
 const OWN_LEXICON: ReadonlySet<string> = new Set(

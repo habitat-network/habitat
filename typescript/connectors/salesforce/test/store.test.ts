@@ -773,7 +773,7 @@ describe("spaces and pear", () => {
     store.applying("none", 1);
     store.applied("none", 1);
     store.missing("none");
-    store.found("none", true);
+    store.found("none");
     expect(store.spaces()).toEqual([]);
   });
 
@@ -823,36 +823,71 @@ describe("spaces and pear", () => {
     expect(spaceOf(store, space.id).settled).toBe(false);
   });
 
-  it("leaves the readers of a space that was there all along owed, and its records", () => {
+  it("takes a space that was missing for made again and for there all along", () => {
     const { store, space } = withSpace();
+    const other = put(store, [0, 1], [rec(2)]);
     store.missing(space.key);
-    store.found(space.key, false);
+    store.found(space.key);
     expect(store.missingSpaces(10)).toEqual([]);
+    // Pear may have readers we do not know of, or none.
     expect(store.toApply(10)).toEqual([space.key]);
     expect(spaceOf(store, space.id).settled).toBe(false);
-    expect(store.lots(OBJ, "changed")).toEqual([]);
+    // It may be empty.
+    const lots = store.lots(OBJ, "changed").filter((l) => !l.spaces.includes(other.id));
+    expect(plain(lots)).toEqual([{ spaces: [space.id], readers: [0, 1], records: 1 }]);
+    expect(store.inLot(OBJ, lots[0]!, 10)).toEqual([{ ...rec(1), written: false }]);
     applyAll(store);
     expect(spaceOf(store, space.id).settled).toBe(true);
   });
 
-  it("counts a new space found to exist as given readers", () => {
+  it("counts a space that never had readers as given some, once it was missing", () => {
     const { store } = setup("a");
     const { id: sid, key } = store.addSpace(OBJ, "full");
-    store.found(key, false);
+    store.missing(key);
+    store.found(key);
     expect(spaceOf(store, sid).settled).toBe(false);
     expect(store.toApply(10)).toEqual([key]);
   });
+});
 
-  it("writes the records of a space that was made again", () => {
-    const { store, space } = withSpace();
-    const other = put(store, [0, 1], [rec(2)]);
-    store.missing(space.key);
-    store.found(space.key, true);
-    expect(store.missingSpaces(10)).toEqual([]);
-    expect(store.toApply(10)).toEqual([space.key]);
-    const lots = store.lots(OBJ, "changed").filter((l) => !l.spaces.includes(other.id));
-    expect(plain(lots)).toEqual([{ spaces: [space.id], readers: [0, 1], records: 1 }]);
-    expect(store.inLot(OBJ, lots[0]!, 10)).toEqual([{ ...rec(1), written: false }]);
+describe("a full placement", () => {
+  it("is owed for its object from when it begins until it ends", () => {
+    const { store } = setup("a");
+    expect(store.beginPlacing(OBJ, false)).toBe(false);
+    expect(store.owedPlacings()).toEqual([]);
+    expect(store.beginPlacing(OBJ, true)).toBe(true);
+    expect(store.owedPlacings()).toEqual([OBJ]);
+    expect(store.beginPlacing(OBJ, false)).toBe(true);
+    expect(store.beginPlacing("Case", false)).toBe(false);
+    store.endPlacing(OBJ);
+    expect(store.beginPlacing(OBJ, false)).toBe(false);
+  });
+
+  it("is owed when a view changes or goes, as that flags no record", () => {
+    const { store } = setup("a", "b");
+    store.setView(0, OBJ, FULL);
+    expect(store.owedPlacings()).toEqual([]);
+    store.setView(0, OBJ, LESS);
+    expect(store.owedPlacings()).toEqual([OBJ]);
+    store.endPlacing(OBJ);
+    connect(store, "a");
+    expect(store.owedPlacings()).toEqual([OBJ]);
+  });
+});
+
+describe("removing an object", () => {
+  it("forgets its records and spaces, and no other's", () => {
+    const { store } = setup("a");
+    listAll(store, [0], [rec(1)]);
+    put(store, [0], [rec(1)]);
+    store.addSpace(OBJ, "full", "schema");
+    const other = store.addSpace("Case", "full");
+    store.beginPlacing(OBJ, true);
+    store.forgetObject(OBJ);
+    expect(store.spaces()).toEqual([other]);
+    expect(store.schemaSpaces()).toEqual([]);
+    expect(store.lots(OBJ)).toEqual([]);
+    expect(store.owedPlacings()).toEqual([]);
   });
 });
 
@@ -873,8 +908,20 @@ describe("spaces of object records", () => {
     expect(store.toApply(10)).toEqual([s.key]);
     store.missing(s.key);
     expect(store.missingSpaces(10)).toMatchObject([{ id: s.id, schema: true }]);
-    store.found(s.key, true);
+    store.found(s.key);
     expect(store.missingSpaces(10)).toEqual([]);
+  });
+
+  it("know what their record was, until they were missing", () => {
+    const { store } = setup("a");
+    const s = store.addSpace(OBJ, "full", "schema");
+    const holds = () => store.schemaSpaces(OBJ)[0]!.holds;
+    expect(holds()).toBe("");
+    store.setHolds(s.id, "a hash");
+    expect(holds()).toBe("a hash");
+    store.missing(s.key);
+    store.found(s.key);
+    expect(holds()).toBe("");
   });
 
   it("are to be deleted once no connection has their view", () => {

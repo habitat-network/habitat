@@ -21,6 +21,8 @@ export interface Space {
   settled: boolean;
   /** It holds the object record of its view, and no other. Not for planObject. */
   schema?: true;
+  /** With schema: a hash of the record in it, "" when it is not known. */
+  holds?: string;
 }
 
 /** Records of an object that are in the same spaces and should have the same readers. */
