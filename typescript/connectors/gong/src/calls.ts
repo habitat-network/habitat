@@ -101,7 +101,11 @@ const ALL: Pass = {
   content: false,
   next: async ({ store, now }, last) => {
     const to = await store.backfilledTo();
-    return to ? monthBefore(last ? Date.parse(last.from) : now, Date.parse(to)) : undefined;
+    if (!to) return undefined;
+    // Calls from before that are of another Gong company, connected until lately: they are to go.
+    const oldest = (await store.firstSyncOpen()) ? undefined : await store.oldestCall();
+    const floor = Math.min(Date.parse(to), Date.parse(oldest ?? to));
+    return monthBefore(last ? Date.parse(last.from) : now, floor);
   },
 };
 

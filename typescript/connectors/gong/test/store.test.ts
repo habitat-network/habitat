@@ -22,7 +22,7 @@ const row = (key: string, users: string[] = [], through: string[] = []) => ({
 function setup(now?: () => number) {
   const sql = memorySql();
   const state = new GroupState(sql);
-  return { state, store: new GongStore(sql, state, now) };
+  return { sql, state, store: new GongStore(sql, state, now) };
 }
 
 /** Applies what is listed, as the access lane does. */
@@ -59,6 +59,134 @@ describe("people", () => {
     expect(store.people()).toEqual(people);
     store.setPeople({ persons: [], profiles: [], workspaces: [] });
     expect(store.people()!.persons).toEqual([]);
+  });
+});
+
+describe("another Gong company", () => {
+  const people = (workspaces: string[], user = "r1") => ({
+    persons: [{ id: user, active: true }],
+    profiles: [],
+    workspaces,
+  });
+  const nobody = { persons: [], profiles: [], workspaces: [] };
+  const DAYS = { from: "2026-01-01", to: "2027-01-01" };
+
+  /** A store that learned something of each kind of the company of W1 and W2. */
+  function learned() {
+    const t = setup();
+    const { store } = t;
+    store.setPeople(people(["W1", "W2"]));
+    store.setSince("2026-01-01T00:00:00Z");
+    store.addSpaces([{ key: "stats/r1", spec: stats("r1"), users: ["r1"], through: [] }]);
+    store.noteCalls([{ id: "1", started: "2026-12-10T00:00:00Z", workspace: "W1" }]);
+    store.willWrite([{ collection: CALL, id: "1", key: "stats/r1", rkey: "1" }]);
+    store.setBackfilledTo("2026-01-01T00:00:00Z");
+    store.fixMonth("stats", "2026-01");
+    store.refusedMonth("coaching", "2026-01", 100);
+    store.askedTasks("r1", "W1");
+    store.setEngage("r1", false);
+    store.companyRefused(100);
+    store.pageTooLarge();
+    store.setScorecardsToToday();
+    store.saw("month", ["1"]);
+    store.restarted("month", 3);
+    store.oweDays(["1"], 0);
+    store.spend("recent", 800);
+    const tick = store.beginTick()!;
+    const row = { startedAt: 1, finishedAt: 1, tookMs: 0 };
+    for (const name of ["people", "firstTasks", "backfill"]) store.savePass(tick, name, row);
+    store.savePass(tick, "month", { ...row, run: { mark: 0, cursor: 1, requests: 0, made: 0 } });
+    store.savePass(tick, "scorecards", { ...row, next: { sweep: 1 } });
+    store.endTick(tick);
+    return t;
+  }
+
+  /** What is known of the company, by the store's own methods and its tables. */
+  const known = ({ store, sql }: ReturnType<typeof setup>) => ({
+    firstSync: !store.firstSyncOpen(),
+    backfilledTo: store.backfilledTo(),
+    fixed: store.fixedMonths("stats", []),
+    refusals: sql.exec("SELECT * FROM gong_refusals").length,
+    lists: store.taskLists().length,
+    engage: store.engage().length,
+    refusedOn: store.companyRefusedOn(),
+    tooLarge: store.pageTooLargeAt() !== undefined,
+    toToday: store.scorecardsToToday(),
+    seen: sql.exec("SELECT * FROM gong_seen").length,
+    restarts: sql.exec("SELECT * FROM gong_restarts").length,
+    owed: store.owedDays().length,
+    passes: sql.exec<{ pass: string }>("SELECT pass FROM gong_passes ORDER BY pass").map((r) => r.pass),
+  });
+  const ALL = {
+    firstSync: true,
+    backfilledTo: "2026-01-01T00:00:00.000Z",
+    fixed: ["2026-01"],
+    refusals: 1,
+    lists: 1,
+    engage: 1,
+    refusedOn: 100,
+    tooLarge: true,
+    toToday: true,
+    seen: 1,
+    restarts: 1,
+    owed: 1,
+    passes: ["backfill", "firstTasks", "month", "people", "scorecards"],
+  };
+
+  it("has none of what was learned of the last one", () => {
+    const t = learned();
+    expect(known(t)).toEqual(ALL);
+    t.store.setPeople(people(["W8", "W9"], "b1"));
+    expect(known(t)).toEqual({
+      firstSync: false,
+      backfilledTo: undefined,
+      fixed: [],
+      refusals: 0,
+      lists: 0,
+      engage: 0,
+      refusedOn: undefined,
+      tooLarge: false,
+      toToday: false,
+      seen: 0,
+      restarts: 0,
+      owed: 0,
+      // It is the one that found out.
+      passes: ["people"],
+    });
+  });
+
+  it("leaves what is in pear known, so that it is closed and taken out", () => {
+    const { store } = learned();
+    const since = store.since();
+    store.setPeople(people(["W9"], "b1"));
+    expect(store.recomputeOwed()).toBe(true);
+    expect(store.spaces("stats").map((s) => s.key)).toEqual(["stats/r1"]);
+    expect(store.locations(CALL, ["1"])).toHaveLength(1);
+    expect(store.unseenCalls("backfill", DAYS, store.beginWindow("backfill"))).toEqual(["1"]);
+    // What the admin chose, and the day's requests.
+    expect(store.since()).toBe(since);
+    expect(store.spent()).toEqual({ recent: 1 });
+  });
+
+  it("is only one without any workspace of the last one", () => {
+    const t = learned();
+    t.store.setPeople(people(["W2", "W9"], "b1"));
+    expect(known(t)).toEqual(ALL);
+  });
+
+  it.each([
+    ["nothing", nobody],
+    ["no users", { ...nobody, workspaces: ["W9"] }],
+    ["no workspaces", people([])],
+  ])("is not one that answers with %s, nor does that hide the next", (_, empty) => {
+    const t = learned();
+    t.store.setPeople(empty);
+    expect(known(t)).toEqual(ALL);
+    t.store.setPeople(people(["W1"]));
+    expect(known(t)).toEqual(ALL);
+    t.store.setPeople(empty);
+    t.store.setPeople(people(["W9"], "b1"));
+    expect(known(t).passes).toEqual(["people"]);
   });
 });
 

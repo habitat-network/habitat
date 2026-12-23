@@ -1158,6 +1158,154 @@ describe("with the real passes", () => {
   }, 60_000);
 });
 
+describe("a connection to another Gong company", () => {
+  /** Someone who sees all, over a manager, over a rep, by ids that begin with the prefix. */
+  const people = (gong: FakeGong, prefix: string) => {
+    gong.addWorkspace({ id: `${prefix}W`, name: "Main" });
+    for (const [name, above, level] of [
+      ["boss", undefined, "all"],
+      ["mid", "boss", "report-to-them"],
+      ["rep", "mid", "own"],
+    ] as const) {
+      const id = `${prefix}${name}`;
+      gong.addUser({
+        id,
+        emailAddress: `${id}@example.com`,
+        ...(above && { managerId: `${prefix}${above}` }),
+      });
+      const access = { permissionLevel: level, teamLeadIds: [] };
+      gong.addProfile({
+        userIds: [id],
+        callsAccess: access,
+        coachingAccess: access,
+        insightsAccess: access,
+      });
+    }
+  };
+  /** A call every 10 days, the first this many days ago. */
+  const calls = (gong: FakeGong, prefix: string, first: number) => {
+    for (let days = first; days > 0; days -= 10) {
+      gong.addCall({
+        id: `${prefix}${days}`,
+        started: iso(-days * DAY),
+        primaryUserId: `${prefix}rep`,
+      });
+    }
+  };
+  function connected() {
+    const gong = new FakeGong();
+    gong.workspaces.length = 0;
+    people(gong, "a");
+    calls(gong, "a", 351);
+    const t = setup(undefined, gong);
+    return {
+      ...t,
+      /** The connection is another company's. The links of the first one's users stay. */
+      switchTo(prefix: string) {
+        for (const list of [gong.workspaces, gong.users, gong.profiles, gong.calls]) list.length = 0;
+        people(gong, prefix);
+        const links = gong.users.map(({ id }) => [id, did(id)]);
+        t.h.state.addIdentities(Object.fromEntries(links));
+        calls(gong, prefix, 351);
+      },
+      ids: (kind: string) =>
+        [...t.h.pear.spaces.values()]
+          .flatMap((space) => [...space.records.keys()])
+          .filter((key) => key.startsWith(`network.habitat.connector.gong.${kind}/`))
+          .map((key) => key.slice(key.indexOf("/") + 1)),
+      /** The spaces that a user of the company with this prefix reads. */
+      readBy: (prefix: string) =>
+        [...t.h.pear.spaces.keys()].filter(
+          (uri) =>
+            !uri.includes(".identities/") &&
+            t.h.pear.effectiveReaders(uri).some((reader) => reader.startsWith(did(prefix))),
+        ),
+    };
+  }
+
+  it("reads all its history, and takes out the calls and readers of the first", async () => {
+    const t = connected();
+    await t.cron(DAY);
+    expect(t.store.status().firstSyncDone).toBe(true);
+    expect(t.ids("interactionStats").length).toBeGreaterThan(10);
+    const months = t.store.fixedMonths("stats", []);
+    expect(months).toHaveLength(12);
+
+    t.switchTo("b");
+    t.wait(HOUR);
+    await t.send(poll());
+    await t.send(poll());
+    expect(t.readBy("a")).toEqual([]);
+    expect(t.store.status().firstSyncDone).toBe(false);
+
+    await t.cron(DAY);
+    expect(t.store.status().firstSyncDone).toBe(true);
+    const callIds = t.ids("call");
+    expect(callIds).toHaveLength(36);
+    expect(callIds.every((id) => id.startsWith("b"))).toBe(true);
+    expect(t.store.fixedMonths("stats", [])).toEqual(months);
+    const has = (kind: string, user: string, month: string) =>
+      t.ids(kind).some((id) => id.includes(user) && id.includes(month));
+    // The first call was in January.
+    for (const month of months.filter((m) => m >= "2026-01")) {
+      expect(has("interactionStats", "brep", month), month).toBe(true);
+      expect(has("coaching", "bmid", month), month).toBe(true);
+    }
+    expect(t.readBy("a")).toEqual([]);
+    expect(t.readBy("b")).not.toEqual([]);
+  }, 60_000);
+
+  it("takes out also those from before the date now chosen", async () => {
+    const t = connected();
+    await t.cron(6 * HOUR);
+    expect(t.ids("call")).toContain("a351");
+    t.store.setSince(iso(-30 * DAY));
+    t.switchTo("b");
+    t.wait(HOUR);
+    await t.cron(2 * DAY);
+    expect(t.ids("call").filter((id) => id.startsWith("a"))).toEqual([]);
+  }, 60_000);
+
+  it.each(["fails", "has no users"])("is not seen in an answer that %s", async (how) => {
+    const t = connected();
+    await t.cron(6 * HOUR);
+    const month = t.store.pass("month");
+    const [fixed, back] = [t.store.fixedMonths("stats", []), t.store.backfilledTo()];
+    t.onRequest((path) => {
+      if (!path.startsWith("/v2/users")) return;
+      return how === "fails"
+        ? new Response("{}", { status: 500 })
+        : new Response(JSON.stringify({ users: [] }));
+    });
+    await t.tick(["people"]);
+    expect(t.pass("people")!.error === undefined).toBe(how !== "fails");
+    expect(t.store.status().firstSyncDone).toBe(true);
+    expect(t.store.backfilledTo()).toBe(back);
+    expect(t.store.fixedMonths("stats", [])).toEqual(fixed);
+    expect(t.store.pass("month").startedAt).toBeGreaterThanOrEqual(month.startedAt!);
+  }, 60_000);
+
+  it("begins every pass anew, also in the tick that finds out", async () => {
+    let workspace = "W1";
+    const run = async ({ store }: PassRun): Promise<Step> => {
+      const persons = [{ id: `${workspace}rep`, active: true }];
+      await store.setPeople({ persons, profiles: [], workspaces: [workspace] });
+      await store.recomputed();
+      t.ran.push("people");
+      return { done: true };
+    };
+    const t = setup({ people: { everyMs: HOUR, run }, recent: { steps: 9, requests: 40 }, all: {} });
+    await t.tick();
+    await t.tick();
+    expect(t.steps()).toEqual(["people", "recent 1", "recent 2"]);
+    workspace = "W9";
+    t.wait(HOUR);
+    await t.tick();
+    await t.tick();
+    expect(t.steps()).toEqual(["people", "recent 1", "recent 2"]);
+  });
+});
+
 describe("the passes of the first sync", () => {
   const POOL = { pool: "firstSync", share: 100, firstSync: true };
 

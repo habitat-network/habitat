@@ -268,14 +268,17 @@ async function runDue(
   };
 
   const rows = new Map<PassName, PassRow>();
-  for (const { name } of passes) {
-    const row = await store.pass(name);
-    if (row.untilMade) {
-      const missing = (await store.missingSpaces()).map((space) => space.key);
-      if (!missing.some((key) => row.lost?.keys.includes(key))) row.retryAt = undefined;
+  const readRows = async () => {
+    for (const { name } of passes) {
+      const row = await store.pass(name);
+      if (row.untilMade) {
+        const missing = (await store.missingSpaces()).map((space) => space.key);
+        if (!missing.some((key) => row.lost?.keys.includes(key))) row.retryAt = undefined;
+      }
+      rows.set(name, row);
     }
-    rows.set(name, row);
-  }
+  };
+  await readRows();
   const save = async (name: PassName, row: PassRow, settled?: number) => {
     if (!(await store.savePass(id, name, row, settled))) throw new TickLost();
     rows.set(name, row);
@@ -380,8 +383,11 @@ async function runDue(
       const going = { mark: run.mark, cursor: step.cursor, requests: used, made };
       await save(name, { ...kept, ...turn, startedAt, run: going });
     }
+    if (name !== "people") continue;
+    // The connection may be another Gong company's now: then the store forgot the other rows.
+    await readRows();
     // Now, not as the tick ends: until pear has them, some records are held back.
-    if (name === "people") await queueApply(outer, store);
+    await queueApply(outer, store);
   }
 }
 
