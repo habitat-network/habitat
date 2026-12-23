@@ -145,8 +145,9 @@ owner, for example. With its answer each connection says anew which fields it
 sees, so nobody gets an edited record's new values in a field that was hidden
 from them before. Records are then placed as in a round. A connection that
 cannot be asked stops reading the edited record until its next listing, rather
-than hold the edit back for everyone. A record deleted in Salesforce, or new
-and unseen by the connection that polls, waits for the next round.
+than hold the edit back for everyone. A record deleted in Salesforce, and a new
+or edited one that the connection that polls cannot see, wait for the next
+round.
 
 Salesforce's stamps are whole seconds. A record stamped in the last 10 seconds
 is asked for again. An edit that is saved more than 10 seconds after its stamp,
@@ -194,8 +195,8 @@ share a call). In an Enterprise org with 100 licenses (200,000 calls a day):
 - an edit or a new record usually shows within 15 minutes, and within about an
   hour when polls have to be spaced out;
 - a change to sharing alone takes two to eight hours;
-- a first load takes from part of a day up to about three days, for a choice
-  whose rounds take nearly 12 hours.
+- a first load takes from part of a day up to about three and a half days, for a
+  choice whose rounds take nearly 12 hours.
 
 _Measured,_ with 50 connections, 30 objects and a million records:
 
@@ -220,7 +221,9 @@ an org is picked: if they take longer, or cannot be counted, nothing is
 mirrored until the admin chooses. The limit is the size limit of this version:
 for 100 members, somewhere between 300,000 and 1.5 million records, by the
 same spread. It is checked only on choosing. If records or members are added
-later, the page warns the admin once a round takes over 12 hours.
+later, the page warns the admin once a round takes over 12 hours. It does not
+while records are still being loaded, as any round is slow then: an org whose
+first load never ends gets no warning.
 
 **Losing access.**
 
@@ -251,6 +254,11 @@ answered, or an outage of Habitat's own would empty everyone's view:
 **How long lost access can last.** Longer than the usual two to eight hours in
 these cases:
 
+- A connection that keeps failing, with a 5xx say, or for one object: 24 hours
+  since its last complete listing.
+- An outage of pear or Habitat: as long as it lasts, and what was left of the 24
+  hours, as above.
+- While no admin's authorization stands: as long as that lasts, as above.
 - An org that is often at 90%: at most about 72 hours of running time.
 - A connection that is limited again and again: about 48 hours, as one listing
   may then span rounds.
@@ -261,13 +269,23 @@ these cases:
   records last listed for them, and may see in the new view one they lost since
   then, or an older version of one they may read, until their next listing.
   That listing goes first in line.
-- A field is hidden from a member. They keep its values in records already
-  mirrored until the connector next reads which fields they see.
+- A field is hidden from a member. Until the connector next reads which fields
+  they see, they keep its values in the records already mirrored, and get them
+  in records that are new to them. Only for an edited record are their fields
+  read anew before it is written.
 
 **A refusal by the whole org** that is not a limit, such as sessions refused or
-the API switched off, ends every connection once it lasts over 15 minutes.
-Nothing then shows who may read what, so nobody reads Salesforce data until it
+the API switched off, ends every connection at the second refusal that comes 5
+minutes or more after the first: within about 5 to 20 minutes, by when it is next
+asked. Nothing then shows who may read what, so nobody reads Salesforce data until it
 is over and the listings after it are done.
+
+**What the page tells of failures.** An object that keeps failing for one member,
+as a query takes too long for them or needs a field they cannot see, does not
+stop the others. That member is told which objects cannot be read with their
+Salesforce, and the admin sees the same for each member, with Salesforce's code.
+An object that Salesforce shows without `SystemModstamp` cannot be mirrored for
+that member, and is named in the same places.
 
 **Identities.** Salesforce's userinfo, asked through each connection, names
 its org and user, so that user is linked to its member. Other Salesforce users are linked by

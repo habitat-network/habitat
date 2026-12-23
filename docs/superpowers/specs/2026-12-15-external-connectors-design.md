@@ -490,7 +490,7 @@ source's permissions correctly. Pause and removal are the remedy.
    for inheritance: a folder's or file's space relates to its parent's, to
    its groups' memberspaces and, when shared with the domain, to the org's
    metadata space. Built since, each with a design of its own: Notion
-   (findings 125–130), Gong (141–154) and Salesforce (155–179). What an
+   (findings 125–130), Gong (141–154) and Salesforce (155–191). What an
    operator must set for the last two is in findings 141–143 and 155–157.
 4. **P3** before any connector is offered to a real group. **P4** as volume
    requires.
