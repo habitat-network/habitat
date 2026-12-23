@@ -312,12 +312,43 @@ describe("identities and staged readers", () => {
 
   it("setIdentities replaces the mapping and returns the source ids that changed", () => {
     const { state } = setup();
-    expect(state.setIdentities({ U1: A, U2: B })).toEqual(["U1", "U2"]);
+    const first = state.setIdentities({ U1: A, U2: B });
+    expect(first.ids).toEqual(["U1", "U2"]);
     expect(state.identities()).toEqual({ U1: A, U2: B });
-    expect(state.setIdentities({ U1: A, U2: B })).toEqual([]);
+    state.clearRestage(first);
+    expect(state.setIdentities({ U1: A, U2: B }).ids).toEqual([]);
     // U1 removed, U2 remapped, U3 added.
-    expect(state.setIdentities({ U2: A, U3: B })).toEqual(["U1", "U2", "U3"]);
+    expect(state.setIdentities({ U2: A, U3: B }).ids).toEqual(["U1", "U2", "U3"]);
     expect(state.identities()).toEqual({ U2: A, U3: B });
+  });
+
+  it("changed source ids stay owed a restage until cleared, over a restart too", () => {
+    const { sql, state } = setup();
+    expect(state.owedRestage().ids).toEqual([]);
+    state.setIdentities({ U1: A, U2: B });
+    // The same map again changes nothing, and still returns what is owed.
+    expect(state.setIdentities({ U1: A, U2: B }).ids).toEqual(["U1", "U2"]);
+    // A later change adds to it.
+    const owed = state.setIdentities({ U1: A, U2: B, U3: A });
+    expect(owed.ids).toEqual(["U1", "U2", "U3"]);
+    expect(new GroupState(sql).owedRestage()).toEqual(owed);
+    state.clearRestage(owed);
+    expect(state.owedRestage().ids).toEqual([]);
+  });
+
+  it("clearRestage keeps an id that changed again since, and one it was not given", () => {
+    const { state } = setup();
+    const first = state.setIdentities({ U1: A, U2: B });
+    // U1 unlinked and U3 linked while the first change was being restaged.
+    const second = state.setIdentities({ U2: B, U3: A });
+    state.clearRestage(first);
+    expect(state.owedRestage().ids).toEqual(["U1", "U3"]);
+    state.clearRestage(second);
+    expect(state.owedRestage().ids).toEqual([]);
+    // Clearing late takes nothing owed since.
+    state.setIdentities({ U1: A });
+    state.clearRestage(second);
+    expect(state.owedRestage().ids).toEqual(["U1", "U2", "U3"]);
   });
 
   it("stagedReaders resolves the staged source ids to mapped DIDs", () => {

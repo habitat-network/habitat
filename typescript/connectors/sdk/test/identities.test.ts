@@ -1,11 +1,16 @@
-// matchByEmail alone; the identities module's handlers are tested against the
-// fake pear in typescript/connectors/testkit/test/identities.test.ts (the
-// testkit depends on the SDK, so the SDK cannot import it).
+// matchByEmail, and a change of links that is interrupted. The rest of the
+// identities module's handlers are tested against the fake pear in
+// typescript/connectors/testkit/test/identities.test.ts (the testkit depends
+// on the SDK, so the SDK cannot import it).
+
+import { DatabaseSync } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
-import { matchByEmail } from "../src/identities.ts";
+import type { GroupContext } from "../src/context.ts";
+import { createIdentities, matchByEmail, type SourceUser } from "../src/identities.ts";
 import type { Did } from "../src/pear.ts";
+import { asyncGroupState, GroupState, type Sql } from "../src/state.ts";
 
 const ALICE = "did:plc:alice" as Did;
 const BOB = "did:plc:bob" as Did;
@@ -51,5 +56,159 @@ describe("matchByEmail", () => {
     expect(
       matchByEmail([{ id: "U1" }, { id: "U2", email: " " }], [{ did: ALICE, email: "" }]),
     ).toEqual({});
+  });
+});
+
+function memorySql(): Sql {
+  const db = new DatabaseSync(":memory:");
+  return {
+    exec<T>(query: string, ...params: unknown[]): T[] {
+      const stmt = db.prepare(query);
+      if (stmt.columns().length === 0) {
+        stmt.run(...(params as never[]));
+        return [];
+      }
+      return stmt.all(...(params as never[])) as T[];
+    },
+  };
+}
+
+describe("an interrupted change of links", () => {
+  const PUBLISH = { t: "identities.publish" };
+
+  /**
+   * Identities on a real GroupState. `restaged` has every restage that had
+   * work, failed ones too; onRestage and onEnqueue run inside the step, and
+   * may throw.
+   */
+  function setup(opts: { users?: SourceUser[]; emails?: Record<Did, string> } = {}) {
+    const state = new GroupState(memorySql());
+    const t = {
+      state,
+      restaged: [] as string[][],
+      enqueued: [] as unknown[],
+      onRestage: async () => {},
+      onEnqueue: async () => {},
+      set: (map: Record<string, Did>) => handle({ t: "identities.set", map }),
+      match: () => handle({ t: "identities.match" }),
+    };
+    const identities = createIdentities({
+      spaceType: "network.habitat.connector.toy.identities",
+      collection: "network.habitat.connector.toy.identity",
+      users: async () => opts.users ?? [],
+      restage: async (_ctx, changed) => {
+        if (changed.length) t.restaged.push(changed);
+        await t.onRestage();
+      },
+    });
+    const ctx = {
+      group: "did:plc:group",
+      lane: "access",
+      state: asyncGroupState(state),
+      pear: {
+        listRecords: async () =>
+          Object.entries(opts.emails ?? {}).map(([rkey, email]) => ({ rkey, value: { email } })),
+      },
+      enqueue: async (_lane: string, body: unknown) => {
+        await t.onEnqueue();
+        t.enqueued.push(body);
+      },
+    } as unknown as GroupContext<"access">;
+    const handle = (body: { t: string; map?: Record<string, Did> }) =>
+      identities.handleAccess(ctx, body);
+    return t;
+  }
+
+  /** Throws the first time only. */
+  const failOnce = () => {
+    let failed = false;
+    return async () => {
+      if (failed) return;
+      failed = true;
+      throw new Error("interrupted");
+    };
+  };
+
+  it("a retry restages the same ids when restage failed", async () => {
+    const t = setup();
+    await t.set({ U1: ALICE, U2: BOB });
+    t.restaged.length = t.enqueued.length = 0;
+    t.onRestage = failOnce();
+    await expect(t.set({ U2: BOB })).rejects.toThrow("interrupted");
+    expect(t.enqueued).toEqual([]);
+    await t.set({ U2: BOB });
+    expect(t.restaged).toEqual([["U1"], ["U1"]]);
+    expect(t.enqueued).toEqual([PUBLISH]);
+    expect(t.state.owedRestage().ids).toEqual([]);
+  });
+
+  it("a retry restages the same ids when the enqueue of publish failed", async () => {
+    const t = setup();
+    t.onEnqueue = failOnce();
+    await expect(t.set({ U1: ALICE })).rejects.toThrow("interrupted");
+    await t.set({ U1: ALICE });
+    expect(t.restaged).toEqual([["U1"], ["U1"]]);
+    expect(t.enqueued).toEqual([PUBLISH]);
+  });
+
+  it("a different set after a failed one restages what both changed", async () => {
+    const t = setup();
+    t.onRestage = failOnce();
+    await expect(t.set({ U1: ALICE })).rejects.toThrow("interrupted");
+    await t.set({ U1: ALICE, U2: BOB });
+    expect(t.restaged).toEqual([["U1"], ["U1", "U2"]]);
+  });
+
+  it("a second change of an id during its restage is still owed after the first clears", async () => {
+    const t = setup();
+    // The second set stores its change while the first restages, then dies.
+    t.onRestage = async () => {
+      t.onRestage = async () => {
+        throw new Error("interrupted");
+      };
+      await expect(t.set({})).rejects.toThrow("interrupted");
+      t.onRestage = async () => {};
+    };
+    await t.set({ U1: ALICE });
+    expect(t.state.owedRestage().ids).toEqual(["U1"]);
+    t.restaged.length = 0;
+    await t.set({});
+    expect(t.restaged).toEqual([["U1"]]);
+    expect(t.state.owedRestage().ids).toEqual([]);
+  });
+
+  it("match finishes an owed restage when it has nothing new to link", async () => {
+    const t = setup({
+      users: [{ id: "U1", email: "alice@example.com" }],
+      emails: { [ALICE]: "alice@example.com" },
+    });
+    t.onRestage = failOnce();
+    await expect(t.match()).rejects.toThrow("interrupted");
+    await t.match();
+    expect(t.restaged).toEqual([["U1"], ["U1"]]);
+    expect(t.enqueued).toEqual([PUBLISH]);
+    // Nothing owed any more: match does nothing.
+    await t.match();
+    expect(t.restaged).toHaveLength(2);
+    expect(t.enqueued).toHaveLength(1);
+  });
+
+  it("match finishes an owed restage when no member has an email", async () => {
+    const t = setup();
+    await t.set({ U1: ALICE });
+    t.onRestage = failOnce();
+    await expect(t.set({})).rejects.toThrow("interrupted");
+    t.restaged.length = 0;
+    await t.match();
+    expect(t.restaged).toEqual([["U1"]]);
+    expect(t.state.identities()).toEqual({});
+  });
+
+  it("the same map again, with nothing owed, publishes but restages nothing", async () => {
+    const t = setup();
+    await t.set({ U1: ALICE });
+    await t.set({ U1: ALICE });
+    expect(t.restaged).toEqual([["U1"]]);
+    expect(t.enqueued).toEqual([PUBLISH, PUBLISH]);
   });
 });

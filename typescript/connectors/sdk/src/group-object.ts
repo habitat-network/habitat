@@ -32,7 +32,7 @@ import {
   type ReadRelations,
   type SpaceUri,
 } from "./pear.ts";
-import { GroupState, type Sql, type StateCall } from "./state.ts";
+import { GroupState, type OwedRestage, type Sql, type StateCall } from "./state.ts";
 import { WebhookAccounts } from "./webhook-accounts.ts";
 
 /** The bindings the SDK's Worker pieces need. */
@@ -274,8 +274,14 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   releaseLease(key: string, holder: string): void {
     this.state.releaseLease(key, holder);
   }
-  setIdentities(map: Record<string, Did>): string[] {
+  setIdentities(map: Record<string, Did>): OwedRestage {
     return this.state.setIdentities(map);
+  }
+  owedRestage(): OwedRestage {
+    return this.state.owedRestage();
+  }
+  clearRestage(owed: OwedRestage): void {
+    this.state.clearRestage(owed);
   }
   identities(): Record<string, Did> {
     return this.state.identities();
@@ -315,6 +321,8 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
         s.acquireLease(key, holder, ttlMs),
       releaseLease: async (key: string, holder: string) => s.releaseLease(key, holder),
       setIdentities: async (map: Record<string, Did>) => s.setIdentities(map),
+      owedRestage: async () => s.owedRestage(),
+      clearRestage: async (owed: OwedRestage) => s.clearRestage(owed),
       identities: async () => s.identities(),
       stageReaders: async (space: string, ids: string[] | "all") => s.stageReaders(space, ids),
       stagedReaders: async (space: string) => s.stagedReaders(space),

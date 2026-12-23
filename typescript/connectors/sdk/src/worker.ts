@@ -80,6 +80,10 @@ export function stubState(stub: GroupStub): AsyncGroupState {
       await stub.releaseLease(key, holder);
     },
     setIdentities: (map) => stub.setIdentities(map),
+    owedRestage: () => stub.owedRestage(),
+    clearRestage: async (owed) => {
+      await stub.clearRestage(owed);
+    },
     identities: () => stub.identities(),
     stageReaders: async (space, ids) => {
       await stub.stageReaders(space, ids);

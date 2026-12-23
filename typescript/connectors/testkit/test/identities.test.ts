@@ -60,6 +60,11 @@ function toy(opts: { users?: SourceUser[] } = {}) {
   return { h, identities, restaged, userReads: () => userReads };
 }
 
+/** Links made earlier, and restaged then: nothing is owed for them. */
+function seedLinks(h: Harness<Body>, map: Record<string, Did>) {
+  h.state.clearRestage(h.state.setIdentities(map));
+}
+
 async function seedMembers(h: Harness<Body>, members: Did[]) {
   const space = await h.pear.createClosedSpace(MEMBERS_SPACE_TYPE, "self");
   await h.pear.putRecords(
@@ -117,7 +122,7 @@ describe("createIdentities", () => {
 
   it("set restages the changed source IDs and publishes", async () => {
     const { h, identities, restaged } = toy();
-    await h.state.setIdentities({ U1: ALICE, U2: BOB });
+    seedLinks(h, { U1: ALICE, U2: BOB });
     const body: Body = { t: "identities.set", map: { U1: ALICE, U2: CAROL, U3: BOB } };
     await identities.handleAccess(h.context("access"), body);
     expect(await h.state.identities()).toEqual({ U1: ALICE, U2: CAROL, U3: BOB });
@@ -133,7 +138,7 @@ describe("createIdentities", () => {
         { id: "U3", email: "carol@example.com" },
       ],
     });
-    await h.state.setIdentities({ U1: CAROL });
+    seedLinks(h, { U1: CAROL });
     await seedEmails(h, { [ALICE]: "alice@example.com", [BOB]: "bob@example.com" });
     await identities.handleAccess(h.context("access"), { t: "identities.match" });
     expect(await h.state.identities()).toEqual({ U1: CAROL, U2: BOB });
@@ -143,7 +148,7 @@ describe("createIdentities", () => {
 
   it("match changes nothing when every match is already linked", async () => {
     const { h, identities, restaged } = toy({ users: [{ id: "U1", email: "alice@example.com" }] });
-    await h.state.setIdentities({ U1: ALICE });
+    seedLinks(h, { U1: ALICE });
     await seedEmails(h, { [ALICE]: "alice@example.com" });
     await identities.handleAccess(h.context("access"), { t: "identities.match" });
     expect(restaged).toEqual([]);
