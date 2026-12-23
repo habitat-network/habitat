@@ -51,6 +51,10 @@
         "connected": {
           "type": "boolean",
           "description": "Whether the caller can reach this server: always for a manual server, and for an oauth server once the caller has authorized it."
+        },
+        "connectionId": {
+          "type": "string",
+          "description": "The ID of the caller's connection to a provider's server, which may need authorizing again. Absent if the caller has none, and for a custom server."
         }
       }
     }
