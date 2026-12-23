@@ -1019,3 +1019,142 @@ Design: `docs/superpowers/specs/2026-12-22-gong-connector-design.md`.
      - how soon an entry appears after the action, and how many entries a day
        a large company has: at 300 a request they must fit in the day's
        requests.
+
+## Salesforce (2026-12-23)
+
+Design: `docs/superpowers/specs/2026-12-22-salesforce-connector-design.md`.
+
+Each entry says how it is known: **verified** (in Salesforce's documentation,
+or by a test against the real pear), **measured with a fake** (a fake
+Salesforce and a fake clock), or **to be checked on a real org**. Nothing here
+ran against a real Salesforce org.
+
+### Before a deploy of Salesforce
+
+155. **Pear is deployed before the app** (verified). The connector takes
+     `NotAuthorized` as "change nothing" (141). An older pear answers a
+     session it refuses as if no member shared anything, and then every
+     mirrored record would go. The space type and permission sets are new
+     too, and only the new pear's connection page takes `login_host`, which
+     sandboxes need.
+156. **What an operator sets:**
+     - at Salesforce, an External Client App, or a Connected App: the OAuth
+       web server flow with PKCE, pear's
+       `https://<pear>/oauth/credential-callback` as callback URL, and the
+       scopes `api`, `refresh_token` and `openid`;
+     - for pear, that app's consumer key and secret:
+       `HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID` and
+       `HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET`. Without them only orgs
+       with a client of their own can connect. `HABITAT_SALESFORCE_HOST`
+       stays unset; it is for test beds;
+     - for the app, `salesforce` in `APP_CONNECTORS`, which lists only Slack
+       in `wrangler.jsonc`;
+     - at Cloudflare, four queues: `connector-salesforce-access`,
+       `connector-salesforce-content`, and the `-dlq` of each. The paid plan
+       of 142 is needed here too.
+157. **What each customer does** (to be checked on a real org): an admin
+     installs Habitat's app in their Salesforce, as since September 2025
+     members may not use an app nobody installed. Members' profiles need "API
+     Enabled".
+
+### To be checked on a real org
+
+158. **Roll-up fields are assumed to have `calculated: true`,** as formulas
+     do. The documentation says it only of formulas. If it is wrong they are
+     mirrored; but Salesforce computes them alike for everyone, so nothing
+     leaks.
+159. **Custom and rare objects may have fields whose value depends on who
+     asks,** beyond the names we leave out. One copy is shared by everyone
+     with the same fields, so such a value would be shown to others. Look at
+     the fields of an object stored as `record` before a company relies on
+     it. `CollaborationGroup` and `ForecastingItem` are not offered for this
+     reason.
+160. **External users can be shown `#N/A` in place of a name.** That is not
+     handled: a copy fetched through such a user could give it to others with
+     the same fields.
+161. **Whether private events are masked over the API is not documented.** So
+     they are not mirrored at all.
+162. **Which codes mean "no access" comes from excerpts found by search,** not
+     from pages we could read whole. Only a code on that list takes readers
+     away, once a describe confirms it; any other error keeps them for the 24
+     hours. A missing code costs a delay, a wrong one a member's view of that
+     object.
+163. **`API_DISABLED_FOR_ORG` is taken as one person's trouble:** as far as we
+     know Salesforce also gives it to a single user without "API Enabled". The
+     page then tells that member to ask for the permission. If a whole org is
+     switched off, everyone's view is empty after 15 minutes. That it comes as
+     HTTP 403 is assumed too.
+164. **Pages are assumed to come in the order of their ids,** compared letter
+     by letter. Every page is checked, and one out of order fails the listing
+     and removes nobody. If real orgs do otherwise, nothing would be listed at
+     all, so look at this first.
+165. **How large real describes are was not measured.** Those of Account,
+     Opportunity and Case are the ones to look at. Pear passes on at most 5
+     MB. Above that the connector asks in halves, which costs more calls, and a
+     single describe above it fails.
+166. **"The last 12 months" of tasks and events begins at midnight in the
+     caller's time zone,** we think. Then two members may differ for a day at
+     the far end.
+
+### From building it
+
+167. **The day's use of calls comes with every REST answer** (verified in the
+     documentation), in `Sforce-Limit-Info: api-usage=used/limit`. `/limits`
+     needs "View Setup and Configuration", which most members lack.
+168. **One Composite request with five queries counts as one call** (verified
+     in the documentation). So five listings share a call, and an object far
+     larger than the others makes a round slower than its records alone
+     would.
+169. **A round's calls follow the design's formula within 5%, its hours do
+     not always** (measured with a fake: 50 connections, 30 objects, a million
+     records). Estimates of 4.3 and 6.8 hours became 4.0 to 5.9 and 6.1 to 8.0
+     hours. The design has the table.
+170. **A load must not take the calls from the listings** (measured with a
+     fake). What people read lasts 24 hours from when they last listed it.
+     With one allowance for both, the first load of a large choice used up the
+     day, readers ran out, and it never ended. With listings first, loads whose
+     rounds are estimated at 9 to 12 hours end after 52 to 85 hours and nobody
+     loses anything.
+171. **Polls can cost more than the design guessed** (measured with a fake: 50
+     connections, 30 objects): 6 calls when nothing changed, 336 with edits in
+     every object. That would be 32,000 a day, not 10,000. So they are spaced
+     out up to an hour while a round needs calls.
+172. **An org with more edits than the share can fetch never ends its first
+     load,** and the page does not say so. By calculation that is about a
+     million edits a day at a limit of 15,000 calls.
+173. **"24 hours" needs a clock of its own** (measured with a fake). By plain
+     time, an outage of Habitat would empty everyone's view, and an org always
+     near its limit would keep lost access readable for good. The clock counts
+     running time, and stands still at 90% use for 24 hours in all. An org that
+     is always busy loses such access after 47 hours, one with 30 free minutes
+     every 12 hours after 49; the bound is about 72.
+174. **Put before leave, not delete before put.** With the design's first
+     order, a put that failed took a record from people who may read it.
+     Changing readers and writing records still race as in 147, so a space
+     takes nothing new while its readers wait to be applied.
+175. **CPU time was measured in Node only.** 150 calls of 4 MB of records took
+     26 to 29 s, and a Worker has 30. So a tick stops after 200 MB, which by
+     that rate is about 10 s. Watch it in Cloudflare's dashboard for the first
+     company with wide records.
+176. **Pear's message for a refused record could replace some probing.** The
+     connector finds the bad record of a batch by halving it; pear names it
+     (`writes[<n>]: invalid record`, 149). Not changed.
+
+### End to end, Salesforce
+
+177. **The e2e spec** (`e2e/tests/salesforce-connector.spec.ts`) has two
+     members sign in: both read one deal, one of them without its amount, and
+     the other deal only once it is shared with them; one stops sharing and
+     reads nothing. Then the admin removes an object, and mirrors another org
+     whose records have the same ids. Both ask first, and Cancel sends
+     nothing.
+178. **After a member connects, up to five minutes pass before their Salesforce
+     org is offered to the admin:** nothing starts a tick when they come back
+     from pear, only the cron. The page says so. The test bed runs no crons, so
+     the spec calls the Worker's `/cdn-cgi/handler/scheduled`, which only
+     `vite preview` and `wrangler dev` serve.
+179. **"Sync now" right after an edit does not finish the edit.** The poll finds
+     it, but who reads a version is asked only once its stamp is 10 seconds
+     old, as an edit in the same second would have the same stamp. The next
+     cron does that, so the edit shows up to five minutes later. Found by the
+     e2e run, where no cron came; the spec now runs it.

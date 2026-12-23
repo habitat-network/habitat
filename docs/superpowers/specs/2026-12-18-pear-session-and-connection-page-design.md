@@ -170,7 +170,17 @@ GET /ui/connections/connect
      [&client_id=<the calling app's OAuth client ID>]
      [&return_to=<URL at the calling app>]
      [&login_hint=<the member's DID>]
+     [&share=1]
+     [&login_host=<host to sign in at>]
 ```
+
+- `share=1` ticks the box "let the org's connectors read with this account"
+  when the page opens. The box shows only for a new connection of the member's
+  own, to a provider whose member connections can be shared, and what counts is
+  how the member leaves it.
+- `login_host` is where to sign in instead of the provider's usual host:
+  `test.salesforce.com` for a Salesforce sandbox, or an org's My Domain. Case
+  does not matter. The page shows the host, as whoever wrote the link chose it.
 
 This URL shape is a public contract for apps. Every parameter is a hint.
 
@@ -181,7 +191,9 @@ This URL shape is a public contract for apps. Every parameter is a hint.
 2. **Right person.** If `login_hint` names a different DID than the session,
    show "You are signed in as A. This link is for B." with two actions: sign
    out and sign in as B, or go back. Nothing else is shown.
-3. **Provider.** Registered and not `Private`. Otherwise the error page.
+3. **Provider.** Registered and not `Private`. Otherwise the error page. The
+   same if `login_host` is set and the provider allows no choice of host, or
+   not this one.
 4. **Org.** The signed-in person is a member of `org`, checked live.
    Otherwise the error page, which does not say whether the org exists.
 5. **Permission.**
@@ -189,10 +201,11 @@ This URL shape is a public contract for apps. Every parameter is a hint.
      (`AllowsCredential(org, member, provider, "", manage)`). Otherwise a
      page saying an admin must do this.
    - `owner=member`: any member may connect their own account. **(call)** It
-     is used only on their behalf, by pear's own gateways.
+     is used only on their behalf, by pear's own gateways, and by the org's
+     connectors if the member shares it with them.
 6. **Reconnect.** If set, the connection exists in the org, has this
    provider and this owner (for `member`, is theirs). Otherwise the error
-   page.
+   page. Without a `login_host` in the link, the connection's own is used.
 7. **Return.** Anyone can register an OAuth client with any redirect URIs,
    so matching `return_to` against the named client alone would prove
    nothing. `return_to` is kept only if both hold: `client_id` is an app the
@@ -292,9 +305,9 @@ type ClientForm interface {
 	ClientForm ClientForm // nil: the org cannot supply its own client
 ```
 
-  - `helpers.OAuth2` implements it with `client_id` and `client_secret`.
-  - Slack adds `signing_secret`.
-  - Providers sharing an app share one `ClientForm`.
+- `helpers.OAuth2` implements it with `client_id` and `client_secret`.
+- Slack adds `signing_secret`.
+- Providers sharing an app share one `ClientForm`.
 - `POST` calls `Store.PutClient`. A changed client ID while connections use
   the client is `ErrClientInUse`: the page says which connections to
   disconnect first. An empty secret keeps the stored one.

@@ -3,8 +3,8 @@
 **Status:** draft for review, 2026-12-16.
 
 **Goal:** the best system for pulling permissioned data from external
-sources (Slack, GitHub, Drive, Notion) into group spaces, with the source's
-permissions mirrored.
+sources (Slack, GitHub, Drive, Notion, Gong, Salesforce) into group spaces,
+with the source's permissions mirrored.
 
 **History:** an earlier design ran connectors inside pear behind a host and
 kit. A test implementation of it (branch
@@ -489,7 +489,9 @@ source's permissions correctly. Pause and removal are the remedy.
    repository's space relates to its teams' memberspaces. Drive uses them
    for inheritance: a folder's or file's space relates to its parent's, to
    its groups' memberspaces and, when shared with the domain, to the org's
-   metadata space.
+   metadata space. Built since, each with a design of its own: Notion
+   (findings 125–130), Gong (141–154) and Salesforce (155–179). What an
+   operator must set for the last two is in findings 141–143 and 155–157.
 4. **P3** before any connector is offered to a real group. **P4** as volume
    requires.
 5. **Credential store.** Its phase 4 (external proxy, token and verify)
