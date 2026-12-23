@@ -16,11 +16,14 @@ import {
   type GongBody,
   type Work,
 } from "../src/handlers.ts";
+import { Rules } from "../src/access.ts";
 import type { PassRun, Step } from "../src/people.ts";
 import { PASSES, type PassName, type ScheduledPass } from "../src/schedule.ts";
 import { GongRefused } from "../src/source.ts";
+import { placeAll, spaceOf } from "../src/spaces.ts";
 import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
 import { FakeGong } from "../src/testing/fake-gong.ts";
+import { waiting, watchPuts } from "./stale.ts";
 
 const NOW = Date.parse("2026-12-20T12:00:00Z");
 const MINUTE = 60_000;
@@ -46,6 +49,7 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
   const requestedAt: number[] = [];
   /** The passes' steps, in the order they ran. */
   const ran: string[] = [];
+  const ranAt: { name: PassName; at: number }[] = [];
   let onRequest: (path: string) => unknown = () => {};
   let onStore: (method: string) => void = () => {};
   const stubbed = (name: PassName): ScheduledPass => {
@@ -56,8 +60,10 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
       share: 1000,
       async run({ client, cursor }: PassRun): Promise<Step> {
         const at = (cursor as number | undefined) ?? 1;
+        const began = now;
         ran.push(steps > 1 ? `${name} ${at}` : name);
         for (let i = 0; i < requests; i++) await client.workspaces();
+        ranAt.push({ name, at: began });
         return at < steps ? { cursor: at + 1 } : { done: true };
       },
       ...given,
@@ -95,6 +101,7 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
   });
   harnesses.push(h);
   const store = new GongStore(sql, h.state, () => now);
+  watchPuts(h, store);
   h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
   const t = {
     gong,
@@ -102,6 +109,8 @@ function setup(stubs?: Partial<Record<PassName, Stub>>, gong = new FakeGong()) {
     store,
     sleeps,
     ran,
+    /** When each step began that ended: one without requests left does not. */
+    ranAt,
     requestedAt,
     now: () => now,
     wait: (ms: number) => (now += ms),
@@ -204,7 +213,7 @@ describe("a tick", () => {
     // The third step was cut off after one request.
     expect(t.steps()).toEqual(["people", "recent 1", "recent 2", "recent 3", "month"]);
     expect(t.requestedAt).toHaveLength(6);
-    expect(t.pass("recent")).toEqual({ name: "recent" });
+    expect(t.pass("recent")).toEqual({ name: "recent", noRequestsLeft: true });
     expect(t.store.status().requestsToday).toBe(6);
     await t.tick();
     expect(t.requestedAt).toHaveLength(6);
@@ -634,49 +643,56 @@ describe("queueing readers to be applied", () => {
 });
 
 describe("while readers wait to be applied", () => {
-  it("runs the users pass, and no pass that writes content", async () => {
-    const t = setup({ recent: {}, month: {} });
-    await t.tick();
-    t.steps();
-    t.owe(1, true);
-    await t.tick(["people", "recent"]);
-    expect(t.steps()).toEqual(["people"]);
-    expect(t.queued()).toEqual([["stats/1000"]]);
-    t.store.applied("stats/1000", t.store.readers("stats/1000")!.version);
-    await t.tick();
-    expect(t.steps()).toEqual(["recent"]);
-  });
-
-  it("ends the tick when a pass's step makes them wait", async () => {
+  it("runs every pass: only what they would write there is held back", async () => {
     const t = setup({ recent: { steps: 3, requests: 1 } });
     t.onRequest(() => {
       if (t.ran.at(-1) === "recent 2") t.owe(1, true);
     });
     await t.tick();
-    expect(t.steps()).toEqual(["people", "recent 1", "recent 2"]);
+    expect(t.steps()).toEqual(["people", "recent 1", "recent 2", "recent 3"]);
     expect(t.queued()).toEqual([["stats/1000"]]);
+    await t.tick(["people", "recent"]);
+    expect(t.steps()).toEqual(["people", "recent 1", "recent 2", "recent 3"]);
+  });
+
+  it("runs no other pass once the users pass failed with readers still owed", async () => {
+    let fail = true;
+    const run = async ({ store }: PassRun): Promise<Step> => {
+      await store.setPeople({ persons: [], profiles: [], workspaces: [] });
+      if (fail) throw new Error("crash");
+      await store.recomputed();
+      return { done: true };
+    };
+    const t = setup({ recent: {}, people: { run } });
+    fail = false;
+    await t.tick();
+    expect(t.steps()).toEqual(["recent"]);
+    fail = true;
+    await t.tick(["people", "recent"]);
+    expect(t.pass("people")!.error).toBe("crash");
+    expect(t.steps()).toEqual([]);
+    // The next tick works them out first.
+    await t.tick();
+    expect(t.store.recomputeOwed()).toBe(false);
+    expect(t.steps()).toEqual(["recent"]);
   });
 
   it("says so when it lasts, and no longer than it does", async () => {
-    const t = setup({ recent: { everyMs: 15 * MINUTE } });
+    const t = setup();
     await t.tick();
+    const since = new Date(t.now()).toISOString();
     t.owe(2, true);
-    t.wait(20 * MINUTE);
-    await t.tick();
+    t.wait(14 * MINUTE);
     expect(t.pass("people")!.error).toBeUndefined();
-    t.wait(15 * MINUTE);
-    await t.tick();
+    t.wait(MINUTE);
     expect(t.pass("people")!.error).toBe(
-      "nothing new is copied since 2026-12-20T12:20:00.000Z: Habitat has not yet changed who " +
-        "reads 2 spaces",
+      `nothing new goes into 2 spaces since ${since}: Habitat has not yet changed who reads them`,
     );
     for (const key of t.store.toApply(5)) t.store.applied(key, t.store.readers(key)!.version);
     expect(t.pass("people")!.error).toBeUndefined();
-    await t.tick();
     // Another wait counts from its own beginning.
     t.owe(1, true);
-    t.wait(20 * MINUTE);
-    await t.tick();
+    t.wait(14 * MINUTE);
     expect(t.pass("people")!.error).toBeUndefined();
   });
 
@@ -685,7 +701,7 @@ describe("while readers wait to be applied", () => {
     await t.tick();
     t.steps();
     t.store.setPeople({ persons: [], profiles: [], workspaces: [] });
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
     await t.tick(["recent"]);
     expect(t.store.recomputeOwed()).toBe(false);
     expect(t.steps()).toEqual(["recent"]);
@@ -732,8 +748,7 @@ describe("a space pear says is missing", () => {
     await t.tick();
     expect(asked).toEqual(["1000", "1001", "1002"]);
     expect(t.store.missingSpaces().map((s) => s.key)).toEqual(["stats/1001"]);
-    // The others may have been there all along, with old readers: content waits for them.
-    expect(t.steps()).toEqual(["people"]);
+    expect(t.steps()).toEqual(["people", "recent"]);
     expect(t.queued()).toEqual([["stats/1000", "stats/1002"]]);
     t.wait(59 * MINUTE);
     // Applying it again finds it missing again: that asks no sooner.
@@ -844,4 +859,472 @@ describe("with the real passes", () => {
     expect(monthsLeft()).toBeGreaterThanOrEqual(3);
     expect(t.store.status().firstSyncDone).toBe(false);
   }, 60_000);
+});
+
+describe("a pass that needs much of its share", () => {
+  /** The longest time between two starts of the pass, in minutes. */
+  const longestGap = (t: ReturnType<typeof setup>, name: PassName, from: number) => {
+    const at = t.ranAt.filter((r) => r.name === name && r.at >= from).map((r) => r.at);
+    return Math.max(...[...at.slice(1), t.now()].map((next, i) => next - at[i]!)) / MINUTE;
+  };
+
+  it.each([
+    [16, 60],
+    [40, 144],
+    [80, 288],
+  ])("runs people evenly over the day at %i requests a pass", async (requests, every) => {
+    const t = setup({ people: { everyMs: HOUR, share: 400, requests, spread: true } });
+    await t.cron(12 * HOUR);
+    const midnight = t.now();
+    await t.cron(2 * DAY);
+    // At the cron's next tick, and the passes take a minute or two themselves.
+    expect(longestGap(t, "people", midnight)).toBeLessThanOrEqual(every + 7);
+  });
+
+  it.each([
+    // [requests a pass, runs of the ten asked for, the longest gap in minutes]
+    [16, 10, 157],
+    [40, 7, 905],
+    [80, 3, 905],
+  ])("at %i requests, asked for ten times: %i run at once", async (requests, runs, gap) => {
+    const t = setup({ people: { everyMs: HOUR, share: 400, requests, spread: true } });
+    await t.cron(12 * HOUR);
+    const midnight = t.now();
+    await t.cron(9 * HOUR);
+    const before = t.ranAt.length;
+    let atOnce = 0;
+    for (let i = 0; i < 10; i++) {
+      const steps = t.ranAt.length;
+      await t.send(syncNow());
+      if (t.ranAt.length > steps) atOnce++;
+      t.wait(MINUTE);
+    }
+    expect(atOnce).toBe(runs);
+    expect(t.ranAt.length - before).toBe(runs);
+    expect(t.pass("people")!.noRequestsLeft).toBe(runs < 10 ? true : undefined);
+    await t.cron(DAY);
+    // Once the share is gone, only midnight brings more.
+    expect(longestGap(t, "people", midnight)).toBeLessThanOrEqual(gap);
+    const days = [midnight, midnight + DAY].map(
+      (from) => t.requestedAt.filter((at) => at >= from && at < from + DAY).length,
+    );
+    expect(Math.max(...days)).toBeLessThan(400 + requests);
+  });
+
+  it("counts every request of a run of many steps, over several ticks", async () => {
+    const month = { everyMs: HOUR, share: 480, requests: 20, steps: 5, spread: true };
+    const t = setup({ month });
+    await t.cron(12 * HOUR);
+    const from = t.now();
+    await t.cron(DAY);
+    const starts = t.ran.filter((step) => step === "month 1").length;
+    // 100 requests of 480: every 4.8 hours, for 36 hours.
+    expect(starts).toBeGreaterThanOrEqual(7);
+    expect(starts).toBeLessThanOrEqual(9);
+    expect(t.requestedAt.filter((at) => at >= from).length).toBeLessThanOrEqual(480);
+  });
+
+  it("lasts the day too when every run fails", async () => {
+    const run = async ({ client }: PassRun): Promise<Step> => {
+      for (let i = 0; i < 80; i++) await client.workspaces();
+      throw new Error("broken");
+    };
+    const t = setup({ people: { everyMs: HOUR, share: 400, spread: true, run } });
+    await t.cron(12 * HOUR);
+    const from = t.now();
+    await t.cron(DAY);
+    const at = [...t.requestedAt.filter((ms) => ms >= from), t.now()];
+    expect(Math.max(...at.slice(1).map((ms, i) => ms - at[i]!))).toBeLessThan(5 * HOUR);
+  });
+
+  it("is so for people, recent and month", () => {
+    const spread = PASSES.filter((p) => p.spread).map((p) => p.name);
+    expect(spread).toEqual(["people", "recent", "month"]);
+  });
+
+  it("says when it has no requests left today, and no longer than that", async () => {
+    const t = setup({ recent: { share: 5, steps: 9, requests: 2 }, month: { requests: 1 } });
+    await t.tick();
+    expect(t.pass("recent")).toEqual({ name: "recent", noRequestsLeft: true });
+    expect(t.pass("month")!.noRequestsLeft).toBeUndefined();
+    t.wait(12 * HOUR);
+    expect(t.pass("recent")).toEqual({ name: "recent" });
+  });
+});
+
+describe("status", () => {
+  it("shows a pause of Gong's with its end", async () => {
+    const t = setup({ recent: { requests: 1 } });
+    t.onRequest(() => {
+      throw new RateLimited(600);
+    });
+    await t.tick();
+    expect(t.store.status().pause).toEqual({ by: "gong", until: t.now() + 600_000 });
+    t.wait(600_000);
+    expect(t.store.status().pause).toBeUndefined();
+  });
+
+  it("shows a pause of pear's, during which pear is not asked for missing spaces", async () => {
+    const recent = {
+      run: async () => {
+        throw new PearError(429, "RateLimitExceeded");
+      },
+    };
+    const t = setup({ recent });
+    await t.tick();
+    const { by, until } = t.store.status().pause!;
+    expect(by).toBe("pear");
+    expect(until).toBeGreaterThan(t.now());
+    expect(until).toBeLessThan(t.now() + 5 * MINUTE);
+    t.store.setPeople({ persons: [], profiles: [], workspaces: [] });
+    t.store.recomputed();
+    for (const key of t.owe(1)) t.store.markMissing(key);
+    await t.tick();
+    expect(t.h.pear.calls).toEqual([]);
+    t.wait(until - t.now());
+    await t.tick();
+    expect(t.h.pear.calls).toHaveLength(1);
+  });
+});
+
+describe("a pause of pear's during one of Gong's", () => {
+  it("does not end Gong's", async () => {
+    const t = setup({});
+    t.store.pauseUntil(t.now() + 5 * HOUR);
+    t.store.setPeople({ persons: [], profiles: [], workspaces: [] });
+    t.store.recomputed();
+    for (const key of t.owe(1)) t.store.markMissing(key);
+    t.h.context("content").pear.createClosedSpace = async () => {
+      throw new PearError(429, "RateLimitExceeded");
+    };
+    const until = t.now() + 5 * HOUR;
+    await t.tick();
+    expect(t.store.status().pause).toEqual({ by: "gong", until });
+    await t.cron(4 * HOUR);
+    expect(t.steps()).toEqual([]);
+  });
+});
+
+describe("after a reconnect", () => {
+  it.each([new ConnectionUnavailable("reconnect"), new PearError(403, "NotAuthorized")])(
+    "syncNow runs every pass that failed with %s at once, and no other",
+    async (err) => {
+      const t = setup({ recent: {}, month: { requests: 1 }, all: { requests: 1 }, stats: {} });
+      t.onRequest(() => {
+        if (t.ran.at(-1) === "month") throw err;
+        return new Response("{}", { status: 500 });
+      });
+      await t.tick();
+      t.onRequest(() => t.ran.at(-1) === "all" && new Response("{}", { status: 500 }));
+      await t.tick();
+      expect(t.steps()).toEqual(["people", "recent", "month", "all", "stats"]);
+      t.onRequest(() => {});
+      await t.tick(["people", "recent"]);
+      // Not all: Gong failed that one, and connecting again changes nothing about it.
+      expect(t.steps()).toEqual(["people", "recent", "month"]);
+      await t.tick();
+      expect(t.steps()).toEqual([]);
+    },
+  );
+});
+
+/** Two reps under no one; "all" sees every call that is not private. */
+function twoReps() {
+  const gong = company();
+  gong.addUser({ id: "r2", emailAddress: "r2@example.com" });
+  gong.profiles[1]!.userIds.push("r2");
+  return gong;
+}
+
+/** A company synced once, by the real passes, and what to do to it. */
+async function synced(gong = twoReps()) {
+  const t = setup(undefined, gong);
+  t.store.setSince(iso(-30 * DAY));
+  const add = (user: string, days = 1, more: object = {}) =>
+    gong.addCall({
+      started: new Date(t.now() - days * DAY).toISOString(),
+      primaryUserId: user,
+      transcript: "hello",
+      ...more,
+    });
+  const calls = { a: add("r1"), b: add("r1"), c: add("r2") };
+  await t.cron(30 * MINUTE);
+  const where = (id: string, collection = CALL) =>
+    [...t.h.pear.spaces].filter(([, s]) => s.records.has(`${collection}/${id}`)).map(([u]) => u);
+  const readers = (id: string) => t.h.pear.effectiveReaders(where(id)[0]!);
+  return {
+    ...t,
+    add,
+    calls,
+    where,
+    readers,
+    /** The cron, though some of what is queued fails: gives the failures. */
+    async failing(ms: number) {
+      const failures: unknown[] = [];
+      for (const end = t.now() + ms; t.now() < end; ) {
+        const next = t.now() + 5 * MINUTE;
+        for (const { lane, body } of poll()) t.h.enqueue(lane, body);
+        await t.h.drain();
+        failures.push(...t.h.failures.splice(0).map((f) => f.error));
+        t.wait(Math.max(0, next - t.now()));
+      }
+      return failures;
+    },
+  };
+}
+
+describe("spaces that went missing in pear", () => {
+  const TRANSCRIPT = CALL.replace(/call$/, "transcript");
+
+  it.each([1, 5])("%i of them hold recent up for one tick", async (count) => {
+    const gong = twoReps();
+    const users = Array.from({ length: count }, (_, i) => `x${i}`);
+    for (const id of users) gong.addUser({ id, emailAddress: `${id}@example.com` });
+    gong.profiles[1]!.userIds.push(...users);
+    for (const primaryUserId of users) gong.addCall({ started: iso(-DAY), primaryUserId });
+    const t = await synced(gong);
+    const lost = gong.calls.slice(0, count).map((c) => c.metaData.id);
+    for (const id of lost) t.h.pear.spaces.delete(t.where(id)[0]!);
+    for (const call of gong.calls) call.content = { brief: "Changed." };
+    const last = t.add("r2", 0.5);
+    t.wait(15 * MINUTE);
+    await t.send(poll());
+    // The rest was written though pear lacked those.
+    expect(t.where(last)).toHaveLength(1);
+    expect(t.pass("recent")!.error).toContain("SpaceNotFound");
+    expect(t.store.missingSpaces()).toHaveLength(count);
+    t.wait(5 * MINUTE);
+    await t.send(poll());
+    expect(t.store.missingSpaces()).toEqual([]);
+    expect(t.pass("recent")!.error).toBeUndefined();
+    await t.cron(20 * MINUTE);
+    for (const id of lost) expect(t.where(id)).toHaveLength(1);
+  });
+
+  it("hold it up for an hour when pear refuses to make one", async () => {
+    const t = await synced();
+    t.h.pear.spaces.delete(t.where(t.calls.a)[0]!);
+    t.gong.calls[0]!.content = { brief: "Changed." };
+    const { pear } = t.h.context("content");
+    pear.createRelationSpace = async () => {
+      throw new PearError(403, "NotAuthorized");
+    };
+    t.wait(15 * MINUTE);
+    await t.send(poll());
+    const finished = t.pass("recent")!.finishedAt;
+    expect(t.pass("recent")!.error).toContain("SpaceNotFound");
+    await t.cron(50 * MINUTE);
+    expect(t.pass("recent")!.finishedAt).toBe(finished);
+    await t.cron(20 * MINUTE);
+    // Then it leaves that space out, and goes on.
+    expect(t.pass("recent")!.finishedAt).toBeGreaterThan(finished!);
+    expect(t.pass("recent")!.error).toBeUndefined();
+  });
+
+  it("hold it up for an hour when the same one goes missing again right away", async () => {
+    let runs = 0;
+    const run = async ({ ctx, store }: PassRun): Promise<Step> => {
+      runs++;
+      const rules = new Rules((await store.people())!);
+      const spec = { kind: "stats" as const, user: "1000" };
+      await placeAll(ctx, store, rules, [{ collection: CALL, id: "c", spec, value: { runs } }]);
+      return { done: true };
+    };
+    const t = setup({ recent: { run, everyMs: 15 * MINUTE } });
+    t.store.setPeople({ persons: [], profiles: [], workspaces: [] });
+    await t.cron(5 * MINUTE);
+    expect(runs).toBe(1);
+    const lose = () => t.h.pear.spaces.clear();
+    lose();
+    // Fails; made again, but held until its readers are applied; fails again.
+    const at: number[] = [];
+    await t.cron(45 * MINUTE, () => {
+      if (t.pass("recent")!.error) at.push(runs);
+      else if (t.store.toApply(1).length === 0) lose();
+    });
+    const failed = runs;
+    expect(at.length).toBeGreaterThan(1);
+    await t.cron(30 * MINUTE);
+    expect(runs).toBe(failed);
+    await t.cron(40 * MINUTE);
+    expect(runs).toBeGreaterThan(failed);
+  });
+
+  it("have the transcripts beside the calls again too", async () => {
+    const t = await synced();
+    t.h.pear.spaces.delete(t.where(t.calls.a)[0]!);
+    t.gong.calls[0]!.content = { brief: "Changed." };
+    await t.cron(HOUR);
+    for (const id of [t.calls.a, t.calls.b]) expect(t.where(id, TRANSCRIPT)).toHaveLength(1);
+  });
+});
+
+describe("a space whose readers pear refuses to change", () => {
+  const TRANSCRIPT = CALL.replace(/call$/, "transcript");
+
+  /** "all" lost their access, but pear never says so of who sees r1's calls. */
+  async function refused() {
+    const t = await synced();
+    const { pear } = t.h.context("access");
+    const set = pear.setMembers;
+    let refuse = true;
+    pear.setMembers = async (space, readers, guard) => {
+      if (refuse && space.endsWith("coverage/W1:r1")) throw new PearError(500, "ServerError");
+      return set(space, readers, guard);
+    };
+    t.gong.profiles[2]!.userIds = [];
+    await t.failing(HOUR);
+    expect(t.readers(t.calls.a)).toContain(did("all"));
+    expect(t.readers(t.calls.c)).toEqual([did("r2")]);
+    return { ...t, accept: () => (refuse = false) };
+  }
+
+  it("keeps new records out, and stops nothing else", async () => {
+    const t = await refused();
+    const { a, b, c } = t.calls;
+    const old = t.where(a);
+    t.gong.setPrivate(a, true);
+    t.gong.setPrivate(c, true);
+    t.gong.calls.find((x) => x.metaData.id === b)!.content = { brief: "Secret." };
+    const [held, free] = [t.add("r1", 0.5), t.add("r2", 0.5)];
+    await t.failing(20 * MINUTE);
+    // Those made private left, and that very space too.
+    expect(t.readers(a)).toEqual([did("r1")]);
+    expect(t.readers(c)).toEqual([did("r2")]);
+    for (const id of [a, c]) expect(t.where(id, TRANSCRIPT)).toEqual(t.where(id));
+    expect(t.where(b)).toEqual(old);
+    expect(JSON.stringify([...t.h.pear.spaces.get(old[0]!)!.records])).not.toContain("Secret");
+    expect(t.where(held)).toEqual([]);
+    expect(t.where(free)).toHaveLength(1);
+    expect(t.where(free, TRANSCRIPT)).toHaveLength(1);
+    for (const name of ["people", "recent"] as const) {
+      expect(t.now() - t.pass(name)!.finishedAt!).toBeLessThan(HOUR + 20 * MINUTE);
+    }
+
+    t.accept();
+    await t.failing(40 * MINUTE);
+    expect(t.where(held)).toEqual(old);
+    expect(t.where(held, TRANSCRIPT)).toEqual(old);
+    expect(JSON.stringify([...t.h.pear.spaces.get(old[0]!)!.records])).toContain("Secret");
+    expect(t.readers(held)).toEqual(["m1", "r1"].map(did));
+  });
+
+  it("has what is held back neither fetched again and again, nor taken for gone", async () => {
+    const t = await refused();
+    const [held, old] = [t.add("r1", 0.5), t.add("r1", 10)];
+    t.gong.requests.length = 0;
+    await t.failing(10 * HOUR);
+    const byId = t.gong.requests.filter((r) =>
+      [held, old].some((id) => r.body?.filter?.callIds?.includes(id)),
+    );
+    expect(byId).toEqual([]);
+    expect(t.store.call([held, old])).toHaveLength(2);
+    expect(t.where(held)).toEqual([]);
+    t.accept();
+    await t.failing(5 * HOUR);
+    for (const id of [held, old]) expect(t.where(id, TRANSCRIPT)).toHaveLength(1);
+  });
+
+  it("is counted in status after 15 minutes, with those read through it", async () => {
+    const t = await refused();
+    const since = t.pass("people")!.error;
+    expect(since).toMatch(/^nothing new goes into 2 spaces since 2026-12-20T1\d:/);
+    expect(since).toContain("Habitat has not yet changed who reads them");
+    t.accept();
+    await t.failing(20 * MINUTE);
+    expect(t.pass("people")!.error).toBeUndefined();
+    t.owe(1, true);
+    t.wait(14 * MINUTE);
+    expect(t.pass("people")!.error).toBeUndefined();
+    t.wait(MINUTE);
+    expect(t.pass("people")!.error).toMatch("nothing new goes into 1 space since");
+  });
+});
+
+describe("any order of changes, and of what pear refuses", () => {
+  it.each([1, 2, 3, 4, 5, 6])("lets nobody read what they should not (%i)", async (seed) => {
+    let state = seed * 7919;
+    const random = (n: number) => (state = (state * 48271) % 2147483647) % n;
+    const t = await synced();
+    const access = t.h.context("access").pear;
+    let refuse = true;
+    for (const name of ["setMembers", "setReadRelations"] as const) {
+      const give = access[name] as (...args: unknown[]) => Promise<boolean>;
+      (access as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+        // Before or after pear did it.
+        const how = refuse ? random(4) : 3;
+        if (how === 0) throw new PearError(500, "ServerError");
+        const given = await give(...args);
+        if (how === 1) throw new PearError(500, "ServerError");
+        return given;
+      };
+    }
+    const all = t.gong.profiles[2]!;
+    const change = [
+      () => t.add(random(2) ? "r1" : "r2", random(20) / 10),
+      () => (all.userIds = all.userIds.length > 0 ? [] : ["all"]),
+      () => {
+        const call = t.gong.calls[random(t.gong.calls.length)]!;
+        t.gong.setPrivate(call.metaData.id, random(2) === 0);
+      },
+      () => (t.gong.calls[random(t.gong.calls.length)]!.content = { brief: `v${random(1e6)}` }),
+      () => {
+        // Deleted by someone, and found so: else nothing makes it again until it is written to.
+        const spaces = t.store.spaces("calls");
+        const { key } = spaces[random(spaces.length)]!;
+        t.h.pear.spaces.delete(spaceOf(t.h.group, key));
+        t.store.markMissing(key);
+      },
+    ];
+    // watchPuts looks at every write.
+    for (let i = 0; i < 40; i++) {
+      change[random(change.length)]!();
+      await t.failing(15 * MINUTE);
+    }
+    refuse = false;
+    await t.failing(12 * HOUR);
+    expect(waiting(t.store)).toBe(false);
+    for (const { metaData, content } of t.gong.calls) {
+      const { id, isPrivate, primaryUserId } = metaData as Record<string, any>;
+      expect(t.where(id), id).toHaveLength(1);
+      expect(JSON.stringify(t.h.pear.records(t.where(id)[0]!, CALL).get(id))).toContain(
+        JSON.stringify(content),
+      );
+      const others = isPrivate ? [] : [...(primaryUserId === "r1" ? ["m1"] : []), ...all.userIds];
+      expect(t.readers(id), id).toEqual([primaryUserId, ...others].map(did).sort());
+    }
+  }, 60_000);
+});
+
+describe("working out readers", () => {
+  it("stops between pages of spaces when the lease is lost", async () => {
+    const t = setup({});
+    t.store.setPeople({ persons: [], profiles: [], workspaces: [] });
+    t.owe(1100);
+    let pages = 0;
+    t.onStore((method) => {
+      if (method !== "spaces" || t.store.spaces("stats", "", 1).length === 0) return;
+      if (++pages === 3) {
+        t.wait(11 * MINUTE);
+        t.store.beginTick();
+      }
+    });
+    await t.tick();
+    expect(pages).toBe(3);
+    expect(t.store.recomputeOwed()).toBe(true);
+    expect(t.steps()).toEqual([]);
+  });
+});
+
+describe("an apply queued twice", () => {
+  it("asks pear nothing for readers it has", async () => {
+    const t = await synced();
+    t.h.pear.calls.length = 0;
+    const [key] = t.store.spaces("coverage").map((s) => s.key);
+    await t.send([{ lane: "access", body: { t: "apply", keys: [key!] } }]);
+    expect(t.h.pear.calls).toEqual([]);
+    t.store.touch([key!]);
+    await t.send([{ lane: "access", body: { t: "apply", keys: [key!, key!] } }]);
+    expect(t.h.pear.calls).toHaveLength(1);
+  });
 });

@@ -19,6 +19,8 @@ export interface PassRun {
   store: AsyncGongStore;
   client: GongClient;
   now: number;
+  /** Throws if another tick took over. For long work that asks neither Gong nor pear anything. */
+  hold(): Promise<void>;
   /** Where the pass's last step stopped; none for its first. */
   cursor?: unknown;
 }
@@ -30,11 +32,11 @@ const MISSED = "missed";
 const SPACES_PAGE = 500;
 
 /** Reads the users and profiles, and sets every space's readers by them, all in one step. */
-export async function peoplePass({ ctx, store, client }: PassRun): Promise<Step> {
+export async function peoplePass({ ctx, store, client, hold }: PassRun): Promise<Step> {
   const read = await readPeople(client);
   const missed = missedProfiles((await store.people())?.profiles ?? [], read.profiles);
   await store.setPeople({ ...read, profiles: [...read.profiles, ...missed] });
-  await recompute(store);
+  await recompute(store, hold);
   await ctx.enqueue("access", { t: "identities.match" } satisfies IdentityAccessBody);
   return { done: true };
 }
@@ -129,13 +131,17 @@ function missedProfiles(last: Profile[], now: Profile[]): Profile[] {
 }
 
 /** Sets who should read each space by the stored people. Done again from the start if cut off. */
-export async function recompute(store: AsyncGongStore): Promise<void> {
+export async function recompute(
+  store: AsyncGongStore,
+  hold: PassRun["hold"],
+): Promise<void> {
   const people = await store.people();
   if (!people) return;
   const rules = new Rules(people);
   for (const kind of Object.keys(IS_MEMBERSPACE) as Spec["kind"][]) {
     let after: string | undefined = "";
     while (after !== undefined) {
+      await hold();
       const page = await store.spaces(kind, after, SPACES_PAGE);
       const rows: ReadersRow[] = [];
       for (const { key, spec } of page) {

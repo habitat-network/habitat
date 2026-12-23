@@ -10,7 +10,15 @@ import { Rules } from "./access.ts";
 import type { PassRun, Step } from "./people.ts";
 import type { PassName } from "./schedule.ts";
 import { CursorExpired, GongError, TooLarge, type GongCall, type Range } from "./source.ts";
-import { batches, NS, placeAll, removeAll, spaceKey, type CallsSpec } from "./spaces.ts";
+import {
+  batches,
+  heldSpaces,
+  NS,
+  placeAll,
+  removeAll,
+  spaceKey,
+  type CallsSpec,
+} from "./spaces.ts";
 import type { KnownCall } from "./store.ts";
 
 const CALL = `${NS}.call`;
@@ -241,8 +249,12 @@ async function mirror(
   await leaveOldSpaces(run, listed);
 
   const known = new Map((await store.call(idsOf(listed))).map((call) => [call.id, call]));
+  const held = await heldCalls(store, listed);
   const isNew = (id: string) => !known.get(id)?.contentAt;
   const wanted = listed.filter(({ metaData: { id } }) => {
+    // Not even read: that would cost requests on every run while it lasts. The first run after it
+    // finds the call as this one did.
+    if (held.has(id)) return false;
     if (isNew(id)) return true;
     const { key, contentAt } = known.get(id)!;
     if (pass.refresh && now - contentAt > REFRESH_MS) return true;
@@ -250,14 +262,19 @@ async function mirror(
     return content && key !== undefined;
   });
 
-  // The calls that are mirrored, by where. A new one Gong does not return is not: nor is its
-  // transcript to be.
+  // The calls that are mirrored, by where. A new one Gong does not return is not, nor one held
+  // back: nor is its transcript to be.
   const specs = new Map<string, CallsSpec>();
-  for (const call of listed) if (!isNew(call.metaData.id)) specs.set(call.metaData.id, specOf(call));
+  for (const call of listed) {
+    const { id } = call.metaData;
+    if (!isNew(id) && !held.has(id)) specs.set(id, specOf(call));
+  }
   const place = async (calls: GongCall[]) => {
-    await placeCalls(run, rules, calls);
-    for (const call of calls) specs.set(call.metaData.id, specOf(call));
-    await store.gotContent(idsOf(calls));
+    const back = await placeCalls(run, rules, calls);
+    const placed = calls.filter((call) => !back.has(call.metaData.id));
+    for (const id of back) specs.delete(id);
+    for (const call of placed) specs.set(call.metaData.id, specOf(call));
+    await store.gotContent(idsOf(placed));
   };
   if (content) await place(wanted);
   else {
@@ -271,13 +288,31 @@ async function mirror(
   await mirrorTranscripts(run, rules, specs);
 }
 
+/** The ids of the calls whose space is to have nothing new put in it for now. */
+async function heldCalls(store: PassRun["store"], calls: GongCall[]): Promise<Set<string>> {
+  const specs = new Map<string, CallsSpec>();
+  const keys = new Map<string, string>();
+  for (const call of calls) {
+    const spec = specOf(call);
+    const key = await spaceKey(spec);
+    specs.set(key, spec);
+    keys.set(call.metaData.id, key);
+  }
+  const held = await heldSpaces(store, specs);
+  return new Set([...keys].filter(([, key]) => held.has(key)).map(([id]) => id));
+}
+
 /**
  * Places the calls, except that one that came without its content, as too large, does not replace a
  * record that may have it. It can only where the hash is null, say after a crash or while pear
  * refused the space: what is there is then not known. It may be nothing, so the call is written,
- * and a fuller record that was there after all is lost.
+ * and a fuller record that was there after all is lost. Gives the ids of those held back.
  */
-async function placeCalls({ ctx, store }: PassRun, rules: Rules, calls: GongCall[]) {
+async function placeCalls(
+  { ctx, store }: PassRun,
+  rules: Rules,
+  calls: GongCall[],
+): Promise<Set<string>> {
   const bare = idsOf(calls.filter((call) => !hasContent(call)));
   const copies = bare.length > 0 ? await store.locations(CALL, bare) : [];
   const kept = new Set(copies.filter((at) => at.hash !== null).map((at) => at.id));
@@ -289,7 +324,8 @@ async function placeCalls({ ctx, store }: PassRun, rules: Rules, calls: GongCall
       spec: specOf(call),
       value: withoutCrm(call),
     }));
-  await placeAll(ctx, store, rules, items);
+  const { held } = await placeAll(ctx, store, rules, items);
+  return new Set(held.map((r) => r.id));
 }
 
 /** Asks for the transcripts that are missing and due, and puts each beside its call. */
@@ -316,9 +352,11 @@ async function mirrorTranscripts(
       spec: specs.get(value.callId)!,
       value,
     }));
-    await placeAll(ctx, store, rules, items);
+    const { held } = await placeAll(ctx, store, rules, items);
     const got = new Set([...transcripts.map((t) => t.callId), ...tooLarge]);
     const without = part.filter((call) => !got.has(call.id));
+    // Gong has it, so that is no try; and it is still to be read.
+    for (const { id } of held) got.delete(id);
     const last = without.filter((call) => call.tries + 1 >= MAX_TRIES).map((call) => call.id);
     // Before it is noted that they will not be asked for again.
     await removeUnsettled(run, [...tooLarge, ...last]);

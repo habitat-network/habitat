@@ -19,7 +19,7 @@ import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, type PassRun, type Step } from "./people.ts";
 import { GongClient } from "./source.ts";
-import { batches, createMissing, isRateLimit } from "./spaces.ts";
+import { batches, createMissing, isRateLimit, SpacesMissing } from "./spaces.ts";
 import type { AsyncGongStore, PassRow } from "./store.ts";
 
 export type PassName =
@@ -40,6 +40,11 @@ export interface ScheduledPass {
   everyMs: number;
   /** Requests a UTC day. */
   share: number;
+  /**
+   * Runs less often when a run costs so much that its share would be gone early in the day, and
+   * nothing would be seen until midnight.
+   */
+  spread?: boolean;
   run(r: PassRun): Promise<Step>;
 }
 
@@ -49,12 +54,16 @@ export interface GongStatus {
   backfilledTo?: string;
   firstSyncDone: boolean;
   requestsToday: number;
+  /** Whoever limits the connector's requests, and until when. */
+  pause?: { by: "gong" | "pear"; until: number };
   /** Those that ran, in the order they first did. */
   passes: {
     name: PassName;
     finishedAt?: number;
     tookMs?: number;
     error?: string;
+    /** It made all its requests of this UTC day. */
+    noRequestsLeft?: true;
   }[];
 }
 
@@ -68,9 +77,9 @@ const DAY = 24 * HOUR;
  * Gong allows the whole company.
  */
 export const PASSES: readonly ScheduledPass[] = [
-  { name: "people", everyMs: HOUR, share: 400, run: peoplePass },
-  { name: "recent", everyMs: 15 * MINUTE, share: 800, run: recentPass },
-  { name: "month", everyMs: 4 * HOUR, share: 500, run: monthPass },
+  { name: "people", everyMs: HOUR, share: 400, spread: true, run: peoplePass },
+  { name: "recent", everyMs: 15 * MINUTE, share: 800, spread: true, run: recentPass },
+  { name: "month", everyMs: 4 * HOUR, share: 500, spread: true, run: monthPass },
   { name: "all", everyMs: DAY, share: 700, run: allPass },
   { name: "backfill", everyMs: Infinity, share: 2000, run: backfillPass },
 ];
@@ -87,6 +96,8 @@ const MAX_TICK_MS = 5 * MINUTE;
 const EARLY_MS = 4 * MINUTE;
 /** How long a pass that failed is left. */
 const RETRY_MS = HOUR;
+/** The pause when pear limits requests, as it names none: over by the cron's next tick. */
+const PEAR_PAUSE_MS = 4 * MINUTE;
 /** The lease is renewed once this old; it lasts 10 minutes. */
 const RENEW_MS = MINUTE;
 /** Missing spaces asked for in one tick. */
@@ -109,7 +120,7 @@ export async function queueApply(ctx: GroupContext, store: AsyncGongStore): Prom
   for (const part of batches(rows)) await store.queued(part);
 }
 
-/** Runs what is due. now: passes that are due whatever the time. */
+/** Runs what is due. now: passes that are due whatever the time; see syncNow. */
 export async function tick(
   o: GongOptions,
   ctx: GroupContext<"content">,
@@ -118,6 +129,7 @@ export async function tick(
   const store = o.store(ctx);
   // Before the lease: if another tick has it, that one runs them, or the next does.
   for (const name of now) await store.makeDue(name);
+  if (now.length > 0) await store.retryRefused();
   const id = await store.beginTick();
   if (id === undefined) return;
   try {
@@ -154,11 +166,16 @@ async function runDue(
   };
   const ctx = heldContext(outer, hold);
 
-  // Without Gong, so whatever Gong says. First what a crash left, as no content may come before it.
-  if (await store.recomputeOwed()) await recompute(store);
-  if (!(await askForMissing(ctx, store))) return;
-  if (((await store.pausedUntil()) ?? 0) > clock()) return;
+  // What a crash left: no content may come before it.
+  if (await store.recomputeOwed()) await recompute(store, hold);
+  if (await store.pausedUntil("pear")) return;
+  // Without Gong, so whatever Gong says.
+  if (!(await askForMissing(ctx, store))) {
+    return store.pauseUntil(clock() + PEAR_PAUSE_MS, "pear");
+  }
+  if (await store.pausedUntil("gong")) return;
 
+  const spent = await store.spent();
   let requests = 0;
   // As if one was just sent: the last tick may have ended only now.
   let lastRequest = began;
@@ -167,8 +184,9 @@ async function runDue(
     return new GongClient(ctx.source, async () => {
       await hold();
       // A users pass starts over when cut off: stopped by its share, it might never end.
-      const limit = name === "people" && !first ? Infinity : share;
-      if (!(await store.spend(name, limit))) throw new OutOfShare();
+      const begun = name === "people" && !first;
+      if (!(await store.spend(name, share, begun))) throw new OutOfShare();
+      spent[name] = (spent[name] ?? 0) + 1;
       first = false;
       const wait = Math.min(lastRequest + PACE_MS - clock(), PACE_MS);
       if (wait > 0) await sleep(wait);
@@ -178,76 +196,115 @@ async function runDue(
   };
 
   const rows = new Map<PassName, PassRow>();
-  for (const { name } of passes) rows.set(name, await store.pass(name));
+  for (const { name } of passes) {
+    const row = await store.pass(name);
+    if (row.untilMade) {
+      const missing = (await store.missingSpaces()).map((space) => space.key);
+      if (!missing.some((key) => row.lost?.keys.includes(key))) row.retryAt = undefined;
+    }
+    rows.set(name, row);
+  }
   const save = async (name: PassName, row: PassRow, settled?: number) => {
     if (!(await store.savePass(id, name, row, settled))) throw new TickLost();
     rows.set(name, row);
   };
 
-  const spent = new Set<PassName>();
-  let mayWrite = false;
+  const outOfShare = new Set<PassName>();
   while (requests < MAX_REQUESTS && clock() - began < MAX_TICK_MS) {
     const marks = await store.due();
     const hasPeople = rows.get("people")?.finishedAt !== undefined;
     const pass = passes.find(
       (p) =>
         (hasPeople || p.name === "people") &&
-        !spent.has(p.name) &&
-        isDue(p, rows.get(p.name)!, marks[p.name], clock()),
+        !outOfShare.has(p.name) &&
+        isDue(p, rows.get(p.name)!, marks[p.name], clock(), spent[p.name] ?? 0),
     );
     if (!pass) return;
     const { name } = pass;
-    if (name !== "people") {
-      const waiting = await store.waiting();
-      // Those it waits for are queued as the tick ends, or were before.
-      if (waiting || !mayWrite) await store.contentWaits(waiting);
-      if (waiting) return;
-      mayWrite = true;
-    }
+    // The users pass failed in the middle of it: the next tick finishes that first.
+    if (name !== "people" && (await store.recomputeOwed())) return;
 
     const row = rows.get(name)!;
     const mark = marks[name] ?? 0;
     const now = clock();
-    const { startedAt = now, run = { mark } } = row.run ? row : {};
+    const { startedAt = now, run = { mark, requests: 0 } } = row.run ? row : {};
+    const before = requests;
     let step: Step;
     try {
       const client = clientFor(pass);
-      step = await pass.run({ ctx, store, client, now, cursor: row.run?.cursor });
+      step = await pass.run({ ctx, store, client, now, hold, cursor: row.run?.cursor });
     } catch (err) {
       if (err instanceof TickLost) throw err;
       if (err instanceof OutOfShare) {
-        spent.add(name);
+        outOfShare.add(name);
         continue;
       }
       if (err instanceof RetryAfter) {
         await store.pauseUntil(clock() + Math.min(err.retryAfterSeconds * SECOND, DAY));
         return;
       }
-      if (isRateLimit(err)) return;
+      if (isRateLimit(err)) return store.pauseUntil(clock() + PEAR_PAUSE_MS, "pear");
       const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
-      await save(name, { ...row, error, retryAt: clock() + RETRY_MS, failedMark: mark });
+      const refused = isRefusal(err);
+      const at = clock();
+      const wait = Math.max(RETRY_MS, pass.spread ? evenly(requests - before, pass.share) : 0);
+      const failed: PassRow = { ...row, error, retryAt: at + wait, failedMark: mark, refused };
+      failed.untilMade = false;
+      if (err instanceof SpacesMissing) {
+        const { keys } = err;
+        const recent = row.lost && at - row.lost.at < RETRY_MS ? row.lost.keys : [];
+        // Missing again so soon, making it does not help.
+        failed.untilMade = !keys.some((key) => recent.includes(key));
+        failed.lost = { keys, at };
+      }
+      await save(name, failed);
       // The others would only be refused too.
-      if (isRefusal(err)) return;
+      if (refused) return;
       continue;
     }
+    const { lost } = row;
+    const used = run.requests + requests - before;
     if ("done" in step) {
       const finishedAt = clock();
-      await save(name, { startedAt, finishedAt, tookMs: finishedAt - startedAt }, run.mark);
+      const tookMs = finishedAt - startedAt;
+      await save(name, { startedAt, finishedAt, tookMs, requests: used, lost }, run.mark);
     } else {
-      const { finishedAt, tookMs } = row;
-      const going = { mark: run.mark, cursor: step.cursor };
-      await save(name, { startedAt, finishedAt, tookMs, run: going });
+      const { finishedAt, tookMs, requests: last } = row;
+      const going = { mark: run.mark, cursor: step.cursor, requests: used };
+      await save(name, { startedAt, finishedAt, tookMs, requests: last, lost, run: going });
     }
+    // Now, not as the tick ends: until pear has them, some records are held back.
+    if (name === "people") await queueApply(outer, store);
   }
 }
 
 /** mark: when it was last made due, if it was; a number that only grows. */
-function isDue(pass: ScheduledPass, row: PassRow, mark: number | undefined, now: number): boolean {
+function isDue(
+  pass: ScheduledPass,
+  row: PassRow,
+  mark: number | undefined,
+  now: number,
+  spent: number,
+): boolean {
   if (row.retryAt !== undefined && now < row.retryAt) {
     return mark !== undefined && mark > (row.failedMark ?? 0);
   }
   if (mark !== undefined || row.run || row.startedAt === undefined) return true;
-  return now >= row.startedAt + pass.everyMs - EARLY_MS;
+  return now >= row.startedAt + intervalOf(pass, row, now, spent) - EARLY_MS;
+}
+
+/** The time between runs of so many requests, if they are to last the day. */
+const evenly = (requests: number, share: number) => (DAY * requests) / share;
+
+/** From one start of the pass to the next. spent: its requests today. */
+function intervalOf(pass: ScheduledPass, row: PassRow, now: number, spent: number): number {
+  const { everyMs, share, spread } = pass;
+  const { requests = 0 } = row;
+  if (!spread || requests === 0) return everyMs;
+  // What is left today is spread over the rest of it: runs asked for may have used much.
+  const untilMidnight = DAY - (now % DAY);
+  const rest = spent < share ? (untilMidnight * requests) / (share - spent) : Infinity;
+  return Math.max(everyMs, evenly(requests, share), rest);
 }
 
 /** The context of a tick, that holds its lease before it writes to pear or trusts an answer. */
@@ -276,9 +333,9 @@ function heldContext(
 }
 
 /**
- * Asks pear for the spaces it said it does not have. Their readers stay owed until then, and with
- * them all content; but the users and profiles need not be read again for that. False: pear is to
- * be asked for nothing more.
+ * Asks pear for the spaces it said it does not have. Their readers stay owed until then, and
+ * nothing goes into them; but the users and profiles need not be read again for that. False: pear
+ * is to be asked for nothing more.
  */
 async function askForMissing(
   ctx: GroupContext<"content">,

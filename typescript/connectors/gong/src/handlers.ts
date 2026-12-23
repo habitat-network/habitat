@@ -54,7 +54,10 @@ export function poll(): Work[] {
   return [{ lane: "content", body: { t: "tick" } }];
 }
 
-/** Someone wants what is new now, whatever the time and whatever failed before. */
+/**
+ * Someone wants what is new now, whatever the time and whatever failed before. Also for when a
+ * connection works again: a tick with `now` runs every pass that failed as pear refused it.
+ */
 export function syncNow(): Work[] {
   return [{ lane: "content", body: { t: "tick", now: ["people", "recent"] } }];
 }
@@ -76,8 +79,8 @@ async function applyReaders(
   // written while the older readers are being given.
   await store.willGive(key);
   const readers = await store.readers(key);
-  // Deleted since this was queued.
-  if (!readers) return;
+  // Deleted since this was queued, or applied by another message.
+  if (!readers || readers.applied) return;
   const { version, users, through } = readers;
   const space = spaceOf(ctx.group, key);
   const kind = key.slice(0, key.indexOf("/")) as Spec["kind"];

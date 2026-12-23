@@ -5,6 +5,7 @@ import { memorySql } from "@habitat-network/connector-testkit";
 
 import { asyncGongStore, callStore, GongStore } from "../src/store.ts";
 import type { Spec } from "../src/spaces.ts";
+import { waiting } from "./stale.ts";
 
 const A = "did:plc:a" as Did;
 const B = "did:plc:b" as Did;
@@ -192,7 +193,7 @@ describe("spaces", () => {
     expect(store.knownSpaces(["stats/1"])).toEqual(["stats/1"]);
     expect(store.toApply(10)).toEqual(["stats/1"]);
     // Pear may have had it all along, with readers.
-    expect(store.waiting()).toBe(true);
+    expect(waiting(store)).toBe(true);
   });
 
   it("leave a change owed when marked missing, and clear the mark once applied", () => {
@@ -202,10 +203,10 @@ describe("spaces", () => {
     store.setReaders([row("stats/1", ["2"])]);
     store.markMissing("stats/1");
     expect(store.toApply(10)).toEqual(["stats/1"]);
-    expect(store.waiting()).toBe(true);
+    expect(waiting(store)).toBe(true);
     applyAll(store);
     expect(store.missingSpaces()).toEqual([]);
-    expect(store.waiting()).toBe(false);
+    expect(waiting(store)).toBe(false);
   });
 
   it("do not count as empty while marked missing, as a deletion could be refused too", () => {
@@ -230,31 +231,84 @@ describe("waiting", () => {
 
   it("is from setting the people until every space's readers were worked out", () => {
     const { store } = setup();
-    expect([store.waiting(), store.recomputeOwed()]).toEqual([false, false]);
+    expect([waiting(store), store.recomputeOwed()]).toEqual([false, false]);
     store.setPeople(people);
-    expect([store.waiting(), store.recomputeOwed()]).toEqual([true, true]);
+    expect([waiting(store), store.recomputeOwed()]).toEqual([true, true]);
     store.recomputed();
-    expect([store.waiting(), store.recomputeOwed()]).toEqual([false, false]);
+    expect([waiting(store), store.recomputeOwed()]).toEqual([false, false]);
     store.setPeople(people);
-    expect(store.waiting()).toBe(true);
+    expect(waiting(store)).toBe(true);
   });
 
   it("is while a space pear may have given readers has a newer change", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
     // Pear was never asked to give it readers, so nobody reads it.
-    expect(store.waiting()).toBe(false);
+    expect(waiting(store)).toBe(false);
     // Asked, but not known to have done it.
     store.willGive("stats/1");
-    expect(store.waiting()).toBe(true);
+    expect(waiting(store)).toBe(true);
     applyAll(store);
-    expect(store.waiting()).toBe(false);
+    expect(waiting(store)).toBe(false);
     store.setReaders([row("stats/1", ["2"])]);
-    expect(store.waiting()).toBe(true);
+    expect(waiting(store)).toBe(true);
     applyAll(store);
-    expect(store.waiting()).toBe(false);
+    expect(waiting(store)).toBe(false);
     store.touch(["stats/1"]);
-    expect(store.waiting()).toBe(true);
+    expect(waiting(store)).toBe(true);
+  });
+});
+
+describe("willWrite", () => {
+  const people = (key: string, users: string[], through: string[] = []) => {
+    return { ...row(key, users), through };
+  };
+
+  it("refuses a space, or one read through a space, that pear has older readers of", () => {
+    const { store } = setup();
+    const [cover, open, other] = ["coverage/1:2", "calls/1", "calls/2"];
+    const spec = { kind: "calls" as const, workspace: "1", private: false, people: ["2"] };
+    store.addSpaces([
+      { ...people(cover, ["1"]), spec: coverage("2") },
+      { ...people(open, ["2"], [cover]), spec },
+      { ...people(other, ["2"]), spec },
+    ]);
+    for (const key of store.toApply(10)) store.willGive(key);
+    applyAll(store);
+    const write = (key: string) =>
+      store.willWrite([{ collection: CALL, id: key, key, rkey: "a" }]);
+    expect([write(open), write(other)]).toEqual([true, true]);
+    store.setReaders([people(cover, ["3"])]);
+    expect([write(open), write(other)]).toEqual([false, true]);
+    // Refused, it noted nothing.
+    expect(store.staleSpaces([open, other])).toEqual([]);
+    applyAll(store);
+    store.setReaders([people(open, ["3"], [cover])]);
+    expect([write(open), write(other)]).toEqual([false, true]);
+  });
+
+  it("goes on in a space made again with the readers pear had", () => {
+    const { store } = setup();
+    const add = (users: string[]) =>
+      store.addSpaces([{ ...row("stats/1", users), spec: stats("1") }]);
+    const write = () =>
+      store.willWrite([{ collection: CALL, id: "a", key: "stats/1", rkey: "a" }]);
+    add(["1"]);
+    store.willGive("stats/1");
+    applyAll(store);
+    add(["1"]);
+    expect(store.toApply(10)).toEqual(["stats/1"]);
+    expect(write()).toBe(true);
+    // Not with others, nor if it was missing.
+    add(["2"]);
+    expect(write()).toBe(false);
+    add(["2"]);
+    expect(write()).toBe(false);
+    applyAll(store);
+    expect(write()).toBe(true);
+    store.markMissing("stats/1");
+    add(["2"]);
+    expect(write()).toBe(false);
   });
 });
 

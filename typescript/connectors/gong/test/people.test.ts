@@ -28,6 +28,7 @@ import {
 } from "../src/spaces.ts";
 import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
 import { FakeGong } from "../src/testing/fake-gong.ts";
+import { waiting, watchPuts } from "./stale.ts";
 
 const NS = "network.habitat.connector.gong";
 const CALL = `${NS}.call`;
@@ -122,6 +123,7 @@ function setup(order: Order = {}, gong = company()) {
   });
   harnesses.push(h);
   const store = new GongStore(sql, h.state, () => now);
+  watchPuts(h, store);
   h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
 
   const readers = async (spec: Spec) =>
@@ -171,7 +173,7 @@ function setup(order: Order = {}, gong = company()) {
       expect(h.failures).toEqual([]);
       expect(store.status().passes.map((p) => p.error)).toEqual([error]);
       expect(store.toApply(1000)).toEqual([]);
-      expect(store.waiting()).toBe(false);
+      expect(waiting(store)).toBe(false);
       const rules = new Rules(store.people()!);
       for (const kind of Object.keys(IS_MEMBERSPACE) as Spec["kind"][]) {
         for (const { key, spec } of store.spaces(kind)) {
@@ -326,11 +328,11 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     const [work] = identitiesSet(rest);
     await t.connector.handleAccess(t.h.context("access"), work!.body);
     t.h.queues.access.length = 0;
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
     t.wait(10 * MINUTE);
     await t.tick();
     expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "r1", "vp"));
-    expect(t.store.waiting()).toBe(false);
+    expect(waiting(t.store)).toBe(false);
   });
 
   it("applies readers a crash left unapplied", async () => {
@@ -340,7 +342,7 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     t.user("r1").managerId = "m2";
     await t.crashedTick();
     expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m1", "r1", "vp"));
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
     t.wait(10 * MINUTE);
     await t.tick();
     expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m2", "r1"));
@@ -372,7 +374,7 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     });
     await t.crashedTick();
     expect(sets).toBe(2);
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
     expect(t.store.recomputeOwed()).toBe(true);
     expect(await t.readers(stats("r2"))).toEqual(dids("all", "m1", "r2", "vp"));
 
@@ -395,7 +397,7 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
       for (const profile of t.gong.profiles) Object.assign(profile, levels("none"));
       t.h.pear.spaces.delete(uri);
       await t.tick();
-      expect(t.store.waiting()).toBe(true);
+      expect(waiting(t.store)).toBe(true);
       expect(t.store.missingSpaces().map((s) => s.key)).toEqual([await spaceKey(spec)]);
 
       t.h.pear.spaces.set(uri, space);
@@ -500,7 +502,7 @@ describe("a first apply not known to have ended", () => {
     const item = { collection: CALL, id, spec: stats("r2"), value: { id } };
     const store = asyncGongStore(t.store);
     await placeAll(t.h.context("content"), store, new Rules(t.store.people()!), [item]);
-    expect(t.store.waiting()).toBe(false);
+    expect(waiting(t.store)).toBe(false);
     t.h.enqueue("access", { t: "apply", keys: ["stats/r2"] });
     return t;
   }
@@ -512,7 +514,7 @@ describe("a first apply not known to have ended", () => {
     });
     await t.h.drain();
     expect(await t.readers(stats("r2"))).toEqual(dids("all", "m1", "r2", "vp"));
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
   });
 
   it("keeps the store waiting when the write failed partway", async () => {
@@ -524,7 +526,7 @@ describe("a first apply not known to have ended", () => {
     });
     await t.h.drain();
     expect(await t.readers(stats("r2"))).toEqual(dids("all"));
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
   });
 
   it("keeps the store waiting when the readers change right after they were read", async () => {
@@ -536,7 +538,7 @@ describe("a first apply not known to have ended", () => {
       if (!read) return;
       read = false;
       t.store.setReaders([{ key: "stats/r2", users: ["r2"], through: [] }]);
-      seen.push(t.store.waiting());
+      seen.push(waiting(t.store));
     };
     t.onStore((method) => {
       change();
@@ -548,7 +550,7 @@ describe("a first apply not known to have ended", () => {
     });
     await t.h.drain();
     expect(seen).toEqual([true]);
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
   });
 });
 

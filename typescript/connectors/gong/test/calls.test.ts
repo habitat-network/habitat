@@ -13,7 +13,7 @@ import { allPass, backfillPass, monthPass, recentPass } from "../src/calls.ts";
 import { createGongConnector, type GongBody } from "../src/handlers.ts";
 import { peoplePass, type PassRun, type Step } from "../src/people.ts";
 import { GongClient } from "../src/source.ts";
-import { placeAll, spaceKey, spaceOf, type CallsSpec } from "../src/spaces.ts";
+import { createMissing, placeAll, spaceKey, spaceOf, type CallsSpec } from "../src/spaces.ts";
 import {
   asyncGongStore,
   callStore,
@@ -22,6 +22,7 @@ import {
   type AsyncGongStore,
 } from "../src/store.ts";
 import { FakeGong } from "../src/testing/fake-gong.ts";
+import { watchPuts } from "./stale.ts";
 
 const NS = "network.habitat.connector.gong";
 const CALL = `${NS}.call`;
@@ -37,7 +38,7 @@ const MINUTE = 60_000;
 const READS = new Set<string>([
   "people",
   "recomputeOwed",
-  "waiting",
+  "staleSpaces",
   "spaces",
   "knownSpaces",
   "readers",
@@ -137,6 +138,7 @@ async function setup(order: Order = {}) {
   });
   harnesses.push(h);
   const store = new GongStore(sql, h.state, () => now);
+  watchPuts(h, store);
   h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
   const content = h.context("content");
   const pear = Object.fromEntries(
@@ -161,6 +163,12 @@ async function setup(order: Order = {}) {
       for (const key of store.toApply(1000)) h.enqueue("access", { t: "apply", keys: [key] });
       await h.drain();
     },
+    /** What a tick does first with the spaces marked missing. */
+    async make() {
+      const specs = store.missingSpaces().map((s) => s.spec);
+      await createMissing(content, plain(), new Rules(store.people()!), specs);
+      await t.apply();
+    },
     /** monthPass's steps over calls in one range only, so that the clock may move on. */
     async list(range: { from: string; to: string }) {
       cursors.set(monthPass, { range });
@@ -170,7 +178,7 @@ async function setup(order: Order = {}) {
     async step(pass: Pass): Promise<boolean> {
       const client = new GongClient(ctx.source);
       const cursor = cursors.get(pass);
-      const step = await pass({ ctx, store: hooked, client, now, cursor });
+      const step = await pass({ ctx, store: hooked, client, now, cursor, hold: async () => {} });
       if ("done" in step) cursors.delete(pass);
       else cursors.set(pass, JSON.parse(JSON.stringify(step.cursor)));
       await t.apply();
@@ -488,6 +496,10 @@ describe("what is asked for", () => {
     await t.h.pear.deleteSpace(spaceOf(t.h.group, key));
     t.store.markMissing(key);
     t.gong.requests.length = 0;
+    await t.run(allPass);
+    // Not until it is there again, with its readers.
+    expect(t.asked()).toEqual([]);
+    await t.make();
     await t.run(allPass, monthPass);
     expect(t.asked()).toEqual([
       expect.objectContaining({ content: false }),
@@ -497,6 +509,35 @@ describe("what is asked for", () => {
       expect(t.record(id)).toMatchObject({ content: { brief: "A brief." } });
       expect(t.where(id, TRANSCRIPT)).toHaveLength(1);
     }
+  });
+
+  it.each([
+    ["call", CALL],
+    ["transcript", TRANSCRIPT],
+  ])("reads a %s again that readers owed since it was asked for held back", async (_, kind) => {
+    const t = await setup();
+    // Its space is there, with readers.
+    t.gong.addCall({ started: ago(1), primaryUserId: "r1" });
+    await t.run(recentPass);
+    const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1", transcript: "hello" });
+    const key = await spaceKey(spec(["r1"]));
+    const path = kind === CALL ? LIST : TRANSCRIPTS;
+    let writes = 0;
+    let asked = false;
+    t.onPoint((when, what) => {
+      if (when !== "before") return;
+      if (what === path) asked = true;
+      // Say a member was unlinked: just as the record is to be written.
+      if (asked && what === "willWrite" && ++writes === 1) t.store.touch([key]);
+    });
+    await t.run(recentPass);
+    expect(writes).toBe(1);
+    expect(t.where(id, kind)).toEqual([]);
+    expect(t.store.call([id])).toMatchObject([{ tries: 0, transcript: false }]);
+    t.onPoint(() => {});
+    await t.run(recentPass);
+    expect(t.where(id)).toHaveLength(1);
+    expect(t.where(id, TRANSCRIPT)).toHaveLength(1);
   });
 
   it("places a call by what its content came with, if it was made private since listed", async () => {

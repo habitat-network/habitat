@@ -7,10 +7,12 @@ import { Rules, type People, type Profile } from "../src/access.ts";
 import {
   batches,
   coverageOf,
+  createMissing,
   desiredReaders,
   IS_MEMBERSPACE,
   placeAll,
   removeAll,
+  SpacesMissing,
   spaceKey,
   spaceOf,
   type CallsSpec,
@@ -18,6 +20,7 @@ import {
   type Spec,
 } from "../src/spaces.ts";
 import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
+import { waiting } from "./stale.ts";
 
 const NS = "network.habitat.connector.gong";
 const CALL = `${NS}.call`;
@@ -115,10 +118,16 @@ function setup() {
     setHook: (f: Hook) => (hook = f),
     place: (...items: Placed[]) => placeAll(ctx, asyncStore, rules, items),
     remove: (...ids: string[]) => removeAll(ctx, asyncStore, CALL, ids),
+    /** What a tick does first with the spaces marked missing. */
+    async make() {
+      const specs = store.missingSpaces().map((s) => s.spec);
+      await createMissing(ctx, asyncStore, rules, specs);
+    },
     /** What the access lane will do with toApply. */
     async apply(limit = 100) {
       const access = h.context("access").pear;
       for (const key of store.toApply(limit)) {
+        store.willGive(key);
         const { users, through, version } = store.readers(key)!;
         const space = spaceOf(h.group, key);
         const kind = key.split("/")[0] as Spec["kind"];
@@ -394,7 +403,7 @@ describe("placeAll", () => {
       const warn = quiet();
       const t = setup();
       const out = await t.place(large("big", next), call("c", old));
-      expect(out).toEqual({ tooLarge: [{ collection: CALL, id: "big" }] });
+      expect(out).toEqual({ tooLarge: [{ collection: CALL, id: "big" }], held: [] });
       const bytes = JSON.stringify({ id: "big", text: "", $type: CALL }).length + 1_000_000;
       expect(warn.mock.calls).toEqual([
         [expect.any(String), { collection: CALL, id: "big", bytes }],
@@ -448,7 +457,7 @@ describe("placeAll", () => {
     });
   });
 
-  it("makes a space someone else deleted again, on the retry", async () => {
+  it("writes to a space someone else deleted once it was made again", async () => {
     const t = setup();
     const spec = calls(["r1"]);
     const items = [call("a", spec), call("b", spec)];
@@ -459,9 +468,15 @@ describe("placeAll", () => {
 
     const changed = [call("a", spec, { id: "a", v: 2 }), items[1]!];
     await expect(t.place(...changed)).rejects.toThrow("SpaceNotFound");
-    await t.place(...changed);
+    // Until pear has its readers, for all the store can tell it has older ones.
+    const held = ["a", "b"].map((id) => ({ collection: CALL, id }));
+    expect(await t.place(...changed)).toEqual({ tooLarge: [], held });
+    expect(t.pear.spaces.has(space)).toBe(false);
+    await t.make();
+    expect(await t.place(...changed)).toEqual({ tooLarge: [], held });
     expect(t.store.toApply(10)).toEqual([await spaceKey(spec)]);
     await t.apply();
+    await t.place(...changed);
     // b too, though it did not change: it went with the space.
     expect([...t.pear.records(space, CALL).keys()].sort()).toEqual(["a", "b"]);
     expect(t.pear.effectiveReaders(space)).toEqual(["all", "m1", "r1", "vp"].map(did));
@@ -480,16 +495,17 @@ describe("placeAll", () => {
     expect(t.store.toApply(10)).toEqual([key]);
 
     t.pear.spaces.set(uri, space);
-    await t.place(...changed);
+    await t.make();
     // It was there all along, so for all the store can tell it has readers.
-    expect(t.store.waiting()).toBe(true);
+    expect(waiting(t.store)).toBe(true);
     await t.apply();
-    expect(t.store.waiting()).toBe(false);
+    expect(waiting(t.store)).toBe(false);
     expect(t.pear.effectiveReaders(uri)).toEqual([did("r1")]);
+    await t.place(...changed);
     expect(t.pear.records(uri, CALL).get("a")).toMatchObject({ v: 2 });
   });
 
-  it("makes a coverage space marked missing again, though no call changed", async () => {
+  it("writes nothing into a space read through one that is missing", async () => {
     const t = setup();
     const spec = calls(["r1"]);
     await t.place(call("c", spec));
@@ -499,10 +515,14 @@ describe("placeAll", () => {
     expect(t.pear.effectiveReaders(await t.uri(spec))).toEqual([]);
 
     t.store.markMissing(await spaceKey(cover!));
-    await t.place(call("c", spec));
+    const added = [call("c", spec), call("d", spec)];
+    expect((await t.place(...added)).held.map((r) => r.id)).toEqual(["d"]);
+    await t.make();
     expect(t.store.toApply(10)).toEqual([await spaceKey(cover!)]);
     await t.apply();
     expect(t.pear.effectiveReaders(await t.uri(spec))).toEqual(["all", "m1", "r1", "vp"].map(did));
+    await t.place(...added);
+    expect(t.copies("d")).toEqual([await t.uri(spec)]);
     expect(t.h.violations).toEqual([]);
   });
 
@@ -529,6 +549,42 @@ describe("placeAll", () => {
     expect(t.pear.effectiveReaders(await t.uri(x))).toEqual(["all", "m1", "r1", "vp"].map(did));
     expect(t.copies("a")).toEqual([await t.uri(y)]);
     expect(t.copies("b")).toEqual([await t.uri(x)]);
+  });
+
+  it("goes on with the other spaces when pear lacks some, then says which", async () => {
+    const t = setup();
+    const specs = ["r1", "r2", "m1"].map((id) => calls([id], true));
+    const items = (v: number) => specs.map((spec, i) => call(`c${i}`, spec, { v }));
+    await t.place(...items(1));
+    await t.apply();
+    const uris = await Promise.all(specs.map(t.uri));
+    for (const uri of uris.slice(0, 2)) t.pear.spaces.delete(uri);
+    const err = await t.place(...items(2)).catch((e) => e);
+    expect(err).toBeInstanceOf(SpacesMissing);
+    const lost = await Promise.all(specs.slice(0, 2).map(spaceKey));
+    expect(err.keys.sort()).toEqual(lost.sort());
+    expect(t.store.missingSpaces().map((s) => s.key)).toEqual(lost);
+    expect(t.pear.records(uris[2]!, CALL).get("c2")).toMatchObject({ v: 2 });
+    // Known to be written, the others not.
+    const hashes = t.store.locations(CALL, ["c0", "c1", "c2"]).map((l) => l.hash);
+    expect(hashes).toEqual([null, null, expect.any(String)]);
+  });
+
+  it("writes all of a space again that goes missing between two batches", async () => {
+    const t = setup();
+    const spec = calls(["r1"], true);
+    const items = Array.from({ length: 450 }, (_, i) => call(`c${i}`, spec));
+    let puts = 0;
+    const uri = await t.uri(spec);
+    t.setHook((when, what) => {
+      if (when === "before" && what === "putRecords" && ++puts === 2) t.pear.spaces.delete(uri);
+    });
+    await expect(t.place(...items)).rejects.toThrow("SpaceNotFound");
+    expect(puts).toBe(2);
+    await t.make();
+    await t.apply();
+    await t.place(...items);
+    expect(t.pear.records(uri, CALL).size).toBe(450);
   });
 
   it("places more than one call to the store carries", async () => {
