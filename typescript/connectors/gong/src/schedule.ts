@@ -7,7 +7,7 @@
 // tick closed. So it renews the lease as it goes, and once it lost it, it neither writes to pear
 // nor saves where a pass stands.
 
-import { RetryAfter, type GroupContext } from "@habitat-network/connector-sdk";
+import { RetryAfter, type GroupContext, type RateLimited } from "@habitat-network/connector-sdk";
 
 import { Rules } from "./access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
@@ -15,7 +15,7 @@ import { catalogPass, firstTasksPass, tasksPass } from "./catalog.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
-import { GongClient } from "./source.ts";
+import { GongClient, isUnauthorized } from "./source.ts";
 import { batches, createMissing, isRateLimit, isRefusal, SpacesMissing } from "./spaces.ts";
 import { coachingPass, statsPass } from "./stats.ts";
 import type { AsyncGongStore, PassRow } from "./store.ts";
@@ -59,12 +59,19 @@ export interface GongStatus {
   since: string;
   backfilledTo?: string;
   firstSyncDone: boolean;
+  /** It is, and calls from before are being read, for a date that was then set further back. */
+  olderCalls?: true;
   /**
    * When the list of tasks that waits the longest was last asked for, in ms, if any is due again:
    * how far behind tasks can be. A run of the pass ends whenever nothing is due, and tells nothing.
    */
   oldestTasksAt?: number;
   requestsToday: number;
+  /**
+   * How many spaces get nothing new, as Habitat has not yet changed who reads them, and since when,
+   * in ms. Only once that takes too long.
+   */
+  held?: { spaces: number; since: number };
   /** Whoever limits the connector's requests, and until when. */
   pause?: { by: "gong" | "pear"; until: number };
   /** Those that ran, in the order they first did. */
@@ -73,7 +80,9 @@ export interface GongStatus {
     finishedAt?: number;
     tookMs?: number;
     error?: string;
-    /** It made all its requests of this UTC day. */
+    /** Pear refused the connection, or the group. */
+    refused?: true;
+    /** It made all its requests of this UTC day, and would make more. */
     noRequestsLeft?: true;
   }[];
 }
@@ -116,6 +125,18 @@ const PACE_MS = SECOND;
 /** A tick begins no step after so many requests, or so long; the cron's next one goes on. */
 const MAX_REQUESTS = 40;
 const MAX_TICK_MS = 5 * MINUTE;
+/**
+ * The users pass is one step, so a request that Gong limits would throw away all of them, and use
+ * up the share without ever ending. So it waits out a Retry-After up to this, and sends the
+ * request again, so many times.
+ */
+const MAX_WAIT_MS = MINUTE;
+const MAX_REPEATS = 3;
+/**
+ * But no such wait ends later than this after the tick began. Cloudflare stops a queue's consumer
+ * after 15 minutes: the rest is for what is left of the pass, and for giving out the readers.
+ */
+const WAIT_UNTIL_MS = 10 * MINUTE;
 /**
  * How long before its time a pass may run. The cron comes every 5 minutes, and a pass starts a
  * little into a tick: to the second, one due every 15 minutes would run every 20.
@@ -221,7 +242,16 @@ async function runDue(
   let lastRequest = began;
   const clientFor = ({ name, share, pool }: ScheduledPass) => {
     let first = true;
-    return new GongClient(ctx.source, async (byCalls) => {
+    const waitOut = async ({ retryAfterSeconds }: RateLimited, tries: number) => {
+      const wait = retryAfterSeconds * SECOND;
+      if (name !== "people" || tries > MAX_REPEATS || wait > MAX_WAIT_MS) return false;
+      if (clock() + wait - began > WAIT_UNTIL_MS) return false;
+      if (wait > 0) await sleep(wait);
+      // The next run will not need this one: it must not come later for it.
+      repeated--;
+      return true;
+    };
+    const before = async (byCalls: boolean) => {
       await hold();
       // A users pass starts over when cut off: stopped by its share, it might never end.
       const begun = name === "people" && !first;
@@ -233,18 +263,22 @@ async function runDue(
       lastRequest = clock();
       requests++;
       if (!byCalls) repeated++;
-    });
+    };
+    return new GongClient(ctx.source, before, waitOut);
   };
 
   const rows = new Map<PassName, PassRow>();
-  for (const { name } of passes) {
-    const row = await store.pass(name);
-    if (row.untilMade) {
-      const missing = (await store.missingSpaces()).map((space) => space.key);
-      if (!missing.some((key) => row.lost?.keys.includes(key))) row.retryAt = undefined;
+  const readRows = async () => {
+    for (const { name } of passes) {
+      const row = await store.pass(name);
+      if (row.untilMade) {
+        const missing = (await store.missingSpaces()).map((space) => space.key);
+        if (!missing.some((key) => row.lost?.keys.includes(key))) row.retryAt = undefined;
+      }
+      rows.set(name, row);
     }
-    rows.set(name, row);
-  }
+  };
+  await readRows();
   const save = async (name: PassName, row: PassRow, settled?: number) => {
     if (!(await store.savePass(id, name, row, settled))) throw new TickLost();
     rows.set(name, row);
@@ -305,7 +339,7 @@ async function runDue(
       }
       if (isRateLimit(err)) return store.pauseUntil(clock() + PEAR_PAUSE_MS, "pear");
       const error = (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR);
-      const refused = isRefusal(err);
+      const refused = isRefusal(err) ? "pear" : isUnauthorized(err) ? "gong" : undefined;
       const at = clock();
       const made = requests - before.requests;
       const wait = Math.max(RETRY_MS, pass.spread ? evenly(made, pass.share) : 0);
@@ -324,7 +358,7 @@ async function runDue(
       }
       await save(name, failed);
       // The others would only be refused too.
-      if (refused) return;
+      if (refused === "pear") return;
       continue;
     }
     const { lost } = row;
@@ -335,10 +369,10 @@ async function runDue(
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;
       const today = withRun(row.today, Math.floor(finishedAt / DAY), made);
-      const { next } = step;
+      const { next, noRequestsLeft } = step;
       const unread = step.error?.slice(0, MAX_ERROR);
       const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next, unread };
-      await save(name, { ...ended, ...turn }, run.mark);
+      await save(name, { ...ended, ...turn, noRequestsLeft }, run.mark);
       // Now, not in an hour: the first sync is over once they found nothing left.
       if (pass.firstSync && !repeats(pass)) {
         for (const other of firstSync.filter(repeats)) await store.makeDue(other.name);
@@ -349,8 +383,11 @@ async function runDue(
       const going = { mark: run.mark, cursor: step.cursor, requests: used, made };
       await save(name, { ...kept, ...turn, startedAt, run: going });
     }
+    if (name !== "people") continue;
+    // The connection may be another Gong company's now: then the store forgot the other rows.
+    await readRows();
     // Now, not as the tick ends: until pear has them, some records are held back.
-    if (name === "people") await queueApply(outer, store);
+    await queueApply(outer, store);
   }
 }
 

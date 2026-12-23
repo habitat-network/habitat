@@ -103,6 +103,20 @@ export const connectorView = <B>(
     return view;
   });
 
+// requireRunning fails with message unless the connector runs in the group.
+export const requireRunning = <B>(
+  hosted: Hosted<B>,
+  org: DidString,
+  message: string,
+) =>
+  Effect.gen(function* () {
+    const env = yield* AppEnv;
+    const running = yield* reach("reading the connector", () =>
+      hosted.registryOf(env).hasGroup(org),
+    );
+    if (!running) return yield* new BadRequest({ message });
+  });
+
 // linkIdentities queues the map of source users to members for the running
 // connector. name is the connector's, for the error.
 export const linkIdentities = <B>(
@@ -114,15 +128,11 @@ export const linkIdentities = <B>(
 ) =>
   Effect.gen(function* () {
     const env = yield* AppEnv;
-    if (
-      !(yield* reach("reading the connector", () =>
-        hosted.registryOf(env).hasGroup(org),
-      ))
-    ) {
-      return yield* new BadRequest({
-        message: `Start the ${name} connector before linking its users.`,
-      });
-    }
+    yield* requireRunning(
+      hosted,
+      org,
+      `Start the ${name} connector before linking its users.`,
+    );
     yield* reach("linking identities", () =>
       hosted.enqueue(env, org, identitiesSet(map)),
     );

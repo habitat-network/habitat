@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ConnectionUnavailable, RateLimited } from "@habitat-network/connector-sdk";
+import { ConnectionUnavailable, PearError, RateLimited } from "@habitat-network/connector-sdk";
 
 import { Rules } from "../src/access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "../src/calls.ts";
@@ -913,6 +913,89 @@ describe("windows", () => {
     expect(t.readers(ids[2]!)).toEqual(dids("r1"));
   });
 
+  describe("of all calls, before where the first sync got", () => {
+    const at = (date: string) => ({ started: `${date}T00:00:00.000Z`, primaryUserId: "r1" });
+    const byIds = (t: Awaited<ReturnType<typeof setup>>) =>
+      t.asked().flatMap(({ ids }) => (ids ? [ids] : []));
+
+    it("ask only for the calls known, as for one whose date moved back", async () => {
+      const t = await setup();
+      const moved = t.gong.addCall(at("2026-12-10"));
+      await t.run(backfillPass);
+      const others = ["2025-02-01", "2025-01-15", "2025-01-02"].map((d) => t.gong.addCall(at(d)));
+      t.gong.calls[0]!.metaData.started = at("2025-01-15").started;
+      await t.run(allPass);
+      expect(Object.keys(t.records(CALL))).toEqual([moved]);
+      for (const id of others) expect(t.where(id)).toEqual([]);
+      t.gong.requests.length = 0;
+      await t.run(allPass);
+      expect(Object.keys(t.records(CALL))).toEqual([moved]);
+      expect(byIds(t)).toEqual([[moved]]);
+      // It is still checked.
+      t.gong.setPrivate(moved, true);
+      await t.run(allPass);
+      expect(t.where(moved)).toEqual([await t.uri(spec(["r1"], true))]);
+      t.gong.deleteCall(moved);
+      await t.run(allPass);
+      expect(t.records(CALL)).toEqual({});
+      t.gong.requests.length = 0;
+      await t.run(allPass);
+      expect(byIds(t)).toEqual([]);
+    });
+
+    it("begin at that instant: a call then is listed, one just before is not", async () => {
+      const t = await setup();
+      t.store.setBackfilledTo("2026-12-01T00:00:00Z");
+      const [on, before] = ["2026-12-01T00:00:00.000Z", "2026-11-30T23:59:59.999Z"].map((started) =>
+        t.gong.addCall({ started, primaryUserId: "r1" }),
+      );
+      await t.run(allPass);
+      expect(Object.keys(t.records(CALL))).toEqual([on]);
+      // Once known, it is asked for.
+      t.store.setBackfilledTo("2026-11-01T00:00:00Z");
+      await t.run(allPass);
+      t.store.setBackfilledTo("2026-12-01T00:00:00Z");
+      t.gong.requests.length = 0;
+      await t.run(allPass);
+      expect(byIds(t)).toEqual([[before]]);
+    });
+
+    it("ask for 100 at a time, and after a crash go on from there", async () => {
+      const t = await setup();
+      const old = Array.from({ length: 250 }, () => t.gong.addCall(at("2026-11-10")));
+      await t.run(backfillPass);
+      t.store.setBackfilledTo("2026-12-01T00:00:00Z");
+      const unknown = t.gong.addCall(at("2026-11-11"));
+      t.gong.requests.length = 0;
+      let requests = 0;
+      t.onRequest((_, { filter }) => {
+        if (filter.callIds && ++requests === 2) throw new Error("crash");
+      });
+      await expect(t.run(allPass)).rejects.toThrow("crash");
+      await t.run(allPass);
+      const asked = byIds(t);
+      expect(asked.map((ids) => ids.length)).toEqual([100, 100, 50]);
+      expect(new Set(asked.flat())).toEqual(new Set(old));
+      expect(t.where(unknown)).toEqual([]);
+    });
+
+    it("list nothing, also when backfill gets further back meanwhile", async () => {
+      const t = await setup();
+      const old = t.gong.addCall(at("2026-02-10"));
+      await t.run(backfillPass);
+      t.store.setBackfilledTo("2026-12-01T00:00:00Z");
+      const unknown = t.gong.addCall(at("2026-03-10"));
+      // December, and its unseen calls: next are those before it.
+      await t.step(allPass);
+      await t.step(allPass);
+      t.store.setBackfilledTo("2026-10-01T00:00:00Z");
+      t.gong.requests.length = 0;
+      await t.run(allPass);
+      expect(t.asked()).toEqual([{ ids: [old], content: false }]);
+      expect(t.where(unknown)).toEqual([]);
+    });
+  });
+
   it("start a year before the first sync", async () => {
     const t = await setup();
     expect(t.store.since()).toBe("2025-12-20T12:00:00.000Z");
@@ -1146,4 +1229,62 @@ describe("a crash at any point", () => {
     await t.run(allPass);
     expect(t.where(id, TRANSCRIPT)).toEqual(t.where(id));
   });
+});
+
+it("goes on past a call that pear refuses, to what is private or gone since", async () => {
+  const t = await setup();
+  t.gong.pageSize = 2;
+  const call = (days: number) =>
+    t.gong.addCall({ started: ago(days), primaryUserId: "r1", transcript: "hello" });
+  const [gone, hidden, good, bad] = [call(1.6), call(1.2), call(0.8), call(0.4)];
+  await t.run(recentPass);
+  expect(t.readers(hidden)).toEqual(dids("all", "m1", "r1"));
+
+  t.gong.calls.splice(t.gong.calls.findIndex((c) => c.metaData.id === gone), 1);
+  t.gong.setPrivate(hidden, true);
+  for (const id of [good, bad]) {
+    t.gong.calls.find((c) => c.metaData.id === id)!.metaData.title = "New";
+  }
+  t.refuse(bad);
+  t.wait(HOUR);
+  await t.run(recentPass);
+  expect(t.where(bad)).toEqual([]);
+  expect(t.record(good).metaData.title).toBe("New");
+  expect(t.readers(hidden)).toEqual(dids("r1"));
+  expect(t.where(gone)).toEqual([]);
+});
+
+it("goes on past a page of only calls that pear refuses", async () => {
+  const t = await setup();
+  t.gong.pageSize = 2;
+  const call = (days: number) => t.gong.addCall({ started: ago(days), primaryUserId: "r1" });
+  const ids = [call(1.6), call(1.2), call(0.8), call(0.4)];
+  t.refuse(...ids.slice(0, 2));
+  await t.run(recentPass);
+  expect(ids.map((id) => t.where(id).length)).toEqual([0, 0, 1, 1]);
+});
+
+it.each([
+  ["a new call", recentPass, [1], 1],
+  ["a call 20 days old", backfillPass, [20], 1],
+  ["three calls, and two puts fail", recentPass, [1.5, 1, 0.5], 2],
+] as const)("loses nothing when pear can't read what it got: %s", async (_, pass, days, fail) => {
+  const t = await setup();
+  const ids = days.map((day) =>
+    t.gong.addCall({ started: ago(day), primaryUserId: "r1", transcript: "hello" }),
+  );
+  let puts = 0;
+  t.onPoint((when, what) => {
+    if (when !== "before" || what !== "putRecords" || puts++ >= fail) return;
+    throw new PearError(400, "InvalidRequest", "decode request body");
+  });
+  for (let i = 0; i < fail; i++) {
+    await expect(t.run(pass)).rejects.toThrow("decode request body");
+    t.wait(HOUR);
+  }
+  await t.run(pass);
+  for (const id of ids) {
+    expect(t.where(id), id).toHaveLength(1);
+    expect(t.where(id, TRANSCRIPT), id).toEqual(t.where(id));
+  }
 });

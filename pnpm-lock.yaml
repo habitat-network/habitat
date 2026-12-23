@@ -270,6 +270,9 @@ importers:
       '@habitat-network/connector-github':
         specifier: workspace:*
         version: link:../../connectors/github
+      '@habitat-network/connector-gong':
+        specifier: workspace:*
+        version: link:../../connectors/gong
       '@habitat-network/connector-notion':
         specifier: workspace:*
         version: link:../../connectors/notion

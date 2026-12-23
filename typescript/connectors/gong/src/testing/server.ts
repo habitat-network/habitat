@@ -5,8 +5,9 @@
 // - the token endpoint (/oauth2/generate-customer-token, HTTP Basic client auth) trades the code, or
 //   the last refresh token, for new tokens, and names this host as the company's API;
 // - the API (FakeGong), for those tokens;
-// - an admin API that changes the company: POST /admin/{users,profiles,calls,scorecards} takes what
-//   FakeGong's add methods take and answers {id}; POST /admin/calls/private takes {id, on}.
+// - an admin API that changes the company: POST /admin/{workspaces,users,profiles,calls,scorecards}
+//   takes what FakeGong's add methods take and answers {id}; POST /admin/calls/private takes
+//   {id, on}.
 //
 // It imports nothing at runtime but node: and FakeGong, so `node server-main.ts` runs it from a
 // read-only mount.
@@ -51,6 +52,8 @@ export async function startFakeGong(opts: {
 
   function admin(path: string, b: any): unknown {
     switch (path) {
+      case "/admin/workspaces":
+        return { id: gong.addWorkspace(b) };
       case "/admin/users":
         return { id: gong.addUser(b) };
       case "/admin/profiles":

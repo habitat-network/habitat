@@ -710,6 +710,33 @@ it("a flow is checked by id when listing its workspace fails", async () => {
   expect(t.held("flow")).toEqual([open]);
 });
 
+it("what a list no longer has goes though pear fails another of its records", async () => {
+  const t = await setup();
+  settle(t.gong);
+  t.engage("r1");
+  t.gong.addFlow({ id: "f2", name: "Second" });
+  await t.run(catalogPass);
+  t.gong.settings.outcomes.splice(0, 1, { callOutcome: "Busy", displayOrder: 1 });
+  t.failPuts();
+  await expect(t.nextDay()).rejects.toThrow();
+  expect(t.held("callOutcome")).toEqual([]);
+});
+
+it("goes on past a record that pear refuses, to the lists after it", async () => {
+  const t = await setup();
+  settle(t.gong);
+  t.gong.settings.outcomes.push({ callOutcome: "Busy", displayOrder: 2 });
+  t.engage("r1");
+  await t.run(catalogPass);
+  for (const outcome of t.gong.settings.outcomes) outcome.isPositive = true;
+  t.gong.flows.length = 0;
+  t.refuse("Busy");
+  expect(await t.nextDay()).toEqual([]);
+  expect(t.held("callOutcome")).toEqual(["Connected"]);
+  expect(t.records(`${NS}.callOutcome`).Connected).toMatchObject({ isPositive: true });
+  expect(t.held("flow")).toEqual([]);
+});
+
 describe("a company that gave up Gong Engage", () => {
   async function ended() {
     const t = await setup();
@@ -1117,11 +1144,17 @@ describe("tasks", () => {
     t.allow(4);
     await t.run(tasksPass);
     expect(kinds()).toBe("TT-T");
+    expect(t.short()).toBe(true);
     // It goes on where it was: one more with tasks is to come before one of the others.
     t.wait(DAY);
     t.allow(100);
     await t.run(tasksPass);
     expect(kinds()).toBe("T-TT-TT--");
+    expect(t.short()).toBe(false);
+    // Without requests, but with nothing to ask for either.
+    t.allow(0);
+    await t.run(tasksPass);
+    expect(t.short()).toBe(false);
   });
 
   it("leave whom they were taken from, however many have no Engage", async () => {
@@ -1251,6 +1284,17 @@ describe("tasks", () => {
     expect(await t.nextDay(tasksPass)).toEqual([]);
   });
 
+  it("no longer theirs go though pear fails another of the list", async () => {
+    const t = await setup(company());
+    t.gong.addTask({ userId: "r1" });
+    await t.run(tasksPass);
+    t.gong.tasks[0]!.userId = "left";
+    t.gong.addTask({ userId: "r1" });
+    t.failPuts();
+    await t.nextDay(tasksPass);
+    expect(t.held("task")).toEqual([]);
+  });
+
   it("are asked for no more for now after 5 failures in a row", async () => {
     const t = await setup(company());
     const more = await t.addWithout(10);
@@ -1324,13 +1368,13 @@ describe("the first sync of tasks", () => {
   });
 
   it.each([["the first tasks", firstTasksPass], ["tasks", tasksPass]])(
-    "goes on past a list whose records pear refuses, and says so: %s",
+    "goes on past a list whose records pear fails, and says so: %s",
     async (_, pass) => {
       const t = await setup(company());
       for (const userId of ["m1", "r1", "r2", "vp"]) t.gong.addTask({ userId });
       if (pass === firstTasksPass) t.endFirstSync([]);
       let user = "";
-      let failure: Error | undefined = new PearError(400, "InvalidRequest", "bad record");
+      let failure: Error | undefined = new PearError(503, "HTTP503", "bad record");
       t.onRequest((_, body) => void (user = body.filter.userId));
       t.onPoint((when, what) => {
         if (failure && user === "m1" && when === "before" && what === "putRecords") throw failure;
@@ -1410,7 +1454,7 @@ describe("the first sync of tasks", () => {
     expect(t.held("task")).not.toContain(moved!.id);
   });
 
-  it("is followed by tasks whose rounds some that pear always refuses don't stop", async () => {
+  it("is followed by tasks whose rounds some that pear always fails don't stop", async () => {
     const t = await setup(company());
     const all = ["m1", "r1", "r2", "vp", ...(await t.addWithout(16))];
     t.engage(...all);
@@ -1423,7 +1467,7 @@ describe("the first sync of tasks", () => {
     t.onRequest((_, body) => void (user = body.filter.userId));
     t.onPoint((when, what) => {
       if (when !== "before" || what !== "putRecords" || !bad.includes(user)) return;
-      throw new PearError(400, "InvalidRequest");
+      throw new PearError(503, "HTTP503");
     });
     t.taskLists();
     const asked: string[] = [];
@@ -1439,6 +1483,30 @@ describe("the first sync of tasks", () => {
     expect(new Set(asked).size).toBe(all.length);
     const titles = Object.values(t.records(`${NS}.task`)).map((task) => task.title);
     expect(titles.filter((title) => title === "New")).toHaveLength(17);
+  });
+
+  it("is followed by tasks that are read though as many as a day has always fail", async () => {
+    const t = await setup(company());
+    const all = ["m1", "r1", "r2", "vp", ...(await t.addWithout(8))];
+    t.engage(...all);
+    t.link(...all);
+    for (const userId of all) t.gong.addTask({ userId });
+    await t.run(tasksPass);
+    const bad = ["m1", "r1", "r2", "u10"];
+    for (const task of t.gong.tasks) task.title = "New";
+    let user = "";
+    t.onRequest((_, body) => void (user = body.filter.userId));
+    t.onPoint((when, what) => {
+      if (when !== "before" || what !== "putRecords" || !bad.includes(user)) return;
+      throw new PearError(503, "HTTP503");
+    });
+    // They fail on two days, and then wait like the 8 others.
+    for (let day = 0; day < 4; day++) {
+      t.allow(bad.length);
+      await t.nextDay(tasksPass);
+    }
+    const titles = Object.values(t.records(`${NS}.task`)).map((task) => task.title);
+    expect(titles.filter((title) => title === "New")).toHaveLength(8);
   });
 
   it("still reads those again a day later while it is open", async () => {
@@ -1500,7 +1568,7 @@ describe("a crash at any point", () => {
       }
     },
     change(t: T) {
-      t.gong.tasks[0]!.userId = "r2";
+      t.gong.tasks[0]!.userId = "left";
       t.gong.tasks.splice(1, 1);
       t.gong.addTask({ id: "4", userId: "r1" });
       t.link("vp", "r1", "r2");

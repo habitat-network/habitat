@@ -1,9 +1,11 @@
 # Gong connector: readers from Gong's permissions — design
 
-Date: 2026-12-22. Status: approved 2026-12-22. Builds on
+Date: 2026-12-22. Status: built 2026-12-23, not yet run against a real Gong
+account. Builds on
 [external connectors](./2026-12-15-external-connectors-design.md). The
 lexicons (`network.habitat.connector.gong.*`) and pear's `gong.io` provider
-exist.
+existed before. What building it taught is in the
+[findings](../plans/2026-12-16-connectors-findings.md#gong-2026-12-23).
 
 Calls I made without asking are marked **(call)**.
 
@@ -22,7 +24,8 @@ Not goals: writing to Gong; copying recordings, whose URLs expire in hours.
 - Each user has one permission profile per workspace. Its `callsAccess` is
   `all`, `managers-team`, `report-to-them`, `own`, `account` or `none`, plus
   `teamLeadIds`: managers whose whole teams the user can also see. Coaching
-  and Insights statistics have settings of the same shape.
+  and Insights statistics have settings of the same shape, and switches that
+  close the whole page.
 - Each user has a `managerId`, so reporting lines can be followed.
 - A private call (`isPrivate`) is open only to its owner, the company's
   participants, and people the owner shared it with. Managers cannot open it.
@@ -72,6 +75,7 @@ A viewer reads a non-private call when any of these holds:
 - Access given through Gong's API is not read in this version **(call)**: it
   would cost a request per 100 calls on every pass. Those people see less, as
   with shares made by hand.
+- A user two profiles list in one workspace gets only what both allow.
 - Inactive users read nothing. Only Gong users linked to a member, by email,
   reach Habitat.
 
@@ -81,13 +85,16 @@ private calls and list their ids, as Gong's own do; an id opens nothing.
 
 **CRM data on calls is left out.** Gong can attach the account, contact and
 deal fields it knows to each call and participant. Nothing says who may see
-those, so the connector does not ask for them. **(call)**
+those, so the connector does not ask for them. **(call)** Nor for when in a
+call each tracker came up: that cuts a page from 100 calls to 25. Which
+trackers came up, how often, and the summaries are kept.
 
 ## Spaces
 
 - **`gong.coverage`**: no records, only readers. One per (workspace, user) for
   calls: the viewers who may see that user's calls there. One more per
-  workspace covers nobody in particular, so only viewers with `all`.
+  workspace covers nobody in particular, so only viewers with `all`. Each is
+  made when a call first needs it.
 - **`gong.calls`**, one per (workspace, private or not, set of owner and
   attendees), keyed by a hash: `call` and `transcript`. A non-private one
   relates to its people's coverage spaces, a private one to its people
@@ -104,10 +111,17 @@ those, so the connector does not ask for them. **(call)**
   `dailyActivity`. Gong does not split these by workspace, so a viewer's
   Insights access must cover the user in **every** workspace the user has a
   profile in. That cannot be said with relations to per-workspace spaces,
-  which add up, so its readers are worked out and set directly.
-- **`gong.coaching`**, one per (workspace, manager): `coaching`. A reader's
-  coaching access there must cover the manager **and** everyone in the record.
-- **`gong.tasks`**, one per user, read by that user: `task`.
+  which add up, so its readers are worked out and set directly. Of a user in
+  no profile nothing is known, so nobody reads theirs. The three statistics
+  share the space, so a profile gives access only with both the team
+  statistics and the activity page open.
+- **`gong.coachings`**, one per (workspace, manager and people in the record),
+  keyed by a hash: `coaching`. A reader's coaching access there must cover all
+  of them, and the profile must have the coaching page open. Keyed by the
+  manager alone, one person changing teams would close the manager's whole
+  history. Gong only reports managers who themselves report to someone.
+- **`gong.tasks`**, one per user, read by that user: `task`. Only for linked,
+  active users, as it costs a request per user and workspace.
 - **`gong.catalog`**: one per workspace, read by linked users with a profile
   there, holding `workspace`, `keywordTracker`, `aiTracker`, `scorecard` and
   `briefType`; and one for the company, read by linked users with any
@@ -117,7 +131,12 @@ those, so the connector does not ask for them. **(call)**
 
 Statistics and coaching are one record per user (or manager) and calendar
 month, as far back as calls go. The current month is replaced each day until
-it ends. **(call)**
+two days after it ends. **(call)**
+
+**A record pear cannot hold is left out**, with a warning in the log, so that
+it does not stop the pass: one over 1 MB, or one pear calls invalid. An
+earlier copy of an invalid one is deleted. Empty fields and NUL characters are
+left out of every record.
 
 **Not mirrored at first (call):** audit logs, settings history, CRM uploads,
 targets, flow prospects, and personal or shared flows, because Gong's API does
@@ -126,44 +145,105 @@ list. Permission profiles are read to work out readers but not published. Their 
 
 ## Staying up to date
 
-| When             | What                                                        | Requests a day, 100,000 calls and 500 users |
-| ---------------- | ----------------------------------------------------------- | ------------------------------------------- |
-| Every 15 minutes | Calls of the last two days, new ones with their transcripts | about 500                                   |
-| Every hour       | Users, profiles and who has them, then the coverage spaces  | about 400                                   |
-| Every 4 hours    | Calls of the last 30 days, checked for privacy and deletion | about 500                                   |
-| Once a day       | Every call, checked the same way                            | about 1,000                                 |
-| Once a day       | Catalog, tasks, scorecards, statistics, coaching            | about 400                                   |
+A cron queues a tick every 5 minutes. A tick runs whichever passes are due, in
+this order, one request a second, and stops after 40. Progress is saved after
+each step, so a crash repeats at most one, and a call made private never waits
+behind a first sync.
 
-- **So a recent call made private closes within 4 hours, and an older one
-  within a day.** A changed profile or manager shows within an hour.
-- That is about 2,800 requests a day, under a cap of 30% of Gong's 10,000
-  **(call)**, at one a second. Each row keeps its own share, so none starves
-  another. With more calls the daily pass takes longer than a day, and the
-  connectors page says how long.
+| Pass                                  | Runs at most     | Requests a day |
+| ------------------------------------- | ---------------- | -------------- |
+| Users, profiles and who has them      | every hour       | 400            |
+| Calls of the last 2 days, transcripts | every 15 minutes | 800            |
+| Calls of the last 30 days             | every 4 hours    | 500            |
+| Catalog                               | once a day       | 50             |
+| Statistics, coaching, scorecards      | once a day       | 350 together   |
+| Tasks                                 | once a day each  | 300            |
+| Every call                            | once a day       | 600            |
+
+- **The shares add up to 3,000 requests a day**, 30% of Gong's 10,000
+  **(call)**, so none starves another. Several groups connected to one Gong
+  company spend 3,000 each.
+- **A pass that needs more than its share comes round less often.** The first
+  three are spread over the day, so that nothing goes unseen until midnight.
+  How long until a change in Gong shows, for 200 calls a user a year
+  (calculated or simulated, not measured on a real account):
+
+| Change                                          | 200 users     | 2,000 users   |
+| ----------------------------------------------- | ------------- | ------------- |
+| Profile, manager, deactivated user              | about an hour | 2 to 3 hours  |
+| Call made private: up to 2 days old             | 15 minutes    | about an hour |
+| … up to 30 days old                             | 4 hours       | 16 hours      |
+| … older                                         | 1 day         | 7 days        |
+| Scorecard hidden or deleted, 1 call in 5 scored | 1 day         | 5 to 6 days   |
+| … every call scored                             | 2 days        | **41 days**   |
+| Task changed or reassigned                      | 1 to 2 days   | 2 to 20 days  |
+| First task of a user who had none               | 1 to 3 days   | 10 to 30 days |
+
+- **When Gong limits requests** (429), the connector pauses for as long as Gong
+  says, and goes on from the last step. The pass over users and profiles is
+  one step, so it waits out up to a minute instead and sends the same request
+  again, up to 3 times. Its delay so stays under 3 hours at 2,000 users when
+  Gong refuses 1 request in 10 (simulated).
+- The scorecard times are the least: Gong has no way to ask which changed, so
+  they are swept week by week. **A scorecard hidden on an older call stays
+  readable that long.** A larger share is the remedy.
 - **First sync:** calls newest first, back to a date the admin picks (default
-  one year **(call)**). 100,000 calls take about 2,000 requests on top, with
-  the cap raised to 50% until it ends **(call)**: about a day.
-- A pass that finds a call made private takes it out of its old space there
-  and then, before anything else. The first sync runs one page at a time, so
-  it never holds a queue of work in front of that.
+  one year **(call)**), and each user's tasks, with 2,000 requests a day on
+  top until both are done **(call)**. 100,000 calls take about 3,000 requests:
+  1.5 days. Tasks of 2,000 users in 3 workspaces take 3.6 days.
+- "Sync now" looks at recent calls at once, and at users and profiles too
+  while under half of their requests are used, so that pressing it cannot
+  leave the rest of the day without a check for revoked access.
 
-The rules of the main design hold: spaces are created with no readers, a
-partial listing removes nothing, and a failed sync keeps the last readers. A
-call whose people or private flag change moves: out of its old space, then
-into its new one.
+**Calls.** A pass that finds a call made private takes it, its transcript and
+its scorecards out of their old space before anything else. The scorecards
+come back with the next scorecards pass, which looks for them every 15
+minutes. Gong answers a request for calls by id with an error as a whole if
+one is gone or still being processed; those are left out and the rest asked
+for again. Either way the call leaves Habitat, and returns if Gong lists it
+again. An answer over the 5 MB pear passes on is
+asked for in smaller parts; one call's content or transcript above it is left
+out. A transcript that is not ready is asked for again
+after 15 minutes, doubling to a day, 20 times in about two weeks.
+
+**Flows and tasks hold prospects' personal data,** so they go once nothing
+would correct them: a user's tasks when Gong has refused them for 30 days, a
+company's flows and tasks when it refuses the company on two days. Both come
+back if Gong Engage does.
+
+**Readers.** The rules of the main design hold: spaces are created with no
+readers, a partial listing removes nothing, and a failed sync keeps the last
+readers. The connectors page says when who may see what was last read, once
+that is more than 6 hours ago. Beyond them:
+
+- Nothing new goes into a space while pear may still have older readers for
+  it. Removals never wait. The connectors page says so if it takes long.
+- Every space's readers are applied again once a day, in case a request that
+  failed here reached pear late.
+- A user missing from a workspace's profiles in one pass counts as having no
+  access there until the next, as they may just be moving between two.
+
+**Another Gong company.** When no workspace of the last answer is left, the
+connection is another company's. The connector then forgets what it learned of
+the first one, and its first sync begins anew, back to the same date. The first
+company's readers go with that pass over users, its calls once the passes find
+them gone. For those from before the chosen date, the pass over every call asks
+by id, 100 a request: it lists nothing from before that date, so no call from
+then is brought in. Statistics of its users stay, read by nobody, as those of a
+deactivated user do. An answer without users or workspaces changes nothing of
+this. Links of its users to members stay too, and give nothing: the new
+company's users have other ids.
 
 ## What has to change elsewhere
 
 - **App:** a Gong section on the connectors page: connect (admin), how far
   back to go, status, and unlinked Gong users to link by hand, as for Slack.
+  The Worker's limit on subrequests is raised to 50,000 an invocation, which
+  needs a paid Cloudflare plan.
 - **Lexicons:** the space types above, listed in the permission sets beside
   Notion's.
-- **Pear:** nothing. Spaces already read through other spaces, as GitHub's
-  team spaces do.
-
-## Left to the builder
-
-Queue message shapes, table layout, batch sizes, page wording.
+- **Pear:** answers `NotAuthorized` to a group session it refuses, where it
+  said the space did not exist: the connector would have made the space again.
 
 ## Testing
 

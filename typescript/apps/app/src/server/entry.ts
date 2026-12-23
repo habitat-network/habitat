@@ -9,7 +9,7 @@ import startEntry from "@tanstack/react-start/server-entry";
 import { isRunRequest } from "@/lib/apps";
 
 export { DocRoom } from "./docs/rooms/docRoom";
-import { HOSTED } from "./connectors/host";
+import { HOSTED, runCron } from "./connectors/host";
 
 export {
   ReferenceConnectorGroup,
@@ -23,6 +23,7 @@ export {
   NotionConnectorGroup,
   NotionConnectorRegistry,
 } from "./connectors/notion";
+export { GongConnectorGroup, GongConnectorRegistry } from "./connectors/gong";
 export {
   GitHubConnectorGroup,
   GitHubConnectorRegistry,
@@ -38,9 +39,9 @@ export { UserHost } from "./hosts/userHost";
 // the Habitat app: each app is answered by its own code, on its own origin.
 // Source webhooks for the connectors the app hosts (src/server/connectors/)
 // are answered before Start sees them: they carry no session.
-// The cron that polls Drive and re-reads Notion (wrangler.jsonc); the other
-// is the periodic crawl.
-const DRIVE_POLL_CRON = "*/5 * * * *";
+// The cron that polls Drive and Gong and re-reads Notion (wrangler.jsonc);
+// the other is the periodic crawl.
+const POLL_CRON = "*/5 * * * *";
 
 export default {
   fetch: async (request, env) => {
@@ -64,11 +65,9 @@ export default {
     throw new Error(`no consumer for queue ${batch.queue}`);
   },
   scheduled: async (controller, env) => {
-    // The short cron only reads Drive's changes feed and syncs Notion:
-    // neither sends the app webhooks.
+    // The short cron only reads Drive's changes feed and syncs Notion and
+    // Gong: none of them sends the app webhooks.
     const hosted = await Promise.all(Object.values(HOSTED).map((l) => l()));
-    for (const h of hosted) await h.pollGroups(env);
-    if (controller.cron === DRIVE_POLL_CRON) return;
-    for (const h of hosted) await h.crawlGroups(env);
+    await runCron(hosted, env, { crawl: controller.cron !== POLL_CRON });
   },
 } satisfies ExportedHandler<Env>;

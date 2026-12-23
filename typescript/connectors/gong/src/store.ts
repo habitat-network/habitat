@@ -18,6 +18,10 @@ const SCHEMA = [
     part INTEGER PRIMARY KEY,
     json TEXT NOT NULL
   )`,
+  // The workspaces of the last answer that had some: by them it is known to be the same company.
+  `CREATE TABLE IF NOT EXISTS gong_workspaces (
+    id TEXT PRIMARY KEY
+  )`,
   `CREATE TABLE IF NOT EXISTS gong_counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -114,13 +118,13 @@ const SCHEMA = [
     pass TEXT PRIMARY KEY,
     json TEXT NOT NULL
   )`,
-  // The requests each pass made on the UTC day in the counter spentDay, and how many all passes of
-  // its pool may.
+  // The requests each pass made on the UTC day in the counter spentDay, and whether it was denied
+  // more.
   `CREATE TABLE IF NOT EXISTS gong_spent (
     pass TEXT PRIMARY KEY,
     requests INTEGER NOT NULL,
-    share INTEGER NOT NULL,
-    pool TEXT NOT NULL
+    pool TEXT NOT NULL,
+    denied INTEGER NOT NULL
   )`,
   // The UTC days, YYYY-MM-DD, whose calls' scorecards are to be listed again, not before ask_at,
   // in ms. seq grows with each time a day is owed.
@@ -175,6 +179,11 @@ const COMPANY_REFUSED = "companyRefusedOn";
 
 /** The counter set once the first sync is over. */
 const FIRST_SYNC_OVER = "firstSyncOver";
+
+/** The other counters of what is true of one Gong company only. */
+const BACKFILLED_TO = "backfilledTo";
+const PAGE_TOO_LARGE = "pageTooLarge";
+const SCORECARDS_TO_TODAY = "scorecardsToTodayAt";
 
 /** The group's lease a tick runs under, and how long it lasts unless renewed. */
 const TICK_LEASE = "tick";
@@ -231,12 +240,14 @@ export interface PassRow {
   steppedAt?: number;
   /** What its last run that ended could not read, though it did end. */
   unread?: string;
+  /** That run stopped with more to read, for want of requests that day. */
+  noRequestsLeft?: boolean;
   /** Of its last step, if that failed: not to be run again before retryAt, unless marked since. */
   error?: string;
   retryAt?: number;
   failedMark?: number;
-  /** That failure was pear refusing the connection or the group. */
-  refused?: boolean;
+  /** Who refused the connection, or the group, if that was the failure. */
+  refused?: "gong" | "pear";
   /** The spaces that last failed it by going missing, and when. */
   lost?: { keys: string[]; at: number };
   /** That is all that failed it: it is due again once pear has them. */
@@ -347,8 +358,12 @@ export class GongStore {
     return JSON.parse(parts.map((p) => p.json).join("")) as People;
   }
 
-  /** Also owes the readers of every space: they were worked out from the people before. */
+  /**
+   * Also owes the readers of every space: they were worked out from the people before. If they are
+   * another Gong company's, the passes begin anew.
+   */
   setPeople(p: People): void {
+    this.noteCompany(p);
     this.sql.exec(
       `INSERT INTO gong_counters (name, value) VALUES ('recompute', 1)
        ON CONFLICT (name) DO UPDATE SET value = 1`,
@@ -364,6 +379,55 @@ export class GongStore {
         at,
         json.slice(at, at + PEOPLE_PART),
       );
+    }
+  }
+
+  /**
+   * It is another company if it has no workspace of the last one: Gong gives each its own ids. An
+   * answer without users or workspaces is none, and tells nothing.
+   */
+  private noteCompany({ persons, workspaces }: People): void {
+    if (persons.length === 0 || workspaces.length === 0) return;
+    const last = this.sql.exec<{ id: string }>("SELECT id FROM gong_workspaces").map((r) => r.id);
+    if (last.length > 0 && !last.some((id) => workspaces.includes(id))) this.forgetCompany();
+    this.sql.exec("DELETE FROM gong_workspaces");
+    this.sql.exec(
+      "INSERT INTO gong_workspaces (id) SELECT DISTINCT value FROM json_each(?)",
+      JSON.stringify(workspaces),
+    );
+  }
+
+  /**
+   * Forgets what was learned of the last company: its months would count as read for the new one,
+   * and its first sync as done. A pass without a row is due, so all are; but the users pass, which
+   * found out, keeps its own.
+   *
+   * What stays: gong_spaces, gong_locations and gong_calls say what is in pear, and by them its
+   * readers and calls go. gong_spent, the pauses and the lease are about requests and ticks, and
+   * gong_due is what was asked for. since is the admin's choice. The other counters only grow, as
+   * numbers given before must never come again.
+   */
+  private forgetCompany(): void {
+    this.sql.exec("DELETE FROM gong_passes WHERE pass <> ?", "people" satisfies PassName);
+    for (const table of [
+      "gong_seen",
+      "gong_restarts",
+      "gong_fixed",
+      "gong_owed_days",
+      "gong_refusals",
+      "gong_task_lists",
+      "gong_engage",
+    ]) {
+      this.sql.exec(`DELETE FROM ${table}`);
+    }
+    for (const counter of [
+      BACKFILLED_TO,
+      FIRST_SYNC_OVER,
+      COMPANY_REFUSED,
+      PAGE_TOO_LARGE,
+      SCORECARDS_TO_TODAY,
+    ]) {
+      this.sql.exec("DELETE FROM gong_counters WHERE name = ?", counter);
     }
   }
 
@@ -832,12 +896,12 @@ export class GongStore {
 
   /** Whether Gong lately refused to list scorecards up to a day to come. */
   scorecardsToToday(): boolean {
-    const refusedAt = this.counter("scorecardsToTodayAt");
+    const refusedAt = this.counter(SCORECARDS_TO_TODAY);
     return refusedAt !== undefined && this.now() < refusedAt + TO_TODAY_MS;
   }
 
   setScorecardsToToday(): void {
-    this.setCounter("scorecardsToTodayAt", this.now());
+    this.setCounter(SCORECARDS_TO_TODAY, this.now());
   }
 
   idsIn(key: string, collection: string): string[] {
@@ -1091,12 +1155,12 @@ export class GongStore {
 
   /** A page of recent calls with their content was too large. */
   pageTooLarge(): void {
-    this.setCounter("pageTooLarge", this.now());
+    this.setCounter(PAGE_TOO_LARGE, this.now());
   }
 
   /** When one last was, in ms. */
   pageTooLargeAt(): number | undefined {
-    return this.counter("pageTooLarge");
+    return this.counter(PAGE_TOO_LARGE);
   }
 
   /** How far back calls are wanted: a year before this was first asked, unless set. */
@@ -1111,20 +1175,21 @@ export class GongStore {
     return new Date(since).toISOString();
   }
 
-  /** The first sync goes on, should it have ended, to read what is now wanted. */
+  /** Backfill goes on, should it have ended, to read what is now wanted: for a later date, not. */
   setSince(iso: string): void {
     this.setCounter("since", msOf(iso));
-    this.makeDue("backfill" satisfies PassName);
+    const read = this.counter(BACKFILLED_TO);
+    if (read === undefined || msOf(iso) < read) this.makeDue("backfill" satisfies PassName);
   }
 
   /** Every call since then was read once, up to when the first sync began. */
   backfilledTo(): string | undefined {
-    const to = this.counter("backfilledTo");
+    const to = this.counter(BACKFILLED_TO);
     return to === undefined ? undefined : new Date(to).toISOString();
   }
 
   setBackfilledTo(iso: string): void {
-    this.setCounter("backfilledTo", msOf(iso));
+    this.setCounter(BACKFILLED_TO, msOf(iso));
   }
 
   /** The pass wrote every record of the month, and it will not change. */
@@ -1291,7 +1356,7 @@ export class GongStore {
     return Object.fromEntries(rows.map((r) => [r.pass, r.seq]));
   }
 
-  /** Makes the passes due that failed because pear refused them. */
+  /** Makes the passes due that failed because the connection was refused. */
   retryRefused(): void {
     for (const pass of this.passNames()) if (this.pass(pass).refused) this.makeDue(pass);
   }
@@ -1377,13 +1442,13 @@ export class GongStore {
     const may = begun || (made?.requests ?? 0) < share;
     // Also one that made none, for status.
     this.sql.exec(
-      `INSERT INTO gong_spent (pass, requests, share, pool) VALUES (?, ?, ?, ?)
+      `INSERT INTO gong_spent (pass, requests, pool, denied) VALUES (?, ?, ?, ?)
        ON CONFLICT (pass) DO UPDATE SET
-         requests = requests + excluded.requests, share = excluded.share`,
+         requests = requests + excluded.requests, denied = excluded.denied`,
       name,
       may ? 1 : 0,
-      share,
       pool,
+      may ? 0 : 1,
     );
     return may;
   }
@@ -1393,13 +1458,9 @@ export class GongStore {
     return Object.fromEntries(this.spending().map((r) => [r.pass, r.requests]));
   }
 
-  /** left: of the pass's pool. */
-  private spending(): { pass: PassName; requests: number; left: number }[] {
+  private spending(): { pass: PassName; requests: number; denied: number }[] {
     if (this.spendingDay() !== this.counter("spentDay")) return [];
-    return this.sql.exec(
-      `SELECT pass, requests, share - sum(requests) OVER (PARTITION BY pool) AS left
-       FROM gong_spent ORDER BY rowid`,
-    );
+    return this.sql.exec("SELECT pass, requests, denied FROM gong_spent ORDER BY rowid");
   }
 
   /**
@@ -1437,20 +1498,22 @@ export class GongStore {
     const backfilledTo = this.backfilledTo();
     const oldestTasksAt = this.oldestTasksAt();
     const spending = this.spending();
-    const without = new Set(spending.filter((r) => r.left <= 0).map((r) => r.pass));
+    const without = new Set(spending.filter((r) => r.denied).map((r) => r.pass));
     const names = new Set([...this.passNames(), ...without]);
     const passes = [...names].map((name): GongStatus["passes"][number] => {
-      const { finishedAt, tookMs, unread, error = unread } = this.pass(name);
+      const { finishedAt, tookMs, unread, error = unread, refused, noRequestsLeft } =
+        this.pass(name);
+      const stopped =
+        noRequestsLeft && Math.floor((finishedAt ?? 0) / DAY) === Math.floor(this.now() / DAY);
       return {
         name,
         ...(finishedAt !== undefined && { finishedAt, tookMs }),
         ...(error !== undefined && { error }),
-        ...(without.has(name) && { noRequestsLeft: true }),
+        ...(refused === "pear" && { refused: true }),
+        ...((stopped || without.has(name)) && { noRequestsLeft: true }),
       };
     });
     const held = this.longStale();
-    const people = passes.find((p) => p.name === "people");
-    if (held && people) people.error = people.error ? `${people.error}; ${held}` : held;
     // The one that ends last.
     const [pause] = (["gong", "pear"] as const)
       .map((by) => ({ by, until: this.pausedUntil(by) ?? 0 }))
@@ -1459,16 +1522,18 @@ export class GongStore {
     return {
       since: this.since(),
       ...(backfilledTo && { backfilledTo }),
-      firstSyncDone: !this.firstSyncOpen() && !this.due().backfill,
+      firstSyncDone: !this.firstSyncOpen(),
+      ...(!this.firstSyncOpen() && this.due().backfill && { olderCalls: true }),
       ...(oldestTasksAt !== undefined && { oldestTasksAt }),
       requestsToday: spending.reduce((sum, r) => sum + r.requests, 0),
+      ...(held && { held }),
       ...(pause && { pause }),
       passes,
     };
   }
 
-  /** What to say of the spaces that nothing new was put in for too long, if there are any. */
-  private longStale(): string | undefined {
+  /** The spaces that nothing new was put in for too long, if there are any. */
+  private longStale(): GongStatus["held"] {
     const long = this.now() - STALE_LONG_MS;
     const stale = `SELECT p.key, p.stale_at FROM gong_spaces p WHERE ${STALE} AND p.stale_at <= ?`;
     const [first] = this.sql.exec<{ since: number | null }>(
@@ -1483,10 +1548,7 @@ export class GongStore {
          OR EXISTS (SELECT 1 FROM json_each(s.through) t WHERE t.value IN (SELECT key FROM stale))`,
       long,
     );
-    const which = row!.spaces === 1 ? "1 space" : `${row!.spaces} spaces`;
-    const since = new Date(first.since).toISOString();
-    const why = "Habitat has not yet changed who reads them";
-    return `nothing new goes into ${which} since ${since}: ${why}`;
+    return { spaces: row!.spaces, since: first.since };
   }
 
   // ---- Counters -----------------------------------------------------------

@@ -25,16 +25,23 @@ export const metadataSpace = (group: Did) => spaceUri(group, METADATA_SPACE_TYPE
 export const isSpaceNotFound = (err: unknown) =>
   err instanceof PearError && err.error === "SpaceNotFound";
 
+const withoutNul = (s: string) => s.replaceAll("\u0000", "");
+
 /**
  * A value pear accepts: the atproto data model has no floats, so a number
- * that is not an integer is kept as its decimal string.
+ * that is not an integer is kept as its decimal string. NUL characters go:
+ * pear stores records as Postgres JSONB, which refuses them, so the same
+ * write would fail each time it is tried.
  */
 export function toRecordValue(v: unknown): unknown {
   if (typeof v === "number") return Number.isSafeInteger(v) ? v : String(v);
+  if (typeof v === "string") return withoutNul(v);
   if (Array.isArray(v)) return v.map(toRecordValue);
   if (v && typeof v === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v)) if (x !== undefined) out[k] = toRecordValue(x);
+    for (const [k, x] of Object.entries(v)) {
+      if (x !== undefined) out[withoutNul(k)] = toRecordValue(x);
+    }
     return out;
   }
   return v;

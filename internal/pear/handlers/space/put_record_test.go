@@ -121,7 +121,7 @@ func TestServer_PutRecord(t *testing.T) {
 	t.Run("rejects an invalid record", func(t *testing.T) {
 		uri := newSpace(t, "invalid-record")
 
-		var out struct{}
+		var out struct{ Error, Message string }
 		code := httpx_testutil.NewTestXRPCClient(t).Procedure(
 			ts.Handler(spacehandler.PutRecord),
 			comatproto.ComAtprotoSpacePutRecordInput{
@@ -133,6 +133,9 @@ func TestServer_PutRecord(t *testing.T) {
 		)
 
 		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "InvalidRequest", out.Error)
+		// The connectors rely on this wording to leave out that record alone.
+		require.Regexp(t, `^invalid record: `, out.Message)
 
 		_, err := store.GetRecord(
 			t.Context(),

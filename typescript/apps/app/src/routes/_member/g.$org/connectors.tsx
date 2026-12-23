@@ -21,6 +21,7 @@ import { groupQuery } from "@/lib/queries/groups";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import { DriveConnector } from "@/components/connectors/DriveConnector";
 import { GitHubConnector } from "@/components/connectors/GitHubConnector";
+import { GongConnector } from "@/components/connectors/GongConnector";
 import {
   NotionConnector,
   type ConnectReturn,
@@ -33,8 +34,8 @@ import {
 } from "@/server/fns/connectors";
 
 // Connectors: outside sources mirrored into the group's spaces, with the
-// source's own access: Slack, GitHub, Google Drive, and the reference connector over the fake
-// chat source. The page is dev-only while connectors are in development.
+// source's own access: Slack, GitHub, Google Drive, Gong, and the reference connector over the
+// fake chat source. The page is dev-only while connectors are in development.
 // An admin turns them on by authorizing the group with their credential
 // scopes (connecting the sources at pear's consent page), then links the
 // source's users to members. completeOAuth comes back here with what it
@@ -119,6 +120,7 @@ function ConnectorSections({
       {has("slack") && <SlackConnector org={org} />}
       {has("github") && <GitHubConnector org={org} />}
       {has("drive") && <DriveConnector org={org} />}
+      {has("gong") && <GongConnector org={org} />}
       {has("notion") && <NotionConnector {...notion} />}
       {has("reference") && <ReferenceConnector org={org} />}
     </div>

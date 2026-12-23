@@ -211,16 +211,18 @@ async function sweep(run: PassRun, at: At, today: string): Promise<Step> {
     return { begun: state.begun, to: from, days: Math.min(2 * state.days, WEEK) };
   };
 
-  if (window.listed) {
-    const range = { from, to: doneTo(window, window.until!) };
+  /** Some of what the window, read to its end, did not have. False: there was none left. */
+  const removeUnseen = async (until: string): Promise<boolean> => {
+    const range = { from, to: doneTo(window, until) };
     const gone = await store.unseenScorecards(NAME, range, UNSEEN);
-    if (gone.length === 0) return save(after());
     // While the listing gave its pages, one may have moved from a page not read yet to one that was.
     // It is still in Gong, and comes back in the next round.
     await removeAll(ctx, store, SCORECARD, gone);
-    return save(state);
-  }
-  if (run.left <= RESERVE) return { done: true, next: at };
+    return gone.length > 0;
+  };
+
+  if (window.listed) return save((await removeUnseen(window.until!)) ? state : after());
+  if (run.left <= RESERVE) return { done: true, next: at, noRequestsLeft: true };
 
   // What was seen before this listing began does not count.
   if (!page) await store.beginWindow(NAME);
@@ -240,9 +242,11 @@ async function sweep(run: PassRun, at: At, today: string): Promise<Step> {
     return save(after(), refused);
   }
 
-  await mirror(run, listed!.items);
   // Also those not written: they are not gone.
   await store.saw(NAME, listed!.items.map(idOf));
+  // Before the last page is placed: one that pear always refuses would keep them readable.
+  if (!listed!.cursor) await removeUnseen(until);
+  await mirror(run, listed!.items);
   const next = { from, to, until, page: listed!.cursor, pages: pages + 1 };
   if (next.page) return save({ ...state, window: next });
   await store.clearRestarts(NAME);

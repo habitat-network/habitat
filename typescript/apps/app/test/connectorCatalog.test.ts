@@ -29,6 +29,19 @@ describe("enabledConnectors", () => {
       "credential:drive.google.com?action=proxy",
     ]);
   });
+
+  it("lists Gong, and asks it only to proxy: it is polled", () => {
+    const [gong] = enabledConnectors("gong");
+    expect(gong).toEqual({
+      id: "gong",
+      name: "Gong",
+      provider: "gong.io",
+      actions: ["proxy"],
+    });
+    expect(connectorScopes([gong!])).toEqual([
+      "credential:gong.io?action=proxy",
+    ]);
+  });
 });
 
 describe("connectorScopes", () => {

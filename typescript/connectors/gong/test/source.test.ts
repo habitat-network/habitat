@@ -8,6 +8,7 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import {
+  BadAnswer,
   CursorExpired,
   GongClient,
   GongRefused,
@@ -597,6 +598,31 @@ describe("settings, flows and tasks", () => {
         },
       },
     });
+  });
+});
+
+describe("a listing that Gong documents as not paged", () => {
+  type Read = (client: GongClient) => Promise<unknown>;
+  const LISTINGS: [string, Read][] = [
+    ["workspaces", (c) => c.workspaces()],
+    ["profiles", (c) => c.profiles("1")],
+    ["users", (c) => c.profileUsers("1")],
+    ["coachingData", (c) => c.coaching("1", "2", { from: STARTED, to: STARTED })],
+    ["tasks", (c) => c.tasks("1", "2")],
+    ["scorecards", (c) => c.settings("scorecards")],
+    ["briefs", (c) => c.settings("briefs", "1")],
+    ["outcomes", (c) => c.settings("outcomes")],
+    ["trackers", (c) => c.settings("trackers", "1")],
+  ];
+
+  it.each(LISTINGS)("is refused with a cursor, as the rest would look gone: %s", async (list, read) => {
+    const body = { [list]: [], keywordTrackers: [], aiTrackers: [] };
+    const paged = { ...body, records: { totalRecords: 200, cursor: "next" } };
+    await expect(read(answering(200, paged))).rejects.toBeInstanceOf(BadAnswer);
+    await expect(read(answering(200, paged))).rejects.toThrow(/^gong \/v2\/\S+: /);
+    // That it was the only page is fine.
+    const whole = { ...body, records: { totalRecords: 0, cursor: null } };
+    expect(await read(answering(200, whole))).toEqual([]);
   });
 });
 
