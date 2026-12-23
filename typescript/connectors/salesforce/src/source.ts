@@ -73,13 +73,17 @@ export type Part =
   /** Which of these records the member can read; at most 400. */
   | { kind: "among"; object: string; ids: string[] }
   | { kind: "count"; object: string }
-  /** The records themselves; one the member cannot read is missing. At most 200. */
+  /**
+   * The records themselves, with these fields; at most 200. One the member
+   * cannot read is missing. One too large to pass on is in `tooLarge`: they
+   * can read it, but nobody gets a copy.
+   */
   | { kind: "fetch"; object: string; fields: string[]; ids: string[] };
 
 export type PartResult =
   | { rows: Listed[]; done: boolean }
   | { count: number }
-  | { records: Record<string, unknown>[] }
+  | { records: Record<string, unknown>[]; tooLarge: string[] }
   | { error: Error };
 
 /** The org's API calls in the last 24 hours, by everyone, and its limit. */
@@ -135,7 +139,9 @@ function soqlOf(part: Exclude<Part, { kind: "fetch" }>): string {
     case "changed": {
       // As SOQL's reference writes a time; answers have "….000+0000", and SOQL takes no "+0000".
       const at = checked(STAMP, part.since.stamp, "a stamp").replace(/(\.000)?(Z|\+0000)$/, "Z");
-      const since = `(SystemModstamp > ${at} OR (SystemModstamp = ${at} AND Id > ${idIn(part.since.id)}))`;
+      const later = `SystemModstamp > ${at}`;
+      const same = `SystemModstamp = ${at} AND Id > ${idIn(part.since.id)}`;
+      const since = `(${later} OR (${same}))`;
       return `${rows}${where(filter, since)} ORDER BY SystemModstamp, Id LIMIT ${PAGE}`;
     }
     case "among": {
@@ -161,7 +167,8 @@ function subrequest(part: Part): Subrequest {
 // ---- Answers -----------------------------------------------------------------
 
 type Json = Record<string, unknown>;
-const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const isObject = (v: unknown): v is Json =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
 const unclear = (what: string) => new Error(`salesforce: ${what}`);
 
@@ -192,6 +199,9 @@ function listed(body: unknown): { rows: Listed[]; done: boolean } {
   return { rows, done: done && rows.length < PAGE };
 }
 
+/** A stamp as a time, as `since` may write UTC another way than Salesforce does. */
+const timeOf = (stamp: string) => Date.parse(stamp.replace(/\+0000$/, "Z"));
+
 /** What a part's answer says; throws when it is not clearly a complete one. */
 function read(part: Part, body: unknown): PartResult {
   switch (part.kind) {
@@ -205,12 +215,25 @@ function read(part: Part, body: unknown): PartResult {
       }
       return page;
     }
-    case "changed":
-      return listed(body);
+    case "changed": {
+      // The last row is where the next page starts: were it not the latest,
+      // the changes between would be passed over.
+      const page = listed(body);
+      let last = part.since;
+      for (const row of page.rows) {
+        const later = timeOf(row.stamp) - timeOf(last.stamp);
+        if (later < 0 || (later === 0 && row.id <= last.id)) {
+          throw unclear(`${part.object} changes out of order: ${row.id} after ${last.id}`);
+        }
+        last = row;
+      }
+      return page;
+    }
     case "among": {
       const page = listed(body);
       const asked = new Set(part.ids);
-      if (!page.done || !page.rows.every((r) => asked.has(r.id))) {
+      // delete: a record twice is as wrong as one not asked about.
+      if (!page.done || !page.rows.every((r) => asked.delete(r.id))) {
         throw unclear(`an answer about other ${part.object} records than asked`);
       }
       return page;
@@ -221,16 +244,19 @@ function read(part: Part, body: unknown): PartResult {
       return { count: total };
     }
     case "fetch": {
-      // One entry for each id; null for a record this member cannot read.
+      // One entry for each id, in order; null for a record this member cannot read.
       if (!Array.isArray(body) || body.length !== part.ids.length) {
         throw unclear("the answer to a fetch is not one");
       }
-      const records = body.filter((r) => r !== null);
-      const asked = new Set<unknown>(part.ids);
-      if (!records.every((r) => isObject(r) && asked.has(r.Id))) {
-        throw unclear(`a fetch of ${part.object} answered with something else`);
-      }
-      return { records };
+      const keep = new Set(["attributes", "Id", ...part.fields]);
+      const records = body.flatMap((r: unknown, i) => {
+        if (r === null) return [];
+        if (!isObject(r) || r.Id !== part.ids[i]) {
+          throw unclear(`a fetch of ${part.object} answered with something else`);
+        }
+        return [Object.fromEntries(Object.entries(r).filter(([name]) => keep.has(name)))];
+      });
+      return { records, tooLarge: [] };
     }
   }
 }
@@ -264,7 +290,9 @@ function failure(status: number, body: unknown, headers = new Headers()): Error 
     );
   }
   const [first] = errors;
-  if (first && status >= 400 && status < 500) return new SalesforceRefused(first.code, first.message);
+  if (first && status >= 400 && status < 500) {
+    return new SalesforceRefused(first.code, first.message);
+  }
   return new Error(what);
 }
 
@@ -307,7 +335,11 @@ export class SalesforceClient {
   /** Whose connection it is, and their org. */
   async me(): Promise<{ org: string; user: string; email?: string; name?: string }> {
     const info = await this.call("GET", "/services/oauth2/userinfo");
-    if (!isObject(info) || !ID.test(String(info.organization_id)) || !ID.test(String(info.user_id))) {
+    if (
+      !isObject(info) ||
+      !ID.test(String(info.organization_id)) ||
+      !ID.test(String(info.user_id))
+    ) {
       throw unclear("userinfo names no user or org");
     }
     return {
@@ -389,16 +421,18 @@ export class SalesforceClient {
     if (part.kind !== "fetch") return { error: err };
     if (part.ids.length === 1) {
       console.warn(`salesforce: ${part.object} ${part.ids[0]} is too large to fetch; left out`);
-      return { records: [] };
+      return { records: [], tooLarge: part.ids };
     }
     const middle = Math.ceil(part.ids.length / 2);
     const records: Record<string, unknown>[] = [];
+    const tooLarge: string[] = [];
     for (const ids of [part.ids.slice(0, middle), part.ids.slice(middle)]) {
       const [half] = await this.run([{ ...part, ids }]);
       if (!half || !("records" in half)) return half ?? { error: err };
       records.push(...half.records);
+      tooLarge.push(...half.tooLarge);
     }
-    return { records };
+    return { records, tooLarge };
   }
 
   /** `send` for all items, or for halves of them while the answer is too large. */
@@ -427,7 +461,7 @@ export class SalesforceClient {
     const parts = isObject(answer) ? answer.compositeResponse : undefined;
     if (!Array.isArray(parts)) throw unclear("the answer to a composite request is not one");
     return requests.map((_, i) => {
-      const part = parts.find((p) => isObject(p) && p.referenceId === `part${i}`) as Json | undefined;
+      const part = parts.filter(isObject).find((p) => p.referenceId === `part${i}`);
       if (!part) return unclear("no answer to a part of a composite request");
       const status = Number(part.httpStatusCode);
       if (status === 200) return { body: part.body };
@@ -469,6 +503,8 @@ function described(name: string, body: unknown): Describe | Error {
     body.name === name &&
     typeof body.queryable === "boolean" &&
     Array.isArray(body.fields) &&
-    body.fields.every((f) => isObject(f) && typeof f.name === "string" && typeof f.type === "string");
+    body.fields.every(
+      (f) => isObject(f) && typeof f.name === "string" && typeof f.type === "string",
+    );
   return ok ? (body as unknown as Describe) : unclear(`the describe of ${name} is not one`);
 }

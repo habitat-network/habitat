@@ -110,7 +110,8 @@ describe("fake Salesforce server", () => {
       const [r] = await client.run([{ kind: "fetch", object: "Opportunity", fields, ids: [x, y] }]);
       return (r as { records: Record<string, unknown>[] }).records;
     };
-    expect(await see("alice@example.com")).toMatchObject([{ Name: "X", Amount: 10.5 }, { Name: "Y" }]);
+    const alices = await see("alice@example.com");
+    expect(alices).toMatchObject([{ Name: "X", Amount: 10.5 }, { Name: "Y" }]);
     const bobs = await see("bob@example.com");
     expect(bobs).toMatchObject([{ Name: "X" }]);
     expect(bobs[0]).not.toHaveProperty("Amount");
@@ -133,7 +134,9 @@ describe("fake Salesforce server", () => {
       id: `https://${host}/id/${s.salesforce.org.id}/${id}`,
     });
     const userinfo = (access: string) =>
-      fetch(`${s.url}/services/oauth2/userinfo`, { headers: { authorization: `Bearer ${access}` } });
+      fetch(`${s.url}/services/oauth2/userinfo`, {
+        headers: { authorization: `Bearer ${access}` },
+      });
     expect(await (await userinfo(signedIn.access_token!)).json()).toMatchObject({
       user_id: id,
       organization_id: s.salesforce.org.id,
@@ -142,14 +145,20 @@ describe("fake Salesforce server", () => {
       name: "Alice",
     });
     expect((await userinfo("nope")).status).toBe(403);
-    const again = await token(s, { grant_type: "refresh_token", refresh_token: signedIn.refresh_token! });
+    const again = await token(s, {
+      grant_type: "refresh_token",
+      refresh_token: signedIn.refresh_token!,
+    });
     const refreshed = (await again.json()) as Record<string, string>;
-    expect(refreshed).toMatchObject({ access_token: signedIn.access_token, instance_url: `https://${host}` });
+    expect(refreshed).toMatchObject({
+      access_token: signedIn.access_token,
+      instance_url: `https://${host}`,
+    });
     expect(refreshed).not.toHaveProperty("refresh_token");
     expect(await fetch(`${s.url}/admin/app`).then((r) => r.json())).toEqual(CLIENT);
   });
 
-  it("refuses a wrong client secret, verifier or refresh token, and signs in nobody unasked", async () => {
+  it("refuses a wrong secret, verifier or refresh token, and signs in nobody unasked", async () => {
     const s = await start();
     const refresh = { grant_type: "refresh_token", refresh_token: "x" };
     expect((await token(s, { ...refresh, client_secret: "nope" })).status).toBe(400);
@@ -157,7 +166,12 @@ describe("fake Salesforce server", () => {
     await post(s, "/admin/users", { name: "Alice", email: "alice@example.com" });
     const { res } = await authorize(s);
     const code = new URL(res.headers.get("location")!).searchParams.get("code")!;
-    const wrong = { grant_type: "authorization_code", code, redirect_uri: REDIRECT, code_verifier: "x" };
+    const wrong = {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REDIRECT,
+      code_verifier: "x",
+    };
     expect((await token(s, wrong)).status).toBe(400);
     await post(s, "/admin/users", { name: "Bob", email: "bob@example.com" });
     expect((await authorize(s)).res.status).toBe(400);

@@ -59,7 +59,8 @@ export async function startFakeSalesforce(opts: {
     switch (path) {
       case "/admin/users": {
         const id = salesforce.addUser({ name: b.name ?? b.email, email: b.email });
-        for (const [object, fields] of Object.entries((b.hiddenFields ?? {}) as Record<string, string[]>)) {
+        const hidden = (b.hiddenFields ?? {}) as Record<string, string[]>;
+        for (const [object, fields] of Object.entries(hidden)) {
           for (const field of fields) salesforce.hideField(object, field, id);
         }
         return { id };
@@ -119,16 +120,24 @@ export async function startFakeSalesforce(opts: {
         const challenge = createHash("sha256")
           .update(form.get("code_verifier") ?? "")
           .digest("base64url");
-        if (!issued || issued.redirect !== form.get("redirect_uri") || issued.challenge !== challenge) {
+        if (
+          !issued ||
+          issued.redirect !== form.get("redirect_uri") ||
+          issued.challenge !== challenge
+        ) {
           return refuse("invalid_grant", "invalid authorization code");
         }
-        return json(res, 200, { ...answer(issued.user), refresh_token: refreshTokenFor(issued.user) });
+        return json(res, 200, {
+          ...answer(issued.user),
+          refresh_token: refreshTokenFor(issued.user),
+        });
       }
       case "refresh_token": {
         const all = [...salesforce.users.values()];
         const u = all.find((x) => refreshTokenFor(x) === form.get("refresh_token"));
         // As Salesforce does, without another refresh token.
-        return u ? json(res, 200, answer(u)) : refuse("invalid_grant", "expired access/refresh token");
+        if (!u) return refuse("invalid_grant", "expired access/refresh token");
+        return json(res, 200, answer(u));
       }
       default:
         return refuse("unsupported_grant_type", "grant type not supported");
@@ -148,7 +157,9 @@ export async function startFakeSalesforce(opts: {
       return json(res, 400, { error: "invalid_request" });
     }
     const user = signingIn();
-    if (!user) return json(res, 400, { error: "no_user", error_description: "No next user is set." });
+    if (!user) {
+      return json(res, 400, { error: "no_user", error_description: "No next user is set." });
+    }
     const code = randomUUID();
     codes.set(code, { redirect, challenge, user });
     const back = new URL(redirect);
@@ -185,7 +196,9 @@ export async function startFakeSalesforce(opts: {
       json(res, 500, { error: String(err) });
     }
   });
-  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", resolve));
+  await new Promise<void>((resolve) =>
+    server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", resolve),
+  );
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   return {

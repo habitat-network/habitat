@@ -44,7 +44,11 @@ const field = (name: string, type: string, more: Partial<DescribeField> = {}): D
 });
 
 const BASE = [field("Id", "id"), field("SystemModstamp", "datetime")];
-const sobject = (name: string, fields: DescribeField[], more: Partial<Describe> = {}): Describe => ({
+const sobject = (
+  name: string,
+  fields: DescribeField[],
+  more: Partial<Describe> = {},
+): Describe => ({
   ...object(name),
   fields: [...BASE, ...fields],
   ...more,
@@ -78,7 +82,13 @@ describe("objects", () => {
     const yes = [...DEFAULT_OBJECTS, "Invoice__c", "Price_Tag__c", "Launch_Event__c", "Asset"];
     expect(yes.filter((n) => !offered(object(n)))).toEqual([]);
     expect(DEFAULT_OBJECTS).toHaveLength(17);
-    expect([...NOT_OFFERED]).toEqual(["ContentDocumentLink", "FeedItem", "FeedComment"]);
+    expect([...NOT_OFFERED]).toEqual([
+      "ContentDocumentLink",
+      "FeedItem",
+      "FeedComment",
+      "CollaborationGroup",
+      "ForecastingItem",
+    ]);
   });
 
   it("gives Opportunity its own lexicon and Invoice__c record", () => {
@@ -95,15 +105,19 @@ describe("objects", () => {
   it("puts records only in collections the space type lists, which are the record lexicons", () => {
     expect([...spaceCollections].sort()).toEqual(recordNames);
     const own = recordNames.filter((n) => n !== `${NS}.object` && n !== `${NS}.record`);
-    const names = own.map((n) => n.slice(NS.length + 1)).map((n) => n[0]!.toUpperCase() + n.slice(1));
+    const names = own
+      .map((n) => n.slice(NS.length + 1))
+      .map((n) => n[0]!.toUpperCase() + n.slice(1));
     expect(names.map(collectionOf)).toEqual(own);
     const others = ["Invoice__c", "Individual", "account", "Identity", "Records", "constructor"];
-    for (const n of [...DEFAULT_OBJECTS, ...others]) expect(spaceCollections).toContain(collectionOf(n));
+    for (const n of [...DEFAULT_OBJECTS, ...others]) {
+      expect(spaceCollections).toContain(collectionOf(n));
+    }
   });
 
-  it("lists tasks and events of the last year only", () => {
+  it("lists tasks and events of the last year only, and no private event", () => {
     expect(listFilter("Task")).toBe("CreatedDate = LAST_N_DAYS:365");
-    expect(listFilter("Event")).toBe("CreatedDate = LAST_N_DAYS:365");
+    expect(listFilter("Event")).toBe("CreatedDate = LAST_N_DAYS:365 AND IsPrivate = false");
     expect(listFilter("Account")).toBeUndefined();
   });
 });
@@ -120,6 +134,8 @@ describe("views", () => {
     field("LastReferencedDate", "datetime"),
     field("MayEdit", "boolean"),
     field("UserRecordAccessId", "reference"),
+    field("IsPriorityRecord", "boolean"),
+    field("HasPrivateFieldsAccess", "boolean"),
   ]);
 
   it("mirrors no formula, roll-up, encrypted, base64 or per-user field", async () => {
@@ -127,6 +143,8 @@ describe("views", () => {
     expect(view.fields).toEqual(["Amount", "Id", "Name", "SystemModstamp"]);
     expect(view.dropped).toEqual([
       "Body",
+      "HasPrivateFieldsAccess",
+      "IsPriorityRecord",
       "LastReferencedDate",
       "LastViewedDate",
       "Lines__c",
@@ -176,14 +194,21 @@ describe("values", () => {
   const account = sobject(
     "Account",
     [
-      field("Name", "string", { nameField: true, length: 255, inlineHelpText: null, relationshipName: null }),
+      field("Name", "string", {
+        nameField: true,
+        length: 255,
+        inlineHelpText: null,
+        relationshipName: null,
+      }),
       field("AnnualRevenue", "currency", { precision: 18, scale: 2 }),
       field("NumberOfEmployees", "int"),
       field("BillingAddress", "address"),
       field("Where__c", "location"),
       field("OwnerId", "reference", { referenceTo: ["User"], relationshipName: "Owner" }),
       field("Rating", "picklist", {
-        picklistValues: [{ value: "Hot", label: "Hot", active: true, defaultValue: false, validFor: null }],
+        picklistValues: [
+          { value: "Hot", label: "Hot", active: true, defaultValue: false, validFor: null },
+        ],
       }),
     ],
     {
@@ -203,13 +228,22 @@ describe("values", () => {
     },
   );
   const raw = {
-    attributes: { type: "Account", url: "/services/data/v64.0/sobjects/Account/001000000000001AAA" },
+    attributes: {
+      type: "Account",
+      url: "/services/data/v64.0/sobjects/Account/001000000000001AAA",
+    },
     Id: "001000000000001AAA",
     Name: "Acme",
     AnnualRevenue: 1250.75,
     NumberOfEmployees: 12,
     Rating: null,
-    BillingAddress: { city: "Paris", state: null, latitude: 48, longitude: 2.35, geocodeAccuracy: null },
+    BillingAddress: {
+      city: "Paris",
+      state: null,
+      latitude: 48,
+      longitude: 2.35,
+      geocodeAccuracy: null,
+    },
     Where__c: { latitude: 48, longitude: 2.35 },
     SystemModstamp: "2026-12-01T00:00:00.000+0000",
   };
@@ -217,7 +251,12 @@ describe("values", () => {
   it("makes object and record values their lexicons accept", async () => {
     const record = objectRecord(account, (await viewOf(account))!);
     lexicons.assertValidRecord(`${NS}.object`, { $type: `${NS}.object`, ...record });
-    expect(record).toMatchObject({ name: "Account", label: "Account", custom: false, keyPrefix: "001" });
+    expect(record).toMatchObject({
+      name: "Account",
+      label: "Account",
+      custom: false,
+      keyPrefix: "001",
+    });
 
     const value = recordValue(account, raw);
     expect(value).toEqual({

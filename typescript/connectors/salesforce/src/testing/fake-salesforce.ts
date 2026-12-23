@@ -97,7 +97,8 @@ const STANDARD: Record<string, [string, string]> = {
   ],
   Lead: [
     "00Q",
-    `Name:string Company:string Email:email Status:picklist OwnerId:reference Address:address ${VIEWED}`,
+    `Name:string Company:string Email:email Status:picklist OwnerId:reference
+     Address:address ${VIEWED}`,
   ],
   Opportunity: [
     "006",
@@ -126,19 +127,30 @@ const STANDARD: Record<string, [string, string]> = {
   Event: [
     "00U",
     `Subject:combobox Description:textarea StartDateTime:datetime EndDateTime:datetime
-     OwnerId:reference WhatId:reference WhoId:reference`,
+     OwnerId:reference WhatId:reference WhoId:reference IsPrivate:boolean`,
   ],
-  Campaign: ["701", `Name:string Status:picklist BudgetedCost:currency OwnerId:reference ${VIEWED}`],
-  CampaignMember: ["00v", "CampaignId:reference ContactId:reference LeadId:reference Status:picklist"],
-  Product2: ["01t", `Name:string ProductCode:string Description:textarea IsActive:boolean ${VIEWED}`],
+  Campaign: [
+    "701",
+    `Name:string Status:picklist BudgetedCost:currency OwnerId:reference ${VIEWED}`,
+  ],
+  CampaignMember: [
+    "00v",
+    "CampaignId:reference ContactId:reference LeadId:reference Status:picklist",
+  ],
+  Product2: [
+    "01t",
+    `Name:string ProductCode:string Description:textarea IsActive:boolean ${VIEWED}`,
+  ],
   Contract: [
     "800",
-    `ContractNumber:string AccountId:reference Status:picklist StartDate:date OwnerId:reference ${VIEWED}`,
+    `ContractNumber:string AccountId:reference Status:picklist StartDate:date
+     OwnerId:reference ${VIEWED}`,
   ],
   Quote: ["0Q0", `Name:string OpportunityId:reference Status:picklist OwnerId:reference ${VIEWED}`],
   Order: [
     "801",
-    `OrderNumber:string AccountId:reference Status:picklist TotalAmount:currency OwnerId:reference ${VIEWED}`,
+    `OrderNumber:string AccountId:reference Status:picklist TotalAmount:currency
+     OwnerId:reference ${VIEWED}`,
   ],
   User: ["005", `Name:string Username:string Email:email IsActive:boolean Title:string ${VIEWED}`],
 };
@@ -177,13 +189,18 @@ const refused = (status: number, errorCode: string, message: string): Answer => 
 
 const DATETIME = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?(?:Z|[+-]\d\d:\d\d)`;
 /** The shapes of query the connector sends; `rest` is what follows the filter. */
-const ROWS = /^SELECT Id, SystemModstamp FROM (\w+)(?: WHERE (.+?))?(?: ORDER BY (Id|SystemModstamp, Id) LIMIT (\d+))?$/;
+const ROWS = new RegExp(
+  "^SELECT Id, SystemModstamp FROM (\\w+)(?: WHERE (.+?))?" +
+    "(?: ORDER BY (Id|SystemModstamp, Id) LIMIT (\\d+))?$",
+);
 const COUNT = /^SELECT COUNT\(\) FROM (\w+)(?: WHERE (.+))?$/;
 const ORG = "SELECT Name, IsSandbox FROM Organization";
 const LAST_DAYS = /^CreatedDate = LAST_N_DAYS:(\d+)$/;
+const NOT_PRIVATE = "IsPrivate = false";
 const AFTER = /^Id > '(\w{18})'$/;
 const SINCE = new RegExp(
-  `^\\(SystemModstamp > (${DATETIME}) OR \\(SystemModstamp = (${DATETIME}) AND Id > '(\\w{18})'\\)\\)$`,
+  `^\\(SystemModstamp > (${DATETIME}) ` +
+    `OR \\(SystemModstamp = (${DATETIME}) AND Id > '(\\w{18})'\\)\\)$`,
 );
 const AMONG = /^Id IN \(('\w{18}'(?:,'\w{18}')*)\)$/;
 
@@ -235,7 +252,12 @@ export class FakeSalesforce {
   addUser(u: { name: string; email: string }): string {
     const email = u.email.toLowerCase();
     if (this.userByEmail(email)) throw new Error(`user ${email} exists`);
-    const id = this.addRecord("User", { Name: u.name, Username: email, Email: email, IsActive: true });
+    const id = this.addRecord("User", {
+      Name: u.name,
+      Username: email,
+      Email: email,
+      IsActive: true,
+    });
     this.users.set(id, { id, name: u.name, email });
     return id;
   }
@@ -273,6 +295,7 @@ export class FakeSalesforce {
           CreatedDate: at,
           LastModifiedDate: at,
           SystemModstamp: at,
+          ...(object === "Event" ? { IsPrivate: false } : {}),
           ...fields,
         },
         readers: new Set(),
@@ -363,7 +386,9 @@ export class FakeSalesforce {
     const token = (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
     const user = [...this.users.values()].find((u) => this.tokenFor(u.id) === token);
     if (!user) {
-      if (pathname === "/services/oauth2/userinfo") return new Response("Bad_OAuth_Token", { status: 403 });
+      if (pathname === "/services/oauth2/userinfo") {
+        return new Response("Bad_OAuth_Token", { status: 403 });
+      }
       return this.respond(refused(401, "INVALID_SESSION_ID", "Session expired or invalid"));
     }
     const text = req.method === "GET" ? "" : await req.text();
@@ -374,7 +399,13 @@ export class FakeSalesforce {
       return this.respond(refused(400, "JSON_PARSER_ERROR", "Unexpected character"));
     }
     this.usage.used++;
-    const request: FakeRequest = { user: user.id, method: req.method, path: pathname, body, soql: [] };
+    const request: FakeRequest = {
+      user: user.id,
+      method: req.method,
+      path: pathname,
+      body,
+      soql: [],
+    };
     this.requests.push(request);
     const fault = this.fault(user, `${req.method} ${pathname}`);
     return this.respond(
@@ -402,7 +433,8 @@ export class FakeSalesforce {
     };
     const parts = input?.compositeRequest;
     if (!Array.isArray(parts) || parts.length === 0 || input.allOrNone !== false) {
-      return refused(400, "JSON_PARSER_ERROR", "This fake takes compositeRequest with allOrNone false.");
+      const message = "This fake takes compositeRequest with allOrNone false.";
+      return refused(400, "JSON_PARSER_ERROR", message);
     }
     const queries = parts.filter((p) => /\/(query\?|composite\/sobjects\/)/.test(p.url));
     if (parts.length > 25 || queries.length > 5) {
@@ -412,14 +444,26 @@ export class FakeSalesforce {
       return refused(400, "INVALID_INPUT", "Duplicate referenceId.");
     }
     const compositeResponse = parts.map((p) => {
-      const what = `${p.method} ${decodeURIComponent(p.url)}${p.body ? JSON.stringify(p.body) : ""}`;
+      const sent = p.body ? JSON.stringify(p.body) : "";
+      const what = `${p.method} ${decodeURIComponent(p.url)}${sent}`;
       const out = this.fault(user, what) ?? this.answer(user, p.method, p.url, p.body, log);
-      return { body: out.body, httpHeaders: {}, httpStatusCode: out.status, referenceId: p.referenceId };
+      return {
+        body: out.body,
+        httpHeaders: {},
+        httpStatusCode: out.status,
+        referenceId: p.referenceId,
+      };
     });
     return { status: 200, body: { compositeResponse } };
   }
 
-  private answer(user: FakeUser, method: string, url: string, body: unknown, log: FakeRequest): Answer {
+  private answer(
+    user: FakeUser,
+    method: string,
+    url: string,
+    body: unknown,
+    log: FakeRequest,
+  ): Answer {
     if (url.length > 16_384) return refused(414, "URI_TOO_LONG", "URI too long");
     const [path, search = ""] = url.split("?") as [string, string?];
     if (method === "GET" && path === "/services/oauth2/userinfo") {
@@ -509,7 +553,8 @@ export class FakeSalesforce {
 
   private query(user: FakeUser, soql: string): Answer {
     if (soql === ORG) {
-      const attributes = { type: "Organization", url: `${FAKE_API}/sobjects/Organization/${this.org.id}` };
+      const url = `${FAKE_API}/sobjects/Organization/${this.org.id}`;
+      const attributes = { type: "Organization", url };
       const records = [{ attributes, Name: this.org.name, IsSandbox: this.org.sandbox }];
       return { status: 200, body: { totalSize: 1, done: true, records } };
     }
@@ -519,6 +564,9 @@ export class FakeSalesforce {
     if (!object) return malformed;
     if (!this.seesObject(user, object)) {
       return refused(400, "INVALID_TYPE", `sObject type '${object}' is not supported.`);
+    }
+    if (where?.includes(NOT_PRIVATE) && !this.seesField(user, object, "IsPrivate")) {
+      return refused(400, "INVALID_FIELD", `No such column 'IsPrivate' on entity '${object}'.`);
     }
     const matches = this.condition(where);
     if (!matches) return malformed;
@@ -545,11 +593,12 @@ export class FakeSalesforce {
   /** A WHERE clause, if it is one of the connector's. */
   private condition(where: string | undefined): ((r: FakeRecord) => boolean) | undefined {
     if (where === undefined) return () => true;
-    const days = /^(CreatedDate = LAST_N_DAYS:\d+) AND (.+)$/.exec(where);
-    if (days) {
-      const [first, second] = [this.condition(days[1]), this.condition(days[2])];
+    const both = /^(CreatedDate = LAST_N_DAYS:\d+|IsPrivate = false) AND (.+)$/.exec(where);
+    if (both) {
+      const [first, second] = [this.condition(both[1]), this.condition(both[2])];
       return first && second && ((r) => first(r) && second(r));
     }
+    if (where === NOT_PRIVATE) return (r) => r.fields.IsPrivate === false;
     let m = LAST_DAYS.exec(where);
     if (m) {
       const today = Math.floor(this.now() / DAY_MS) * DAY_MS;

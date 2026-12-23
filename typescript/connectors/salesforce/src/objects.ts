@@ -52,8 +52,19 @@ export const DEFAULT_OBJECTS: readonly string[] = [
   "User",
 ];
 
-/** An ordinary member cannot list these: they need a filter, or View All Data. */
-export const NOT_OFFERED: readonly string[] = ["ContentDocumentLink", "FeedItem", "FeedComment"];
+/**
+ * An ordinary member cannot list the first three: they need a filter, or View
+ * All Data. The last two hold values that depend on who asks: a private
+ * group's information shows only to its members, and a forecast's amounts
+ * follow the viewer's forecast role.
+ */
+export const NOT_OFFERED: readonly string[] = [
+  "ContentDocumentLink",
+  "FeedItem",
+  "FeedComment",
+  "CollaborationGroup",
+  "ForecastingItem",
+];
 
 const NS = "network.habitat.connector.salesforce";
 
@@ -102,9 +113,16 @@ export function offered(o: ObjectSummary): boolean {
   );
 }
 
-/** What every query for the object's records adds: tasks and events are kept for a year. */
+/**
+ * What every query for the object's records adds. Tasks and events are kept
+ * for a year. Private events are left out: Salesforce shows people different
+ * details of them.
+ */
 export function listFilter(object: string): string | undefined {
-  return object === "Task" || object === "Event" ? "CreatedDate = LAST_N_DAYS:365" : undefined;
+  const lastYear = "CreatedDate = LAST_N_DAYS:365";
+  if (object === "Task") return lastYear;
+  if (object === "Event") return `${lastYear} AND IsPrivate = false`;
+  return undefined;
 }
 
 /** The fields of an object someone reads: people with one hash may share a copy. */
@@ -118,7 +136,14 @@ export interface View {
 }
 
 /** They say something about whoever asked, not about the record. */
-const PER_USER = new Set(["LastViewedDate", "LastReferencedDate", "MayEdit", "UserRecordAccessId"]);
+const PER_USER = new Set([
+  "LastViewedDate",
+  "LastReferencedDate",
+  "MayEdit",
+  "UserRecordAccessId",
+  "IsPriorityRecord",
+  "HasPrivateFieldsAccess",
+]);
 
 /**
  * Whether two people who read the field are sure to read the same value: a
@@ -131,10 +156,10 @@ const mirrored = (f: DescribeField) =>
   f.type !== "base64" &&
   !PER_USER.has(f.name);
 
-/** What the caller of this describe reads; undefined when the object cannot be mirrored for them. */
+/** What the caller of this describe reads; undefined when it cannot be mirrored for them. */
 export async function viewOf(d: Describe): Promise<View | undefined> {
   const fields = d.fields.filter(mirrored).map((f) => f.name).sort();
-  if (!d.queryable || !fields.includes("Id") || !fields.includes("SystemModstamp")) return undefined;
+  if (!d.queryable || !["Id", "SystemModstamp"].every((f) => fields.includes(f))) return undefined;
   const dropped = d.fields.filter((f) => !mirrored(f)).map((f) => f.name).sort();
   const bytes = new TextEncoder().encode(fields.join(","));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -149,7 +174,8 @@ function pick(from: Record<string, unknown>, names: string[]): Record<string, un
 const picks = (list: unknown, names: string[]) =>
   Array.isArray(list) ? list.map((x) => pick(x as Record<string, unknown>, names)) : undefined;
 
-const OBJECT = "name label labelPlural keyPrefix custom customSetting queryable replicateable searchable";
+const OBJECT =
+  "name label labelPlural keyPrefix custom customSetting queryable replicateable searchable";
 const FIELD =
   "name label type inlineHelpText length precision scale custom calculated nameField nillable " +
   "relationshipName referenceTo";
