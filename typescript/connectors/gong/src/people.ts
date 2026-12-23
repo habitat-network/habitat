@@ -4,7 +4,7 @@
 import type { GroupContext, IdentityAccessBody } from "@habitat-network/connector-sdk";
 
 import { Rules, type Access, type People, type Person, type Profile } from "./access.ts";
-import { GongRefused, type GongClient, type GongProfile, type GongUser } from "./source.ts";
+import { isUnauthorized, type GongClient, type GongProfile, type GongUser } from "./source.ts";
 import {
   batches,
   coverageOf,
@@ -75,7 +75,7 @@ async function readPeople(client: GongClient): Promise<People> {
     } catch (err) {
       // Gong's answer for a profile deleted since it was listed, but also for a broken connection:
       // so the workspace is read again, and once a pass only.
-      if (!again || !(err instanceof GongRefused) || err.status !== 401) throw err;
+      if (!again || !isUnauthorized(err)) throw err;
       again = false;
       profiles.push(...(await readProfiles(client, workspace)));
     }

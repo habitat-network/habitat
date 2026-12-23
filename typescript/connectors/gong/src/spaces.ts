@@ -231,6 +231,9 @@ export const isRefusal = (err: unknown) =>
   err instanceof ConnectionUnavailable ||
   (err instanceof PearError && (err.status === 401 || err.error === "NotAuthorized"));
 
+/** Something in what was sent is not as pear wants it. Not any 400: a missing space is one too. */
+const isInvalid = (err: unknown) => err instanceof PearError && err.error === "InvalidRequest";
+
 /**
  * Runs each, though others fail, then throws the first failure: one space pear refuses must not
  * keep the rest open. A rate limit is thrown at once, as pear should be asked for nothing more.
@@ -383,9 +386,14 @@ export async function createMissing(
 /**
  * Puts each record in the space its spec names, and only there. Everything that moves leaves its
  * old space before anything is written, so a call made private closes first. A record given twice
- * is placed as given last. One too large for pear is not written, and returned: it still leaves a
- * space it no longer belongs in, but an earlier copy in the right space stays, unless it is not
- * known what that holds: it could never be written again, and would be read for ever.
+ * is placed as given last.
+ *
+ * One too large for pear is not written, and returned as `refused`: it still leaves a space it no
+ * longer belongs in, but an earlier copy in the right space stays, unless it is not known what that
+ * holds: it could never be written again, and would be read for ever. So is one that pear refuses,
+ * also by itself, and that loses any copy. Else no pass would get past it, to the calls after it
+ * that were made private. But if pear refused all of several, the fault is hardly in each of them:
+ * then it fails, and nothing is deleted.
  *
  * Nothing is written into a space that someone may still read who should not. What was to go there
  * is returned as `held`: it is neither written nor to be marked as read, so that a later run does
@@ -400,7 +408,7 @@ export async function placeAll(
   rules: Rules,
   items: Placed[],
 ): Promise<{
-  tooLarge: { collection: string; id: string }[];
+  refused: { collection: string; id: string }[];
   held: { collection: string; id: string }[];
 }> {
   const nameOf = (r: { collection: string; id: string }) => JSON.stringify([r.collection, r.id]);
@@ -421,7 +429,7 @@ export async function placeAll(
   await deleteCopies(ctx, store, elsewhere);
 
   const planned: Write[] = [];
-  const tooLarge: { collection: string; id: string }[] = [];
+  const refused: { collection: string; id: string }[] = [];
   const unsettled: Stored[] = [];
   /** By key, the spaces that hold one of the items, or will. */
   const specs = new Map<string, Spec>();
@@ -433,7 +441,7 @@ export async function placeAll(
     const there = inPlace.get(nameOf({ collection, id }));
     if (bytes > MAX_RECORD_BYTES) {
       console.warn("gong connector: record too large for pear", { collection, id, bytes });
-      tooLarge.push({ collection, id });
+      refused.push({ collection, id });
       if (there?.hash === null) unsettled.push(there);
       else if (there) specs.set(key, spec);
       continue;
@@ -457,9 +465,12 @@ export async function placeAll(
   const held = planned.filter((w) => heldKeys.has(w.row.key)).map((w) => w.row);
   const writes: Write[] = [];
   const missing: string[] = [];
+  const bad: Stored[] = [];
+  let refusal: unknown;
   const toWrite = planned.filter((w) => !heldKeys.has(w.row.key));
   spaces: for (const [key, inSpace] of groupBy(toWrite, (w) => w.row.key)) {
-    for (const part of batches(inSpace, PUT_BATCH, (w) => w.bytes)) {
+    const parts = batches(inSpace, PUT_BATCH, (w) => w.bytes);
+    for (let part = parts.shift(); part; part = parts.shift()) {
       // Asked again for each: a member may have been unlinked since.
       if (!(await store.willWrite(part.map((w) => w.row)))) {
         held.push(...part.map((w) => w.row));
@@ -471,6 +482,16 @@ export async function placeAll(
           part.map((w) => w.put),
         );
       } catch (err) {
+        if (isInvalid(err)) {
+          // Pear wrote none of them, and does not say which it is about.
+          if (part.length > 1) parts.unshift(...part.map((w) => [w]));
+          else {
+            const { row } = part[0]!;
+            bad.push({ ...row, parent: row.parent ?? null, hash: null });
+          }
+          refusal = err;
+          continue;
+        }
         // Deleted by someone else, or refused: the next tick asks for it again.
         if (!isSpaceNotFound(err)) throw err;
         await store.markMissing(key);
@@ -480,15 +501,22 @@ export async function placeAll(
       writes.push(...part);
     }
   }
+  if (bad.length > 1 && writes.length === 0 && missing.length === 0) throw refusal;
+  for (const { collection, id, key, rkey } of bad) {
+    console.warn("gong connector: pear refused a record", { collection, key, rkey });
+    refused.push({ collection, id });
+  }
   const wrote = writes
     // An earlier batch of a space that then went missing went with it.
     .filter((w) => !missing.includes(w.row.key))
     .map(({ row: { collection, id, key }, hash }) => ({ collection, id, key, hash }));
   for (const part of batches(wrote)) await store.wrote(part);
+  // After a crash before this, the store has them as not known to be written: they are sent again.
+  await deleteCopies(ctx, store, bad);
 
   await deleteEmptySpaces(ctx, store);
   if (missing.length > 0) throw new SpacesMissing(missing);
-  return { tooLarge, held: held.map(({ collection, id }) => ({ collection, id })) };
+  return { refused, held: held.map(({ collection, id }) => ({ collection, id })) };
 }
 
 /** Deletes records from every space they may be in, and the spaces that leaves empty. */

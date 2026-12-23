@@ -15,7 +15,7 @@ import { catalogPass, firstTasksPass, tasksPass } from "./catalog.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
-import { GongClient } from "./source.ts";
+import { GongClient, isUnauthorized } from "./source.ts";
 import { batches, createMissing, isRateLimit, isRefusal, SpacesMissing } from "./spaces.ts";
 import { coachingPass, statsPass } from "./stats.ts";
 import type { AsyncGongStore, PassRow } from "./store.ts";
@@ -59,6 +59,8 @@ export interface GongStatus {
   since: string;
   backfilledTo?: string;
   firstSyncDone: boolean;
+  /** It is, and calls from before are being read, for a date that was then set further back. */
+  olderCalls?: true;
   /**
    * When the list of tasks that waits the longest was last asked for, in ms, if any is due again:
    * how far behind tasks can be. A run of the pass ends whenever nothing is due, and tells nothing.
@@ -78,6 +80,8 @@ export interface GongStatus {
     finishedAt?: number;
     tookMs?: number;
     error?: string;
+    /** Pear refused the connection, or the group. */
+    refused?: true;
     /** It made all its requests of this UTC day. */
     noRequestsLeft?: true;
   }[];
@@ -310,7 +314,7 @@ async function runDue(
       }
       if (isRateLimit(err)) return store.pauseUntil(clock() + PEAR_PAUSE_MS, "pear");
       const error = (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR);
-      const refused = isRefusal(err);
+      const refused = isRefusal(err) ? "pear" : isUnauthorized(err) ? "gong" : undefined;
       const at = clock();
       const made = requests - before.requests;
       const wait = Math.max(RETRY_MS, pass.spread ? evenly(made, pass.share) : 0);
@@ -329,7 +333,7 @@ async function runDue(
       }
       await save(name, failed);
       // The others would only be refused too.
-      if (refused) return;
+      if (refused === "pear") return;
       continue;
     }
     const { lost } = row;

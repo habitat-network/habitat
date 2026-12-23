@@ -1147,3 +1147,26 @@ describe("a crash at any point", () => {
     expect(t.where(id, TRANSCRIPT)).toEqual(t.where(id));
   });
 });
+
+it("goes on past a call that pear refuses, to what is private or gone since", async () => {
+  const t = await setup();
+  t.gong.pageSize = 2;
+  const call = (days: number) =>
+    t.gong.addCall({ started: ago(days), primaryUserId: "r1", transcript: "hello" });
+  const [gone, hidden, good, bad] = [call(1.6), call(1.2), call(0.8), call(0.4)];
+  await t.run(recentPass);
+  expect(t.readers(hidden)).toEqual(dids("all", "m1", "r1"));
+
+  t.gong.calls.splice(t.gong.calls.findIndex((c) => c.metaData.id === gone), 1);
+  t.gong.setPrivate(hidden, true);
+  for (const id of [good, bad]) {
+    t.gong.calls.find((c) => c.metaData.id === id)!.metaData.title = "New";
+  }
+  t.refuse(bad);
+  t.wait(HOUR);
+  await t.run(recentPass);
+  expect(t.where(bad)).toEqual([]);
+  expect(t.record(good).metaData.title).toBe("New");
+  expect(t.readers(hidden)).toEqual(dids("r1"));
+  expect(t.where(gone)).toEqual([]);
+});

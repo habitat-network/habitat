@@ -388,7 +388,7 @@ describe("the sweep", () => {
   }
   const WINDOW = "call 12-07 12-16";
 
-  it("takes out what is gone though pear refuses another of the window", async () => {
+  it("takes out what is gone though pear fails another of the window", async () => {
     const t = await setup();
     const call = t.call({ started: ago(100) });
     t.scorecard(call);
@@ -396,9 +396,19 @@ describe("the sweep", () => {
     await t.run(backfillPass, scorecardsPass);
     t.gong.scorecards.splice(0, 1);
     t.scorecard(call, { reviewTime: ago(100) });
-    t.refusePuts();
+    t.failPuts();
     await expect(t.nextDay()).rejects.toThrow();
     expect(t.held()).toEqual([kept]);
+  });
+
+  it("goes on past one that pear refuses", async () => {
+    const t = await paged();
+    const [bad, other] = [t.ids[0]!, t.ids[2]!];
+    for (const s of t.gong.scorecards) s.overallScore = 5;
+    t.refuse(bad);
+    await t.run(scorecardsPass);
+    expect(t.held()).toEqual(t.left.filter((id) => id !== bad));
+    expect(t.records(COLLECTION)[other]).toMatchObject({ overallScore: 5 });
   });
 
   it("takes out what Gong no longer has as each window was read to its end", async () => {

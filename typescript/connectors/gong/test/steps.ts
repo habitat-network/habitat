@@ -112,6 +112,12 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     point(method, async () => callStore(store, method, structuredClone(args))),
   );
   const content = h.context("content");
+  const bad = new Set<string>();
+  const { putRecords } = content.pear;
+  content.pear.putRecords = async (space, records) => {
+    if (records.some((r) => bad.has(r.rkey))) throw new PearError(400, "InvalidRequest", "bad");
+    return putRecords(space, records);
+  };
   const pear = Object.fromEntries(
     Object.entries(content.pear).map(([name, f]) => [
       name,
@@ -135,12 +141,14 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     store,
     onPoint: (f: typeof onPoint) => (onPoint = f),
     onRequest: (f: typeof onRequest) => (onRequest = f),
-    /** From now on, pear refuses every record. */
-    refusePuts() {
+    /** From now on, pear can write no record. */
+    failPuts() {
       onPoint = (when, what) => {
-        if (when === "before" && what === "putRecords") throw new PearError(400, "InvalidRequest");
+        if (when === "before" && what === "putRecords") throw new PearError(503, "HTTP503");
       };
     },
+    /** From now on, pear refuses these records, and with one all that is put at once. */
+    refuse: (...rkeys: string[]) => void rkeys.forEach((rkey) => bad.add(rkey)),
     now: () => now,
     wait: (ms: number) => (now += ms),
     /** From now on the pass has so many requests left. */

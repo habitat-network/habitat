@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Did, GroupContext, SpaceUri } from "@habitat-network/connector-sdk";
+import { PearError, type Did, type GroupContext, type SpaceUri } from "@habitat-network/connector-sdk";
 import { Harness, memorySql } from "@habitat-network/connector-testkit";
 
 import { Rules, type People, type Profile } from "../src/access.ts";
@@ -86,6 +86,13 @@ function setup() {
   const pear = h.pear;
   let hook: Hook = () => {};
   const base = h.context("content");
+  /** Pear refuses what is put with one of these ids, and with it all that is put at once. */
+  const bad = new Set<string>();
+  const { putRecords } = base.pear;
+  base.pear.putRecords = async (space, records) => {
+    if (records.some((r) => bad.has(r.rkey))) throw new PearError(400, "InvalidRequest", "bad");
+    return putRecords(space, records);
+  };
   const hooked = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
     hook("before", what);
     const out = await run();
@@ -115,6 +122,7 @@ function setup() {
     store,
     uri,
     copies,
+    bad,
     setHook: (f: Hook) => (hook = f),
     place: (...items: Placed[]) => placeAll(ctx, asyncStore, rules, items),
     remove: (...ids: string[]) => removeAll(ctx, asyncStore, CALL, ids),
@@ -403,7 +411,7 @@ describe("placeAll", () => {
       const warn = quiet();
       const t = setup();
       const out = await t.place(large("big", next), call("c", old));
-      expect(out).toEqual({ tooLarge: [{ collection: CALL, id: "big" }], held: [] });
+      expect(out).toEqual({ refused: [{ collection: CALL, id: "big" }], held: [] });
       const bytes = JSON.stringify({ id: "big", text: "", $type: CALL }).length + 1_000_000;
       expect(warn.mock.calls).toEqual([
         [expect.any(String), { collection: CALL, id: "big", bytes }],
@@ -438,7 +446,7 @@ describe("placeAll", () => {
       await t.place(call("c", old), call("d", old));
       t.store.willWrite([{ collection: CALL, id: "c", key: await spaceKey(old), rkey: "c" }]);
       const out = await t.place(large("c", old));
-      expect(out.tooLarge.map((r) => r.id)).toEqual(["c"]);
+      expect(out.refused.map((r) => r.id)).toEqual(["c"]);
       expect(t.copies("c")).toEqual([]);
       expect(t.store.locations(CALL, ["c", "d"]).map((l) => l.id)).toEqual(["d"]);
     });
@@ -452,8 +460,109 @@ describe("placeAll", () => {
         call("fits", old, { text: fits }),
         call("over", old, { text: `${fits}x` }),
       );
-      expect(out.tooLarge.map((r) => r.id)).toEqual(["over"]);
+      expect(out.refused.map((r) => r.id)).toEqual(["over"]);
       expect(t.copies("fits")).toHaveLength(1);
+    });
+  });
+
+  describe("with a record that pear refuses", () => {
+    let warn: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => (warn = vi.spyOn(console, "warn").mockImplementation(() => {})));
+    afterEach(() => vi.restoreAllMocks());
+    const [x, y] = [calls(["r1"], true), calls(["r2"], true)];
+    const v2 = (id: string, spec = x) => call(id, spec, { id, v: 2 });
+    const ids = ["a", "b", "c"];
+
+    async function three() {
+      const t = setup();
+      await t.place(...ids.map((id) => call(id, x)));
+      await t.apply();
+      t.pear.calls.length = 0;
+      const written = async () => {
+        const records = [...t.pear.records(await t.uri(x), CALL).values()] as any[];
+        return records.filter((r) => r.v === 2).map((r) => r.id);
+      };
+      return { ...t, written };
+    }
+
+    it("writes the others, takes out its copy, and says which", async () => {
+      const t = await three();
+      t.bad.add("b");
+      const out = await t.place(...ids.map((id) => v2(id)));
+      expect(out).toEqual({ refused: [{ collection: CALL, id: "b" }], held: [] });
+      expect(await t.written()).toEqual(["a", "c"]);
+      expect(t.copies("b")).toEqual([]);
+      expect(t.store.locations(CALL, ids).map((l) => l.id)).toEqual(["a", "c"]);
+      // What the record says is not for the log.
+      expect(warn.mock.calls).toEqual([
+        [expect.any(String), { collection: CALL, key: await spaceKey(x), rkey: "b" }],
+      ]);
+      expect((await t.place(...ids.map((id) => v2(id)))).refused).toHaveLength(1);
+      expect(t.store.locations(CALL, ids)).toHaveLength(2);
+    });
+
+    it("leaves one sent alone out too, and no space for it", async () => {
+      const t = setup();
+      t.bad.add("a");
+      expect((await t.place(call("a", x))).refused).toEqual([{ collection: CALL, id: "a" }]);
+      expect(t.pear.spaces.has(await t.uri(x))).toBe(false);
+      expect(t.store.locations(CALL, ["a"])).toEqual([]);
+    });
+
+    it("goes on where it is all there is in its space", async () => {
+      const t = await three();
+      t.bad.add("d");
+      expect((await t.place(v2("d", y), v2("a"))).refused.map((r) => r.id)).toEqual(["d"]);
+      expect(await t.written()).toEqual(["a"]);
+    });
+
+    it("fails, and deletes nothing, if all were refused, in whichever space", async () => {
+      const t = await three();
+      for (const id of ["a", "b", "d"]) t.bad.add(id);
+      await expect(t.place(v2("a"), v2("b"), v2("d", y))).rejects.toThrow("InvalidRequest: bad");
+      expect(t.pear.calls.map((c) => c.method)).not.toContain("deleteRecords");
+      for (const id of ids) expect(t.copies(id)).toHaveLength(1);
+    });
+
+    it("tries nothing one by one that failed in another way", async () => {
+      const t = await three();
+      let puts = 0;
+      t.setHook((when, what) => {
+        if (when !== "before" || what !== "putRecords") return;
+        puts++;
+        throw new PearError(400, "InvalidSwap");
+      });
+      await expect(t.place(...ids.map((id) => v2(id)))).rejects.toThrow("InvalidSwap");
+      expect(puts).toBe(1);
+    });
+
+    it("takes the copy out in the next run after a crash before its deletion", async () => {
+      const t = await three();
+      t.bad.add("b");
+      t.setHook((when, what) => {
+        if (when === "before" && what === "deleteRecords") throw new Error("crash");
+      });
+      await expect(t.place(...ids.map((id) => v2(id)))).rejects.toThrow("crash");
+      expect(t.copies("b")).toHaveLength(1);
+      t.setHook(() => {});
+      expect((await t.place(...ids.map((id) => v2(id)))).refused.map((r) => r.id)).toEqual(["b"]);
+      expect(t.copies("b")).toEqual([]);
+      expect(await t.written()).toEqual(["a", "c"]);
+    });
+
+    it("writes nothing more once someone may read the space who should not", async () => {
+      const t = await three();
+      t.bad.add("a");
+      let puts = 0;
+      t.setHook((when, what) => {
+        // After the batch, and a alone.
+        if (when !== "before" || what !== "willWrite" || puts++ !== 2) return;
+        const { r1: _, ...others } = t.h.state.identities();
+        t.h.state.setIdentities(others);
+      });
+      const out = await t.place(...ids.map((id) => v2(id)));
+      expect(out.held.map((r) => r.id)).toEqual(["b", "c"]);
+      expect(await t.written()).toEqual([]);
     });
   });
 
@@ -470,10 +579,10 @@ describe("placeAll", () => {
     await expect(t.place(...changed)).rejects.toThrow("SpaceNotFound");
     // Until pear has its readers, for all the store can tell it has older ones.
     const held = ["a", "b"].map((id) => ({ collection: CALL, id }));
-    expect(await t.place(...changed)).toEqual({ tooLarge: [], held });
+    expect(await t.place(...changed)).toEqual({ refused: [], held });
     expect(t.pear.spaces.has(space)).toBe(false);
     await t.make();
-    expect(await t.place(...changed)).toEqual({ tooLarge: [], held });
+    expect(await t.place(...changed)).toEqual({ refused: [], held });
     expect(t.store.toApply(10)).toEqual([await spaceKey(spec)]);
     await t.apply();
     await t.place(...changed);

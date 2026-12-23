@@ -235,8 +235,8 @@ export interface PassRow {
   error?: string;
   retryAt?: number;
   failedMark?: number;
-  /** That failure was pear refusing the connection or the group. */
-  refused?: boolean;
+  /** Who refused the connection, or the group, if that was the failure. */
+  refused?: "gong" | "pear";
   /** The spaces that last failed it by going missing, and when. */
   lost?: { keys: string[]; at: number };
   /** That is all that failed it: it is due again once pear has them. */
@@ -1111,10 +1111,11 @@ export class GongStore {
     return new Date(since).toISOString();
   }
 
-  /** The first sync goes on, should it have ended, to read what is now wanted. */
+  /** Backfill goes on, should it have ended, to read what is now wanted: for a later date, not. */
   setSince(iso: string): void {
     this.setCounter("since", msOf(iso));
-    this.makeDue("backfill" satisfies PassName);
+    const read = this.counter("backfilledTo");
+    if (read === undefined || msOf(iso) < read) this.makeDue("backfill" satisfies PassName);
   }
 
   /** Every call since then was read once, up to when the first sync began. */
@@ -1291,7 +1292,7 @@ export class GongStore {
     return Object.fromEntries(rows.map((r) => [r.pass, r.seq]));
   }
 
-  /** Makes the passes due that failed because pear refused them. */
+  /** Makes the passes due that failed because the connection was refused. */
   retryRefused(): void {
     for (const pass of this.passNames()) if (this.pass(pass).refused) this.makeDue(pass);
   }
@@ -1440,11 +1441,12 @@ export class GongStore {
     const without = new Set(spending.filter((r) => r.left <= 0).map((r) => r.pass));
     const names = new Set([...this.passNames(), ...without]);
     const passes = [...names].map((name): GongStatus["passes"][number] => {
-      const { finishedAt, tookMs, unread, error = unread } = this.pass(name);
+      const { finishedAt, tookMs, unread, error = unread, refused } = this.pass(name);
       return {
         name,
         ...(finishedAt !== undefined && { finishedAt, tookMs }),
         ...(error !== undefined && { error }),
+        ...(refused === "pear" && { refused: true }),
         ...(without.has(name) && { noRequestsLeft: true }),
       };
     });
@@ -1457,7 +1459,8 @@ export class GongStore {
     return {
       since: this.since(),
       ...(backfilledTo && { backfilledTo }),
-      firstSyncDone: !this.firstSyncOpen() && !this.due().backfill,
+      firstSyncDone: !this.firstSyncOpen(),
+      ...(!this.firstSyncOpen() && this.due().backfill && { olderCalls: true }),
       ...(oldestTasksAt !== undefined && { oldestTasksAt }),
       requestsToday: spending.reduce((sum, r) => sum + r.requests, 0),
       ...(held && { held }),

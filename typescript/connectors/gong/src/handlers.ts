@@ -56,7 +56,7 @@ export function poll(): Work[] {
 
 /**
  * Someone wants what is new now, whatever the time and whatever failed before. Also for when a
- * connection works again: a tick with `now` runs every pass that failed as pear refused it.
+ * connection works again: a tick with `now` runs every pass that failed as it was refused.
  */
 export function syncNow(): Work[] {
   return [{ lane: "content", body: { t: "tick", now: ["people", "recent"] } }];

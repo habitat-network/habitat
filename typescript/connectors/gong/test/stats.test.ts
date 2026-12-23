@@ -445,7 +445,7 @@ describe("coaching", () => {
     expect(t.keys("coaching")).toEqual([]);
   });
 
-  it("takes out what it had though pear refuses another record of the month", async () => {
+  it("takes out what it had though pear fails another record of the month", async () => {
     const t = await setup({ since: "2026-12-05T00:00:00Z" });
     await t.run(coachingPass);
     t.onRequest((path) => {
@@ -453,7 +453,7 @@ describe("coaching", () => {
       const directReportsMetrics = [{ report: { id: "r1" }, metrics: {} }];
       return Response.json({ coachingData: [{ manager: { id: "r2" }, directReportsMetrics }] });
     });
-    t.refusePuts();
+    t.failPuts();
     await expect(t.run(coachingPass)).rejects.toThrow();
     expect(t.keys("coaching")).toEqual([]);
   });
