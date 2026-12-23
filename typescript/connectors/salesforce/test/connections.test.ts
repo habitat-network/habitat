@@ -138,6 +138,7 @@ describe("which connections count", () => {
     expect(asked(bed)).toEqual(["userinfo", ORG_NAME]);
     expect(bed.h.pear.spaces.size).toBe(0);
     bed.store.setOrg(bed.sf.org.id);
+    bed.store.setObjects([OPP]);
     await bed.settle();
     expect(bed.reads("anna", id)).toHaveLength(1);
   });

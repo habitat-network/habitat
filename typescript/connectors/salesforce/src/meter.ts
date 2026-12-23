@@ -52,13 +52,21 @@ export const allUsedUp = (calls: Calls): boolean => isOverPart(calls, 1, sum);
 /** Not spread: of these there are few, and someone waits for them. */
 const dayUsedUp = ({ day, allowed }: Calls): boolean => sum(day) + 1 > allowed;
 
+/** What one tick may do before it stops. */
+export interface Most {
+  calls: number;
+  /** Characters of the records it fetched. */
+  read: number;
+}
+
 export class Meter {
   private readonly store: AsyncSalesforceStore;
   private readonly now: () => number;
-  /** Calls that may be made by this one. */
-  private readonly most: number;
+  /** What may be done by this one. */
+  private readonly most?: Most;
   private known: Calls;
   private made = 0;
+  private read = 0;
   /** Of those, for polls and checks. */
   polls = 0;
   /** The one call was made that shows how the org is. */
@@ -75,10 +83,10 @@ export class Meter {
   isStopped = false;
   /** A poll or check was refused a call, as those had their part of the allowance. */
   isShort = false;
-  /** A call was refused only because this one made its calls: the next tick could make it. */
+  /** A call was refused only because this one did what it may: the next tick could make it. */
   isCut = false;
 
-  constructor(store: AsyncSalesforceStore, now: () => number, known: Calls, most = Infinity) {
+  constructor(store: AsyncSalesforceStore, now: () => number, known: Calls, most?: Most) {
     this.store = store;
     this.now = now;
     this.known = known;
@@ -115,9 +123,14 @@ export class Meter {
       if (kind === "poll") this.isShort = true;
       return false;
     }
-    if (this.made < this.most) return true;
+    if (!this.most || (this.made < this.most.calls && this.read < this.most.read)) return true;
     this.isCut = true;
     return false;
+  }
+
+  /** Records were fetched, of so many characters. */
+  hasRead(characters: number): void {
+    this.read += characters;
   }
 
   /** The larger counts are right: some calls of ours may not be in the store's yet. */

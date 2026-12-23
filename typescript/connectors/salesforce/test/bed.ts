@@ -20,7 +20,7 @@ import {
   type SalesforceOptions,
   type TickLimits,
 } from "../src/handlers.ts";
-import { viewOf } from "../src/objects.ts";
+import { DEFAULT_OBJECTS, viewOf } from "../src/objects.ts";
 import { roundStep } from "../src/rounds.ts";
 import { spaceOf, type Run } from "../src/run.ts";
 import {
@@ -47,7 +47,7 @@ const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["nextPlacing", "lossesToPlace", "listingErrors", "placingErrors"] as const),
   ...(["usersToRead", "people", "nextEdited"] as const),
   ...(["lastPoll", "polledTo", "pollErrors", "bestSlot"] as const),
-  ...(["polledAt", "roundTook", "states", "widest", "calls", "pollTime", "wanted"] as const),
+  ...(["polledAt", "roundTook", "isLoading", "states", "widest", "calls", "pollTime", "wanted"] as const),
   ...(["inTurn", "listIsOld", "list", "needs", "sizes", "counts"] as const),
   ...(["passed", "beginPass", "endPass", "placedObjects"] as const),
 ]);
@@ -141,6 +141,7 @@ export class Bed {
     );
     this.store = new SalesforceStore(this.sql, this.h.state, () => this.clock);
     this.store.setOrg(this.sf.org.id);
+    this.store.setObjects([...DEFAULT_OBJECTS]);
     const plain = asyncSalesforceStore(this.store);
     this.remote = Object.fromEntries(
       Object.entries(plain).map(([name, call]) => {

@@ -73,6 +73,14 @@ const NO_ACCESS = new Set(["INVALID_TYPE", "NOT_FOUND", "INSUFFICIENT_ACCESS"]);
 export const noAccess = (err: unknown): boolean =>
   err instanceof SalesforceRefused && err.ofPart && NO_ACCESS.has(err.code);
 
+/** The org's calls of the day are used up, by whoever made them. */
+export const LIMIT_REACHED = "REQUEST_LIMIT_EXCEEDED";
+
+/** The limit is reached; another RateLimited only says that Salesforce is busy. */
+export class LimitReached extends RateLimited {
+  readonly code = LIMIT_REACHED;
+}
+
 /** Salesforce lets this member use its API no more: they, or their admin, must act. */
 export class SessionRefused extends ConnectionUnavailable {
   /** Salesforce's errorCode, if it gave one. */
@@ -321,13 +329,12 @@ function failure(status: number, body: unknown, headers = new Headers()): Error 
     const code = errors[0]?.code ?? codes.find((c) => SESSION.includes(c));
     return new SessionRefused(what, code);
   }
-  const limit = codes.includes("REQUEST_LIMIT_EXCEEDED");
-  if (limit || status === 429 || status === 503) {
-    return RateLimited.fromResponse(
-      new Response(null, { headers }),
-      limit ? LIMIT_RETRY_SECONDS : BUSY_RETRY_SECONDS,
-    );
+  const retry = (seconds: number) =>
+    RateLimited.fromResponse(new Response(null, { headers }), seconds);
+  if (codes.includes(LIMIT_REACHED)) {
+    return new LimitReached(retry(LIMIT_RETRY_SECONDS).retryAfterSeconds);
   }
+  if (status === 429 || status === 503) return retry(BUSY_RETRY_SECONDS);
   const [first] = errors;
   if (first && status >= 400 && status < 500) {
     return new SalesforceRefused(first.code, first.message);
@@ -364,11 +371,20 @@ function parsed(text: string): unknown {
 export class SalesforceClient {
   private readonly source: SourceFetch;
   private readonly onCall?: (usage?: Usage) => void | Promise<void>;
+  private readonly onRead?: (characters: number) => void;
 
-  /** `onCall` hears of every call made, also a failed one: each is one of the org's. */
-  constructor(source: SourceFetch, onCall?: (usage?: Usage) => void | Promise<void>) {
+  /**
+   * `onCall` hears of every call made, also a failed one: each is one of the org's. `onRead`: how
+   * long each answer was that had records in it, whatever they were fetched for.
+   */
+  constructor(
+    source: SourceFetch,
+    onCall?: (usage?: Usage) => void | Promise<void>,
+    onRead?: (characters: number) => void,
+  ) {
     this.source = source;
     this.onCall = onCall;
+    this.onRead = onRead;
   }
 
   /** Whose connection it is, and their org. */
@@ -446,7 +462,8 @@ export class SalesforceClient {
     return this.halving(
       parts,
       async (some) => {
-        const answers = await this.composite(some.map(subrequest));
+        const onRead = some.some((part) => part.kind === "fetch") ? this.onRead : undefined;
+        const answers = await this.composite(some.map(subrequest), onRead);
         return answers.map((a, i): PartResult => {
           if (a instanceof Error) return { error: a };
           try {
@@ -497,11 +514,15 @@ export class SalesforceClient {
   }
 
   /** One Composite request: each subrequest's body, or why it has none. */
-  private async composite(requests: Subrequest[]): Promise<({ body: unknown } | Error)[]> {
-    const answer = await this.call("POST", `${API}/composite`, {
+  private async composite(
+    requests: Subrequest[],
+    onRead?: (characters: number) => void,
+  ): Promise<({ body: unknown } | Error)[]> {
+    const body = {
       allOrNone: false,
       compositeRequest: requests.map((r, i) => ({ ...r, referenceId: `part${i}` })),
-    });
+    };
+    const answer = await this.call("POST", `${API}/composite`, body, onRead);
     const parts = isObject(answer) ? answer.compositeResponse : undefined;
     if (!Array.isArray(parts)) throw unclear("the answer to a composite request is not one");
     return requests.map((_, i) => {
@@ -517,7 +538,12 @@ export class SalesforceClient {
     });
   }
 
-  private async call(method: string, path: string, body?: unknown): Promise<unknown> {
+  private async call(
+    method: string,
+    path: string,
+    body?: unknown,
+    onRead?: (characters: number) => void,
+  ): Promise<unknown> {
     let res: Response;
     try {
       res = await this.source(path, {
@@ -534,6 +560,7 @@ export class SalesforceClient {
     }
     await this.onCall?.(usageOf(res.headers));
     const text = await res.text();
+    onRead?.(text.length);
     const json = parsed(text);
     if (res.status !== 200) throw failure(res.status, json ?? text, res.headers);
     if (json === undefined) throw unclear("the answer is not JSON");

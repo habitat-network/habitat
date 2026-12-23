@@ -13,6 +13,18 @@ function after(day: Partial<Counts>, needs: Partial<Meter> = {}) {
   return Object.assign(new Meter(undefined as never, () => 0, calls), needs);
 }
 
+it("makes no more calls once it read so much, and says that the next one could", () => {
+  const usage = { used: 0, limit: 5000, at: 0 };
+  const calls: Calls = { day: { ...NONE }, recent: { ...NONE }, allowed: 1000, usage };
+  const meter = new Meter(undefined as never, () => 0, calls, { calls: 150, read: 1000 });
+  meter.hasRead(999);
+  expect(meter.more("fetch")).toBe(true);
+  expect(meter.isCut).toBe(false);
+  meter.hasRead(1);
+  expect(["fetch", "round", "poll"].map((kind) => meter.more(kind as "poll"))).not.toContain(true);
+  expect(meter.isCut).toBe(true);
+});
+
 it("fetches have a third of the rounds' part while something is to be listed, else all", () => {
   expect(after({ fetch: 249 }, { needsLists: true }).more("fetch")).toBe(true);
   expect(after({ fetch: 250 }, { needsLists: true }).more("fetch")).toBe(false);

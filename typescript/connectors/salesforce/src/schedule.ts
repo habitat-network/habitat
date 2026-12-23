@@ -24,8 +24,8 @@ import {
 import type { CallKind } from "./allowance.ts";
 import { askEach, hasEnded, refreshConnections } from "./connections.ts";
 import type { SalesforceBody, SalesforceOptions } from "./handlers.ts";
-import { allUsedUp, Meter, orgIsBusy, POLLS, roundsUsedUp } from "./meter.ts";
-import { offered, type ObjectSummary } from "./objects.ts";
+import { allUsedUp, Meter, orgIsBusy, POLLS, roundsUsedUp, type Most } from "./meter.ts";
+import { DEFAULT_OBJECTS, offered, type ObjectSummary } from "./objects.ts";
 import { placeObject } from "./place.ts";
 import { checkStep, pollStep } from "./poll.ts";
 import { place, roundStep } from "./rounds.ts";
@@ -40,7 +40,8 @@ import {
   type Run,
 } from "./run.ts";
 import { removeObject } from "./schemas.ts";
-import { noAccess, SalesforceClient, type PartResult } from "./source.ts";
+import { LIMIT_REACHED, noAccess, SalesforceClient, type PartResult } from "./source.ts";
+import type { Choice } from "./store.ts";
 import type { AsyncSalesforceStore } from "./store-rpc.ts";
 
 const MINUTE = 60_000;
@@ -49,6 +50,12 @@ const DAY = 24 * HOUR;
 
 /** A tick begins nothing more after so many calls, or so long. */
 const TICK_CALLS = 150;
+/**
+ * Nor after so many characters of fetched records. A Worker may compute for 30 seconds, and what
+ * comes with 150 calls of 4 MB took nearly as long: the tick would be killed, its lease keep all
+ * others out, and the next one run into the same. By characters, as those are what takes the time.
+ */
+const TICK_READ = 200_000_000;
 const TICK_MS = 4 * MINUTE;
 /**
  * A tick that was killed keeps others out for as long. Far longer than one call takes, as the lease
@@ -157,7 +164,7 @@ class Tick {
   private readonly now: () => number;
   private readonly began: number;
   private readonly ms: number;
-  private readonly calls: number;
+  private readonly most: Most;
   private readonly batch?: number;
   private meter!: Meter;
   /** The connections' ids, by slot. */
@@ -179,7 +186,7 @@ class Tick {
     this.now = now;
     this.began = now();
     this.ms = o.limits?.ms ?? TICK_MS;
-    this.calls = o.limits?.calls ?? TICK_CALLS;
+    this.most = { calls: o.limits?.calls ?? TICK_CALLS, read: o.limits?.read ?? TICK_READ };
     this.batch = o.limits?.batch;
   }
 
@@ -187,7 +194,7 @@ class Tick {
   async run(): Promise<boolean> {
     const { store } = this;
     const calls = await store.calls();
-    this.meter = new Meter(store, this.now, calls, this.calls);
+    this.meter = new Meter(store, this.now, calls, this.most);
     // The call that heard so was an earlier tick's, and may have been its last.
     if (!orgIsBusy(calls)) await store.resume("busy");
     await this.attempt(() => this.refresh());
@@ -243,6 +250,8 @@ class Tick {
   private async roundTime(): Promise<{ isDone: boolean; isDue: boolean }> {
     const last = await this.store.round();
     const isDone = !last || last.finishedAt !== undefined;
+    // It would be over at once, and the first one after some are chosen an hour later.
+    if ((await this.store.objects()).length === 0) return { isDone, isDue: false };
     const { round } = await this.store.wanted();
     const isDue = !last || (isDone && (round || this.now() - last.startedAt >= ROUND_MS));
     return { isDone, isDue };
@@ -257,7 +266,10 @@ class Tick {
       store,
       now: this.now,
       until: this.began + this.ms,
-      client: (slot) => new SalesforceClient(sources.fetch(this.ids.get(slot)!)),
+      client: (slot) => {
+        const fetch = sources.fetch(this.ids.get(slot)!);
+        return new SalesforceClient(fetch, undefined, (n) => meter.hasRead(n));
+      },
       more: () => meter.more(kind),
       batch: this.batch,
     };
@@ -344,6 +356,7 @@ class Tick {
     const { store } = this;
     const run = this.of("other");
     if (!run.more() || isOver(run) || !(await store.listIsOld())) return true;
+    const org = await store.org();
     const slots = await store.widest(ASKED);
     if (slots.length === 0) return true;
     const found = new Map<string, ObjectSummary>();
@@ -365,7 +378,7 @@ class Tick {
         const { customSetting, deprecatedAndHidden } = o;
         return { name, label, custom, queryable, customSetting, deprecatedAndHidden };
       });
-      await store.saveList(list);
+      await store.saveList(list, org);
     }
     return true;
   }
@@ -380,6 +393,8 @@ class Tick {
     const { isDue } = await this.roundTime();
     if (isDue) await store.startRound();
     await this.look();
+    // Nor a poll: there is nothing to look for changes of.
+    if ((await store.objects()).length === 0) return false;
 
     const poll = await store.pollTime();
     if (!poll) {
@@ -408,7 +423,7 @@ class Tick {
     /** However many edits there are, the round has half of the tick. */
     const havePolls = () =>
       !meter.needsRound ||
-      (meter.polls < this.calls / 2 && this.now() < this.began + this.ms / 2);
+      (meter.polls < this.most.calls / 2 && this.now() < this.began + this.ms / 2);
 
     await this.begin();
     let isIdle = false;
@@ -455,9 +470,12 @@ export async function runFor(o: SalesforceOptions, ctx: GroupContext<"content">)
 // ---- The choice of objects -------------------------------------------------------
 
 export interface Estimate {
-  /** How long a round takes, when nothing but the allowance slows it down. */
-  hours: number;
-  /** The records of each object. */
+  /**
+   * How long a round takes, when nothing but the allowance slows it down. Undefined while the org's
+   * limit is not known, or how many records one of the objects has.
+   */
+  hours?: number;
+  /** The records of each object, of those that were counted, or listed to their end. */
   counts: Record<string, number>;
 }
 
@@ -469,7 +487,7 @@ const PER_CALL = 5;
 
 /** The choice was refused, and the last one stands. */
 export class ChoiceRefused extends Error {
-  readonly reason: "notOffered" | "tooLarge" | "tooLong";
+  readonly reason: "notOffered" | "tooLarge" | "tooLong" | "changed";
   /** Because of these alone. */
   readonly objects: string[];
   /** How long rounds would take, when that is why. */
@@ -478,6 +496,7 @@ export class ChoiceRefused extends Error {
     const why = {
       notOffered: `not objects that can be chosen: ${objects.join(", ")}`,
       tooLarge: `Salesforce could not count ${objects.join(", ")}`,
+      changed: "another choice was made meanwhile",
       tooLong: `rounds would take ${Math.round(estimate?.hours ?? 0)} hours`,
     };
     super(why[reason]);
@@ -492,20 +511,29 @@ export class ChoiceRefused extends Error {
  * Chooses the objects to mirror, if rounds of them do not take too long, and says how long. The next
  * ticks list what is new, and remove what is not chosen any more; nobody reads that from now on.
  * Throws, changing nothing, when it refuses them, or cannot count them. Only to remove some nothing
- * is counted or refused, or an admin could not do that when it is needed most: while calls are short.
- * The estimate then goes by what was counted or listed before; its hours are 0 before the limit is
- * known.
+ * is counted, or an admin could not do that when it is needed most: while calls are short. The
+ * estimate then goes by what was counted or listed before.
+ *
+ * `seen`: what was chosen when whoever chooses looked, by default now. It is refused once that is not
+ * so any more, also when it changes while this counts: they did not agree to undo that.
  */
-export async function chooseObjects(run: Run, names: string[]): Promise<Estimate> {
+export async function chooseObjects(run: Run, names: string[], seen?: Choice): Promise<Estimate> {
   const { store } = run;
   const chosen = [...new Set(names)];
-  const current = await store.objects();
-  if (chosen.every((name) => current.includes(name))) {
-    const had = { ...(await store.sizes()), ...(await store.counts()) };
-    const counts = Object.fromEntries(chosen.map((name) => [name, had[name] ?? 0]));
-    const estimate = { hours: await hoursOf(run, counts), counts };
-    await store.setObjects(chosen);
-    return estimate;
+  const current = { org: await store.org(), objects: await store.objects() };
+  const had = seen ?? current;
+  const isSame =
+    had.org === current.org && [...had.objects].sort().join() === [...current.objects].sort().join();
+  if (!isSame) throw new ChoiceRefused("changed", []);
+  if (chosen.every((name) => had.objects.includes(name))) {
+    const known = { ...(await store.sizes()), ...(await store.counts()) };
+    const counts = Object.fromEntries(
+      chosen.flatMap((name) => (known[name] === undefined ? [] : [[name, known[name]]])),
+    );
+    const isKnown = chosen.every((name) => known[name] !== undefined);
+    const hours = isKnown ? await hoursOf(run, counts) : undefined;
+    if (!(await store.choose(chosen, had))) throw new ChoiceRefused("changed", []);
+    return { ...(hours === undefined ? {} : { hours }), counts };
   }
   const known = new Map((await store.list()).map((o) => [o.name, o.offered]));
   const isOffered = (name: string) =>
@@ -515,21 +543,23 @@ export async function chooseObjects(run: Run, names: string[]): Promise<Estimate
   if (others.length > 0) throw new ChoiceRefused("notOffered", others);
 
   const counts = await countRecords(run, chosen);
-  if ((await store.calls()).usage === undefined) {
+  const hours = await hoursOf(run, counts);
+  if (hours === undefined && (await store.org()) === had.org) {
     throw new Error("salesforce: the org's limit of calls is not known");
   }
-  const estimate = { hours: await hoursOf(run, counts), counts };
-  if (estimate.hours > MAX_HOURS) throw new ChoiceRefused("tooLong", [], estimate);
-  // First: by these the first round knows which object takes the longest.
-  await store.saveCounts(counts);
-  await store.setObjects(chosen);
+  const estimate = { hours, counts };
+  if (hours !== undefined && hours > MAX_HOURS) throw new ChoiceRefused("tooLong", [], estimate);
+  if (!(await store.choose(chosen, had, counts))) throw new ChoiceRefused("changed", []);
   return estimate;
 }
 
-/** How long rounds of so many records take. 0 while the limit is not known. */
-async function hoursOf({ store }: Run, counts: Record<string, number>): Promise<number> {
+/** How long rounds of so many records take, once the limit is known. */
+async function hoursOf(
+  { store }: Run,
+  counts: Record<string, number>,
+): Promise<number | undefined> {
   const limit = (await store.calls()).usage?.limit;
-  if (limit === undefined) return 0;
+  if (limit === undefined) return undefined;
   const connections = (await store.connections()).filter((c) => c.counts).length;
   const pages = Object.values(counts).map((n) => Math.ceil(n / PAGE));
   const all = pages.reduce((sum, n) => sum + n, 0);
@@ -597,15 +627,21 @@ export interface SalesforceStatus {
     state: "reading" | "waiting" | "otherOrg" | "failed";
     error?: string;
   }[];
+  /** Many records are still to be loaded: of the org, of an object added since, or of a new member. */
+  isLoading: boolean;
   /**
-   * tookMs: of the last round that ended. number: 1 for the org's first round, which takes long as it
-   * also loads every record: that says nothing of how long the later ones take.
+   * loads: records were loaded beside it, which makes it slow whatever is chosen. tookMs: of the last
+   * round that ended, unless records were loaded beside that one.
    */
-  round?: { number: number; startedAt: number; finishedAt?: number; tookMs?: number };
+  round?: { startedAt: number; finishedAt?: number; loads: boolean; tookMs?: number };
   polledAt?: number;
   /** In the last 24 hours. allowed: 0 until it is known. */
   calls: { today: number; allowed: number };
-  paused?: "notAuthorized" | "budget" | "salesforceLimit";
+  /**
+   * salesforceLimit: the org has used its calls, or nearly. salesforceBusy: Salesforce told every
+   * connection to wait, for another reason.
+   */
+  paused?: "notAuthorized" | "budget" | "salesforceLimit" | "salesforceBusy";
 }
 
 /**
@@ -627,15 +663,18 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
     store.objects(),
     store.list(),
   ]);
-  const [placing, polling, listing, round, tookMs, polledAt, calls, paused] = await Promise.all([
+  const [placing, polling, listing, polledAt, calls, paused] = await Promise.all([
     store.placingErrors(),
     store.pollErrors(),
     store.listingErrors(),
-    store.round(),
-    store.roundTook(),
     store.polledAt(),
     store.calls(),
     store.paused(),
+  ]);
+  const [isLoading, round, tookMs] = await Promise.all([
+    store.isLoading(),
+    store.round(),
+    store.roundTook(),
   ]);
 
   const members = new Map<string, Set<Did>>();
@@ -652,7 +691,8 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
   const objects = new Map(
     list.filter((o) => o.offered).map(({ name, label, custom }) => [name, { name, label, custom }]),
   );
-  for (const name of chosen) {
+  // Those most orgs want, while its own are not known.
+  for (const name of list.length === 0 ? [...chosen, ...DEFAULT_OBJECTS] : chosen) {
     if (!objects.has(name)) objects.set(name, { name, label: name, custom: /__c$/.test(name) });
   }
 
@@ -672,9 +712,13 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
   };
 
   let pause: SalesforceStatus["paused"];
-  const isRound = org !== undefined && round?.finishedAt === undefined;
+  const isRound = org !== undefined && chosen.length > 0 && round?.finishedAt === undefined;
   if (paused.includes("notAuthorized")) pause = "notAuthorized";
-  else if (paused.includes("limit") || orgIsBusy(calls)) pause = "salesforceLimit";
+  else if (orgIsBusy(calls)) pause = "salesforceLimit";
+  else if (paused.includes("limit")) {
+    const isLimit = connections.some((c) => c.counts && c.error === LIMIT_REACHED);
+    pause = isLimit ? "salesforceLimit" : "salesforceBusy";
+  }
   else if (allUsedUp(calls) || (isRound && roundsUsedUp(calls))) pause = "budget";
 
   return {
@@ -693,6 +737,7 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
         ...(chosen.includes(o.name) && errors.has(o.name) ? { error: errors.get(o.name)! } : {}),
       })),
     connections: connections.map(connection),
+    isLoading,
     ...(round ? { round: { ...round, ...(tookMs === undefined ? {} : { tookMs }) } } : {}),
     ...(polledAt === undefined ? {} : { polledAt }),
     calls: {

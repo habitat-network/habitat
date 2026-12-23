@@ -7,7 +7,7 @@ import type { ProgressHooks, SalesforceProgress } from "./progress.ts";
 import type { SalesforceStore } from "./store.ts";
 
 /** What the parts of the store call of each other. */
-type StoreHooks = "edited" | "giveUpOn" | "waiting" | "unasked" | "nextNumber";
+type StoreHooks = "edited" | "giveUpOn" | "hasToPlace" | "waiting" | "unasked" | "nextNumber";
 
 /** Of the store and its parts, whose names are all different. */
 type StoreMethods = Omit<SalesforceStore, "now" | "progress" | "edits" | "schedule" | StoreHooks> &
@@ -43,6 +43,7 @@ const PROGRESS: Record<Exclude<keyof SalesforceProgress, ProgressHooks>, true> =
   round: true,
   endRound: true,
   roundTook: true,
+  isLoading: true,
   needs: true,
   sizes: true,
   nextTurns: true,
@@ -115,8 +116,10 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   ...ALLOWANCE,
   org: true,
   setOrg: true,
+  pickOrg: true,
   objects: true,
   setObjects: true,
+  choose: true,
   syncConnections: true,
   learn: true,
   setError: true,
