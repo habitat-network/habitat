@@ -90,7 +90,11 @@ async function listGongUsers(store: AsyncGongStore): Promise<SourceUserView[]> {
   const people = await store.people();
   return (people?.persons ?? [])
     .filter((p) => p.active)
-    .map(({ id, email }) => ({ id, name: email ?? id, email: email ?? "" }));
+    .map(({ id, email, name }) => ({
+      id,
+      name: name ?? email ?? id,
+      email: email ?? "",
+    }));
 }
 
 export interface GongConnectorView extends SourceConnectorView {

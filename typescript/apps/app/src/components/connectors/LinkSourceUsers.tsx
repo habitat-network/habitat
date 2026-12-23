@@ -41,8 +41,8 @@ export function LinkSourceUsers({
     <div className="flex flex-col gap-2">
       <h3 className="font-medium">Source users</h3>
       <p className="text-muted-foreground text-sm">
-        Link each source user to a member. A linked member reads the channels
-        the source lets that user read.
+        Link each source user to a member. A linked member reads what the source
+        lets that user read.
       </p>
       {error ? (
         <p className="text-destructive text-sm">{error}</p>
