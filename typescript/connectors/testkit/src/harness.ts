@@ -92,6 +92,8 @@ export class Harness<B = unknown> {
   readonly queues: Record<Lane, QueuedMessage[]> = { access: [], content: [] };
   /** The requests to Queues the handlers' enqueue and enqueueAll would have made. */
   sends = 0;
+  /** Every body enqueued, by a test or a handler, in order. */
+  readonly sent: { lane: Lane; body: unknown }[] = [];
   /** Every failed run, RetryAfter included. */
   readonly failures: Failure[] = [];
   /** Messages that failed maxAttempts times. */
@@ -142,6 +144,21 @@ export class Harness<B = unknown> {
   enqueue(lane: Lane, body: B | unknown): void {
     // A queue message is serialised; a body that does not survive is a bug.
     this.queues[lane].push({ lane, body: structuredClone(body), attempts: 0 });
+    this.sent.push({ lane, body: structuredClone(body) });
+  }
+
+  /**
+   * The bodies enqueued more than once, their crawl aside: work a retry
+   * repeated, or a crawl begun again.
+   */
+  repeats(): unknown[] {
+    const seen = new Set<string>();
+    return this.sent
+      .map(({ lane, body }) => ({ lane, ...(body as object), crawl: undefined }))
+      .filter((body) => {
+        const key = JSON.stringify(body);
+        return seen.has(key) || !seen.add(key);
+      });
   }
 
   pending(): number {

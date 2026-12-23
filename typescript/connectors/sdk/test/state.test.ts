@@ -251,6 +251,20 @@ describe("crawls", () => {
     expect(crawls()).toContain(other);
   });
 
+  it("a superseded crawl still in use is kept, however long ago it began", () => {
+    const { state, tick } = setup();
+    const slow = state.beginCrawl("c1");
+    for (let hours = 0; hours < 60; hours += 20) {
+      state.beginCrawl("c1");
+      tick(20 * 60 * 60 * 1000);
+      // A page, though an empty one.
+      state.markSeen(slow, []);
+    }
+    state.beginCrawl("c1");
+    state.markSeen(slow, ["a"]);
+    expect(state.isKnown("c1", "a")).toBe(true);
+  });
+
   it("markSeen of 1,000 keys works in one call", () => {
     const { state } = setup();
     const keys = Array.from({ length: 1000 }, (_, i) => `m${i}`);

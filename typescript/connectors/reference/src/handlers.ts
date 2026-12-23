@@ -27,6 +27,7 @@ import type {
   SpaceUri,
 } from "@habitat-network/connector-sdk";
 import {
+  closeCrawl,
   createIdentities,
   GONE_CHUNK,
   isSpaceNotFound,
@@ -49,6 +50,9 @@ export type ContentBody =
   | { t: "crawl.messages"; channel: string; crawl?: string; cursor?: string }
   | { t: "message"; channel: string; message: string }
   | { t: "channel"; channel: string }
+  /** Deletes what a crawl found gone: channels, or a channel's messages. */
+  | { t: "crawl.gone"; crawl: string; kind: "channels" }
+  | { t: "crawl.gone"; crawl: string; kind: "messages"; channel: string }
   | IdentityContentBody;
 
 export type AccessBody =
@@ -188,10 +192,29 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
       await ctx.enqueue("content", { t: "crawl.channels", crawl, cursor: page.nextCursor });
       return;
     }
-    await removeGone(ctx, crawl, {
-      size: 1,
-      remove: ([channel]) => ctx.pear.deleteSpace(channelSpace(ctx.group, channel!)),
-      forget: channelState,
+    await closeCrawl(ctx, crawl, { t: "crawl.gone", crawl, kind: "channels" });
+  }
+
+  /** Deletes what a crawl found gone. */
+  async function crawlGone(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "crawl.gone" }>,
+  ): Promise<void> {
+    if (body.kind === "channels") {
+      return removeGone(ctx, body.crawl, {
+        size: 1,
+        remove: ([channel]) => ctx.pear.deleteSpace(channelSpace(ctx.group, channel!)),
+        forget: channelState,
+      });
+    }
+    const { channel } = body;
+    await removeGone(ctx, body.crawl, {
+      size: GONE_CHUNK,
+      remove: (keys) =>
+        ctx.pear.deleteRecords(
+          channelSpace(ctx.group, channel),
+          keys.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
+        ),
     });
   }
 
@@ -218,13 +241,11 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
     if (page === GONE) return;
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(messagesScope(body.channel)));
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
-    if (page.items.length) {
-      await ctx.pear.putRecords(space, page.items.map(messageRecord));
-      await ctx.state.markSeen(
-        crawl,
-        page.items.map((m) => m.id),
-      );
-    }
+    if (page.items.length) await ctx.pear.putRecords(space, page.items.map(messageRecord));
+    await ctx.state.markSeen(
+      crawl,
+      page.items.map((m) => m.id),
+    );
     if (page.nextCursor) {
       await ctx.enqueue("content", {
         t: "crawl.messages",
@@ -234,13 +255,11 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
       });
       return;
     }
-    await removeGone(ctx, crawl, {
-      size: GONE_CHUNK,
-      remove: (keys) =>
-        ctx.pear.deleteRecords(
-          space,
-          keys.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
-        ),
+    await closeCrawl(ctx, crawl, {
+      t: "crawl.gone",
+      crawl,
+      kind: "messages",
+      channel: body.channel,
     });
   }
 
@@ -350,6 +369,8 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
           return crawlChannels(ctx, body);
         case "crawl.messages":
           return crawlMessages(ctx, body);
+        case "crawl.gone":
+          return crawlGone(ctx, body);
         case "message":
           return message(ctx, body);
         case "channel":

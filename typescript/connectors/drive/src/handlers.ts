@@ -51,6 +51,7 @@ import type {
   SpaceUri,
 } from "@habitat-network/connector-sdk";
 import {
+  closeCrawl,
   createIdentities,
   isSpaceNotFound,
   matchByEmail,
@@ -101,6 +102,8 @@ export type ItemKind = "drive" | "folder" | "file";
 export type ContentBody =
   | { t: "crawl.drives"; crawl?: string; cursor?: string }
   | { t: "crawl.files"; kind: FileKind; crawl?: string; cursor?: string }
+  /** Deletes what a crawl of shared drives, folders or files found gone. */
+  | { t: "crawl.gone"; crawl: string; kind: ItemKind }
   | { t: "item"; id: string }
   | { t: "drive"; id: string }
   | { t: "changes"; cursor?: string }
@@ -505,11 +508,10 @@ export function createDriveConnector(): Connector<DriveBody> {
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(DRIVES_SCOPE));
     const page = await source.listDrives(body.cursor);
     for (const drive of page.items) await mirrorDrive(ctx, source, drive);
-    if (page.items.length)
-      await ctx.state.markSeen(
-        crawl,
-        page.items.map((d) => d.id),
-      );
+    await ctx.state.markSeen(
+      crawl,
+      page.items.map((d) => d.id),
+    );
     if (page.nextCursor) {
       await ctx.enqueue("content", {
         t: "crawl.drives",
@@ -518,12 +520,45 @@ export function createDriveConnector(): Connector<DriveBody> {
       });
       return;
     }
+    await closeCrawl(
+      ctx,
+      crawl,
+      { t: "crawl.gone", crawl, kind: "drive" },
+      {
+        atOnce: closeContainer,
+        // Folders before files: a file's place depends on its folder's sharing.
+        next: () => ctx.enqueue("content", { t: "crawl.files", kind: "folder" }),
+      },
+    );
+  }
+
+  /**
+   * Stops a gone drive or folder from being any item's home or parent. The
+   * crawls that come next run before its space is deleted, and a file put in
+   * it would be lost with it; with its sharing unknown, nothing is shared as
+   * it is, so what was in it gets a space of its own.
+   */
+  function closeContainer(id: string): Bookkeeping[] {
+    return [["setSetting", permsSetting(id), undefined]];
+  }
+
+  /** Deletes what a crawl found gone. */
+  async function crawlGone(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "crawl.gone" }>,
+  ): Promise<void> {
+    const { crawl, kind } = body;
+    if (kind === "file") {
+      return removeGone(ctx, crawl, {
+        size: 1,
+        remove: ([id]) => deleteFile(ctx, id!),
+        forget: fileState,
+      });
+    }
     await removeGone(ctx, crawl, {
       size: 1,
-      remove: ([id]) => ctx.pear.deleteSpace(itemSpace(ctx.group, "drive", id!)),
+      remove: ([id]) => ctx.pear.deleteSpace(itemSpace(ctx.group, kind, id!)),
       forget: itemState,
-      // Folders before files: a file's place depends on its folder's sharing.
-      next: () => ctx.enqueue("content", { t: "crawl.files", kind: "folder" }),
     });
   }
 
@@ -536,29 +571,25 @@ export function createDriveConnector(): Connector<DriveBody> {
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(scope));
     const page = await source.listFiles(body.kind, body.cursor);
     for (const file of page.items) await mirrorItem(ctx, file);
-    if (page.items.length)
-      await ctx.state.markSeen(
-        crawl,
-        page.items.map((f) => f.id),
-      );
+    await ctx.state.markSeen(
+      crawl,
+      page.items.map((f) => f.id),
+    );
     if (page.nextCursor) {
       await ctx.enqueue("content", { ...body, crawl, cursor: page.nextCursor });
       return;
     }
-    if (body.kind === "folder") {
-      await removeGone(ctx, crawl, {
-        size: 1,
-        remove: ([id]) => ctx.pear.deleteSpace(itemSpace(ctx.group, "folder", id!)),
-        forget: itemState,
-        next: () => ctx.enqueue("content", { t: "crawl.files", kind: "file" }),
-      });
-      return;
-    }
-    await removeGone(ctx, crawl, {
-      size: 1,
-      remove: ([id]) => deleteFile(ctx, id!),
-      forget: fileState,
-    });
+    await closeCrawl(
+      ctx,
+      crawl,
+      { t: "crawl.gone", crawl, kind: body.kind },
+      body.kind === "folder"
+        ? {
+            atOnce: closeContainer,
+            next: () => ctx.enqueue("content", { t: "crawl.files", kind: "file" }),
+          }
+        : {},
+    );
   }
 
   async function itemContent(
@@ -862,6 +893,8 @@ export function createDriveConnector(): Connector<DriveBody> {
           return crawlDrives(ctx, body);
         case "crawl.files":
           return crawlFiles(ctx, body);
+        case "crawl.gone":
+          return crawlGone(ctx, body);
         case "item":
           return itemContent(ctx, body);
         case "drive":

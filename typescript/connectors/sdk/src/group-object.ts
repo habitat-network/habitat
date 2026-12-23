@@ -272,8 +272,8 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   ): string[] {
     return this.state.forgetGone(crawlId, deleted, also);
   }
-  endCrawl(crawlId: string): void {
-    this.state.endCrawl(crawlId);
+  endCrawl(crawlId: string, also?: Bookkeeping[]): void {
+    this.state.endCrawl(crawlId, also);
   }
   nextGeneration(key: string): number {
     return this.state.nextGeneration(key);
@@ -337,7 +337,7 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
         deleted: string[],
         also?: Record<string, Bookkeeping[]>,
       ) => s.forgetGone(crawlId, deleted, also),
-      endCrawl: async (crawlId: string) => s.endCrawl(crawlId),
+      endCrawl: async (crawlId: string, also?: Bookkeeping[]) => s.endCrawl(crawlId, also),
       nextGeneration: async (key: string) => s.nextGeneration(key),
       claimGeneration: async (key: string, gen: number) => s.claimGeneration(key, gen),
       acquireLease: async (key: string, holder: string, ttlMs: number) =>

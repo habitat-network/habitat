@@ -40,6 +40,7 @@ import type {
   SpaceUri,
 } from "@habitat-network/connector-sdk";
 import {
+  closeCrawl,
   createIdentities,
   GONE_CHUNK,
   isSpaceNotFound,
@@ -103,6 +104,10 @@ export type ContentBody =
   | { t: "repo"; repo: number }
   | { t: "crawl.teams"; crawl?: string; cursor?: string; fresh?: boolean }
   | { t: "team"; team: number }
+  /** Deletes what a crawl found gone: repositories, a repository's items of a kind, or teams. */
+  | { t: "crawl.gone"; crawl: string; kind: "repo" }
+  | { t: "crawl.gone"; crawl: string; kind: "team" }
+  | { t: "crawl.gone"; crawl: string; kind: ItemKind; repo: number }
   | IdentityContentBody;
 
 export type AccessBody =
@@ -427,12 +432,10 @@ export function createGitHubConnector(): Connector<GitHubBody> {
     }
     // Marking a repository seen also makes it known, which is what lets
     // access work give its space readers (see applyRepo).
-    if (page.items.length) {
-      await ctx.state.markSeen(
-        crawl,
-        page.items.map((r) => String(r.id)),
-      );
-    }
+    await ctx.state.markSeen(
+      crawl,
+      page.items.map((r) => String(r.id)),
+    );
     for (const repo of fresh)
       await ctx.enqueue("access", { t: "repo.access", repo });
     if (page.nextCursor) {
@@ -443,14 +446,46 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       });
       return;
     }
-    await removeGone(ctx, crawl, {
-      size: 1,
-      remove: ([repo]) => ctx.pear.deleteSpace(repoSpace(ctx.group, Number(repo))),
-      forget: (repo) => repoState(Number(repo)),
-      next: async () => {
-        if (isOrg(await ctx.state.getSetting<Account>(ACCOUNT_SETTING)))
-          await ctx.enqueue("content", { t: "crawl.teams" });
+    await closeCrawl(
+      ctx,
+      crawl,
+      { t: "crawl.gone", crawl, kind: "repo" },
+      {
+        next: async () => {
+          if (isOrg(await ctx.state.getSetting<Account>(ACCOUNT_SETTING)))
+            await ctx.enqueue("content", { t: "crawl.teams" });
+        },
       },
+    );
+  }
+
+  /** Deletes what a crawl found gone. */
+  async function crawlGone(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "crawl.gone" }>,
+  ): Promise<void> {
+    if (body.kind === "repo") {
+      return removeGone(ctx, body.crawl, {
+        size: 1,
+        remove: ([repo]) => ctx.pear.deleteSpace(repoSpace(ctx.group, Number(repo))),
+        forget: (repo) => repoState(Number(repo)),
+      });
+    }
+    if (body.kind === "team") {
+      return removeGone(ctx, body.crawl, {
+        size: 1,
+        remove: ([team]) => ctx.pear.deleteSpace(teamSpace(ctx.group, Number(team))),
+        forget: (team) => [["dropStaged", teamKey(Number(team))]],
+      });
+    }
+    const { repo, kind } = body;
+    await removeGone(ctx, body.crawl, {
+      size: GONE_CHUNK,
+      remove: (keys) =>
+        ctx.pear.deleteRecords(
+          repoSpace(ctx.group, repo),
+          keys.map((rkey) => ({ collection: COLLECTIONS[kind], rkey })),
+        ),
     });
   }
 
@@ -505,25 +540,21 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       REPO_SPACE_TYPE,
       String(body.repo),
     );
-    if (page.items.length) {
-      const records = page.items.map((i) => itemRecord(body.kind, i));
-      await ctx.pear.putRecords(space, records);
-      await ctx.state.markSeen(
-        crawl,
-        records.map((r) => r.rkey),
-      );
-    }
+    const records = page.items.map((i) => itemRecord(body.kind, i));
+    if (records.length) await ctx.pear.putRecords(space, records);
+    await ctx.state.markSeen(
+      crawl,
+      records.map((r) => r.rkey),
+    );
     if (page.nextCursor) {
       await ctx.enqueue("content", { ...body, crawl, cursor: page.nextCursor });
       return;
     }
-    await removeGone(ctx, crawl, {
-      size: GONE_CHUNK,
-      remove: (keys) =>
-        ctx.pear.deleteRecords(
-          space,
-          keys.map((rkey) => ({ collection: COLLECTIONS[body.kind], rkey })),
-        ),
+    await closeCrawl(ctx, crawl, {
+      t: "crawl.gone",
+      crawl,
+      kind: body.kind,
+      repo: body.repo,
     });
   }
 
@@ -575,12 +606,10 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       );
       await ctx.pear.putRecords(space, [teamRecord(team)]);
     }
-    if (page.items.length) {
-      await ctx.state.markSeen(
-        crawl,
-        page.items.map((t) => String(t.id)),
-      );
-    }
+    await ctx.state.markSeen(
+      crawl,
+      page.items.map((t) => String(t.id)),
+    );
     if (page.nextCursor) {
       await ctx.enqueue("content", {
         t: "crawl.teams",
@@ -590,16 +619,18 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       });
       return;
     }
-    // A repository's relations name only teams with a space: a new one
-    // joins them when the repositories' access is read again. Before the
-    // removals: were one to fail, the retry would know this page's teams
-    // already, and take none of them for new.
-    if (fresh) await ctx.enqueue("access", { t: "crawl.access" });
-    await removeGone(ctx, crawl, {
-      size: 1,
-      remove: ([team]) => ctx.pear.deleteSpace(teamSpace(ctx.group, Number(team))),
-      forget: (team) => [["dropStaged", teamKey(Number(team))]],
-    });
+    await closeCrawl(
+      ctx,
+      crawl,
+      { t: "crawl.gone", crawl, kind: "team" },
+      {
+        // A repository's relations name only teams with a space: a new one
+        // joins them when the repositories' access is read again.
+        next: async () => {
+          if (fresh) await ctx.enqueue("access", { t: "crawl.access" });
+        },
+      },
+    );
   }
 
   async function removeTeam(
@@ -815,6 +846,8 @@ export function createGitHubConnector(): Connector<GitHubBody> {
           return crawlRepos(ctx, body);
         case "crawl.items":
           return crawlItems(ctx, body);
+        case "crawl.gone":
+          return crawlGone(ctx, body);
         case "item":
           return item(ctx, body);
         case "repo":

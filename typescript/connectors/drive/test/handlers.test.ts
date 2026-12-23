@@ -153,6 +153,7 @@ async function harness(
   opts: {
     shuffle?: boolean;
     seed?: number;
+    maxAttempts?: number;
     source?: SourceFetch;
     map?: boolean;
   } = {},
@@ -161,6 +162,7 @@ async function harness(
     group: GROUP,
     shuffle: opts.shuffle,
     seed: opts.seed,
+    maxAttempts: opts.maxAttempts,
     source: opts.source ?? sourceOf(o.d),
     allowedReaders: (state) => [
       ...Object.values(state.identities()),
@@ -606,16 +608,19 @@ describe("a deletion pear refuses", () => {
     h.pear.refuseOnce("deleteRecords", "deleteSpace");
     enqueueAll(h, crawlStart());
     await h.drain();
-    const failed = h.failures.map((f) => (f.body as DriveBody).t);
-    expect(failed).toContain("crawl.drives");
-    expect(failed).toContain("crawl.files");
+    const failed = h.failures.map((f) => f.body as DriveBody);
+    // The file, which the changes feed found too.
+    expect(failed).toContainEqual({ t: "item", id: o.i.memo });
+    expect(failed).toContainEqual(
+      expect.objectContaining({ t: "crawl.gone", kind: "drive" }),
+    );
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expectMirror(h, o);
   });
 
-  it("again and again holds up neither the other items nor the next stage", async () => {
+  it("again and again holds up neither the other items nor the next stage, and repeats no other work", async () => {
     const o = seedOrg();
-    const h = await harness(o);
+    const h = await harness(o, { maxAttempts: 11 });
     enqueueAll(h, crawlStart());
     await h.drain();
     // The shared drive goes, and Projects with all in it; the drive's space
@@ -628,11 +633,18 @@ describe("a deletion pear refuses", () => {
     ];
     h.pear.refused = (c) =>
       c.method === "deleteSpace" && stuck.includes(c.space!);
+    h.sent.length = 0;
     h.enqueue("content", { t: "crawl.drives" });
     await h.drain();
-    expect(new Set(h.deadLetters.map((m) => (m.body as DriveBody).t))).toEqual(
-      new Set(["crawl.drives", "crawl.files"]),
-    );
+    expect(h.failures).toHaveLength(22);
+    expect(h.deadLetters.map((m) => m.body)).toEqual([
+      expect.objectContaining({ t: "crawl.gone", kind: "drive" }),
+      expect.objectContaining({ t: "crawl.gone", kind: "folder" }),
+    ]);
+    expect(h.repeats()).toEqual([]);
+    const sent = h.sent.map((m) => m.body);
+    expect(sent).toContainEqual({ t: "crawl.files", kind: "folder" });
+    expect(sent).toContainEqual({ t: "crawl.files", kind: "file" });
     const folders = h.pear.spaceKeys(FOLDER_SPACE_TYPE);
     expect(folders).toContain(o.i.projects!);
     expect(folders).not.toContain(o.i.archive!);
@@ -665,5 +677,26 @@ describe("a deletion pear refuses", () => {
     for (let i = 0; i < 50 && h.queues.content.length; i++) await h.drain(1);
     expect(h.pear.spaces.has(space(FOLDER_SPACE_TYPE, first!))).toBe(false);
     expect(h.pear.spaces.has(space(FOLDER_SPACE_TYPE, second!))).toBe(true);
+  });
+
+  it("a file whose folder is gone is not placed in it while its removal waits", async () => {
+    const o = seedOrg();
+    const h = await harness(o);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const { plan, projects } = o.i;
+    expect(homeOf(h, plan!)).toBe(space(FOLDER_SPACE_TYPE, projects!));
+    // The folder is no longer listed, but a file in it still is.
+    const listed = o.d.listed.bind(o.d);
+    o.d.listed = () => listed().filter((i) => i.id !== projects);
+    h.pear.refused = (c) => c.method === "deleteSpace";
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(homeOf(h, plan!)).toBe(space(FILE_SPACE_TYPE, plan!));
+    h.pear.refused = false;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.pear.spaces.has(space(FOLDER_SPACE_TYPE, projects!))).toBe(false);
+    expect(homeOf(h, plan!)).toBe(space(FILE_SPACE_TYPE, plan!));
   });
 });

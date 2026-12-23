@@ -143,6 +143,7 @@ async function harness(
   opts: {
     shuffle?: boolean;
     seed?: number;
+    maxAttempts?: number;
     source?: SourceFetch;
     pageSize?: number;
   } = {},
@@ -151,6 +152,7 @@ async function harness(
     group: GROUP,
     shuffle: opts.shuffle,
     seed: opts.seed,
+    maxAttempts: opts.maxAttempts,
     source: opts.source ?? sourceOf(ws.slack),
     allowedReaders: (state) => [
       ...Object.values(state.identities()),
@@ -1440,8 +1442,8 @@ describe("a deletion pear refuses", () => {
     enqueueAll(h, crawlStart());
     await h.drain();
     expect(h.failures.map((f) => (f.body as SlackBody).t).sort()).toEqual([
-      "crawl.channels",
-      "crawl.messages",
+      "crawl.gone",
+      "crawl.gone",
     ]);
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expectMirror(h, s);
@@ -1516,5 +1518,37 @@ describe("a deletion pear refuses", () => {
     expect(h.pear.spaces.has(space(first!))).toBe(false);
     expect(h.pear.spaces.has(space(second!))).toBe(true);
     expect(h.state.isKnown("channels", second!)).toBe(true);
+  });
+
+  it("again and again repeats no other work", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws, { maxAttempts: 11 });
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    const general = ws.ch.general!;
+    const [stuck, other] = [ws.ch.random!, ws.ch.secret!];
+    s.deleteChannel(stuck);
+    s.deleteChannel(other);
+    s.remove(general, ws.msg.g2!);
+    s.takeEvents();
+    h.pear.refused = ({ method, space: at }) =>
+      (method === "deleteSpace" && at === space(stuck)) ||
+      (method === "deleteRecords" && at === space(general));
+    h.sent.length = 0;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures).toHaveLength(22);
+    expect(h.deadLetters.map((m) => (m.body as SlackBody).t)).toEqual(["crawl.gone", "crawl.gone"]);
+    expect(h.repeats()).toEqual([]);
+    expect(h.sent.map((m) => m.body)).toContainEqual({ t: "crawl.messages", channel: general });
+    expect(h.pear.spaces.has(space(other))).toBe(false);
+    // Still owed: the next crawl deletes them.
+    expect(h.state.isKnown("channels", stuck)).toBe(true);
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expectMirror(h, s);
   });
 });

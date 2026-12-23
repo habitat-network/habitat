@@ -42,8 +42,9 @@ export type StateCall = {
   [M in Batchable]: [method: M, ...args: Parameters<GroupState[M]>];
 }[Batchable];
 
-/** What GroupState holds beside a known item, and drops with it (forgetGone). */
+/** What GroupState holds beside a known item, and drops with it (forgetGone, endCrawl). */
 export type Bookkeeping =
+  | [method: "forget", scope: string, key: string]
   | [method: "setSetting", key: string, value: undefined]
   | [method: "forgetScope", scope: string]
   | [method: "dropStaged", space: string];
@@ -76,7 +77,7 @@ export interface AsyncGroupState {
     deleted: string[],
     also?: Record<string, Bookkeeping[]>,
   ): Promise<string[]>;
-  endCrawl(crawlId: string): Promise<void>;
+  endCrawl(crawlId: string, also?: Bookkeeping[]): Promise<void>;
   nextGeneration(key: string): Promise<number>;
   claimGeneration(key: string, gen: number): Promise<boolean>;
   acquireLease(key: string, holder: string, ttlMs: number): Promise<boolean>;
@@ -93,8 +94,8 @@ export interface AsyncGroupState {
 }
 
 /**
- * How long a superseded crawl is kept, for its messages still queued or
- * retried: longer than a queue goes on retrying one.
+ * How long a superseded crawl is kept after its last use, for its messages
+ * still queued or retried: longer than a queue goes on retrying one.
  */
 const SUPERSEDED_KEEP_MS = 24 * 60 * 60 * 1000;
 
@@ -118,6 +119,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS connector_crawls (
     id TEXT PRIMARY KEY,
     scope TEXT NOT NULL,
+    -- When the crawl was last used, not when it began: the name is from
+    -- before, and databases that exist have it.
     started_at INTEGER NOT NULL,
     start_seq INTEGER NOT NULL,
     superseded INTEGER NOT NULL DEFAULT 0
@@ -171,7 +174,6 @@ const SCHEMA = [
 interface CrawlRow {
   id: string;
   scope: string;
-  started_at: number;
   start_seq: number;
   superseded: number;
 }
@@ -404,8 +406,13 @@ export class GroupState {
     return forgotten;
   }
 
-  /** Ends the crawl: a retry can no longer go on with it. */
-  endCrawl(crawlId: string): void {
+  /**
+   * Ends the crawl: a retry can no longer go on with it. `also` is dropped in
+   * the same call, unless a newer crawl of the scope took over: it decides.
+   */
+  endCrawl(crawlId: string, also: Bookkeeping[] = []): void {
+    const crawl = this.crawl(crawlId);
+    if (crawl && !crawl.superseded) this.batch(also);
     this.sql.exec("DELETE FROM connector_crawl_seen WHERE crawl_id = ?", crawlId);
     this.sql.exec("DELETE FROM connector_crawls WHERE id = ?", crawlId);
   }
@@ -641,9 +648,12 @@ export class GroupState {
     this.sql.exec("DELETE FROM connector_staged_spaces WHERE space = ?", space);
   }
 
+  /** The crawl, noting that it is in use (see SUPERSEDED_KEEP_MS). */
   private crawl(id: string): CrawlRow | undefined {
     return this.sql.exec<CrawlRow>(
-      "SELECT id, scope, started_at, start_seq, superseded FROM connector_crawls WHERE id = ?",
+      `UPDATE connector_crawls SET started_at = ? WHERE id = ?
+       RETURNING id, scope, start_seq, superseded`,
+      this.now(),
       id,
     )[0];
   }
@@ -677,7 +687,7 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     finishCrawl: async (crawlId) => state.finishCrawl(crawlId),
     stillGone: async (crawlId, keys) => state.stillGone(crawlId, keys),
     forgetGone: async (crawlId, deleted, also) => state.forgetGone(crawlId, deleted, also),
-    endCrawl: async (crawlId) => state.endCrawl(crawlId),
+    endCrawl: async (crawlId, also) => state.endCrawl(crawlId, also),
     nextGeneration: async (key) => state.nextGeneration(key),
     claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
     acquireLease: async (key, holder, ttlMs) => state.acquireLease(key, holder, ttlMs),
