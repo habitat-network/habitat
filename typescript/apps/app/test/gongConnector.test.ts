@@ -9,6 +9,7 @@ import {
   sinceOf,
   SINCE_CHOICES,
   syncWaits,
+  unlinkedLine,
 } from "@/lib/gongConnector";
 import {
   gong,
@@ -50,7 +51,7 @@ describe("gongProgress", () => {
       "First sync: calls back to March 2026 so far, going back to December 2025",
     ]);
     expect(progress({ ...syncing, backfilledTo: undefined })).toEqual([
-      "First sync: no calls so far, going back to December 2025",
+      "First sync: recent calls first, going back to December 2025",
     ]);
   });
 
@@ -173,6 +174,50 @@ describe("gongProgress", () => {
     ]);
   });
 
+  it("says to authorize again, once, when Gong itself refuses the connection", () => {
+    const [calls, tasks] = [
+      "gong /v2/calls: HTTP 401 (Missing scope api:calls:read)",
+      "gong /v2/tasks: HTTP 401",
+    ];
+    const passes: GongStatus["passes"] = [
+      { name: "recent", error: calls },
+      { name: "tasks", error: tasks },
+    ];
+    expect(progress({ passes })).toEqual([
+      `Gong refused a request: ${calls}`,
+      `Gong refused a request: ${tasks}`,
+      "Gong does not accept the connection for this. Authorize the connectors above again.",
+    ]);
+    // Pear's refusal says so already.
+    const refused: GongStatus["passes"] = [
+      ...passes,
+      { name: "all", error: "NotAuthorized", refused: true },
+    ];
+    expect(
+      progress({ passes: refused }).filter((l) => l.includes("Authorize")),
+    ).toHaveLength(1);
+  });
+
+  it("says when who may see what was last read, if long ago, and never up to date", () => {
+    const people = (ms: number): Partial<GongStatus> => ({
+      passes: [...status().passes, { name: "people", finishedAt: NOW - ms }],
+    });
+    expect(progress(people(6 * HOUR))).toEqual([UP_TO_DATE]);
+    expect(progress(people(6.5 * HOUR))).toEqual([
+      "Who may see what was last read 7 hours ago",
+    ]);
+    expect(progress(people(30 * HOUR))).toEqual([
+      "Who may see what was last read 30 hours ago",
+    ]);
+    expect(progress(people(3 * DAY))).toEqual([
+      "Who may see what was last read 3 days ago",
+    ]);
+    // Also in the first sync.
+    expect(progress({ ...people(7 * HOUR), firstSyncDone: false }).at(-1)).toBe(
+      "Who may see what was last read 7 hours ago",
+    );
+  });
+
   it("says who asked for a pause, and how long it still is", () => {
     const pause = { by: "gong", until: NOW + 9.5 * MINUTE } as const;
     expect(progress({ pause })).toEqual([
@@ -249,6 +294,23 @@ describe("gongProgress", () => {
     });
     expect(lines).toHaveLength(5);
     expect(lines.join("\n")).not.toMatch(/pass\b|queue|backfill|firstTasks/i);
+  });
+});
+
+describe("unlinkedLine", () => {
+  const users = ["1", "2", "3"].map((id) => ({ id }));
+
+  it("counts the users who are linked to nobody", () => {
+    // A link of someone who is not a user any more counts for nothing.
+    expect(unlinkedLine(users, { "1": "did:plc:a", "9": "did:plc:b" })).toBe(
+      "Not linked to a member, so reading nothing: 2 of 3 Gong users",
+    );
+  });
+
+  it("is not there when all are linked, or none is known", () => {
+    const all = { "1": "did:plc:a", "2": "did:plc:b", "3": "did:plc:c" };
+    expect(unlinkedLine(users, all)).toBeUndefined();
+    expect(unlinkedLine([], {})).toBeUndefined();
   });
 });
 
@@ -345,6 +407,12 @@ describe("the Gong connector's server functions", () => {
     await store.setPeople({
       persons: [
         { id: "1", email: "ann@example.com", active: true },
+        {
+          id: "4",
+          email: "bo@example.com",
+          name: "Bo Diaz",
+          active: true,
+        },
         { id: "2", active: true },
         { id: "3", email: "left@example.com", active: false },
       ],
@@ -358,6 +426,7 @@ describe("the Gong connector's server functions", () => {
       usersError: null,
       users: [
         { id: "1", name: "ann@example.com", email: "ann@example.com" },
+        { id: "4", name: "Bo Diaz", email: "bo@example.com" },
         { id: "2", name: "2", email: "" },
       ],
     });

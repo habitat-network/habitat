@@ -13,6 +13,7 @@ import {
   SINCE_CHOICES,
   sinceOf,
   type SinceChoice,
+  unlinkedLine,
 } from "@/lib/gongConnector";
 import { gongConnectorQuery } from "@/lib/queries/connectors";
 import {
@@ -37,6 +38,7 @@ const LABELS: SourceConnectorLabels = {
 export function GongConnector({ org }: { org: string }) {
   const { data } = useSuspenseQuery(gongConnectorQuery({ org }));
   const { mirrored } = data;
+  const unlinked = unlinkedLine(data.users, data.identities);
   return (
     <SourceConnectorCard
       source="gong"
@@ -66,6 +68,11 @@ export function GongConnector({ org }: { org: string }) {
             <p className="text-muted-foreground text-sm">
               A shorter time removes nothing that is already here.
             </p>
+            {unlinked && (
+              <p className="text-sm" data-testid="gong-unlinked">
+                {unlinked}
+              </p>
+            )}
           </div>
         )
       }

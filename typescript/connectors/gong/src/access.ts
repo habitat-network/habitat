@@ -11,6 +11,8 @@ export interface Access {
 export interface Person {
   id: string;
   email?: string;
+  /** First and last, for the page that links users to members. */
+  name?: string;
   active: boolean;
   managerId?: string;
 }

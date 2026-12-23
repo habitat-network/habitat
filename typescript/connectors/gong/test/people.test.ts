@@ -726,6 +726,16 @@ describe("reading people", () => {
     expect(workspaces).toEqual(["W1", "W2"]);
   });
 
+  it("keeps the users' names, for the page that links them", async () => {
+    const t = setup();
+    Object.assign(t.user("vp"), { firstName: " Vera ", lastName: "Price" });
+    Object.assign(t.user("m1"), { firstName: null, lastName: "Moss" });
+    Object.assign(t.user("m2"), { firstName: "", lastName: " " });
+    await t.tick();
+    const names = t.store.people()!.persons.map((p) => p.name);
+    expect(names).toEqual(["Vera Price", "Moss", undefined, undefined, undefined, undefined]);
+  });
+
   it("sends the store no more at once than it takes, however many readers", async () => {
     const gong = company();
     const ids = Array.from({ length: 60 }, (_, i) => `${i}-`.padEnd(1500, "x"));

@@ -104,6 +104,8 @@ describe("fake Gong server", () => {
       emailAddress: "r@example.com",
       managerId: manager,
     });
+    const { id: workspace } = await post(s, "/admin/workspaces", { id: "w2", name: "Sales" });
+    expect(workspace).toBe("w2");
     const { id: profile } = await post(s, "/admin/profiles", {
       callsAccess: { permissionLevel: "report-to-them", teamLeadIds: [] },
       userIds: [manager],
@@ -127,6 +129,7 @@ describe("fake Gong server", () => {
     expect((await client.transcripts([call])).transcripts).toMatchObject([{ callId: call }]);
     expect((await client.answeredScorecards(range)).items).toMatchObject([{ callId: call }]);
     expect(await client.profileUsers(profile)).toEqual([manager]);
+    expect((await client.workspaces()).map(({ name }) => name)).toEqual(["Main", "Sales"]);
 
     await post(s, "/admin/calls/private", { id: call, on: true });
     expect(await read()).toMatchObject([{ metaData: { id: call, isPrivate: true } }]);

@@ -3,13 +3,15 @@
 // the token.
 //
 // Failures:
-// - 429 → RateLimited (Retry-After, else a minute).
+// - 429 → RateLimited (Retry-After, else a minute), unless the client's `limited` waits it out: then
+//   the same request is sent again.
 // - 401, 403 → GongRefused, with Gong's message, which names a missing scope.
 // - A page cursor Gong no longer knows → CursorExpired: list again from the first page.
 // - An answer over the 5 MB pear's proxy returns → TooLarge: ask for less.
 // - 404 on a listing is Gong's way to say "none", but only in Gong's own words and on the first
 //   page. Anywhere else, reading it as the end would make the rest look deleted.
-// - An answer that is not JSON, or lacks its list → BadAnswer: it says nothing of what there is.
+// - An answer that is not JSON, lacks its list, or is a page of what Gong documents as not paged →
+//   BadAnswer: it does not say what there is.
 // - Any other status → GongError. What pear throws is passed on.
 
 import { PearError, RateLimited, type SourceFetch } from "@habitat-network/connector-sdk";
@@ -82,6 +84,8 @@ export interface Range {
 export interface GongUser {
   id: string;
   emailAddress?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
   active?: boolean;
   managerId?: string | null;
   [field: string]: unknown;
@@ -220,11 +224,20 @@ interface Listing {
 export class GongClient {
   private readonly source: SourceFetch;
   private readonly before: (byCalls: boolean) => Promise<void>;
+  private readonly limited: (err: RateLimited, tries: number) => Promise<boolean>;
 
-  /** before: waited for before each request; byCalls: it names the calls it is about. */
-  constructor(source: SourceFetch, before: (byCalls: boolean) => Promise<void> = async () => {}) {
+  /**
+   * before: waited for before each request; byCalls: it names the calls it is about.
+   * limited: waited for after a 429, the tries-th in a row for this request. True: send it again.
+   */
+  constructor(
+    source: SourceFetch,
+    before: (byCalls: boolean) => Promise<void> = async () => {},
+    limited: (err: RateLimited, tries: number) => Promise<boolean> = async () => false,
+  ) {
     this.source = source;
     this.before = before;
+    this.limited = limited;
   }
 
   /** The company's users, inactive ones included. */
@@ -233,15 +246,12 @@ export class GongClient {
   }
 
   async workspaces(): Promise<{ id: string; name?: string }[]> {
-    return (await this.page<{ id: string; name?: string }>({
-      path: "/v2/workspaces",
-      list: "workspaces",
-    })).items;
+    return this.whole({ path: "/v2/workspaces", list: "workspaces" });
   }
 
   /** A setting Gong leaves out gives no access; a level this connector does not know is kept. */
   async profiles(workspace: string): Promise<GongProfile[]> {
-    const { items } = await this.page<Answer & { id: string }>({
+    const items = await this.whole<Answer & { id: string }>({
       path: "/v2/all-permission-profiles",
       list: "profiles",
       query: { workspaceId: workspace },
@@ -262,7 +272,7 @@ export class GongClient {
 
   /** The ids of the active users who have the profile. */
   async profileUsers(profile: string): Promise<string[]> {
-    const { items } = await this.page<{ id?: unknown } | null>({
+    const items = await this.whole<{ id?: unknown } | null>({
       path: "/v2/permission-profile/users",
       list: "users",
       query: { profileId: profile },
@@ -388,7 +398,7 @@ export class GongClient {
    * names no time zone here.
    */
   async coaching(workspace: string, seniorManager: string, range: Range): Promise<Coaching[]> {
-    const { items } = await this.page<Pick<Coaching, "manager" | "directReportsMetrics">>({
+    const items = await this.whole<Pick<Coaching, "manager" | "directReportsMetrics">>({
       path: "/v2/coaching",
       list: "coachingData",
       query: {
@@ -421,6 +431,7 @@ export class GongClient {
       case "trackers": {
         const path = "/v2/settings/trackers";
         const answer = await this.request({ path, query });
+        refuseCursor(answer, path);
         return ["keywordTrackers", "aiTrackers"].flatMap((trackerList) =>
           listIn<Answer>(answer, trackerList, path).map((item) => ({ ...item, trackerList })),
         );
@@ -428,14 +439,13 @@ export class GongClient {
       case "scorecards": {
         // This one has no workspace parameter: Gong lists every workspace's.
         const path = "/v2/settings/scorecards";
-        const { items } = await this.page<Answer>({ path, list: "scorecards" });
+        const items = await this.whole<Answer>({ path, list: "scorecards" });
         return workspace ? items.filter((item) => item.workspaceId === workspace) : items;
       }
       case "briefs":
-        return (await this.page<Answer>({ path: "/v2/settings/briefs", list: "briefs", query }))
-          .items;
+        return this.whole({ path: "/v2/settings/briefs", list: "briefs", query });
       case "outcomes":
-        return (await this.page<Answer>({ path: "/v2/call-outcomes", list: "outcomes" })).items;
+        return this.whole({ path: "/v2/call-outcomes", list: "outcomes" });
     }
   }
 
@@ -466,7 +476,7 @@ export class GongClient {
   /** All the user's tasks there, whatever their status; undefined without Gong Engage (403). */
   async tasks(user: string, workspace: string): Promise<Task[] | undefined> {
     try {
-      const { items } = await this.page<Task>({
+      return await this.whole<Task>({
         path: "/v2/tasks",
         list: "tasks",
         body: {
@@ -479,7 +489,6 @@ export class GongClient {
           },
         },
       });
-      return items;
     } catch (err) {
       if (isGongs403(err)) return undefined;
       throw err;
@@ -534,6 +543,13 @@ export class GongClient {
     return out;
   }
 
+  /** Of a listing that Gong documents as not paged. */
+  private async whole<T>(listing: Omit<Listing, "cursor">): Promise<T[]> {
+    const { items, answer } = await this.list<T>(listing);
+    refuseCursor(answer, listing.path);
+    return items;
+  }
+
   private async page<T>(listing: Listing): Promise<Page<T>> {
     const { items, cursor } = await this.list<T>(listing);
     return { items, cursor };
@@ -551,8 +567,7 @@ export class GongClient {
       throw err;
     }
     const items = listIn<T>(answer, list, path);
-    const records = answer.records as { cursor?: string | null } | null | undefined;
-    return { items, cursor: records?.cursor || undefined, answer };
+    return { items, cursor: cursorIn(answer), answer };
   }
 
   private async request({ path, query = {}, body, cursor }: Omit<Listing, "list">): Promise<Answer> {
@@ -565,23 +580,28 @@ export class GongClient {
       if (params.size > 0) target += `?${params}`;
     }
     const { callIds } = (body?.filter ?? {}) as { callIds?: string[] };
-    await this.before(callIds !== undefined);
     let res: Response;
-    try {
-      res = await this.source(target, {
-        method: body ? "POST" : "GET",
-        headers: { accept: "application/json", ...(body && { "content-type": "application/json" }) },
-        ...(body && { body: JSON.stringify({ ...body, cursor }) }),
-      });
-    } catch (err) {
-      if (isOverLimit(err)) throw new TooLarge(`gong ${path}: the answer is too large`);
-      throw err;
+    for (let tries = 1; ; tries++) {
+      await this.before(callIds !== undefined);
+      try {
+        res = await this.source(target, {
+          method: body ? "POST" : "GET",
+          headers: {
+            accept: "application/json",
+            ...(body && { "content-type": "application/json" }),
+          },
+          ...(body && { body: JSON.stringify({ ...body, cursor }) }),
+        });
+      } catch (err) {
+        if (isOverLimit(err)) throw new TooLarge(`gong ${path}: the answer is too large`);
+        throw err;
+      }
+      if (res.status !== 429) break;
+      await res.body?.cancel();
+      const err = RateLimited.fromResponse(res, DEFAULT_RETRY_SECONDS);
+      if (!(await this.limited(err, tries))) throw err;
     }
     // Errors name the path without its query, which can hold an email address.
-    if (res.status === 429) {
-      await res.body?.cancel();
-      throw RateLimited.fromResponse(res, DEFAULT_RETRY_SECONDS);
-    }
     const text = await res.text();
     if (!res.ok) {
       const Refusal = res.status === 401 || res.status === 403 ? GongRefused : GongError;
@@ -625,6 +645,17 @@ function errorsIn(text: string): string[] | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Gong's cursor for the next page, if there is one. */
+function cursorIn(answer: Answer): string | undefined {
+  const records = answer?.records as { cursor?: string | null } | null | undefined;
+  return records?.cursor || undefined;
+}
+
+/** An answer to be the whole list has more pages after all: taken for whole, they would look gone. */
+function refuseCursor(answer: Answer, path: string): void {
+  if (cursorIn(answer)) throw new BadAnswer(`gong ${path}: the answer has more pages`);
 }
 
 /** The items; an answer without them is a failure, since "none" would have things removed. */

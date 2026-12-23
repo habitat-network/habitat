@@ -73,8 +73,10 @@ function stateOf(status: GongStatus, now: number, fine: boolean): string[] {
   const { since, backfilledTo, firstSyncDone, olderCalls, passes } = status;
   if (!firstSyncDone) {
     const goal = monthOf(since);
+    // That tells only of older months. Recent calls come before them, and may
+    // be here already.
     if (!backfilledTo) {
-      return [`First sync: no calls so far, going back to ${goal}`];
+      return [`First sync: recent calls first, going back to ${goal}`];
     }
     if (Date.parse(backfilledTo) > Date.parse(since)) {
       return [
@@ -112,6 +114,17 @@ function stateOf(status: GongStatus, now: number, fine: boolean): string[] {
     : ["Up to date. Every call is checked again once a day"];
 }
 
+// unlinkedLine counts the users who read nothing, as no member is linked to
+// them.
+export function unlinkedLine(
+  users: { id: string }[],
+  identities: Record<string, string>,
+): string | undefined {
+  const count = users.filter(({ id }) => !identities[id]).length;
+  if (count === 0) return undefined;
+  return `Not linked to a member, so reading nothing: ${count} of ${users.length} Gong users`;
+}
+
 const USED_UP =
   "Today's requests to Gong are used up for some of the data. It goes on after midnight UTC";
 
@@ -138,6 +151,14 @@ function problemsOf(status: GongStatus, now: number): string[] {
   const { passes, oldestTasksAt, held } = status;
   const lines = pauseOf(status, now);
   if (passes.some((p) => p.noRequestsLeft)) lines.push(USED_UP);
+  // Whoever lost their access in Gong since then still reads here. When Gong
+  // limits requests that leaves no error, so only the time tells.
+  const read = passes.find((p) => p.name === "people")?.finishedAt;
+  if (read !== undefined && now - read > 6 * HOUR) {
+    lines.push(
+      `Who may see what was last read ${spanOf(now - read, 2 * DAY)} ago`,
+    );
+  }
   // They are due after a day, and with few of them read within hours.
   if (oldestTasksAt !== undefined && now - oldestTasksAt > 2 * DAY) {
     lines.push(
@@ -151,7 +172,8 @@ function problemsOf(status: GongStatus, now: number): string[] {
         `Habitat has not yet changed who can read ${one ? "it" : "them"}`,
     );
   }
-  if (passes.some((p) => p.refused)) {
+  const refused = passes.some((p) => p.refused);
+  if (refused) {
     lines.push(
       "Habitat can no longer use the Gong connection. Authorize the connectors above again.",
     );
@@ -164,6 +186,13 @@ function problemsOf(status: GongStatus, now: number): string[] {
     ),
   );
   for (const error of errors) lines.push(`${blameOf(error)}: ${error}`);
+  // Gong answers so when the connection has ended, or lacks a scope.
+  const unauthorized = [...errors].some((e) => /^gong \S+: HTTP 401/.test(e));
+  if (unauthorized && !refused) {
+    lines.push(
+      "Gong does not accept the connection for this. Authorize the connectors above again.",
+    );
+  }
   return lines;
 }
 
