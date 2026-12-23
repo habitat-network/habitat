@@ -113,8 +113,8 @@ test("members connect their own Salesforce and each reads the records and fields
   ]);
   const acme = await add("Account", { Name: "Acme" }, both);
 
-  // Another company's, whose users and records have ids of their own only
-  // within it.
+  // Another company's. Ids are of an org alone, so its Globex has the id of
+  // Acme here.
   const otherName = `Other ${org.handle}`;
   const { id: other } = await salesforce<{ id: string }>("/admin/orgs", {
     name: otherName,
@@ -124,12 +124,15 @@ test("members connect their own Salesforce and each reads the records and fields
     name: "Dave",
     email: emails.other,
   });
-  const globex = await add(
-    "Account",
-    { Name: "Globex" },
-    [emails.other],
-    other,
-  );
+  const addOther = () => add("Account", { Name: "Globex" }, [], other);
+  let globex = await addOther();
+  while (globex < acme) globex = await addOther();
+  expect(globex).toBe(acme);
+  await salesforce("/admin/share", {
+    org: other,
+    id: globex,
+    email: emails.other,
+  });
 
   // open shows a writer's page of the explorer once it has loaded, and throws
   // when it failed: that says nothing of what is there.
@@ -233,7 +236,6 @@ test("members connect their own Salesforce and each reads the records and fields
     await who.app.forgetErrors();
   }
 
-  // expectOrg runs the app's cron, which nothing does in the test bed, until
   // runCron does what Cloudflare does every five minutes, and the test bed
   // never: it starts a tick. olive's page must be on the app.
   async function runCron() {
@@ -245,7 +247,8 @@ test("members connect their own Salesforce and each reads the records and fields
     expect(status).toBe(200);
   }
 
-  // olive's page offers the Salesforce org with so many members.
+  // expectOrg runs the cron until olive's page offers the Salesforce org with
+  // so many members.
   async function expectOrg(name: string, members: string) {
     await olive.app.openGroup(org.did, "connectors");
     await expect(async () => {
@@ -269,7 +272,10 @@ test("members connect their own Salesforce and each reads the records and fields
     await expect(dialog.getByRole("heading")).toHaveText(title);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(dialog).toHaveCount(0);
-    await olive.page.waitForLoadState("networkidle");
+    // Requests are told of in order: anything Cancel sent comes before this.
+    const later = olive.page.waitForRequest(/\/drizzle\.svg\?later$/);
+    await olive.page.evaluate(() => fetch("/drizzle.svg?later"));
+    await later;
     olive.page.off("request", listen);
     expect(sent).toEqual([]);
   }
