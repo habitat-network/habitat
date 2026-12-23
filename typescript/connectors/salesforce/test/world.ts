@@ -23,7 +23,7 @@ import { Bed, Crash, did } from "./bed.ts";
 export const OPP = "Opportunity";
 export const NAMES = ["anna", "ben", "cat", "dan"];
 /** LastViewedDate is dropped, so it shows only in object records. */
-const HIDEABLE = ["Amount", "Description", "LastViewedDate"];
+export const HIDEABLE = ["Amount", "Description", "LastViewedDate"];
 const NOT_MIRRORED = ["LastViewedDate", "LastReferencedDate"];
 
 /** mulberry32 */

@@ -46,7 +46,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sf_last_poll (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)`,
   // All but until are numbers of the count that questions have. heard: when something was last learned
   // of the object through the connection. answered: the last question about edits that it answered;
-  // told: when such a question last failed, and until: when the next one may be asked.
+  // told: when such a question last failed, and until: when the next one may be asked. asked: the last
+  // such question.
   `CREATE TABLE IF NOT EXISTS sf_heard (
     object TEXT NOT NULL,
     slot INTEGER NOT NULL,
@@ -54,6 +55,7 @@ const SCHEMA = [
     answered INTEGER NOT NULL DEFAULT 0,
     told INTEGER NOT NULL DEFAULT 0,
     until INTEGER NOT NULL DEFAULT 0,
+    asked INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (object, slot)
   ) WITHOUT ROWID`,
 ];
@@ -142,6 +144,15 @@ interface HeardRow {
   answered: number;
   told: number;
   until: number;
+  asked: number;
+}
+
+/** What is to be asked of an object through one connection. */
+interface Wanted {
+  object: string;
+  ids: string[];
+  /** The last question before this. */
+  last: number;
 }
 
 export class SalesforceEdits {
@@ -342,12 +353,12 @@ export class SalesforceEdits {
     const { progress } = store;
     const ready = progress.ready();
     const now = store.now();
-    const wanted = new Map<number, { object: string; ids: string[] }[]>();
+    const wanted = new Map<number, Wanted[]>();
     for (const object of store.objects()) {
       const viewers = this.viewers(object);
       if (viewers.length === 0) continue;
       const rows = this.sql.exec<HeardRow>(
-        "SELECT slot, answered, told, until FROM sf_heard WHERE object = ?",
+        "SELECT slot, answered, told, until, asked FROM sf_heard WHERE object = ?",
         object,
       );
       const heard = new Map(rows.map((h) => [h.slot, h]));
@@ -358,6 +369,9 @@ export class SalesforceEdits {
       const told = Math.max(since, ...others.map((s) => progress.toldAt(s)));
       const isSure = others.length === 0 || able.some((s) => (heard.get(s)?.answered ?? 0) > told);
 
+      const want = (slot: number, ids: string[]) =>
+        this.want(wanted, slot, { object, ids, last: heard.get(slot)?.asked ?? 0 });
+
       for (let again = true; again; ) {
         again = false;
         const waiting = store.waiting(object, WINDOW, stampAt(now - SETTLES_MS));
@@ -365,7 +379,7 @@ export class SalesforceEdits {
         for (const { asked, ids } of waiting) {
           const left = able.filter((slot) => !bits.has(asked, slot));
           if (left.length === 0) done.push(...ids);
-          for (const slot of left) this.want(wanted, slot, object, ids);
+          for (const slot of left) want(slot, ids);
         }
         if (done.length === 0) continue;
         if (isSure) {
@@ -373,33 +387,35 @@ export class SalesforceEdits {
           again = true;
         } else {
           const slot = progress.byTurn(able)[0]!;
-          this.want(wanted, slot, object, done.slice(0, IDS));
+          want(slot, done.slice(0, IDS));
         }
       }
     }
     const slots = progress.byTurn([...wanted.keys()]).slice(0, most);
     return slots.map((slot) => {
       progress.tookTurn(slot);
-      return { slot, ...this.question(), about: this.oneCall(wanted.get(slot)!) };
+      const question = this.question();
+      const about = this.oneCall(wanted.get(slot)!);
+      for (const { object } of about) this.set(object, slot, "asked", question.no);
+      return { slot, ...question, about };
     });
   }
 
-  private want(
-    wanted: Map<number, { object: string; ids: string[] }[]>,
-    slot: number,
-    object: string,
-    ids: string[],
-  ): void {
+  private want(wanted: Map<number, Wanted[]>, slot: number, more: Wanted): void {
     const own = wanted.get(slot) ?? [];
     wanted.set(slot, own);
-    const same = own.find((w) => w.object === object);
-    if (same) same.ids = [...new Set([...same.ids, ...ids])];
-    else own.push({ object, ids: [...ids] });
+    const same = own.find((w) => w.object === more.object);
+    if (same) same.ids = [...new Set([...same.ids, ...more.ids])];
+    else own.push(more);
   }
 
-  /** A list of ids of each object, and more of them if there is room: many of one hold up no other. */
-  private oneCall(all: { object: string; ids: string[] }[]): Check["about"] {
-    const some = all.slice(0, PER_CALL).map((w) => ({ ...w, lists: 1 }));
+  /**
+   * A list of ids of each of five objects, those first that were asked about the longest ago; and more
+   * lists of them if there is room. So however many of some there are, all others have their turn.
+   */
+  private oneCall(all: Wanted[]): Check["about"] {
+    const inTurn = [...all].sort((a, b) => a.last - b.last);
+    const some = inTurn.slice(0, PER_CALL).map((w) => ({ ...w, lists: 1 }));
     let room = PER_CALL - some.length;
     for (const w of some) {
       const more = Math.min(Math.ceil(w.ids.length / IDS) - 1, room);
@@ -413,7 +429,8 @@ export class SalesforceEdits {
    * What a connection answered to a check: what it sees of the object, null when it is sure that it
    * cannot use it, and which of the records it can read. Both are of one call, so the answer is for
    * the view that it has after this. Fields that it gained are left to the next round, which asks
-   * all: that it reads the view it had is right still.
+   * all: that it reads the view it had is right still. But when it gained some in this one, and waits
+   * for the others with that, this is the newer describe and counts instead.
    */
   checked(
     slot: number,
@@ -431,9 +448,13 @@ export class SalesforceEdits {
     store.progress.worked(slot);
     store.worked(slot);
     if (view === null) return store.progress.described(slot, object, null);
-    if (view.hash !== had.hash && !hasMore(view, had)) {
-      store.progress.described(slot, object, view, d);
-    }
+    const gained = store.progress.gainedBy(object, slot);
+    const isNews = gained
+      ? JSON.stringify(view) !== JSON.stringify(gained)
+      : view.hash !== had.hash && !hasMore(view, had);
+    if (isNews) store.progress.described(slot, object, view, d);
+    // Only the names of the fields that are not mirrored can differ from what we know.
+    else store.setView(slot, object, { ...view, hash: had.hash, fields: had.fields });
     if (store.answered(slot, object, ids, rows, asked.at) > 0) store.progress.lose(object);
     this.heard(object, slot);
     this.set(object, slot, "answered", asked.no);

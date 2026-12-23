@@ -7,6 +7,7 @@ import { PearError } from "@habitat-network/connector-sdk";
 import { bits } from "../src/bits.ts";
 import { refreshConnections } from "../src/connections.ts";
 import { checkStep, pollStep } from "../src/poll.ts";
+import { roundStep } from "../src/rounds.ts";
 import type { Run } from "../src/run.ts";
 import { Bed, Crash } from "./bed.ts";
 
@@ -17,6 +18,9 @@ const QUARTER = 15 * MINUTE;
 const HOUR = 60 * MINUTE;
 const LIMIT = { match: /composite/, status: 403, code: "REQUEST_LIMIT_EXCEEDED" };
 const DOWN = { match: /composite/, status: 500, code: "UNKNOWN_EXCEPTION" };
+const SIGNED_OUT = { match: /composite/, status: 401, code: "INVALID_SESSION_ID" };
+const NO_API = { match: /composite/, status: 403, code: "API_DISABLED_FOR_ORG" };
+const API_OFF = { ...NO_API, code: "API_CURRENTLY_DISABLED" };
 
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
 
@@ -354,6 +358,7 @@ describe("a check", () => {
   for (const [how, trouble] of [
     ["is told to wait", LIMIT],
     ["fails", DOWN],
+    ["has its session refused", SIGNED_OUT],
   ] as const) {
     it(`takes the record from a connection that ${how}, until the next round`, async () => {
       const bed = setup("anna", "ben", "cat");
@@ -380,6 +385,9 @@ describe("a check", () => {
   for (const [how, trouble] of [
     ["says that the limit is reached", LIMIT],
     ["fails", DOWN],
+    ["refuses the session", SIGNED_OUT],
+    ["says that the API is not for the org", NO_API],
+    ["says that the API is off now", API_OFF],
   ] as const) {
     it(`takes the record from nobody when Salesforce ${how} for all after some`, async () => {
       const names = ["anna", "ben", "cat", "dan", "eve", "fay"];
@@ -544,6 +552,123 @@ describe("a check", () => {
     expect(bed.store.spaces()).toHaveLength(1);
     await bed.round();
     expect(amounts(bed, "ben", id!)).toEqual([0]);
+  });
+
+  /**
+   * All gain Amount and Description. In a round anna and ben are described, and wait for cat. Then
+   * fields are hidden from ben again, a record is edited, and a check asks them all.
+   */
+  async function gainedAndHidden(...hidden: string[]) {
+    const all = ["anna", "ben", "cat"];
+    const bed = setup(...all);
+    const both = ["Amount", "Description"];
+    const hide = (n: string, fields: string[], on: boolean) =>
+      fields.forEach((f) => bed.sf.hideField(OPP, f, bed.user(n), on));
+    for (const n of all) hide(n, both, true);
+    const [id] = [0, 1].map((n) =>
+      bed.record(OPP, { Name: `${n}`, Amount: n, Description: `${n}` }, ...all),
+    ) as [string, string];
+    await listed(bed);
+    for (const n of all) hide(n, both, false);
+    await refreshConnections(bed.run(), bed.sources);
+    bed.store.progress.beginRound();
+    for (let i = 0; i < 2; i++) await roundStep(bed.run(), 1);
+    const waiting = bed.sql.exec("SELECT slot FROM sf_listings WHERE gained IS NOT NULL");
+    expect(waiting).toHaveLength(2);
+    hide("ben", hidden, true);
+    bed.clock += MINUTE;
+    bed.sf.edit(id, { Amount: 777, Description: "777" });
+    const seen = new Set<unknown>();
+    watch(bed, () => {
+      for (const v of bed.reads("ben", id)) for (const f of hidden) seen.add(v[f]);
+    });
+    await poll(bed);
+    for (let i = 0; i < 2; i++) {
+      await bed.settle();
+      await steps(bed);
+    }
+    expect(bed.reads("anna", id)).toMatchObject([{ Amount: "777", Description: "777" }]);
+    expectSound(bed);
+    return { seen: [...seen], reads: bed.reads("ben", id) };
+  }
+
+  it("overrules an older describe that a gained field waits with", async () => {
+    const { seen, reads } = await gainedAndHidden("Amount", "Description");
+    expect(seen).toEqual([undefined]);
+    expect(reads).toHaveLength(1);
+  });
+
+  it("overrules it also when some of what was gained is still there", async () => {
+    const { seen, reads } = await gainedAndHidden("Amount");
+    expect(seen).toEqual([undefined]);
+    expect(reads).toMatchObject([{ Description: "777" }]);
+  });
+
+  it("takes the name of a hidden field that is not mirrored out of the object record", async () => {
+    const bed = setup("anna", "ben");
+    const THING = "Thing__c";
+    bed.sf.addObject({
+      name: THING,
+      fields: [
+        { name: "Name", type: "string" },
+        { name: "Tax__c", type: "currency", calculated: true },
+      ],
+    });
+    bed.store.setObjects([THING]);
+    const id = bed.record(THING, { Name: "a" }, "anna", "ben");
+    await listed(bed);
+    const names = () =>
+      bed.reads("ben", THING).flatMap((v) => (v.fields as { name: string }[]).map((f) => f.name));
+    expect(names()).toContain("Tax__c");
+    bed.sf.hideField(THING, "Tax__c", bed.user("ben"));
+    bed.sf.edit(id, { Name: "b" });
+    await poll(bed);
+    expect(bed.reads("ben", id)).toMatchObject([{ Name: "b" }]);
+    expect(names()).toContain("Name");
+    expect(names()).not.toContain("Tax__c");
+  });
+
+  it("does so also while the member waits with a gained field", async () => {
+    const bed = setup("anna", "ben");
+    await listed(bed);
+    const { edits, progress } = bed.store;
+    const [had] = bed.store.views(OPP);
+    const [anna, ben] = [bed.slotOf("anna"), bed.slotOf("ben")];
+    const more = { hash: "more", fields: [...had!.fields, "Z"], dropped: ["Body", "Tax"] };
+    const d = { name: OPP, fields: more.fields.map((name) => ({ name, type: "string" })) } as never;
+    progress.beginRound();
+    progress.described(anna, OPP, more, d);
+    edits.checked(anna, OPP, edits.question(), [], [], { ...more, dropped: ["Body"] }, d);
+    progress.described(ben, OPP, more, d);
+    expect(bed.store.views(OPP)).toMatchObject([{ hash: "more", dropped: ["Body"] }]);
+  });
+
+  it("takes the objects in turns", async () => {
+    const bed = setup("anna");
+    const objects = Array.from({ length: 7 }, (_, i) => `Thing${i}__c`);
+    for (const name of objects) {
+      bed.sf.addObject({ name, fields: [{ name: "Name", type: "string" }] });
+    }
+    bed.store.setObjects(objects);
+    await listed(bed);
+    for (const o of objects.slice(0, 5)) {
+      const many = Array.from({ length: 1000 }, () => ({ Name: "x" }));
+      for (const id of bed.sf.addRecords(o, many)) bed.share(id, "anna");
+    }
+    for (const o of objects.slice(5)) bed.record(o, { Name: "a" }, "anna");
+    bed.clock += MINUTE;
+    bed.store.edits.beginPoll();
+    while (!(await pollStep(bed.run())));
+    bed.sf.requests.length = 0;
+    const asked = async () => {
+      const from = bed.sf.requests.length;
+      await checkStep(bed.run());
+      const all = bed.sf.requests.slice(from).flatMap((r) => r.soql.filter(isCheck));
+      return objects.filter((o) => all.some((q) => q.includes(`FROM ${o} `)));
+    };
+    expect(await asked()).toEqual(objects.slice(0, 5));
+    expect(await asked()).toEqual([...objects.slice(0, 3), ...objects.slice(5)]);
+    expect(await asked()).toEqual(objects.slice(0, 5));
   });
 
   it("shows other objects' edits though one has thousands", async () => {

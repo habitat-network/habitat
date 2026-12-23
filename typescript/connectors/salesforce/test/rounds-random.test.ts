@@ -2,8 +2,9 @@
 // few steps of one, in any order. Salesforce has the connector's clock, and stamps of whole seconds;
 // it is changed also while it is asked. Answers come a second time, late. Listings fail part way, or
 // are told that their place is not known any more; connections are refused for a tick, end, and come
-// back; the org's calls run out; pear says that no connection may be used; hours pass, so that
-// readers grow old.
+// back; a field is hidden from everyone, shown to all, and hidden from one again while the others
+// are still asked; the org's calls run out; pear says that no connection may be used; hours pass, so
+// that readers grow old.
 //
 // Some faults last for days: a connection that is told to wait or fails, one to another org too, an
 // outage of pear, and ticks that do not come.
@@ -33,7 +34,7 @@ import "./quiet.ts";
 import { did } from "./bed.ts";
 import { SalesforceClient } from "../src/source.ts";
 import { FakeSalesforce } from "../src/testing/fake-salesforce.ts";
-import { lateKey, NAMES, namesOf, OPP, versionOf, World } from "./world.ts";
+import { HIDEABLE, lateKey, NAMES, namesOf, OPP, versionOf, World } from "./world.ts";
 
 // More of them: BLOCKS=60 SEEDS=10 npx vitest run test/rounds-random
 const BLOCKS = Number(process.env.BLOCKS ?? 3);
@@ -75,6 +76,13 @@ class Rounds extends World {
   private readonly again: (() => void)[] = [];
   /** How many of those changed anything. */
   private twice = 0;
+  /** By slot: when it last failed, or answered a check, by the count of questions. */
+  private readonly failedAt = new Map<number, number>();
+  private readonly answeredAt = new Map<number, number>();
+  /** How often a record was taken from someone though nobody had answered after they failed. */
+  private unproven = 0;
+  /** The field that is hidden from everyone, or was and is shown to all since this step began. */
+  private swing?: { field: string; shown: boolean };
   /** What polls found, as "<record> <stamp>". */
   private readonly polled = new Set<string>();
   /** Edits that a poll saw, and of which it was checked who reads them. */
@@ -158,11 +166,12 @@ class Rounds extends World {
     if (this.r.chance(0.1)) this.again.push(answer);
   }
 
-  /** One of those comes, and changes nothing of who reads what. */
+  /** One of those comes, and changes nothing of who reads or sees what, or is still to be asked. */
   private comeLate(): void {
     const { bed, again, r } = this;
     if (again.length === 0) return;
-    const now = () => JSON.stringify(bed.sql.exec("SELECT * FROM sf_records ORDER BY object, id"));
+    const tables = ["sf_records", "sf_slot_views", "sf_listings"];
+    const now = () => JSON.stringify(tables.map((t) => bed.sql.exec(`SELECT * FROM ${t}`)));
     const before = now();
     again.splice(r.below(again.length), 1)[0]!();
     // Not thrown here, where it would pass for a failure of Salesforce.
@@ -184,15 +193,80 @@ class Rounds extends World {
     this.remember();
   }
 
+  private hideField(field: string, name: string, on: boolean): void {
+    this.bed.sf.hideField(OPP, field, this.bed.user(name), on);
+    if (on) this.hidden.add(`${name} ${field}`);
+    else this.hidden.delete(`${name} ${field}`);
+  }
+
+  /** Between two steps: a field is hidden from everyone, or shown to all. */
+  private swingOver(): void {
+    const { r, swing } = this;
+    if (swing?.shown) this.swing = undefined;
+    else if (swing ? r.chance(0.4) : r.chance(0.2)) {
+      this.swing = { field: swing?.field ?? r.pick(HIDEABLE), shown: !!swing };
+      for (const name of NAMES) this.hideField(this.swing.field, name, !swing);
+      this.remember();
+    }
+  }
+
+  /** Some were told that they see it now, and one of them does not any more. Then come edits. */
+  private swingBack(): void {
+    const { bed, r, swing } = this;
+    const rows = bed.sql.exec<{ slot: number }>(
+      "SELECT slot FROM sf_listings WHERE gained IS NOT NULL ORDER BY slot",
+    );
+    const told = rows.map((row) => this.nameOf(row.slot));
+    this.hideField(swing!.field, r.pick(told.length > 0 ? told : NAMES), true);
+    this.swing = undefined;
+    this.remember();
+    for (const x of this.records()) {
+      if (r.chance(0.5)) bed.sf.edit(x.id, versionOf(++this.edits));
+    }
+    this.remember();
+    bed.clock += 15_000;
+    bed.store.edits.beginPoll();
+  }
+
   /** Notes what the checks of edited records say. */
   private noteChecks(): void {
-    const { store } = this.bed;
+    const { bed } = this;
+    const { store } = bed;
     const { edits } = store;
     const { checked } = edits;
     const { giveUpOn } = store;
+    const { progress } = store;
+    const number = () =>
+      bed.sql.exec<{ value: number }>("SELECT value FROM sf_counters WHERE name = 'question'")[0]
+        ?.value ?? 0;
+    const { limited, putAside } = progress;
+    const { checkFailed } = edits;
+    progress.limited = (slot, seconds) => {
+      this.failedAt.set(slot, number());
+      limited.call(progress, slot, seconds);
+    };
+    progress.putAside = (slot) => {
+      this.failedAt.set(slot, number());
+      putAside.call(progress, slot);
+    };
+    edits.checkFailed = (slot, object) => {
+      this.failedAt.set(slot, number());
+      checkFailed.call(edits, slot, object);
+    };
     store.giveUpOn = (object, slots, ids) => {
       for (const slot of slots) {
         for (const id of ids) {
+          // Only who had not answered is given up on.
+          const [x] = bed.sql.exec<{ asked: string; waits: number }>(
+            "SELECT asked, flags >= 2 AS waits FROM sf_records WHERE object = ? AND id = ?",
+            object,
+            id,
+          );
+          if (!x?.waits || bits.has(x.asked, slot)) continue;
+          const proof = [...this.answeredAt].some(
+            ([other, no]) => !slots.includes(other) && no > (this.failedAt.get(slot) ?? 0),
+          );
+          if (!proof) this.unproven++;
           this.givenUp.add(`${slot} ${id}`);
           this.listings.get(slot)?.ids.delete(id);
         }
@@ -202,6 +276,7 @@ class Rounds extends World {
     edits.checked = (slot, object, asked, ids, rows, view, d) => {
       const answer = () => checked.call(edits, slot, object, asked, ids, rows, view, d);
       this.comesAgain(answer);
+      if (!edits.isLate(object, slot, asked)) this.answeredAt.set(slot, asked.no);
       if (view && !edits.isLate(object, slot, asked)) {
         this.sawFields(slot, view.fields);
         for (const x of rows) this.checked.set(this.checkKey(slot, x), view.fields);
@@ -245,8 +320,10 @@ class Rounds extends World {
         if (this.wasShown(reader, rkey, value)) continue;
         const version = `${reader} ${rkey} ${value.Name}`;
         if (!this.shown.has(version)) continue;
-        const known = this.fields.get(slots.get(reader) ?? -1) ?? [];
-        if (known[0] && this.checked.get(version) === known[0]) continue;
+        const all = this.fields.get(slots.get(reader) ?? -1) ?? [];
+        // What was named before the question about this version is no excuse for it.
+        const from = all.indexOf(this.checked.get(version)!);
+        const known = from < 0 ? all : all.slice(0, from);
         if (!known.some((fields) => names.every((name) => fields.includes(name)))) continue;
         still.add(lateKey(reader, rkey, value));
       }
@@ -388,7 +465,17 @@ class Rounds extends World {
     const { progress } = bed.store;
     await refreshConnections(run, bed.sources);
     const round = progress.round();
-    if (!round || (round.finishedAt !== undefined && r.chance(0.6))) progress.beginRound();
+    const isShown = !!this.swing?.shown;
+    if (!round || (round.finishedAt !== undefined && (isShown || r.chance(0.6)))) {
+      progress.beginRound();
+    }
+    if (isShown) {
+      // One is asked at a time, and not all of them, before that is over.
+      for (let n = 1 + r.below(3); n > 0; n--) await roundStep(run, 1);
+      this.swingBack();
+      while (r.chance(0.9) && !((await pollStep(run)) && (await checkStep(run))));
+      for (let n = r.below(16); n > 0; n--) await roundStep(run, 2);
+    }
     if (r.chance(0.6)) bed.store.edits.beginPoll();
     const kinds = [pollStep, checkStep, (own: Run) => roundStep(own, 1 + r.below(3))];
     // One of them may have nothing to do when the next has.
@@ -420,6 +507,7 @@ class Rounds extends World {
     }
     for (const name of bed.trouble.keys()) if (r.chance(0.12)) bed.trouble.delete(name);
     for (let n = r.below(3); n > 0; n--) this.change();
+    this.swingOver();
     for (const name of bed.signedOut) if (r.chance(0.4)) bed.signedOut.delete(name);
     if (r.chance(0.3)) bed.refusal = undefined;
     if (r.chance(0.4)) this.upset();
@@ -436,7 +524,7 @@ class Rounds extends World {
       bed.store.connections().map((c) => [c.slot, c.member.replace("did:plc:", "")]),
     );
     this.visible = new Map(viewers.map((slot) => [slot, this.seenBy(slot)]));
-    const isOwn = r.chance(0.7);
+    const isOwn = !this.swing?.shown && r.chance(0.7);
     const work = isOwn
       ? () => this.ownTick()
       : () => this.tick(this.limitedRun(), 1 + r.below(16));
@@ -539,6 +627,7 @@ class Rounds extends World {
     expect(bed.store.owedPlacings(), at).toEqual([]);
     expect(bed.store.lots(OPP, "changed"), at).toEqual([]);
     expect(this.twice, `${at}: answers that counted twice`).toBe(0);
+    expect(this.unproven, `${at}: given up on without need`).toBe(0);
   }
 
   /**

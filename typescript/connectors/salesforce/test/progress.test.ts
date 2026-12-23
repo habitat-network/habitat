@@ -464,6 +464,27 @@ describe("a field gained", () => {
     expect(w.store.spaces(OBJ)).toMatchObject([{ id: space.id, view: FULL.hash }]);
   });
 
+  it("does not count an older describe of one who is to be asked again", () => {
+    const w = setup(["a", "b", "c"]);
+    for (const slot of [0, 1, 2]) see(w, slot, LESS);
+    w.progress.beginRound();
+    see(w, 0, FULL);
+    see(w, 1, FULL);
+    // Something said that a sees something else by now.
+    w.progress.describeSoon(0, OBJ);
+    see(w, 2, FULL);
+    expect(hashOf(w.store, 0)).toBe(LESS.hash);
+    see(w, 0, LESS);
+    for (let i = 0; i < 3; i++) {
+      for (const t of w.progress.nextTurns(3)) if ("ask" in t) see(w, t.slot, t.slot ? FULL : LESS);
+    }
+    expect([0, 1, 2].map((slot) => hashOf(w.store, slot))).toEqual([
+      LESS.hash,
+      FULL.hash,
+      FULL.hash,
+    ]);
+  });
+
   it("splits the view when one does not gain it, or cannot be asked", () => {
     for (const other of ["same", "fails", "ends", "aside"]) {
       const w = setup(["a", "b"]);

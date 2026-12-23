@@ -46,7 +46,8 @@ const SCHEMA = [
   // until then nothing else is asked through it. until: when it may be asked again, after it ended or
   // its session was refused, or it was told to wait; tries: how often it ended since it last worked.
   // limited: 1 from when Salesforce told it to wait until it answers it something else; told: when it
-  // last did, by the count of questions (edits.ts). turn: when it was last its turn, on a counter.
+  // last did, or refused its session, by the count of questions (edits.ts). turn: when it was last
+  // its turn, on a counter.
   `CREATE TABLE IF NOT EXISTS sf_links (
     slot INTEGER PRIMARY KEY,
     account TEXT,
@@ -182,6 +183,7 @@ export type ProgressHooks =
   | "lose"
   | "toPlace"
   | "toldAt"
+  | "gainedBy"
   | "byTurn"
   | "tookTurn";
 
@@ -346,8 +348,9 @@ export class SalesforceProgress {
   /** Nothing is asked through the connection for a while: its session was refused, which may pass. */
   putAside(slot: number): void {
     this.sql.exec(
-      "UPDATE sf_links SET until = ? WHERE slot = ?",
+      "UPDATE sf_links SET until = ?, told = ? WHERE slot = ?",
       this.store.now() + REFUSED_MS,
+      this.store.nextNumber("question"),
       slot,
     );
   }
@@ -542,12 +545,21 @@ export class SalesforceProgress {
     }
   }
 
-  /** The view each of these gained, if any, and whether it is still to be asked. */
+  /** The view that it was last told it has, which has more fields, while it waits for the others. */
+  gainedBy(object: string, slot: number): View | undefined {
+    const gained = this.row(object, slot)?.gained;
+    return gained ? (JSON.parse(gained) as View) : undefined;
+  }
+
+  /**
+   * The view each of these gained, if any, and whether it is still to be asked. Of one that is to be
+   * described anew none: what it was told before does not count any more.
+   */
   private gainers(object: string, slots: number[]) {
     const ready = this.ready();
     return slots.map((slot) => {
       const row = this.row(object, slot);
-      const view = row?.gained ? (JSON.parse(row.gained) as View) : undefined;
+      const view = row?.ask === 0 ? this.gainedBy(object, slot) : undefined;
       return { slot, view, ready: ready.has(slot), asked: row?.ask === 1 && ready.has(slot) };
     });
   }
@@ -947,7 +959,7 @@ export class SalesforceProgress {
 
   // ---- For edits.ts ---------------------------------------------------------
 
-  /** When Salesforce last told the connection to wait, by the count of questions. */
+  /** When Salesforce last told it to wait or refused its session, by the count of questions. */
   toldAt(slot: number): number {
     const [l] = this.sql.exec<{ told: number }>("SELECT told FROM sf_links WHERE slot = ?", slot);
     return l?.told ?? 0;
