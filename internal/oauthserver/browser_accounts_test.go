@@ -1,12 +1,15 @@
 package oauthserver
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm/logger"
 
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 )
@@ -172,4 +175,50 @@ func TestPutAccountConcurrentPeople(t *testing.T) {
 		_, err := s.deleteAccount(t.Context(), testBrowserA, "")
 		require.NoError(t, err)
 	}
+}
+
+// capturedLog is a gorm log writer that keeps what it was given.
+type capturedLog struct{ strings.Builder }
+
+func (l *capturedLog) Printf(format string, args ...any) {
+	fmt.Fprintf(&l.Builder, format, args...)
+}
+
+// pear opens its database with gorm's default logger, which writes a slow or
+// failed query with its values filled in. The BrowserID must not be in them.
+func TestAccountQueriesDoNotLogTheBrowserID(t *testing.T) {
+	s := newAccountStore(t)
+	log := &capturedLog{}
+	// Info logs every query, so this covers the slow ones too.
+	s.db.Logger = logger.New(log, logger.Config{LogLevel: logger.Info})
+	// Past the limit, so the delete of the oldest rows runs too.
+	queries := func() []error {
+		var errs []error
+		for i := range maxSignedIn + 1 {
+			did := syntax.DID(fmt.Sprintf("did:plc:person%d", i))
+			errs = append(errs, s.putAccount(
+				t.Context(), testBrowserA, did, signInStart.Add(time.Duration(i)*time.Second),
+			))
+		}
+		_, listErr := s.listAccounts(t.Context(), testBrowserA, signInStart)
+		_, deleteErr := s.deleteAccount(t.Context(), testBrowserA, "")
+		return append(errs, listErr, deleteErr)
+	}
+
+	for _, err := range queries() {
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.db.Migrator().DropTable(&browserAccount{}))
+	for _, err := range queries() {
+		require.Error(t, err)
+	}
+
+	for _, statement := range []string{"INSERT INTO", "SELECT *", "DELETE FROM"} {
+		require.Contains(t, log.String(), statement)
+	}
+	require.NotContains(t, log.String(), string(testBrowserA))
+
+	// The same logger does write the values of a query that isn't kept quiet.
+	require.Error(t, s.db.Where("browser_id = ?", testBrowserA).Find(&[]browserAccount{}).Error)
+	require.Contains(t, log.String(), string(testBrowserA))
 }
