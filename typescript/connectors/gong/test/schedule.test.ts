@@ -1140,10 +1140,33 @@ describe("the passes of the first sync", () => {
     expect(t.store.status().firstSyncDone).toBe(true);
   });
 
+  it("look once more for those linked just before backfill ended", async () => {
+    const gong = company();
+    const t = setup(
+      {
+        people: { run: peoplePass },
+        tasks: { share: 1, everyMs: HOUR, run: tasksPass },
+        firstTasks: { ...POOL, everyMs: HOUR, run: firstTasksPass },
+        backfill: { ...POOL, everyMs: Infinity, requests: 1, steps: 45 },
+      },
+      gong,
+    );
+    t.h.state.setIdentities({ all: did("all") });
+    await t.send(poll());
+    expect(t.store.pass("firstTasks").run).toBeUndefined();
+    t.h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
+    t.wait(5 * MINUTE);
+    await t.send(poll());
+    // At once, so that the first sync is not an hour longer for it.
+    expect(t.store.taskLists().map((list) => list.user).sort()).toEqual(["all", "m1", "r1"]);
+    expect(t.store.status().firstSyncDone).toBe(true);
+  });
+
   it("take back an error left by the last run", async () => {
     let runs = 0;
     const run = async (): Promise<Step> => {
-      if (++runs === 2) throw new Error("pear failed");
+      // Again as backfill ends, when it is run once more.
+      if (++runs === 2 || runs === 3) throw new Error("pear failed");
       return { done: true };
     };
     const firstTasks = { ...POOL, everyMs: HOUR, run };
@@ -1153,12 +1176,16 @@ describe("the passes of the first sync", () => {
     t.wait(HOUR);
     await t.tick();
     expect(t.pass("firstTasks")!.error).toBe("pear failed");
+    // Backfill has ended, but what that run was to read is not read yet.
+    expect(t.store.pass("backfill").finishedAt).toBeDefined();
+    expect(t.store.status().firstSyncDone).toBe(false);
     t.wait(HOUR);
     await t.tick();
     expect(t.pass("firstTasks")!.error).toBeUndefined();
+    expect(t.store.status().firstSyncDone).toBe(true);
     t.wait(DAY);
     await t.tick();
-    expect(runs).toBe(3);
+    expect(runs).toBe(4);
   });
 });
 

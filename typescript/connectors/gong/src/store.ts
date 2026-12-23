@@ -138,7 +138,7 @@ const SCHEMA = [
     PRIMARY KEY (pass, month)
   )`,
   // A user's tasks in a workspace: when they were last asked for, and when that last came to an
-  // end, in ms. That is earlier when some were held back, and 0 when it never did. error: how the
+  // end, in ms. That is earlier when pear held some back, and 0 when it never did. error: how the
   // last request failed.
   `CREATE TABLE IF NOT EXISTS gong_task_lists (
     user TEXT NOT NULL,
@@ -173,8 +173,7 @@ const DAY = 24 * 60 * MINUTE;
 /** The counter with the day Gong first said that the company has no Gong Engage. */
 const COMPANY_REFUSED = "companyRefusedOn";
 
-/** The passes that make up the first sync, and the counter set once it is over. */
-const FIRST_SYNC: PassName[] = ["firstTasks", "backfill"];
+/** The counter set once the first sync is over. */
 const FIRST_SYNC_OVER = "firstSyncOver";
 
 /** The group's lease a tick runs under, and how long it lasts unless renewed. */
@@ -281,7 +280,7 @@ export interface TaskList {
   user: string;
   workspace: string;
   askedAt: number;
-  /** The same, but for one of which some were held back. */
+  /** The same, but for one of which pear held some back. */
   readAt: number;
   error: string | null;
 }
@@ -1177,7 +1176,7 @@ export class GongStore {
     );
   }
 
-  /** held: some of them could not be written yet. */
+  /** held: some of them could not be written or taken out yet; the list keeps its place. */
   askedTasks(user: string, workspace: string, how: { held?: boolean; error?: string } = {}): void {
     const now = this.now();
     this.sql.exec(
@@ -1346,12 +1345,19 @@ export class GongStore {
       name,
       JSON.stringify(row),
     );
-    const isOver = ({ finishedAt, run }: PassRow) => finishedAt !== undefined && !run;
-    if (FIRST_SYNC.every((pass) => isOver(this.pass(pass)))) this.setCounter(FIRST_SYNC_OVER, 1);
+    const calls = this.endOf("backfill");
+    const tasks = this.endOf("firstTasks");
+    if (calls && tasks && tasks >= calls) this.setCounter(FIRST_SYNC_OVER, 1);
     if (settled !== undefined) {
       this.sql.exec("DELETE FROM gong_due WHERE pass = ? AND seq <= ?", name, settled);
     }
     return true;
+  }
+
+  /** When the pass last ended, unless it is under way again, or failed since. */
+  private endOf(name: PassName): number | undefined {
+    const { finishedAt, run, error } = this.pass(name);
+    return run || error !== undefined ? undefined : finishedAt;
   }
 
   /**
@@ -1418,8 +1424,9 @@ export class GongStore {
   }
 
   /**
-   * Whether some pass of the first sync has not ended once, or has gone on since then without a
-   * break. Once over it stays so, also when backfill runs again for an earlier date.
+   * Whether backfill has not ended, or firstTasks has not ended since then without an error: until
+   * it did, lists of users linked meanwhile may be left. Once over it stays so, also when backfill
+   * runs again for an earlier date.
    */
   firstSyncOpen(): boolean {
     return this.counter(FIRST_SYNC_OVER) === undefined;

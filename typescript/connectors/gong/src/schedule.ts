@@ -269,8 +269,7 @@ async function runDue(
       const row = rows.get(p.name)!;
       if (!hasPeople && p.name !== "people") return false;
       if (outOfShare.has(p.name)) return false;
-      // After an error once more, though there is nothing to do: it would stay in status.
-      if (p.firstSync && p.everyMs < Infinity && !isOpen && !row.error) return false;
+      if (repeats(p) && !isOpen) return false;
       return isDue(p, row, marks[p.name], clock(), spent[p.name] ?? 0);
     };
     const first = passes.find(canRun);
@@ -340,6 +339,10 @@ async function runDue(
       const unread = step.error?.slice(0, MAX_ERROR);
       const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next, unread };
       await save(name, { ...ended, ...turn }, run.mark);
+      // Now, not in an hour: the first sync is over once they found nothing left.
+      if (pass.firstSync && !repeats(pass)) {
+        for (const other of firstSync.filter(repeats)) await store.makeDue(other.name);
+      }
     } else {
       const { finishedAt, tookMs, today, unread } = row;
       const kept = { finishedAt, tookMs, requests: row.requests, today, unread, lost };
@@ -350,6 +353,9 @@ async function runDue(
     if (name === "people") await queueApply(outer, store);
   }
 }
+
+/** A pass of the first sync that runs again and again until that is over. */
+const repeats = (pass: ScheduledPass) => pass.firstSync === true && pass.everyMs < Infinity;
 
 /** mark: when it was last made due, if it was; a number that only grows. */
 function isDue(

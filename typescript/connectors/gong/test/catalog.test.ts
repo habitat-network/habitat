@@ -1369,6 +1369,78 @@ describe("the first sync of tasks", () => {
     expect(t.held("task")).toHaveLength(1);
   });
 
+  it.each([
+    ["backfill failed since", { finishedAt: 1, error: "no" }, { finishedAt: 2 }],
+    ["backfill runs again", { finishedAt: 1, run: {} }, { finishedAt: 2 }],
+    ["it ended before backfill", { finishedAt: 2 }, { finishedAt: 1 }],
+    ["it failed since", { finishedAt: 1 }, { finishedAt: 2, error: "no" }],
+  ])("is not over while %s", async (_, backfill, firstTasks) => {
+    const t = await setup();
+    t.endFirstSync([]);
+    const tick = t.store.beginTick()!;
+    const save = (name: string, row: object) => t.store.savePass(tick, name, row);
+    save("backfill", backfill);
+    save("firstTasks", firstTasks);
+    expect(t.store.firstSyncOpen()).toBe(true);
+    save("backfill", { finishedAt: 3 });
+    save("firstTasks", { finishedAt: 3 });
+    expect(t.store.firstSyncOpen()).toBe(false);
+  });
+
+  it("is followed by tasks trying a removal that pear failed again the next day", async () => {
+    const t = await setup(company());
+    const all = ["m1", "r1", "r2", "vp", ...(await t.addWithout(16))];
+    t.engage(...all);
+    t.link(...all);
+    for (const userId of all) t.gong.addTask({ userId });
+    await t.run(tasksPass);
+    // The oldest of them, that goes to the back of a round of 5 days once read.
+    const [moved] = t.gong.tasks;
+    moved!.userId = "left";
+    t.onPoint((when, what) => {
+      if (when !== "before" || what !== "deleteRecords") return;
+      t.onPoint(() => {});
+      throw new PearError(503, "HTTP503");
+    });
+    t.allow(4);
+    await t.nextDay(tasksPass);
+    expect(t.of("task", moved!.id)).toEqual(dids("m1"));
+    t.allow(4);
+    await t.nextDay(tasksPass);
+    expect(t.held("task")).not.toContain(moved!.id);
+  });
+
+  it("is followed by tasks whose rounds some that pear always refuses don't stop", async () => {
+    const t = await setup(company());
+    const all = ["m1", "r1", "r2", "vp", ...(await t.addWithout(16))];
+    t.engage(...all);
+    t.link(...all);
+    for (const userId of all) t.gong.addTask({ userId });
+    await t.run(tasksPass);
+    const bad = ["m1", "r1", "r2"];
+    for (const task of t.gong.tasks) task.title = "New";
+    let user = "";
+    t.onRequest((_, body) => void (user = body.filter.userId));
+    t.onPoint((when, what) => {
+      if (when !== "before" || what !== "putRecords" || !bad.includes(user)) return;
+      throw new PearError(400, "InvalidRequest");
+    });
+    t.taskLists();
+    const asked: string[] = [];
+    for (let day = 0; day < 5; day++) {
+      t.allow(7);
+      await t.nextDay(tasksPass);
+      const lists = t.taskLists();
+      // Each once a day at most, though before all others.
+      expect(new Set(lists).size).toBe(lists.length);
+      asked.push(...lists);
+    }
+    // 17 others, at the 4 a day that are left.
+    expect(new Set(asked).size).toBe(all.length);
+    const titles = Object.values(t.records(`${NS}.task`)).map((task) => task.title);
+    expect(titles.filter((title) => title === "New")).toHaveLength(17);
+  });
+
   it("still reads those again a day later while it is open", async () => {
     const t = await setup(company());
     t.endFirstSync([]);

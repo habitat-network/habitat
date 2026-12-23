@@ -532,8 +532,8 @@ async function listsOf({ ctx, store }: PassRun) {
 }
 
 /**
- * Asks for one list, and keeps when, also when Gong or pear refuses it: asked first again, it would
- * hold up all those after it. Gives how it failed, if it did.
+ * Asks for one list, and keeps when, also when Gong or pear refuses it: asked again at once, it
+ * would hold up all those after it. Gives how it failed, if it did.
  */
 async function readList(
   run: PassRun,
@@ -548,6 +548,8 @@ async function readList(
   } catch (err) {
     if (!isGongs(err) && !isAboutRecords(err)) throw err;
     if (!isGongs(err) || !isWarnedOf(err, `tasks of ${name}`)) error = err.message;
+    // Something may be left that is to go: it must not wait for a whole round.
+    held = isAboutRecords(err);
   }
   await run.store.askedTasks(user, workspace, { held, error });
   return error;
