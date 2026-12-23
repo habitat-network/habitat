@@ -907,3 +907,92 @@ the code; 82 onward come from building it.
        replaced by a poll only 15 minutes after its last step;
      - the settle is still one queue message: it reads what the sync
        found in one state call and must finish within one invocation.
+
+## Gong (2026-12-23)
+
+Design: `docs/superpowers/specs/2026-12-22-gong-connector-design.md`.
+
+### Before a deploy
+
+141. **Pear is deployed before the app.** It now answers a group session it
+     refuses with `NotAuthorized`, where it said `SpaceNotFound`. The
+     connector takes `SpaceNotFound` as "make the space again", so with an
+     older pear it does that, and writes the space's records again, whenever
+     it is refused. The space types and permission sets are new too, and a
+     group session gets them only from a pear that has them (101).
+142. **The Worker needs a paid Cloudflare plan.** A tick makes one to a few
+     thousand calls to pear and its Durable Object, near the default limit of
+     10,000 subrequests with full pages, so `limits.subrequests` is 50,000. A
+     free plan allows 50. The limit holds for every invocation of the app.
+143. **Four queues have to exist:** `connector-gong-access`,
+     `connector-gong-content`, and the `-dlq` of each. `APP_CONNECTORS` lists
+     only Slack in `wrangler.jsonc`: Gong stays off until a deployment adds
+     `gong`. Pear needs Habitat's Gong client
+     (`HABITAT_CREDENTIAL_GONG_CLIENT_ID` and `_SECRET`), registered at Gong
+     with every scope of pear's `gong.io` provider.
+
+### Not tested against a real Gong account
+
+144. **Everything ran against a fake written from Gong's API reference.** What
+     the reference leaves open, and what the connector does either way:
+     - whether scorecards refuse a date after today: then it asks again up to
+       today at UTC-12, and tries the longer range again after 30 days;
+     - whether coaching refuses a deactivated manager: after refusals on 5
+       days the month is taken as read;
+     - the company's time zone: listings by day ask for a day more on both
+       sides;
+     - the real size of pages with content, and so how often the 5 MB of
+       pear's proxy is passed. Then it asks in smaller parts, and a single
+       call or transcript above it is left without that content;
+     - whether permission profiles say what Gong's own pages allow. Compare a
+       few people's calls in both before a company relies on it.
+145. **How long changes take was calculated or simulated.** At 200 users: an
+     hour for a profile or manager, 4 hours for a call of the last month made
+     private, a day for an older one, 1 to 2 days for a scorecard hidden on
+     an old call. At 2,000 users, with 200 calls each a year: 2 to 3 hours,
+     16 hours, 7 days, and 5 to 6 days, or 41 if every call is scored. The
+     design has the whole table. **decision**: the scorecards' delay is
+     accepted; a larger share of requests shortens it.
+
+### From building it
+
+146. **Computing readers needs doubt to count as "no".** Gong says nothing of
+     who can open a call, so a profile read while someone moves between two,
+     a level with an unknown name, or a privacy flag that is not exactly
+     `false` each had to close something. People shown less than in Gong:
+     those a call was shared with by hand, and those with `account` access.
+147. **Changing who reads and adding records race.** A record written while a
+     space's older readers were still applied would be read by someone who
+     had just lost access. So nothing new goes into such a space until pear
+     has the new readers. Removals are never held.
+148. **A share per kind of data, not one allowance.** With one, a first sync
+     or a large company's tasks would leave none for privacy checks. A pass
+     that costs more than its share has to be spread over the day, or nothing
+     is seen between its last request and midnight.
+149. **One record pear always refuses must not hold up the rest.** The
+     connector leaves out a record only when pear's message begins with
+     `invalid record: ` or `writes[<n>]: invalid record: `. Go tests pin that
+     wording, and the e2e spec puts a call with `{"$link": 1}` through the
+     real pear beside a good one. Any other failure is tried again, as it may
+     pass: leaving the record out would lose it.
+150. **NUL characters are taken out of every connector's records.** Pear
+     stores records as Postgres JSONB. Postgres 16 refuses `\u0000` in a
+     string or a key ("unsupported Unicode escape sequence"), so pear would
+     fail the same page each time. `toRecordValue` in the SDK removes them.
+151. **Gong's ids are 64-bit numbers in scorecards and tasks,** too large for
+     a JavaScript number. They are made strings in the text of the answer,
+     before it is parsed.
+
+### End to end
+
+152. **The e2e spec** (`e2e/tests/gong-connector.spec.ts`) has a manager, a
+     rep and an outsider sign in: the rep reads both their calls and the
+     transcript, the manager the open one, the outsider neither, and the
+     manager loses the open call once it is made private.
+153. **CPU time of a tick is not known for a large company.** The Worker's
+     logs in the test bed give only a queue message's duration: 40 s for a
+     first tick, nearly all of it waiting. The whole workerd process, which
+     also served three browsers, used about 6 s of CPU meanwhile, for a
+     company of three calls. The limit is 30 s an invocation. Watch it in
+     Cloudflare's dashboard for the first company: full pages of 100 calls
+     cost more.
