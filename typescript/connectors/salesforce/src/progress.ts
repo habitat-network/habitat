@@ -512,12 +512,14 @@ export class SalesforceProgress {
     this.fill();
   }
 
-  round(): { startedAt: number; finishedAt?: number } | undefined {
-    const [r] = this.sql.exec<{ started: number; finished: number | null }>(
-      "SELECT started, finished FROM sf_round",
+  /** The last round. number: 1 for the first one since the org was chosen. */
+  round(): { number: number; startedAt: number; finishedAt?: number } | undefined {
+    const [r] = this.sql.exec<{ number: number; started: number; finished: number | null }>(
+      "SELECT number, started, finished FROM sf_round",
     );
     if (!r) return undefined;
-    return { startedAt: r.started, ...(r.finished === null ? {} : { finishedAt: r.finished }) };
+    const { number, started: startedAt, finished } = r;
+    return { number, startedAt, ...(finished === null ? {} : { finishedAt: finished }) };
   }
 
   /**

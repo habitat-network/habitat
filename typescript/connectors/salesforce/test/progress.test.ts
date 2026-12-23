@@ -486,7 +486,7 @@ describe("the end of an object", () => {
     w.progress.finishObject(OBJ);
     w.clock.now += 5;
     expect(w.progress.endRound()).toBe(true);
-    expect(w.progress.round()).toEqual({ startedAt: START, finishedAt: START + 5 });
+    expect(w.progress.round()).toEqual({ number: 1, startedAt: START, finishedAt: START + 5 });
     expect(w.progress.endRound()).toBe(false);
   });
 });
@@ -696,7 +696,7 @@ describe("a member with two connections", () => {
 describe("over RPC", () => {
   it("is called like the store, but for what only the store calls", () => {
     const { store } = setup(["a"]);
-    expect(callStore(store, "round", [])).toEqual({ startedAt: START });
+    expect(callStore(store, "round", [])).toEqual({ number: 1, startedAt: START });
     for (const name of ["viewLost", "progress", "ended", "restart"]) {
       expect(() => callStore(store, name, [])).toThrow(TypeError);
     }

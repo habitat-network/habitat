@@ -1455,6 +1455,20 @@ describe("the status", () => {
     expect(round!.tookMs).toBe(tookMs);
   });
 
+  it("numbers the rounds of an org, so that its first load can be told from later ones", async () => {
+    const bed = setup("anna");
+    records(bed, 1, "anna");
+    await bed.tick();
+    expect((await status(bed.remote)).round).toMatchObject({ number: 1 });
+    await bed.tick(HOUR);
+    expect((await status(bed.remote)).round).toMatchObject({ number: 2 });
+    bed.store.setOrg("00D000000000009AAA");
+    expect((await status(bed.remote)).round).toBeUndefined();
+    bed.store.setOrg(bed.sf.org.id);
+    await bed.tick();
+    expect((await status(bed.remote)).round).toMatchObject({ number: 1 });
+  });
+
   it("says that the day's share is used up, and waits for the connection told to", async () => {
     const bed = setup("anna", "ben");
     bed.sf.usage.limit = 200;

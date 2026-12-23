@@ -597,8 +597,11 @@ export interface SalesforceStatus {
     state: "reading" | "waiting" | "otherOrg" | "failed";
     error?: string;
   }[];
-  /** tookMs: of the last round that ended. */
-  round?: { startedAt: number; finishedAt?: number; tookMs?: number };
+  /**
+   * tookMs: of the last round that ended. number: 1 for the org's first round, which takes long as it
+   * also loads every record: that says nothing of how long the later ones take.
+   */
+  round?: { number: number; startedAt: number; finishedAt?: number; tookMs?: number };
   polledAt?: number;
   /** In the last 24 hours. allowed: 0 until it is known. */
   calls: { today: number; allowed: number };
