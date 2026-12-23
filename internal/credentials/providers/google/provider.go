@@ -154,6 +154,7 @@ func newProvider(p product) credentials.Provider {
 		MCPURL:       p.mcpURL,
 		Authorizer:   o,
 		Redirect:     o,
+		ClientForm:   helpers.OAuth2ClientForm{},
 		Refresher:    o,
 		Exporter:     o,
 		AfterConnect: accountHook{},

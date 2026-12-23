@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -39,6 +40,43 @@ type OAuth2Token struct {
 
 // ClientSecretKey is the key of the OAuth client secret in Client.Secrets.
 const ClientSecretKey = "client_secret"
+
+// clientIDKey is the client form's field for the OAuth client ID.
+const clientIDKey = "client_id"
+
+// OAuth2ClientForm implements credentials.ClientForm for an app with a client
+// ID, a client secret and any Extra values, each kept in Client.Secrets under
+// its field's name.
+type OAuth2ClientForm struct {
+	Extra []credentials.Field
+}
+
+// Fields are the client ID, the client secret, then Extra.
+func (f OAuth2ClientForm) Fields() []credentials.Field {
+	return append([]credentials.Field{
+		{Name: clientIDKey, Label: "Client ID"},
+		{Name: ClientSecretKey, Label: "Client secret", Secret: true, Optional: true},
+	}, f.Extra...)
+}
+
+// Client trims every value and requires a client ID. An empty value is left
+// out of Secrets; a client with none keeps the secrets already stored.
+func (f OAuth2ClientForm) Client(values map[string]string) (credentials.Client, error) {
+	c := credentials.Client{Secrets: map[string]string{}}
+	for _, field := range f.Fields() {
+		v := strings.TrimSpace(values[field.Name])
+		switch {
+		case field.Name == clientIDKey:
+			c.ID = v
+		case v != "":
+			c.Secrets[field.Name] = v
+		}
+	}
+	if c.ID == "" {
+		return credentials.Client{}, errors.New("client ID is required")
+	}
+	return c, nil
+}
 
 // OAuth2Error is a failure from the provider's authorization or token
 // endpoint, carrying only the OAuth error code. It is the store's type, so

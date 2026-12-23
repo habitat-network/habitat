@@ -90,6 +90,8 @@ type Provider struct {
 	Redirect RedirectConnector
 	Form     FormConnector
 
+	ClientForm ClientForm // nil: the org cannot supply its own client
+
 	Refresher    Refresher
 	Exporter     TokenExporter
 	Verifier     WebhookVerifier
@@ -132,6 +134,14 @@ type FormConnector interface {
 		values map[string]string,
 		client Client,
 	) (Credential, Params, error)
+}
+
+// ClientForm lets an org enter its own client for the provider's app.
+// Providers sharing an app have equal ClientForms.
+type ClientForm interface {
+	Fields() []Field
+	// Client builds the client from submitted values.
+	Client(values map[string]string) (Client, error)
 }
 
 // TLSConfigurer supplies a client certificate for the provider's hosts. Only
