@@ -114,13 +114,13 @@ const SCHEMA = [
     pass TEXT PRIMARY KEY,
     json TEXT NOT NULL
   )`,
-  // The requests each pass made on the UTC day in the counter spentDay, and how many all passes of
-  // its pool may.
+  // The requests each pass made on the UTC day in the counter spentDay, and whether it was denied
+  // more.
   `CREATE TABLE IF NOT EXISTS gong_spent (
     pass TEXT PRIMARY KEY,
     requests INTEGER NOT NULL,
-    share INTEGER NOT NULL,
-    pool TEXT NOT NULL
+    pool TEXT NOT NULL,
+    denied INTEGER NOT NULL
   )`,
   // The UTC days, YYYY-MM-DD, whose calls' scorecards are to be listed again, not before ask_at,
   // in ms. seq grows with each time a day is owed.
@@ -1378,13 +1378,13 @@ export class GongStore {
     const may = begun || (made?.requests ?? 0) < share;
     // Also one that made none, for status.
     this.sql.exec(
-      `INSERT INTO gong_spent (pass, requests, share, pool) VALUES (?, ?, ?, ?)
+      `INSERT INTO gong_spent (pass, requests, pool, denied) VALUES (?, ?, ?, ?)
        ON CONFLICT (pass) DO UPDATE SET
-         requests = requests + excluded.requests, share = excluded.share`,
+         requests = requests + excluded.requests, denied = excluded.denied`,
       name,
       may ? 1 : 0,
-      share,
       pool,
+      may ? 0 : 1,
     );
     return may;
   }
@@ -1394,13 +1394,9 @@ export class GongStore {
     return Object.fromEntries(this.spending().map((r) => [r.pass, r.requests]));
   }
 
-  /** left: of the pass's pool. */
-  private spending(): { pass: PassName; requests: number; left: number }[] {
+  private spending(): { pass: PassName; requests: number; denied: number }[] {
     if (this.spendingDay() !== this.counter("spentDay")) return [];
-    return this.sql.exec(
-      `SELECT pass, requests, share - sum(requests) OVER (PARTITION BY pool) AS left
-       FROM gong_spent ORDER BY rowid`,
-    );
+    return this.sql.exec("SELECT pass, requests, denied FROM gong_spent ORDER BY rowid");
   }
 
   /**
@@ -1438,7 +1434,7 @@ export class GongStore {
     const backfilledTo = this.backfilledTo();
     const oldestTasksAt = this.oldestTasksAt();
     const spending = this.spending();
-    const without = new Set(spending.filter((r) => r.left <= 0).map((r) => r.pass));
+    const without = new Set(spending.filter((r) => r.denied).map((r) => r.pass));
     const names = new Set([...this.passNames(), ...without]);
     const passes = [...names].map((name): GongStatus["passes"][number] => {
       const { finishedAt, tookMs, unread, error = unread, refused } = this.pass(name);

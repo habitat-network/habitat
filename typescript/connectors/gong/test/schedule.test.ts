@@ -224,6 +224,7 @@ describe("a tick", () => {
     expect(t.requestedAt).toHaveLength(6);
     t.steps();
     t.wait(12 * HOUR);
+    expect(t.pass("recent")).toEqual({ name: "recent" });
     await t.tick();
     expect(t.steps().slice(0, 2)).toEqual(["recent 3", "recent 4"]);
   });
@@ -242,7 +243,8 @@ describe("a tick", () => {
     expect(t.steps()).toEqual(["people", "stats", "all"]);
     expect(t.store.status().requestsToday).toBe(5);
     expect(t.pass("scorecards")!.noRequestsLeft).toBe(true);
-    expect(t.pass("stats")!.noRequestsLeft).toBe(true);
+    // It made its last request, and had all it asked for.
+    expect(t.pass("stats")!.noRequestsLeft).toBeUndefined();
     expect(t.pass("all")!.noRequestsLeft).toBeUndefined();
     t.wait(12 * HOUR);
     left = [];

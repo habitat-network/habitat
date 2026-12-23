@@ -82,7 +82,7 @@ export interface GongStatus {
     error?: string;
     /** Pear refused the connection, or the group. */
     refused?: true;
-    /** It made all its requests of this UTC day. */
+    /** It made all its requests of this UTC day, and would make more. */
     noRequestsLeft?: true;
   }[];
 }
