@@ -48,5 +48,7 @@ export default async function globalSetup() {
     process.env.E2E_FAKE_NOTION_ADDRESS = pear.fakeNotionAddress;
   if (pear.fakeGongAddress)
     process.env.E2E_FAKE_GONG_ADDRESS = pear.fakeGongAddress;
+  if (pear.fakeSalesforceAddress)
+    process.env.E2E_FAKE_SALESFORCE_ADDRESS = pear.fakeSalesforceAddress;
   return () => pear.stop();
 }

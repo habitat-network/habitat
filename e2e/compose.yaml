@@ -59,6 +59,9 @@ services:
       # The Gong provider's OAuth pages, token endpoint and company API are
       # the fake Gong's (`fake-gong`).
       HABITAT_GONG_HOST: fakegong.habitat-e2e.dev
+      # The Salesforce provider's sign-in and API are the fake Salesforce's
+      # (`fake-salesforce`).
+      HABITAT_SALESFORCE_HOST: fakesalesforce.habitat-e2e.dev
       # Habitat's own clients for those sources (harness/pear.ts), the ones
       # the fakes accept.
       HABITAT_CREDENTIAL_SLACK_CLIENT_ID: ${HABITAT_CREDENTIAL_SLACK_CLIENT_ID:?}
@@ -74,6 +77,8 @@ services:
       HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET: ${HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET:?}
       HABITAT_CREDENTIAL_GONG_CLIENT_ID: ${HABITAT_CREDENTIAL_GONG_CLIENT_ID:?}
       HABITAT_CREDENTIAL_GONG_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GONG_CLIENT_SECRET:?}
+      HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET:?}
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -108,7 +113,7 @@ services:
       APP_PLC_URL: https://plc.habitat-e2e.dev
       # Every connector: pear offers the reference connector's fake source
       # (fakechat.test) only in the test bed.
-      APP_CONNECTORS: slack,github,drive,notion,gong,reference
+      APP_CONNECTORS: slack,github,drive,notion,gong,salesforce,reference
       # The worker (workerd) and node trust the test bed's self-signed certificate,
       # which serves pear, the PDS and the PLC directory.
       SSL_CERT_FILE: /certs/cert.pem
@@ -246,6 +251,25 @@ services:
     volumes:
       - ../typescript/connectors/gong/src:/src:ro
 
+  # A fake Salesforce (typescript/connectors/salesforce/src/testing/server.ts)
+  # for the Salesforce connector: the OAuth authorize page, token endpoint
+  # and API at https://fakesalesforce.habitat-e2e.dev, and an admin API (this
+  # port, published) that adds orgs, users and records, shares and edits
+  # records, and sets who signs in next. The OAuth client is Habitat's own
+  # (harness/pear.ts).
+  fake-salesforce:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4330"
+      SALESFORCE_CLIENT_ID: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID:?}
+      SALESFORCE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET:?}
+    ports: ["4330"]
+    volumes:
+      - ../typescript/connectors/salesforce/src:/src:ro
+
   caddy:
     image: caddy:2-alpine
     ports: ["443"]
@@ -271,6 +295,7 @@ services:
           - fakedrive.habitat-e2e.dev
           - fakenotion.habitat-e2e.dev
           - fakegong.habitat-e2e.dev
+          - fakesalesforce.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev

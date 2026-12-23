@@ -63,6 +63,14 @@ https://fakegong.habitat-e2e.dev {
 	reverse_proxy fake-gong:4320
 }
 
+# The fake Salesforce (compose.yaml `fake-salesforce`): the OAuth authorize
+# page, which the browser visits, and the token endpoint and API, which pear
+# calls.
+https://fakesalesforce.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-salesforce:4330
+}
+
 # Apps deployed in the Habitat app, each on its own subdomain; the app's
 # worker runs them (APP_RUN_DOMAIN in compose.yaml).
 https://*.apps.habitat-e2e.dev {
