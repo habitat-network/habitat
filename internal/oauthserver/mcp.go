@@ -140,8 +140,7 @@ func validateRedirectURI(raw string) error {
 	case "https":
 		return nil
 	case "http":
-		switch u.Hostname() {
-		case "localhost", "127.0.0.1", "::1":
+		if isLoopbackHost(u.Hostname()) {
 			return nil
 		}
 		return fmt.Errorf("http redirect uris must be loopback: %q", raw)

@@ -58,3 +58,28 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 	require.Equal(t, []any{"atproto", "space:*"}, record.Value["scopes"])
 	require.Error(t, store.RecordAppAccess(ctx, group, "", nil), "an empty client ID")
 }
+
+func TestHasAppAccess(t *testing.T) {
+	p, store, _ := newProvisioner(t)
+	ctx := t.Context()
+	group, err := p.CreateGroup(ctx, CreateGroupInput{
+		Handle:  "gardeners",
+		Creator: creator,
+		About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+	})
+	require.NoError(t, err)
+	const clientID = "https://app.example.com/client-metadata.json"
+
+	has, err := store.HasAppAccess(ctx, group, clientID)
+	require.NoError(t, err)
+	require.False(t, has, "no app has been approved yet")
+
+	require.NoError(t, store.RecordAppAccess(ctx, group, clientID, []string{"atproto"}))
+	has, err = store.HasAppAccess(ctx, group, clientID)
+	require.NoError(t, err)
+	require.True(t, has)
+
+	has, err = store.HasAppAccess(ctx, group, "https://other.example.com/client-metadata.json")
+	require.NoError(t, err)
+	require.False(t, has, "another client")
+}

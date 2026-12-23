@@ -29,6 +29,8 @@ type fakeGroups struct {
 	narrowed map[string]string
 	member   syntax.DID
 	manage   bool
+	// apps is the client IDs the group has app access records for.
+	apps []string
 }
 
 func (f fakeGroups) memberDID() syntax.DID {
@@ -75,6 +77,12 @@ func (f fakeGroups) AuthorizeGroupScopes(
 
 func (fakeGroups) RecordAppAccess(context.Context, syntax.DID, string, []string) error {
 	return nil
+}
+
+func (f fakeGroups) HasAppAccess(
+	_ context.Context, group syntax.DID, clientID string,
+) (bool, error) {
+	return group == testGroup && slices.Contains(f.apps, clientID), nil
 }
 
 func TestGrantableScopesNarrowsGroupSessions(t *testing.T) {

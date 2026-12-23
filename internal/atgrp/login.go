@@ -2,6 +2,7 @@ package atgrp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -65,4 +66,24 @@ func (s *Store) RecordAppAccess(
 		return fmt.Errorf("put app access record: %w", err)
 	}
 	return nil
+}
+
+// HasAppAccess reports whether group has an app-access record for clientID.
+func (s *Store) HasAppAccess(
+	ctx context.Context, group syntax.DID, clientID string,
+) (bool, error) {
+	rkey, err := habitat_syntax.AppAccessRkey(clientID)
+	if err != nil {
+		return false, fmt.Errorf("construct app access rkey: %w", err)
+	}
+	_, err = s.spaces.GetRecord(
+		ctx, MembersSpace(group), group, habitat_syntax.AppAccessCollection, rkey,
+	)
+	switch {
+	case errors.Is(err, spaces.ErrRecordNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("get app access record: %w", err)
+	}
+	return true, nil
 }
