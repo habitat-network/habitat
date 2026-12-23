@@ -68,11 +68,13 @@ export const isNotFound = (e: HabitatError) =>
 
 // isCredentialRefused: a group refused the member the space credential they
 // asked for, because of who they are. The authority also refuses for the
-// app's sake (AppNotAuthorized) or a bad request, so the name counts, not the
-// status; and a 403 from any other method isn't about the member at all.
+// app's sake (AppNotAuthorized) or its own (RepoTakendown), so the name
+// counts, not the status. NotAuthorized is the lexicon's generic refusal and
+// may stand for AccountNotAuthorized, but only from this method: from any
+// other it is about the group's own session, not the member.
 export const isCredentialRefused = (e: HabitatError) =>
   e.nsid === "com.atproto.space.authorizeSpaceSync" &&
-  e.error === "AccountNotAuthorized";
+  (e.error === "AccountNotAuthorized" || e.error === "NotAuthorized");
 
 // isUnavailable: the host never answered, or failed (5xx).
 export const isUnavailable = (e: HabitatError) =>

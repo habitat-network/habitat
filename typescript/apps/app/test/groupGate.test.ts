@@ -353,6 +353,7 @@ describe("refreshMemberships", () => {
 
   // BROKEN is read with the member's own credential when the app holds no
   // session for it.
+  const AUTHORIZE = "com.atproto.space.authorizeSpaceSync";
   const refreshUnconnected = (credentialFails: HabitatError) =>
     Effect.gen(function* () {
       yield* seed;
@@ -371,35 +372,30 @@ describe("refreshMemberships", () => {
       return yield* rowIn(BROKEN);
     });
 
-  it.effect("drops a group that refuses the member a credential", () =>
-    Effect.gen(function* () {
-      const kept = yield* refreshUnconnected(
-        new HabitatError({
-          nsid: "com.atproto.space.authorizeSpaceSync",
-          status: 403,
-          error: "AccountNotAuthorized",
-          message: "refused",
-        }),
-      );
-      assert.isFalse(kept);
-    }),
-  );
-
-  for (const [what, nsid, error] of [
+  // NotAuthorized may stand for AccountNotAuthorized, but only where a
+  // credential is asked for: elsewhere it is the group's own session refused.
+  for (const [what, nsid, error, keeps] of [
+    ["the member a credential", AUTHORIZE, "AccountNotAuthorized", false],
+    ["a credential without saying why", AUTHORIZE, "NotAuthorized", false],
+    ["the app a credential", AUTHORIZE, "AppNotAuthorized", true],
+    ["as it is taken down", AUTHORIZE, "RepoTakendown", true],
+    ["as it is deactivated", AUTHORIZE, "RepoDeactivated", true],
     [
-      "the app a credential",
-      "com.atproto.space.authorizeSpaceSync",
-      "AppNotAuthorized",
+      "a read made with a credential",
+      "com.atproto.space.getRecord",
+      "NotAuthorized",
+      true,
     ],
-    ["a read made with one", "com.atproto.space.getRecord", "NotAuthorized"],
   ] as const) {
-    it.effect(`keeps the row of a group that refuses ${what}`, () =>
-      Effect.gen(function* () {
-        const kept = yield* refreshUnconnected(
-          new HabitatError({ nsid, status: 403, error, message: "refused" }),
-        );
-        assert.isTrue(kept);
-      }),
+    it.effect(
+      `${keeps ? "keeps" : "drops"} the row of a group that refuses ${what}`,
+      () =>
+        Effect.gen(function* () {
+          const kept = yield* refreshUnconnected(
+            new HabitatError({ nsid, status: 403, error, message: "refused" }),
+          );
+          assert.strictEqual(kept, keeps);
+        }),
     );
   }
 
