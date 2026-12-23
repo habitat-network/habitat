@@ -44,12 +44,32 @@ const BUSY_RETRY_SECONDS = 60;
 /** Salesforce refused a request. `code` is its errorCode, such as INVALID_FIELD. */
 export class SalesforceRefused extends Error {
   readonly code: string;
+  /** What was refused is a part of a Composite request, not the call. */
+  ofPart = false;
   constructor(code: string, message?: string) {
     super(message ? `${code}: ${message}` : code);
     this.name = "SalesforceRefused";
     this.code = code;
   }
 }
+
+/**
+ * The codes that say the member cannot use the object at all: hidden from them, or not there. They
+ * were read in search excerpts of Salesforce's documentation, not in a real org's answers, and are
+ * to be checked on one. So one alone takes no reader away: a describe must say the same.
+ *
+ * Any other refusal is about the request, or passes. INVALID_FIELD too: it says that they see other
+ * fields than we knew, not that they see nothing.
+ */
+const NO_ACCESS = new Set(["INVALID_TYPE", "NOT_FOUND", "INSUFFICIENT_ACCESS"]);
+
+/**
+ * Whether Salesforce says that the member cannot use the object that was asked about. Only a part of
+ * a Composite answer says that. The same code for the call as a whole is about something else, such
+ * as an address or a version of the API that is not there.
+ */
+export const noAccess = (err: unknown): boolean =>
+  err instanceof SalesforceRefused && err.ofPart && NO_ACCESS.has(err.code);
 
 /** Salesforce lets this member use its API no more: they, or their admin, must act. */
 export class SessionRefused extends ConnectionUnavailable {
@@ -470,6 +490,7 @@ export class SalesforceClient {
       const err = failure(status, part.body);
       const all = err instanceof SessionRefused || (err instanceof RateLimited && status !== 503);
       if (all) throw err;
+      if (err instanceof SalesforceRefused) err.ofPart = true;
       return err;
     });
   }
