@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 )
 
@@ -114,7 +116,7 @@ func (o *OAuthServer) clientPage(r *web.Request) *web.Response {
 	}
 	set := map[string]bool{}
 	if own {
-		names, err := o.credentials.OrgClientSecretNames(ctx, t.Org, current.ID)
+		names, err := o.storedSecrets(ctx, t.Org, current.ID)
 		if err != nil {
 			return web.Abortf(
 				http.StatusInternalServerError, "failed to read client secrets: %w", err)
@@ -179,13 +181,13 @@ func (o *OAuthServer) clientPageSubmit(r *web.Request) *web.Response {
 		failed.Message = redact(err.Error(), values)
 		return o.clientPageFailed(r, t, page, failed)
 	}
-	// A new client has no stored secret to keep.
-	if len(client.Secrets) == 0 {
-		_, own, err := o.credentials.OrgClientFor(ctx, t.Org, t.Provider.App)
+	if client.Secrets[helpers.ClientSecretKey] == "" {
+		kept, err := o.keepsClientSecret(ctx, t, client.ID)
 		if err != nil {
-			return web.Abortf(http.StatusInternalServerError, "failed to get client: %w", err)
+			return web.Abortf(
+				http.StatusInternalServerError, "failed to read client: %w", err)
 		}
-		if !own {
+		if !kept {
 			failed.Message = msgClientSecretRequired
 			return o.clientPageFailed(r, t, page, failed)
 		}
@@ -209,7 +211,35 @@ func (o *OAuthServer) clientPageSubmit(r *web.Request) *web.Response {
 		failed.Message = msgClientSave
 		return o.clientPageFailed(r, t, page, failed)
 	}
-	return o.finish(t.ReturnTo, credentials.Connection{}, "")
+	// With no connection to name, the provider tells the app this was a save.
+	return o.finish(t.ReturnTo, credentials.Connection{Provider: t.Provider.ID}, "")
+}
+
+// keepsClientSecret reports whether saving clientID with no client secret
+// keeps one: the org's client has that ID, and its client secret can be read.
+func (o *OAuthServer) keepsClientSecret(
+	ctx context.Context, t linkTarget, clientID string,
+) (bool, error) {
+	current, own, err := o.credentials.OrgClientFor(ctx, t.Org, t.Provider.App)
+	if err != nil || !own || current.ClientID != clientID {
+		return false, err
+	}
+	names, err := o.storedSecrets(ctx, t.Org, current.ID)
+	return slices.Contains(names, helpers.ClientSecretKey), err
+}
+
+// storedSecrets names the secrets stored with the org's client id. There are
+// none when they can't be opened: entering them again repairs the client.
+func (o *OAuthServer) storedSecrets(
+	ctx context.Context, org syntax.DID, id credentials.ClientID,
+) ([]string, error) {
+	names, err := o.credentials.OrgClientSecretNames(ctx, org, id)
+	if errors.Is(err, credentials.ErrSecretUnreadable) {
+		slog.ErrorContext(ctx, "org client secrets are unreadable",
+			"org", org, "client", id, "error", err)
+		return nil, nil
+	}
+	return names, err
 }
 
 // clientUsers names the connections that use the org's client for t's app.

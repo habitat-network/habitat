@@ -80,7 +80,7 @@ export default function ClientPage({
   const hint = (f: CredentialField) => {
     if (!current || !f.secret) return undefined;
     return fields.some((g) => g.name === f.name && g.set)
-      ? "Leave blank to keep the current secret"
+      ? "Leave blank to keep the current secret, if the client ID is unchanged"
       : "Not set";
   };
 

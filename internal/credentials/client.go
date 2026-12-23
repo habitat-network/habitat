@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 
@@ -52,6 +53,8 @@ type NewClient struct {
 var (
 	ErrNoClient    = errors.New("credentials: no client for this provider's app")
 	ErrClientInUse = errors.New("credentials: client is in use by a connection")
+	// ErrSecretUnreadable: a client's stored secrets cannot be opened.
+	ErrSecretUnreadable = errors.New("credentials: open client secret")
 )
 
 // WithClients sets Habitat's own client for each app, used by an org that
@@ -79,7 +82,8 @@ func (r clientRow) orgClient() (OrgClient, error) {
 
 // PutClient creates the org's client for (in.App, in.Name), or updates it in
 // place. Changing the client ID of a client a connection uses fails with
-// ErrClientInUse: its refresh tokens belong to the old ID. Rotating a
+// ErrClientInUse: its refresh tokens belong to the old ID. A new client ID
+// is another app at the vendor, so no stored secret is kept. Rotating a
 // secret is always allowed, and keeps the others.
 func (s *Store) PutClient(ctx context.Context, org syntax.DID, in NewClient) (OrgClient, error) {
 	if in.App == "" {
@@ -115,11 +119,12 @@ func (s *Store) PutClient(ctx context.Context, org syntax.DID, in NewClient) (Or
 			if inUse {
 				return ErrClientInUse
 			}
+			row.SecretEnc = ""
 		}
 		row.ClientID = in.ClientID
 		row.Config = config
 		row.UpdatedAt = s.now()
-		if err := s.overlaySecrets(&row, in.Secrets); err != nil {
+		if err := s.overlaySecrets(ctx, &row, in.Secrets); err != nil {
 			return err
 		}
 		if err := tx.Save(&row).Error; err != nil {
@@ -142,15 +147,23 @@ func (s *Store) PutClient(ctx context.Context, org syntax.DID, in NewClient) (Or
 }
 
 // overlaySecrets seals into row its stored secrets with each non-empty one of
-// secrets laid over them.
-func (s *Store) overlaySecrets(row *clientRow, secrets map[string]string) error {
+// secrets laid over them. Stored secrets that cannot be opened are replaced,
+// so that a client can be repaired.
+func (s *Store) overlaySecrets(
+	ctx context.Context, row *clientRow, secrets map[string]string,
+) error {
 	added := maps.Clone(secrets)
 	maps.DeleteFunc(added, func(_, v string) bool { return v == "" })
 	if len(added) == 0 {
 		return nil
 	}
 	c, err := s.openClient(*row)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrSecretUnreadable):
+		slog.ErrorContext(ctx, "credentials: replacing unreadable client secrets",
+			"client", row.ID, "error", err)
+		c.Secrets = nil
+	case err != nil:
 		return err
 	}
 	if c.Secrets == nil {
@@ -335,7 +348,7 @@ func (s *Store) openClient(row clientRow) (Client, error) {
 	}
 	if row.SecretEnc != "" {
 		if err := s.sealer.Open(clientAAD(row.ID), row.SecretEnc, &c.Secrets); err != nil {
-			return Client{}, fmt.Errorf("credentials: open client secret: %w", err)
+			return Client{}, fmt.Errorf("%w: %w", ErrSecretUnreadable, err)
 		}
 	}
 	return c, nil

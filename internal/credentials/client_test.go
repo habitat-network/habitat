@@ -283,3 +283,49 @@ func TestOrgClientSecretNames(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, names)
 }
+
+// A different client ID is a different app at the vendor, whose secrets the
+// old ones are not.
+func TestPutClientNewIDDropsSecrets(t *testing.T) {
+	for name, tc := range map[string]struct{ sent, want map[string]string }{
+		"blank secrets": {sent: nil, want: nil},
+		"one secret": {
+			sent: map[string]string{"client_secret": "new"},
+			want: map[string]string{"client_secret": "new"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, fake := newStore(t)
+			in := orgClient("org")
+			in.Secrets = map[string]string{"client_secret": "cs", "signing_secret": "sign"}
+			_, err := s.PutClient(t.Context(), orgA, in)
+			require.NoError(t, err)
+
+			in.ClientID, in.Secrets = "another", tc.sent
+			moved, err := s.PutClient(t.Context(), orgA, in)
+
+			require.NoError(t, err)
+			require.Equal(t, tc.want != nil, moved.HasSecret)
+			got, _ := begun(t, s, fake, formInput())
+			require.Equal(t, "another", got.Client.ID)
+			require.Equal(t, tc.want, got.Client.Secrets)
+		})
+	}
+}
+
+func TestPutClientReplacesUnreadableSecrets(t *testing.T) {
+	s, db, fake := newStore(t)
+	oc, err := s.PutClient(t.Context(), orgA, orgClient("org"))
+	require.NoError(t, err)
+	require.NoError(t, db.Exec("UPDATE credential_clients SET secret_enc = 'garbage'").Error)
+	_, err = s.OrgClientSecretNames(t.Context(), orgA, oc.ID)
+	require.ErrorIs(t, err, credentials.ErrSecretUnreadable)
+
+	in := orgClient("org")
+	in.Secrets = map[string]string{"client_secret": "repaired"}
+	_, err = s.PutClient(t.Context(), orgA, in)
+
+	require.NoError(t, err)
+	got, _ := begun(t, s, fake, formInput())
+	require.Equal(t, in.Secrets, got.Client.Secrets)
+}

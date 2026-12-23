@@ -85,7 +85,8 @@ function input(label: string) {
   return screen.getByLabelText(label) as HTMLInputElement;
 }
 
-const keep = "Leave blank to keep the current secret";
+const keep =
+  "Leave blank to keep the current secret, if the client ID is unchanged";
 
 describe("connections/client", () => {
   it("says whose app is being set up and what to register at the vendor", () => {
