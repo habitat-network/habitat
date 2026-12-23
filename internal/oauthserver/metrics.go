@@ -145,7 +145,6 @@ func (m *metrics) sessionSignIn(ctx context.Context) {
 	m.sessionSignInCtr.Add(ctx, 1)
 }
 
-//nolint:unused // Nothing signs anyone out yet; the sign-out handler will call it.
 func (m *metrics) sessionSignOut(ctx context.Context) {
 	m.sessionSignOutCtr.Add(ctx, 1)
 }

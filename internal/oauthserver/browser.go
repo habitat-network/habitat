@@ -56,6 +56,11 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(createGroupPath, o.createGroupPage)
 	rt.Get(MCPAuthorizePagePath, o.mcpPage)
 	rt.Get(disambiguationPath, o.disambiguatePage)
+
+	rt.Get(sessionSignInPath, o.sessionSignInPage)
+	rt.Post(sessionSignInPath, o.sessionSignIn)
+	rt.Get(sessionChoosePath, o.sessionChoosePage)
+	rt.Post(sessionSignOutPath, o.sessionSignOut)
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey

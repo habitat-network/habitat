@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/routing"
@@ -146,6 +147,47 @@ func (p anyoneProvider) Exchange(
 	return providerStateKey, login.Profile{}, nil
 }
 
+// namedDirectory is the dummy directory with a handle per person, so a handle
+// resolves to the one it belongs to.
+type namedDirectory struct {
+	identity.Directory
+}
+
+const (
+	didC    = syntax.DID("did:plc:carol")
+	handleA = syntax.Handle("alice.example.com")
+	handleB = syntax.Handle("bob.example.com")
+)
+
+var testHandles = map[syntax.DID]syntax.Handle{didA: handleA, didB: handleB}
+
+func (d namedDirectory) LookupDID(
+	ctx context.Context, did syntax.DID,
+) (*identity.Identity, error) {
+	id, err := d.Directory.LookupDID(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	if handle, ok := testHandles[did]; ok {
+		id.Handle = handle
+	}
+	return id, nil
+}
+
+func (d namedDirectory) Lookup(
+	ctx context.Context, atid syntax.AtIdentifier,
+) (*identity.Identity, error) {
+	if did := atid.DID(); did != "" {
+		return d.LookupDID(ctx, did)
+	}
+	for did, handle := range testHandles {
+		if handle == atid.Handle() {
+			return d.LookupDID(ctx, did)
+		}
+	}
+	return nil, identity.ErrHandleNotFound
+}
+
 // sessionFixture is a browserFixture that signs in anyone, on a clock the test
 // moves, with a test-only route noting who is signed in to a browser.
 type sessionFixture struct {
@@ -159,7 +201,11 @@ type sessionFixture struct {
 	isSignedIn map[syntax.DID]bool
 }
 
-const probePath = "/ui/probe"
+const (
+	probePath = "/ui/probe"
+	// pickPath answers with who pickAccount says a page at it acts as.
+	pickPath = "/ui/pick"
+)
 
 func newSessionFixture(t *testing.T) *sessionFixture {
 	t.Helper()
@@ -167,7 +213,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	o, err := NewOAuthServer(
 		encrypt.TestKey,
 		&login.Router{Pds: anyoneProvider{pds}},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
+		namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url")},
 		dbtestutil.NewDB(t, Models()),
 		keyval_testutil.New(t),
 		noop.Meter{},
@@ -183,6 +229,13 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	o.now = func() time.Time { return f.now }
 	browser := newBrowserWith(t, f.sessions, func(rt *routing.Router) {
 		o.BrowserRoutes(rt)
+		rt.Get(pickPath, func(r *web.Request) *web.Response {
+			did, stop := o.pickAccount(r)
+			if stop != nil {
+				return stop
+			}
+			return web.Text(did.String())
+		})
 		rt.Get(probePath, func(r *web.Request) *web.Response {
 			id, err := browserOf(r)
 			if err != nil {
@@ -406,4 +459,354 @@ func TestSignInThatCannotBeSavedFails(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, callback.status, callback.body)
 	require.Empty(t, callback.header.Get("Location"))
 	require.Empty(t, f.app.callbacks)
+}
+
+func TestSafeReturn(t *testing.T) {
+	for raw, want := range map[string]string{
+		"/ui/connections/connect?provider=slack.com": "/ui/connections/connect?provider=slack.com",
+		"/":                    "/",
+		"//evil.example":       "/",
+		`/\evil.example`:       "/",
+		"/\t/evil.example":     "/",
+		"https://evil.example": "/",
+		`\\evil`:               "/",
+		"":                     "/",
+		"relative":             "/",
+		"/%zz":                 "/",
+	} {
+		require.Equal(t, want, safeReturn(raw), "%q", raw)
+	}
+}
+
+func TestWithLoginHint(t *testing.T) {
+	require.Equal(t, "/p?a=1&login_hint=did%3Aplc%3Aalice", withLoginHint("/p?a=1", didA))
+	require.Equal(t,
+		"/p?a=1&login_hint=did%3Aplc%3Abob#top",
+		withLoginHint("/p?login_hint=alice.example.com&a=1#top", didB),
+	)
+	require.Equal(t, "/p?a=1#top", withLoginHint("/p?login_hint=x&a=1#top", ""))
+	require.Equal(t, "/p", withLoginHint("/p?login_hint=x", ""))
+}
+
+// redirectOf requires res to be a 303 and returns where it leads.
+func redirectOf(t *testing.T, res landing) *url.URL {
+	t.Helper()
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	loc, err := url.Parse(res.header.Get("Location"))
+	require.NoError(t, err)
+	return loc
+}
+
+// finishSignIn submits the sign-in page's form and follows the provider back
+// to the callback, returning the callback's answer.
+func (f *sessionFixture) finishSignIn(
+	t *testing.T, b *testBrowser, returnPath, handle string,
+) landing {
+	t.Helper()
+	toProvider := b.inertiaPost(sessionSignInPath, url.Values{
+		"return": {returnPath}, "handle": {handle},
+	})
+	require.Equal(t, http.StatusConflict, toProvider.status, toProvider.body)
+	toCallback := b.step(toProvider.header.Get("X-Inertia-Location"))
+	require.Equal(t, http.StatusSeeOther, toCallback.status, toCallback.body)
+	return b.step(toCallback.header.Get("Location"))
+}
+
+// hintCookie returns the login-hint cookie res set, or nil.
+func hintCookie(res landing) *http.Cookie {
+	for _, c := range res.cookies {
+		if c.Name == LoginHintCookieName {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestSessionSignInRoundTrip(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	const returnPath = probePath + "?x=1"
+
+	b.visit(signInURL(returnPath, "")).
+		AssertInertia("session/sign-in").
+		AssertProp("return", returnPath).
+		AssertProp("loginHint", "")
+
+	callback := f.finishSignIn(t, b, returnPath, " @"+handleA.String())
+	loc := redirectOf(t, callback)
+	require.Equal(t, probePath, loc.Path)
+	require.Equal(t, url.Values{"x": {"1"}, "login_hint": {didA.String()}}, loc.Query())
+	require.NotNil(t, hintCookie(callback))
+	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
+}
+
+func TestPickAccount(t *testing.T) {
+	const (
+		toSignIn = "sign-in"
+		toChoose = "choose"
+	)
+	for _, tc := range []struct {
+		name     string
+		signedIn []syntax.DID
+		hint     string
+		want     string // a DID, toSignIn or toChoose
+	}{
+		{name: "nobody", want: toSignIn},
+		{name: "nobody with hint", hint: handleA.String(), want: toSignIn},
+		{name: "one, no hint", signedIn: []syntax.DID{didA}, want: didA.String()},
+		{name: "one, hint DID", signedIn: []syntax.DID{didA}, hint: didA.String(), want: didA.String()},
+		{name: "one, hint handle", signedIn: []syntax.DID{didA}, hint: handleA.String(), want: didA.String()},
+		{name: "one, unresolvable hint", signedIn: []syntax.DID{didA}, hint: "nobody.example.com", want: didA.String()},
+		{name: "one, hint not signed in", signedIn: []syntax.DID{didA}, hint: didC.String(), want: toSignIn},
+		{name: "two, hint B", signedIn: []syntax.DID{didA, didB}, hint: didB.String(), want: didB.String()},
+		{name: "two, no hint", signedIn: []syntax.DID{didA, didB}, want: toChoose},
+		{name: "two, unresolvable hint", signedIn: []syntax.DID{didA, didB}, hint: "nobody.example.com", want: toChoose},
+		{name: "two, hint not signed in", signedIn: []syntax.DID{didA, didB}, hint: didC.String(), want: toSignIn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSessionFixture(t)
+			b := newTestBrowser(t, f.srv)
+			for _, did := range tc.signedIn {
+				f.signInAs(t, b, did)
+				f.now = f.now.Add(time.Minute)
+			}
+			page := pickPath + "?x=1"
+			if tc.hint != "" {
+				page += "&login_hint=" + url.QueryEscape(tc.hint)
+			}
+
+			res := b.step(page)
+
+			switch tc.want {
+			case toSignIn:
+				loc := redirectOf(t, res)
+				require.Equal(t, sessionSignInPath, loc.Path)
+				require.Equal(t, page, loc.Query().Get("return"))
+				require.Equal(t, tc.hint, loc.Query().Get("login_hint"))
+			case toChoose:
+				loc := redirectOf(t, res)
+				require.Equal(t, sessionChoosePath, loc.Path)
+				require.Equal(t, page, loc.Query().Get("return"))
+			default:
+				require.Equal(t, http.StatusOK, res.status, res.body)
+				require.Equal(t, tc.want, res.body)
+			}
+		})
+	}
+}
+
+// Sign-in for a hinted person who isn't signed in comes back acting as them,
+// beside whoever already was.
+func TestPickAccountSignsInTheHinted(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.signInAs(t, b, didA)
+	f.now = f.now.Add(time.Minute)
+
+	signIn := redirectOf(t, b.step(pickPath+"?login_hint="+url.QueryEscape(didC.String())))
+	b.visit(signIn.String()).AssertProp("loginHint", didC.String())
+	callback := f.finishSignIn(t, b, signIn.Query().Get("return"), didC.String())
+
+	picked := b.get(redirectOf(t, callback).String())
+	require.Equal(t, http.StatusOK, picked.status, picked.body)
+	require.Equal(t, didC.String(), picked.body)
+	require.Equal(t, []syntax.DID{didC, didA}, f.probe(t, b))
+}
+
+func TestChoosePage(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	const returnPath = pickPath + "?x=1"
+	choose := sessionChoosePath + "?" + url.Values{"return": {returnPath}}.Encode()
+
+	empty := redirectOf(t, b.step(choose))
+	require.Equal(t, signInURL(returnPath, ""), empty.String())
+
+	f.signInAs(t, b, didA)
+	f.now = f.now.Add(time.Minute)
+	f.signInAs(t, b, didB)
+
+	b.visit(choose).
+		AssertInertia("session/choose").
+		AssertProp("accounts", []chooserAccount{
+			{DID: didB, Handle: handleB.String(), Href: withLoginHint(returnPath, didB)},
+			{DID: didA, Handle: handleA.String(), Href: withLoginHint(returnPath, didA)},
+		}).
+		AssertProp("another", signInURL(returnPath, ""))
+
+	b.visit(sessionChoosePath+"?return=%2F%2Fevil.example").
+		AssertProp("another", signInURL("/", "")).
+		AssertProp("accounts", []chooserAccount{
+			{DID: didB, Handle: handleB.String(), Href: withLoginHint("/", didB)},
+			{DID: didA, Handle: handleA.String(), Href: withLoginHint("/", didA)},
+		})
+}
+
+func TestSessionSignInPrefillsFromHintCookie(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.signInAs(t, b, didA)
+
+	b.visit(signInURL("/", "")).AssertProp("loginHint", handleA.String())
+	b.visit(signInURL("/", handleB.String())).AssertProp("loginHint", handleB.String())
+}
+
+func TestSessionSignInRefuses(t *testing.T) {
+	for name, tc := range map[string]struct{ handle, want string }{
+		"a group":           {testGroup.String(), "Sign in as a person, not an organization."},
+		"an unknown handle": {"nobody.example.com", "We couldn't find that account."},
+		"nothing":           {"", "We couldn't find that account."},
+		"not an identifier": {"???", "We couldn't find that account."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSessionFixture(t)
+			b := newTestBrowser(t, f.srv)
+			page := signInURL("/", "")
+			b.visit(page)
+
+			res := b.inertiaPost(sessionSignInPath, url.Values{
+				"return": {"/"}, "handle": {tc.handle},
+			})
+
+			// Back to the form, not on to a provider, which is where a hop
+			// would have been saved.
+			require.Equal(t, http.StatusFound, res.status, res.body)
+			require.Empty(t, res.header.Get("X-Inertia-Location"))
+			b.visit(res.header.Get("Location")).
+				AssertInertia("session/sign-in").
+				AssertProp("errors", map[string]string{"handle": tc.want})
+		})
+	}
+}
+
+func TestSessionSignInBadReturn(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+
+	callback := f.finishSignIn(t, b, "//evil.example", handleA.String())
+
+	loc := redirectOf(t, callback)
+	require.Empty(t, loc.Host)
+	require.Equal(t, "/", loc.Path)
+}
+
+// signOut submits the sign-out form without following its redirect.
+func signOut(b *testBrowser, returnPath string, did syntax.DID) landing {
+	b.t.Helper()
+	return b.do(b.newRequest(http.MethodPost, sessionSignOutPath, url.Values{
+		"return": {returnPath}, "did": {did.String()},
+	}), false)
+}
+
+// requireSignedOut checks res ended every sign-in of the browser that was
+// browser with session cookie session.
+func (f *sessionFixture) requireSignedOut(
+	t *testing.T, b *testBrowser, res landing, browser BrowserID, session string,
+) {
+	t.Helper()
+	require.NotEqual(t, session, cookieNamed(t, res, "pear_session"))
+	hint := hintCookie(res)
+	require.NotNil(t, hint)
+	require.Negative(t, hint.MaxAge)
+	require.Empty(t, f.probe(t, b))
+	require.NotEqual(t, browser, f.browser)
+	require.Empty(t, signedInDIDs(t, f.o.storage, browser, f.now))
+}
+
+func TestSessionSignOut(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.signInAs(t, b, didA)
+	f.now = f.now.Add(time.Minute)
+	consent := f.signInAs(t, b, didB)
+	f.probe(t, b)
+	browser := f.browser
+
+	res := signOut(b, probePath, "")
+
+	require.Equal(t, probePath, redirectOf(t, res).String())
+	f.requireSignedOut(t, b, res, browser, cookieNamed(t, consent, "pear_session"))
+}
+
+func TestSessionSignOutLast(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	consent := f.signInAs(t, b, didA)
+	f.probe(t, b)
+	browser := f.browser
+
+	res := signOut(b, "//evil.example", didA)
+
+	require.Equal(t, "/", redirectOf(t, res).String())
+	f.requireSignedOut(t, b, res, browser, cookieNamed(t, consent, "pear_session"))
+}
+
+func TestSessionSignOutOne(t *testing.T) {
+	// signInBoth signs first and then second in.
+	signInBoth := func(
+		t *testing.T, first, second syntax.DID,
+	) (*sessionFixture, *testBrowser, landing) {
+		t.Helper()
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+		f.signInAs(t, b, first)
+		f.now = f.now.Add(time.Minute)
+		consent := f.signInAs(t, b, second)
+		f.probe(t, b)
+		return f, b, consent
+	}
+
+	t.Run("hint cookie names another", func(t *testing.T) {
+		f, b, consent := signInBoth(t, didA, didB)
+		browser := f.browser
+
+		res := signOut(b, probePath, didA)
+
+		require.Equal(t, probePath, redirectOf(t, res).String())
+		require.Nil(t, hintCookie(res))
+		require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
+		require.Equal(t, browser, f.browser)
+
+		done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+		require.Equal(t, http.StatusOK, done.status, done.body)
+		require.Len(t, f.app.callbacks, 1)
+		require.NotEmpty(t, f.app.callbacks[0].Get("code"))
+	})
+
+	t.Run("hint cookie names them", func(t *testing.T) {
+		f, b, _ := signInBoth(t, didB, didA)
+
+		res := signOut(b, "/", didA)
+
+		hint := hintCookie(res)
+		require.NotNil(t, hint)
+		require.Negative(t, hint.MaxAge)
+		require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
+	})
+
+	t.Run("nobody signed in by that DID", func(t *testing.T) {
+		f, b, _ := signInBoth(t, didA, didB)
+		browser := f.browser
+
+		res := signOut(b, "/", didC)
+
+		require.Equal(t, "/", redirectOf(t, res).String())
+		require.Nil(t, hintCookie(res))
+		require.Equal(t, []syntax.DID{didB, didA}, f.probe(t, b))
+		require.Equal(t, browser, f.browser)
+	})
+}
+
+func TestSessionSignOutNeedsCSRF(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.signInAs(t, b, didA)
+
+	req := b.newRequest(http.MethodPost, sessionSignOutPath, url.Values{"return": {"/"}})
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	res := b.do(req, false)
+
+	require.Equal(t, http.StatusForbidden, res.status, res.body)
+	require.Equal(t, "token-mismatch", res.header.Get("X-Csrf-Error"))
+	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 }

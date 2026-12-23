@@ -41,9 +41,14 @@ const (
 	createGroupPath    = "/ui/login/create-group"
 )
 
-// loginHop is the flow a provider redirect was started for.
+// loginHop is the flow a provider redirect was started for. Exactly one of
+// RequestKey and Return is set.
 type loginHop struct {
-	RequestKey       string     `json:"r"`
+	// RequestKey names the authorization request being signed in for.
+	RequestKey string `json:"r"`
+	// Return is the path on pear to go back to, for a sign-in outside an
+	// authorization request.
+	Return           string     `json:"t,omitempty"`
 	ProviderStateKey string     `json:"p"`
 	Subject          syntax.DID `json:"s"`
 	GroupAuthorizer  syntax.DID `json:"a,omitempty"`
@@ -497,6 +502,9 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, "unknown or expired login state")
 	}
+	if hop.Return != "" {
+		return o.completeSignIn(r, hop)
+	}
 	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
 	if err != nil || requester.GetSession().GetSubject() != hop.Subject.String() {
 		return web.Abortf(
@@ -536,23 +544,8 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	if isGroupAccount {
 		signingIn = hop.GroupAuthorizer
 	}
-	err = o.loginRouter.Exchange(ctx, signingIn, r.URL.Query(), hop.ProviderStateKey)
-	if errors.Is(err, login.ErrWrongAccount) {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		// The page only says which way it went wrong; the log keeps the
-		// accounts involved, as httpx.WriteUnauthorized did.
-		slog.WarnContext(
-			ctx, "unauthorized", "msg", "signed in with a different account", "err", err,
-		)
-		return web.Abortf(http.StatusUnauthorized, "signed in with a different account")
-	}
-	if err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
-	}
-	if err := o.signIn(r, signingIn); err != nil {
-		o.metrics.callbackErr(ctx, err, "save_sign_in")
-		return web.Abortf(http.StatusInternalServerError, "failed to save sign-in: %w", err)
+	if stop := o.completeLogin(r, signingIn, hop.ProviderStateKey); stop != nil {
+		return stop
 	}
 	if isGroupAccount {
 		proof.Authorizer = hop.GroupAuthorizer
@@ -566,6 +559,33 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	// not the person (their own nested login sets it for them).
 	return o.continueToConsent(r, browser, hop.RequestKey, requester, proof).
 		WithCookie(o.loginHint.set(ctx, o.directory, did))
+}
+
+// completeLogin finishes the login provider exchange the callback r answers,
+// and signs did in to the browser. A non-nil response means stop.
+func (o *OAuthServer) completeLogin(
+	r *web.Request, did syntax.DID, providerStateKey string,
+) *web.Response {
+	ctx := r.Context()
+	err := o.loginRouter.Exchange(ctx, did, r.URL.Query(), providerStateKey)
+	if errors.Is(err, login.ErrWrongAccount) {
+		o.metrics.callbackErr(ctx, err, "complete_login")
+		// The page only says which way it went wrong; the log keeps the
+		// accounts involved, as httpx.WriteUnauthorized did.
+		slog.WarnContext(
+			ctx, "unauthorized", "msg", "signed in with a different account", "err", err,
+		)
+		return web.Abortf(http.StatusUnauthorized, "signed in with a different account")
+	}
+	if err != nil {
+		o.metrics.callbackErr(ctx, err, "complete_login")
+		return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
+	}
+	if err := o.signIn(r, did); err != nil {
+		o.metrics.callbackErr(ctx, err, "save_sign_in")
+		return web.Abortf(http.StatusInternalServerError, "failed to save sign-in: %w", err)
+	}
+	return nil
 }
 
 // continueToConsent sends the user on to approve the request proof signed in
