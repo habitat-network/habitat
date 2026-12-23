@@ -69,6 +69,7 @@ type host struct {
 	groups   *atgrp.Store
 	access   *authn.Access
 	enforced *authn.Access // the same rules, with account scopes enforced
+	narrowed *authn.Access // the same, but only for tokens that have any
 	held     fakeAccess
 
 	group syntax.DID
@@ -161,6 +162,7 @@ func setupHost(t *testing.T) host {
 
 	h.access = authn.NewAccess(enforcer, h.held, groups)
 	h.enforced = authn.NewAccess(enforcer, h.held, groups, authn.EnforceAccountScopes())
+	h.narrowed = authn.NewAccess(enforcer, h.held, groups, authn.EnforceNarrowedAccountScopes())
 	return h
 }
 
@@ -606,6 +608,33 @@ func TestAccountScopesAreEnforcedOnlyWhenAsked(t *testing.T) {
 	// Scopes never widen what the policy allows.
 	require.ErrorIs(
 		t, h.enforced.Account(outsider, fullScopes(outsider)).ReadSpace(ctx, h.personal),
+		authn.ErrDenied,
+	)
+}
+
+// TestAccountNarrowedScopes checks that scopes enforced only where a token
+// has any limit that token, and leave an unscoped one to the space's policy.
+func TestAccountNarrowedScopes(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	account := func(did syntax.DID, unscoped bool, scopes ...string) authn.Caller {
+		return h.narrowed.Bind(authn.Account{
+			DID: did, Scopes: granted(did, scopes...), Unscoped: unscoped,
+		})
+	}
+	require.NoError(t, account(alice, true, "atproto").ReadSpace(ctx, h.personal))
+	require.ErrorIs(
+		t, account(outsider, true, "atproto").ReadSpace(ctx, h.personal), authn.ErrDenied,
+	)
+	require.NoError(t, account(alice, false, readScope).ReadSpace(ctx, h.personal))
+	require.ErrorIs(
+		t, account(alice, false, "space:com.example.other?authority=*&action=read").
+			ReadSpace(ctx, h.personal),
+		authn.ErrDenied,
+	)
+	// Enforcing scopes outright spares no token.
+	require.ErrorIs(
+		t, h.enforced.Bind(authn.Account{DID: alice, Unscoped: true}).ReadSpace(ctx, h.personal),
 		authn.ErrDenied,
 	)
 }

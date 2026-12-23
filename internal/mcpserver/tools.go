@@ -13,12 +13,10 @@ import (
 
 	"github.com/ipfs/go-cid"
 
-	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	habitat_err "github.com/habitat-network/habitat/internal/error"
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 
@@ -56,14 +54,13 @@ func parseRecordResourceURI(raw string) (string, error) {
 	return u.Query().Get("uri"), nil
 }
 
-// readRecord checks the caller holds at least a reader role on the record's
-// space, then reads the record straight from the space store and returns it
-// as application/json resource contents with the given resource uri.
+// readRecord checks that caller may read the record's space, then reads the
+// record straight from the space store and returns it as application/json
+// resource contents with the given resource uri.
 func readRecord(
 	ctx context.Context,
 	store RecordGetter,
-	access SpaceAuthorizer,
-	caller syntax.DID,
+	caller authn.Caller,
 	recordURIStr string,
 	resourceURI string,
 ) (*mcp.ResourceContents, error) {
@@ -73,12 +70,8 @@ func readRecord(
 	}
 	spaceURI := recordURI.SpaceURI()
 
-	ok, err := canRead(ctx, access, caller, spaceURI)
-	if err != nil {
-		return nil, fmt.Errorf("checking permission: %w", err)
-	}
-	if !ok {
-		return nil, habitat_err.ErrUnauthorized
+	if err := readSpace(ctx, caller, spaceURI); err != nil {
+		return nil, err
 	}
 
 	record, err := store.GetRecord(
@@ -98,20 +91,20 @@ func readRecord(
 
 // recordResourceHandler serves record resources (see recordResourceTemplate)
 // as resources/read results, so MCP clients can read records by URI.
-func recordResourceHandler(store RecordGetter, access SpaceAuthorizer) mcp.ResourceHandler {
+func recordResourceHandler(store RecordGetter) mcp.ResourceHandler {
 	return func(
 		ctx context.Context, req *mcp.ReadResourceRequest,
 	) (*mcp.ReadResourceResult, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, fmt.Errorf("missing authenticated caller")
+		caller, err := callerOf(req)
+		if err != nil {
+			return nil, err
 		}
 		recordURI, err := parseRecordResourceURI(req.Params.URI)
 		if err != nil {
 			return nil, fmt.Errorf("invalid record uri: %w", err)
 		}
 		contents, err := readRecord(
-			ctx, store, access, syntax.DID(tokenInfo.UserID), recordURI, req.Params.URI,
+			ctx, store, caller, recordURI, req.Params.URI,
 		)
 		if err != nil {
 			return nil, err
@@ -125,19 +118,18 @@ func recordResourceHandler(store RecordGetter, access SpaceAuthorizer) mcp.Resou
 // resource matching what reading the record resource returns.
 func getRecordHandler(
 	store RecordGetter,
-	access SpaceAuthorizer,
 ) mcp.ToolHandlerFor[getRecordInput, getRecordOutput] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input getRecordInput,
 	) (*mcp.CallToolResult, getRecordOutput, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, getRecordOutput{}, fmt.Errorf("missing authenticated caller")
+		caller, err := callerOf(req)
+		if err != nil {
+			return nil, getRecordOutput{}, err
 		}
 		contents, err := readRecord(
-			ctx, store, access, syntax.DID(tokenInfo.UserID), input.URI,
+			ctx, store, caller, input.URI,
 			recordResourceURI(input.URI),
 		)
 		if err != nil {
@@ -200,27 +192,21 @@ func isTextMimeType(mimeType string) bool {
 		mt == "application/xml" || strings.HasSuffix(mt, "+xml")
 }
 
-// readBlob checks that caller holds at least a reader role on space, as the
-// getBlob endpoint does, then reads the blob from blobs, which only returns a
-// blob that space references. A blob that is missing or belongs to another
+// readBlob checks that caller may read space, as the getBlob endpoint does,
+// then reads the blob from blobs, which only returns a blob that space references. A blob that is missing or belongs to another
 // space (spaces.ErrBlobNotFound) or is larger than maxBlobContentBytes yields
 // an error, and the returned contents carry the blob as text if it is
 // text-like and valid UTF-8, else as binary.
 func readBlob(
 	ctx context.Context,
 	blobs BlobGetter,
-	access SpaceAuthorizer,
-	caller syntax.DID,
+	caller authn.Caller,
 	space habitat_syntax.SpaceURI,
 	c cid.Cid,
 	uri string,
 ) (*mcp.ResourceContents, error) {
-	ok, err := canRead(ctx, access, caller, space)
-	if err != nil {
-		return nil, fmt.Errorf("checking permission: %w", err)
-	}
-	if !ok {
-		return nil, habitat_err.ErrUnauthorized
+	if err := readSpace(ctx, caller, space); err != nil {
+		return nil, err
 	}
 
 	mimeType, data, err := blobs.GetBlob(ctx, space, c)
@@ -250,20 +236,20 @@ func readBlob(
 // blobResourceHandler serves blob resources (see blobResourceTemplate) as
 // resources/read results, so MCP clients can read blobs by URI. The Blob of a
 // binary blob is base64-encoded on the wire by the SDK.
-func blobResourceHandler(blobs BlobGetter, access SpaceAuthorizer) mcp.ResourceHandler {
+func blobResourceHandler(blobs BlobGetter) mcp.ResourceHandler {
 	return func(
 		ctx context.Context, req *mcp.ReadResourceRequest,
 	) (*mcp.ReadResourceResult, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, fmt.Errorf("missing authenticated caller")
+		caller, err := callerOf(req)
+		if err != nil {
+			return nil, err
 		}
 		space, c, err := parseBlobResourceURI(req.Params.URI)
 		if err != nil {
 			return nil, fmt.Errorf("invalid blob uri: %w", err)
 		}
 		contents, err := readBlob(
-			ctx, blobs, access, syntax.DID(tokenInfo.UserID), space, c, req.Params.URI,
+			ctx, blobs, caller, space, c, req.Params.URI,
 		)
 		if errors.Is(err, spaces.ErrBlobNotFound) {
 			return nil, mcp.ResourceNotFoundError(req.Params.URI)
@@ -285,16 +271,15 @@ type getBlobInput struct {
 // an embedded resource.
 func getBlobHandler(
 	blobs BlobGetter,
-	access SpaceAuthorizer,
 ) mcp.ToolHandlerFor[getBlobInput, any] {
 	return func(
 		ctx context.Context,
-		_ *mcp.CallToolRequest,
+		req *mcp.CallToolRequest,
 		input getBlobInput,
 	) (*mcp.CallToolResult, any, error) {
-		tokenInfo := auth.TokenInfoFromContext(ctx)
-		if tokenInfo == nil || tokenInfo.UserID == "" {
-			return nil, nil, fmt.Errorf("missing authenticated caller")
+		caller, err := callerOf(req)
+		if err != nil {
+			return nil, nil, err
 		}
 		space, err := habitat_syntax.ParseSpaceURI(input.Space)
 		if err != nil {
@@ -305,7 +290,7 @@ func getBlobHandler(
 			return nil, nil, fmt.Errorf("invalid cid: %w", err)
 		}
 		contents, err := readBlob(
-			ctx, blobs, access, syntax.DID(tokenInfo.UserID), space, c,
+			ctx, blobs, caller, space, c,
 			blobResourceURI(space, c),
 		)
 		if errors.Is(err, spaces.ErrBlobNotFound) {
@@ -384,12 +369,12 @@ func mergeConnectedToolsMiddleware(
 			if !ok {
 				return result, nil
 			}
-			extra := req.GetExtra()
-			if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
+			_, caller, err := personOf(req)
+			if err != nil {
+				// No connected apps to add.
 				return result, nil
 			}
 
-			caller := syntax.DID(extra.TokenInfo.UserID)
 			servers := listConnectedServers(ctx, connectedServers, caller, org)
 			for i, tools := range listToolsForServers(ctx, connectedServers, caller, servers) {
 				for _, tool := range tools {
@@ -514,11 +499,10 @@ func proxyConnectedToolCallMiddleware(
 			if !ok {
 				return next(ctx, method, req)
 			}
-			extra := req.GetExtra()
-			if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
-				return nil, fmt.Errorf("missing authenticated caller")
+			_, caller, err := personOf(req)
+			if err != nil {
+				return nil, err
 			}
-			caller := syntax.DID(extra.TokenInfo.UserID)
 
 			for _, server := range listConnectedServers(ctx, connectedServers, caller, org) {
 				if string(server.Name) == serverName {
@@ -595,27 +579,4 @@ type RecordGetter interface {
 		collection syntax.NSID,
 		rkey syntax.RecordKey,
 	) (*spaces.Record, error)
-}
-
-// SpaceAuthorizer decides whether a user may read a space, under the space's
-// policy. [spacepolicy.Enforcer] implements it.
-type SpaceAuthorizer interface {
-	Authorize(ctx context.Context, req spacepolicy.Request) (spacepolicy.Decision, error)
-}
-
-// canRead reports whether caller may read space. A space that doesn't exist
-// can't be read.
-func canRead(
-	ctx context.Context,
-	access SpaceAuthorizer,
-	caller syntax.DID,
-	space habitat_syntax.SpaceURI,
-) (bool, error) {
-	decision, err := access.Authorize(ctx, spacepolicy.Request{
-		Space: space, Actor: spacepolicy.UserActor{DID: caller}, Action: spacepolicy.ActionRead,
-	})
-	if errors.Is(err, spaces.ErrSpaceNotFound) || errors.Is(err, spacepolicy.ErrSpaceDeleted) {
-		return false, nil
-	}
-	return decision.Allowed, err
 }

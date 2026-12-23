@@ -34,14 +34,14 @@ import (
 
 // fakeTokens is a TokenVerifier fake standing in for
 // oauthserver.OAuthServer: a token verifies as the account whose DID equals
-// the token string itself, and any other token (including empty) is invalid.
+// the token string itself, with no scopes as MCP clients have, and any other token (including empty) is invalid.
 type fakeTokens struct{}
 
 func (fakeTokens) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
 	if token == "" || token == "invalid" {
 		return nil, authn.ErrInvalidToken
 	}
-	return authn.Account{DID: syntax.DID(token)}, nil
+	return authn.Account{DID: syntax.DID(token), Unscoped: true}, nil
 }
 
 // bearerTransport adds a static bearer token to every outgoing request, so
@@ -72,20 +72,22 @@ func setupStores(t *testing.T) (*spaces.Store, *access.Queries) {
 	return spacesStore, access.NewQueries(db)
 }
 
-// enforcerFor returns the space policy enforcer over spacesStore and queries.
-func enforcerFor(t *testing.T, spacesStore *spaces.Store, queries *access.Queries) SpaceAuthorizer {
+// accessFor returns the rules callers are checked against, over spacesStore
+// and queries, as pear sets them up for the MCP endpoint.
+func accessFor(t *testing.T, spacesStore *spaces.Store, queries *access.Queries) *authn.Access {
 	t.Helper()
 	db := db_testutil.NewDB(t, memberspace.Models())
+	groups := atgrp.NewStore(db, spacesStore)
 	_, enforcer, err := policies.NewHosted(
 		spacesStore,
 		memberspace.NewStore(db, nil),
 		func(tx *gorm.DB) relationspace.AccessChecker { return queries.WithTx(tx) },
 		managedspace.Disabled{},
-		atgrp.NewStore(db, spacesStore),
+		groups,
 		"did:web:pear.example.com",
 	)
 	require.NoError(t, err)
-	return enforcer
+	return authn.NewAccess(enforcer, queries, groups, authn.EnforceNarrowedAccountScopes())
 }
 
 // testOrg is the org every test client connects to the MCP server as scoped to.
@@ -142,7 +144,7 @@ func TestMCPServerGetRecordTool(t *testing.T) {
 	srv := New(
 		fakeTokens{},
 		spacesStore,
-		enforcerFor(t, spacesStore, queries),
+		accessFor(t, spacesStore, queries),
 		nil,
 		nil,
 		newTestDirectory(),
@@ -386,7 +388,7 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
+		fakeTokens{}, spacesStore, accessFor(t, spacesStore, queries),
 		nil, spaces.NewSpaceBlobs(spacesStore, blobs),
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -487,7 +489,7 @@ func TestMCPServerGetBlobTool(t *testing.T) {
 func TestMCPServerRejectsInvalidOrgPath(t *testing.T) {
 	spacesStore, queries := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
+		fakeTokens{}, spacesStore, accessFor(t, spacesStore, queries),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -506,7 +508,7 @@ func TestMCPServerRejectsInvalidOrgPath(t *testing.T) {
 func TestMCPServerAcceptsDPoPScheme(t *testing.T) {
 	spacesStore, queries := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
+		fakeTokens{}, spacesStore, accessFor(t, spacesStore, queries),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)
@@ -528,7 +530,7 @@ func TestMCPServerAcceptsDPoPScheme(t *testing.T) {
 func TestMCPServerProtectedResourceMetadataIsPerOrg(t *testing.T) {
 	spacesStore, queries := setupStores(t)
 	srv := New(
-		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
+		fakeTokens{}, spacesStore, accessFor(t, spacesStore, queries),
 		nil, nil,
 		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
 	)

@@ -74,15 +74,6 @@ func templateMatches(template, uri string) bool {
 	return tmpl.Regexp().MatchString(uri)
 }
 
-// callerOf is the authenticated caller of req, if any.
-func callerOf(req mcp.Request) (syntax.DID, bool) {
-	extra := req.GetExtra()
-	if extra == nil || extra.TokenInfo == nil || extra.TokenInfo.UserID == "" {
-		return "", false
-	}
-	return syntax.DID(extra.TokenInfo.UserID), true
-}
-
 // connectedCapabilities reports which of resources and prompts a session's
 // server offers.
 func connectedCapabilities(session *mcp.ClientSession) (resources, prompts bool) {
@@ -180,8 +171,9 @@ func mergeConnectedResourcesMiddleware(
 			if err != nil {
 				return result, err
 			}
-			caller, ok := callerOf(req)
-			if !ok {
+			_, caller, err := personOf(req)
+			if err != nil {
+				// No connected apps to add.
 				return result, nil
 			}
 			servers := func() []*mcpgateway.Server {
@@ -247,8 +239,8 @@ func proxyConnectedResourcesMiddleware(
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch params := req.GetParams().(type) {
 			case *mcp.ReadResourceParams:
-				caller, ok := callerOf(req)
-				if !ok || isOwnResourceURI(params.URI) {
+				_, caller, err := personOf(req)
+				if err != nil || isOwnResourceURI(params.URI) {
 					return next(ctx, method, req)
 				}
 				servers := listConnectedServers(ctx, connectedServers, caller, org)
@@ -273,9 +265,9 @@ func proxyConnectedResourcesMiddleware(
 				if !ok {
 					return next(ctx, method, req)
 				}
-				caller, ok := callerOf(req)
-				if !ok {
-					return nil, fmt.Errorf("missing authenticated caller")
+				_, caller, err := personOf(req)
+				if err != nil {
+					return nil, err
 				}
 				servers := listConnectedServers(ctx, connectedServers, caller, org)
 				server := serverNamed(servers, serverName)

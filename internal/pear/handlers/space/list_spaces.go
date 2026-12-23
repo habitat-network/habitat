@@ -13,6 +13,10 @@ import (
 	"github.com/habitat-network/habitat/internal/pear/services"
 )
 
+// ListSpaces implements com.atproto.space.listSpaces: the spaces the calling
+// account has written to. The token's scopes deliberately do not narrow the
+// list. It names spaces without reading them, and clients find their groups
+// with it holding no scope to read every space it lists.
 func ListSpaces(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	did, ok := handlers.CallerAccount(s, w, r, authn.ValidatorMethodOAuth)

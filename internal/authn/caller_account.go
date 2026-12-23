@@ -16,13 +16,18 @@ import (
 //
 // The space's policy decides what an account may do, and always admits the
 // space's authority. The token's scopes are a further limit only under
-// [EnforceAccountScopes]. A group's account is refused wherever it would act
+// [EnforceAccountScopes] or [EnforceNarrowedAccountScopes]. A group's account is refused wherever it would act
 // as a space's authority or as its own member: a group acts through a
 // [GroupSession].
 type Account struct {
 	DID syntax.DID
 	// Scopes are the operations the token grants.
 	Scopes scope.Set
+	// Unscoped marks a session whose token asked for no particular access: it
+	// carries no scope, or only ones that say nothing of what they grant, such
+	// as mcp and atproto. It matters only under
+	// [EnforceNarrowedAccountScopes].
+	Unscoped bool
 
 	access *Access
 }
@@ -46,10 +51,11 @@ func (c Account) spanAttributes() []attribute.KeyValue {
 
 // scoped denies when token scopes are enforced and allowed is false.
 func (c Account) scoped(access *Access, allowed bool, what string) error {
-	if access.accountScopes && !allowed {
-		return denied("the token's scopes do not cover %s", what)
+	if allowed || access.accountScopes == accountScopesIgnored ||
+		(access.accountScopes == accountScopesNarrowed && c.Unscoped) {
+		return nil
 	}
-	return nil
+	return denied("the token's scopes do not cover %s", what)
 }
 
 // ReadSpace implements [Caller].

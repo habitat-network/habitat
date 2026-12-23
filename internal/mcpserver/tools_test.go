@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
-	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -146,7 +146,7 @@ func newConnectedServerTestServer(
 	srv := New(
 		fakeTokens{},
 		spacesStore,
-		enforcerFor(t, spacesStore, queries),
+		accessFor(t, spacesStore, queries),
 		servers,
 		nil,
 		newTestDirectory(),
@@ -412,12 +412,10 @@ func TestObjectOrNil(t *testing.T) {
 	require.Nil(t, objectOrNil("text"))
 }
 
-// allowAll is a SpaceAuthorizer that lets every caller read every space.
-type allowAll struct{}
+// readsAll is a caller who may read every space.
+type readsAll struct{ authn.Account }
 
-func (allowAll) Authorize(context.Context, spacepolicy.Request) (spacepolicy.Decision, error) {
-	return spacepolicy.Decision{Allowed: true}, nil
-}
+func (readsAll) ReadSpace(context.Context, habitat_syntax.SpaceURI) error { return nil }
 
 // fakeBlobRefs is a spaces.BlobReferencer over a fixed set of references, one
 // blob per space.
@@ -435,17 +433,16 @@ func (f fakeBlobRefs) BlobReferenced(
 func TestReadBlobRequiresSpaceToReferenceBlob(t *testing.T) {
 	ctx := t.Context()
 	store := spaces_testutil.NewTestBlobStore(t)
-	caller := syntax.DID("did:plc:caller")
 	spaceA := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.test/a")
 	spaceB := habitat_syntax.SpaceURI("at://did:plc:owner/space/network.habitat.test/b")
 	c, _, err := store.PutBlob(ctx, "text/plain", []byte("belongs to a"))
 	require.NoError(t, err)
 	blobs := spaces.NewSpaceBlobs(fakeBlobRefs{spaceA: c}, store)
 
-	contents, err := readBlob(ctx, blobs, allowAll{}, caller, spaceA, c, "uri")
+	contents, err := readBlob(ctx, blobs, readsAll{}, spaceA, c, "uri")
 	require.NoError(t, err)
 	require.Equal(t, "belongs to a", contents.Text)
 
-	_, err = readBlob(ctx, blobs, allowAll{}, caller, spaceB, c, "uri")
+	_, err = readBlob(ctx, blobs, readsAll{}, spaceB, c, "uri")
 	require.ErrorIs(t, err, spaces.ErrBlobNotFound)
 }

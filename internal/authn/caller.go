@@ -253,8 +253,21 @@ type Access struct {
 	policies      SpaceAuthorizer
 	spaceAccess   SpaceAccessChecker
 	groups        Groups
-	accountScopes bool
+	accountScopes accountScopes
 }
+
+// accountScopes is when a personal OAuth session's token scopes limit what
+// an [Account] may do, on top of the space's policy.
+type accountScopes int
+
+const (
+	// accountScopesIgnored: never.
+	accountScopesIgnored accountScopes = iota
+	// accountScopesNarrowed: unless the session is [Account.Unscoped].
+	accountScopesNarrowed
+	// accountScopesEnforced: always.
+	accountScopesEnforced
+)
 
 // EnforceAccountScopes makes a personal OAuth session's token scopes limit
 // what an [Account] may do, on top of the space's policy.
@@ -267,7 +280,16 @@ type Access struct {
 // blanket read scope), so turn it on only once those clients request the
 // space: and rpc: scopes for everything they call.
 func EnforceAccountScopes() utils.Opt[Access] {
-	return func(a *Access) { a.accountScopes = true }
+	return func(a *Access) { a.accountScopes = accountScopesEnforced }
+}
+
+// EnforceNarrowedAccountScopes is [EnforceAccountScopes] for every personal
+// session but an [Account.Unscoped] one, which the space's policy alone
+// limits. It suits an endpoint whose clients are never told to request
+// scopes, as MCP clients are not, but which also takes tokens issued to
+// clients that did.
+func EnforceNarrowedAccountScopes() utils.Opt[Access] {
+	return func(a *Access) { a.accountScopes = accountScopesNarrowed }
 }
 
 // NewAccess checks callers against policies for spaces, spaceAccess for
@@ -284,6 +306,11 @@ func NewAccess(
 	)
 	return &access
 }
+
+// Bind returns caller, as a [Verifier] or another verifier of credentials
+// names it, checked against a. An [Authenticator] does this itself: Bind is
+// for credentials verified outside one.
+func (a *Access) Bind(caller Caller) Caller { return caller.bind(a) }
 
 // Account returns the caller of did's own OAuth session carrying scopes.
 func (a *Access) Account(did syntax.DID, scopes scope.Set) Account {

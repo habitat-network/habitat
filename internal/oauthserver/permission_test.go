@@ -75,3 +75,17 @@ func TestScopeStrategyMemberScopeWithinRegistered(t *testing.T) {
 	require.False(t, scopeStrategy(member,
 		"space:*?action=create&collection=%2A&manage=create&manage=update&manage=delete"))
 }
+
+func TestUnscoped(t *testing.T) {
+	for _, scopes := range [][]string{
+		nil, {"mcp"}, {"atproto"}, {"atproto", "transition:generic"}, {"atproto", "org:*"},
+	} {
+		require.True(t, unscoped(scopes), "%q", scopes)
+	}
+	for _, scope := range []string{
+		"space:*?authority=*&action=read", "rpc:com.example.method?aud=*", "repo:com.example.note",
+		"include:com.example.unknown", "space:not an nsid",
+	} {
+		require.False(t, unscoped([]string{"mcp", "atproto", scope}), scope)
+	}
+}

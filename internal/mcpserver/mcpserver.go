@@ -71,14 +71,15 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //
 //   - tokens verifies bearer tokens presented to the MCP endpoint (in
 //     production, *oauthserver.OAuthServer).
-//   - spacesStore and access back record reads, offered both as a resource
-//     template (resources/read) and the "get_record" tool: access checks
-//     the caller holds at least a reader role on the record's space before
-//     spacesStore returns the record.
-//   - blobs and access back blob reads, offered both as a resource template
-//     (resources/read) and the "get_blob" tool: access checks the caller
-//     holds at least a reader role on the space the request names, and blobs
-//     returns the blob only if that space references it.
+//   - access is what callers are checked against: every read of a space asks
+//     [authn.Caller.ReadSpace], as pear's XRPC endpoints do. Give it
+//     [authn.EnforceNarrowedAccountScopes], so a personal token's scopes
+//     limit it too.
+//   - spacesStore backs record reads, offered both as a resource template
+//     (resources/read) and the "get_record" tool.
+//   - blobs backs blob reads, offered both as a resource template
+//     (resources/read) and the "get_blob" tool: it returns a blob only if the
+//     space the request names references it.
 //   - connectedServers lists the MCP servers of the org named in the
 //     endpoint's path that the caller can reach (see internal/mcpgateway):
 //     every one's tools are merged into
@@ -94,7 +95,7 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 func New(
 	tokens TokenVerifier,
 	spacesStore RecordGetter,
-	access SpaceAuthorizer,
+	access *authn.Access,
 	connectedServers mcpgateway.ConnectedServers,
 	blobs BlobGetter,
 	dir identity.Directory,
@@ -131,23 +132,23 @@ func New(
 			Name: "get_record",
 			Description: "Get a single Habitat record by its space record URI, returned as " +
 				"an embedded JSON resource.",
-		}, getRecordHandler(spacesStore, access))
+		}, getRecordHandler(spacesStore))
 		mcpServer.AddResourceTemplate(&mcp.ResourceTemplate{
 			Name:        "record",
 			Description: "A Habitat record, addressed by its space record URI.",
 			MIMEType:    "application/json",
 			URITemplate: recordResourceTemplate,
-		}, recordResourceHandler(spacesStore, access))
+		}, recordResourceHandler(spacesStore))
 		mcp.AddTool(mcpServer, &mcp.Tool{
 			Name: "get_blob",
 			Description: "Get a blob in a Habitat space by its CID, returned as an embedded " +
 				"resource: text for text-like blobs, binary otherwise.",
-		}, getBlobHandler(blobs, access))
+		}, getBlobHandler(blobs))
 		mcpServer.AddResourceTemplate(&mcp.ResourceTemplate{
 			Name:        "blob",
 			Description: "A blob in a Habitat space, addressed by space URI and CID.",
 			URITemplate: blobResourceTemplate,
-		}, blobResourceHandler(blobs, access))
+		}, blobResourceHandler(blobs))
 		if connectedServers != nil {
 			agent := &contextAgent{
 				org: org, search: o.search,
@@ -216,7 +217,7 @@ func New(
 			r = r.Clone(r.Context())
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
-		auth.RequireBearerToken(verifyToken(tokens), &auth.RequireBearerTokenOptions{
+		auth.RequireBearerToken(verifyToken(tokens, access), &auth.RequireBearerTokenOptions{
 			ResourceMetadataURL: origin + ProtectedResourceMetadataPath + "/" + org.String(),
 			// VerifyToken already enforces token expiry (via fosite's
 			// IntrospectToken) before naming a caller, so there is no separate
@@ -254,21 +255,4 @@ func (s *Server) ProtectedResourceMetadataHandler() http.Handler {
 // names who it identifies (in production, *oauthserver.OAuthServer).
 type TokenVerifier interface {
 	VerifyToken(ctx context.Context, token string) (authn.Caller, error)
-}
-
-// verifyToken adapts a TokenVerifier to the go-sdk's auth.TokenVerifier
-// shape. The MCP endpoint acts as the account the token identifies.
-func verifyToken(tokens TokenVerifier) auth.TokenVerifier {
-	return func(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
-		caller, err := tokens.VerifyToken(ctx, token)
-		if err != nil {
-			slog.WarnContext(ctx, "mcp: invalid token", "err", err)
-			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
-		}
-		subject, ok := caller.Subject()
-		if !ok {
-			return nil, auth.ErrInvalidToken
-		}
-		return &auth.TokenInfo{UserID: subject.String()}, nil
-	}
 }
