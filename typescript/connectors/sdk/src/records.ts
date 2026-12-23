@@ -40,6 +40,17 @@ export function toRecordValue(v: unknown): unknown {
   return v;
 }
 
+/** A value without its null members: the lexicons leave an empty field out. Nulls in arrays go too. */
+export function withoutNulls(v: unknown): unknown {
+  if (Array.isArray(v)) return v.filter((x) => x !== null).map(withoutNulls);
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) if (x !== null) out[k] = withoutNulls(x);
+    return out;
+  }
+  return v;
+}
+
 /**
  * The record key of a source object's identity record. A source ID that is
  * not a valid record key (an email, say) cannot hold characters such as "@",
