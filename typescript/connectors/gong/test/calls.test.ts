@@ -14,7 +14,13 @@ import { createGongConnector, type GongBody } from "../src/handlers.ts";
 import { peoplePass, type PassRun, type Step } from "../src/people.ts";
 import { GongClient } from "../src/source.ts";
 import { placeAll, spaceKey, spaceOf, type CallsSpec } from "../src/spaces.ts";
-import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
+import {
+  asyncGongStore,
+  callStore,
+  GongStore,
+  storeVia,
+  type AsyncGongStore,
+} from "../src/store.ts";
 import { FakeGong } from "../src/testing/fake-gong.ts";
 
 const NS = "network.habitat.connector.gong";
@@ -26,6 +32,29 @@ const TRANSCRIPTS = "/v2/calls/transcript";
 const NOW = Date.parse("2026-12-20T12:00:00Z");
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+const MINUTE = 60_000;
+/** Store calls that change nothing. Any other is taken to, so that a new one is crashed after. */
+const READS = new Set<string>([
+  "people",
+  "recomputeOwed",
+  "waiting",
+  "spaces",
+  "knownSpaces",
+  "readers",
+  "toApply",
+  "emptySpaces",
+  "missingSpaces",
+  "locations",
+  "childrenOf",
+  "idsIn",
+  "call",
+  "unseenCalls",
+  "backfilledTo",
+  "pageTooLargeAt",
+  "due",
+] satisfies (keyof AsyncGongStore)[]);
+/** Whether a request, or a call to the store or to pear, may change the store or pear. */
+const changes = (what: string) => !what.startsWith("/") && !READS.has(what);
 
 const did = (user: string) => `did:plc:${user}` as Did;
 const dids = (...users: string[]) => users.map(did);
@@ -131,6 +160,11 @@ async function setup(order: Order = {}) {
     async apply() {
       for (const key of store.toApply(1000)) h.enqueue("access", { t: "apply", keys: [key] });
       await h.drain();
+    },
+    /** monthPass's steps over calls in one range only, so that the clock may move on. */
+    async list(range: { from: string; to: string }) {
+      cursors.set(monthPass, { range });
+      await t.run(monthPass);
     },
     /** One step; true when the pass is done. */
     async step(pass: Pass): Promise<boolean> {
@@ -368,6 +402,7 @@ describe("what is asked for", () => {
     expect(t.where(ready, TRANSCRIPT)).toHaveLength(1);
     t.gong.processing(slow, false);
     t.gong.requests.length = 0;
+    t.wait(15 * MINUTE);
     await t.run(recentPass);
     expect(t.where(slow, TRANSCRIPT)).toHaveLength(1);
     expect(t.asked(TRANSCRIPTS)).toEqual([{ ids: [slow] }]);
@@ -376,21 +411,63 @@ describe("what is asked for", () => {
     expect(t.asked(TRANSCRIPTS)).toEqual([]);
   });
 
-  it("asks for an old call's missing transcript once, and a young one's each time", async () => {
+  it("starts at once again for a call that moved, whatever its age", async () => {
     const t = await setup();
-    const [old, young] = [45, 10].map((d) =>
-      t.gong.addCall({ started: ago(d), primaryUserId: "r1" }),
-    );
+    const old = t.gong.addCall({ started: ago(45), primaryUserId: "r1", transcript: "hello" });
     await t.run(backfillPass);
-    t.gong.requests.length = 0;
-    await t.run(allPass, monthPass);
-    expect(t.asked(TRANSCRIPTS)).toEqual([{ ids: [young] }, { ids: [young] }]);
-    // One that moved lost what it had, so it is asked for whatever its age.
-    t.gong.setPrivate(old!, true);
-    t.gong.requests.length = 0;
+    // Moved while its transcript can't be had.
+    t.gong.setPrivate(old, true);
+    t.gong.failNext(TRANSCRIPTS, 404, { errors: [`Calls still being processed: ${old}`] });
     await t.run(allPass);
-    expect(t.asked(TRANSCRIPTS)).toContainEqual({ ids: [old] });
+    expect(t.where(old)).toEqual([await t.uri(spec(["r1"], true))]);
+    expect(t.where(old, TRANSCRIPT)).toEqual([]);
+    t.wait(15 * MINUTE);
+    await t.run(allPass);
+    expect(t.where(old, TRANSCRIPT)).toEqual(t.where(old));
   });
+
+  it("asks for a transcript that does not come ever less often, and then no more", async () => {
+    const t = await setup();
+    const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1" });
+    const range = { from: ago(1.5), to: ago(0.5) };
+    const minutes: number[] = [];
+    // Every 15 minutes for 20 days; a pass lists the call each time.
+    for (let at = 0; at < 20 * 24 * 60; at += 15) {
+      t.gong.requests.length = 0;
+      await t.list(range);
+      if (t.asked(TRANSCRIPTS).length > 0) minutes.push(at);
+      t.wait(15 * MINUTE);
+    }
+    const gaps = minutes.slice(1).map((at, i) => at - minutes[i]!);
+    expect(gaps.slice(0, 8)).toEqual([15, 30, 60, 120, 240, 480, 960, 1440]);
+    expect(new Set(gaps.slice(8))).toEqual(new Set([1440]));
+    expect(minutes).toHaveLength(20);
+
+    // One that moves starts again.
+    t.gong.setPrivate(id, true);
+    t.gong.requests.length = 0;
+    await t.list(range);
+    await t.list(range);
+    expect(t.asked(TRANSCRIPTS)).toEqual([{ ids: [id] }]);
+  }, 30_000);
+
+  it.each([new RateLimited(5), new Error("network")])(
+    "does not count %s as a try for a transcript",
+    async (err) => {
+      const t = await setup();
+      const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1" });
+      t.onRequest((path) => {
+        if (path === TRANSCRIPTS) throw err;
+      });
+      await expect(t.run(recentPass)).rejects.toBe(err);
+      expect(t.store.call([id])).toMatchObject([{ tries: 0 }]);
+      t.onRequest(() => {});
+      t.gong.requests.length = 0;
+      await t.run(recentPass);
+      expect(t.asked(TRANSCRIPTS)).toEqual([{ ids: [id] }]);
+      expect(t.store.call([id])).toMatchObject([{ tries: 1 }]);
+    },
+  );
 
   it("reads content of listed calls without it only when new, moved or unknown", async () => {
     const t = await setup();
@@ -494,6 +571,45 @@ describe("a listing that does not end", () => {
     ]);
     await t.run(monthPass);
     expect(t.held()).toEqual(t.ids.slice(2));
+  });
+
+  it("fails, rather than starting for ever, when a later page answers 400 each time", async () => {
+    const t = await halfway();
+    let broken = true;
+    t.onRequest((_, body) => {
+      if (broken && body.cursor?.endsWith(".2")) {
+        return Response.json({ errors: ["Bad request"] }, { status: 400 });
+      }
+    });
+    const lists = () => t.asked().filter((r) => !r.ids && !r.cursor).length;
+    await expect(t.run(monthPass)).rejects.toThrow("HTTP 400");
+    // Listed, and three times again.
+    expect(lists()).toBe(4);
+    expect(t.held()).toEqual(t.ids);
+    // Put off, it tries again, and shows the error again.
+    await expect(t.run(monthPass)).rejects.toThrow("HTTP 400");
+    expect(lists()).toBe(7);
+    broken = false;
+    await t.run(monthPass);
+    expect(t.held()).toEqual(t.ids.slice(1));
+  });
+
+  it("starts a window again as often as it takes while each time gets further", async () => {
+    const t = await setup();
+    t.gong.pageSize = 1;
+    const days = [8, 7, 6, 5, 4, 3, 2.5];
+    const ids = days.map((d) => t.gong.addCall({ started: ago(d), primaryUserId: "r1" }));
+    let reach = 1;
+    let restarts = 0;
+    t.onRequest((_, body) => {
+      if (Number(body.cursor?.split(".")[1]) !== reach || reach > 5) return;
+      reach++;
+      restarts++;
+      return Response.json({ errors: ["Bad request"] }, { status: 400 });
+    });
+    await t.run(monthPass);
+    expect(restarts).toBe(5);
+    expect(ids.filter((id) => t.where(id).length > 0)).toEqual(ids);
   });
 
   it("fails on a 400 to the first page", async () => {
@@ -628,6 +744,57 @@ describe("too large", () => {
       [false, true],
     ]);
     for (const id of ids) expect(t.where(id)).toHaveLength(1);
+  });
+
+  it("lists without content for 4 hours after a page was too large", async () => {
+    const t = await setup();
+    const call = { ...base, content: big(40) };
+    t.gong.addCall({ ...call, started: ago(1) });
+    t.gong.responseLimit = 30_000;
+    const listings = async () => {
+      t.gong.requests.length = 0;
+      await t.run(recentPass);
+      return t.asked().flatMap((r) => (r.ids ? [] : [r.content]));
+    };
+    expect(await listings()).toEqual([true, false]);
+    t.wait(3.9 * HOUR);
+    expect(await listings()).toEqual([false]);
+    t.wait(0.2 * HOUR);
+    expect(await listings()).toEqual([true, false]);
+    t.wait(5 * HOUR);
+    t.gong.responseLimit = 5 << 20;
+    expect(await listings()).toEqual([true]);
+    expect(await listings()).toEqual([true]);
+  });
+
+  it("tries each month with content when reading back", async () => {
+    const t = await setup();
+    t.store.setSince("2026-11-01T00:00:00Z");
+    t.gong.addCall({ ...base, content: big(40), started: ago(5) });
+    t.gong.responseLimit = 30_000;
+    await t.run(backfillPass);
+    const lists = t.asked().filter((r) => !r.ids);
+    expect(lists.map((r) => r.content)).toEqual([true, false, true]);
+    t.gong.requests.length = 0;
+    await t.run(recentPass);
+    expect(t.asked().map((r) => r.content)).toEqual([true]);
+  });
+
+  it("reads content by id 25 calls at a time, and keeps what was placed", async () => {
+    const t = await setup();
+    const ids = Array.from({ length: 60 }, (_, i) =>
+      t.gong.addCall({ ...base, started: ago(5 - i / 100) }),
+    );
+    let reads = 0;
+    t.onRequest((path, body) => {
+      if (path === LIST && body.filter.callIds && ++reads === 3) throw new RateLimited(5);
+    });
+    await expect(t.run(monthPass)).rejects.toThrow(RateLimited);
+    expect(ids.filter((id) => t.where(id).length > 0)).toEqual(ids.slice(0, 50));
+    t.gong.requests.length = 0;
+    await t.run(monthPass);
+    expect(t.asked().flatMap((r) => (r.ids ? [r.ids] : []))).toEqual([ids.slice(50)]);
+    for (const id of ids) expect(t.where(id, TRANSCRIPT)).toHaveLength(1);
   });
 
   it("never puts a call without its content over one with it", async () => {
@@ -782,22 +949,119 @@ describe("windows", () => {
   });
 });
 
-describe("requests for 1,000 calls", () => {
-  // The other 12 are for the months without any.
-  it("are few, and fewer once they are mirrored", async () => {
+describe("a copy whose state is not known", () => {
+  /** A mirrored call whose copy, or its transcript's, may or may not be what was last written. */
+  async function unknown(collection: string) {
     const t = await setup();
-    for (let i = 0; i < 1000; i++) {
-      t.gong.addCall({ started: ago(1 + i / 2000), primaryUserId: "r1", transcript: "hello" });
+    const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1", transcript: "hello" });
+    await t.run(recentPass);
+    const key = await spaceKey(spec(["r1"]));
+    t.store.willWrite([{ collection, id, key, rkey: id }]);
+    t.gong.requests.length = 0;
+    return { ...t, id, call: t.gong.calls[0]! };
+  }
+  const long = "x".repeat(1_100_000);
+
+  it("is removed when the call is now too large to write", async () => {
+    const t = await unknown(CALL);
+    t.call.content = { brief: long };
+    await t.run(monthPass);
+    expect(t.where(t.id)).toEqual([]);
+    expect(t.where(t.id, TRANSCRIPT)).toHaveLength(1);
+    t.gong.requests.length = 0;
+    await t.run(monthPass);
+    expect(t.gong.requests).toHaveLength(1);
+  });
+
+  it.each([
+    ["pear", 5 << 20],
+    ["pear's proxy", 100_000],
+  ])("is removed when the transcript is now too large for %s", async (_, limit) => {
+    const t = await unknown(TRANSCRIPT);
+    t.call.transcript![0]!.sentences[0]!.text = long;
+    t.gong.responseLimit = limit;
+    await t.run(monthPass);
+    expect(t.where(t.id, TRANSCRIPT)).toEqual([]);
+    expect(t.where(t.id)).toHaveLength(1);
+    t.gong.requests.length = 0;
+    await t.run(monthPass);
+    expect(t.gong.requests).toHaveLength(1);
+  });
+
+  it("is removed once Gong did not return the transcript 20 times, and not before", async () => {
+    const t = await unknown(TRANSCRIPT);
+    delete t.call.transcript;
+    const range = { from: ago(1.5), to: ago(0.5) };
+    for (let i = 1; i <= 20; i++) {
+      expect(t.where(t.id, TRANSCRIPT), `before try ${i}`).toHaveLength(1);
+      await t.list(range);
+      t.wait(DAY);
     }
-    const cost = async (pass: Pass) => {
-      t.gong.requests.length = 0;
-      await t.run(pass);
-      return t.gong.requests.length;
-    };
-    expect(await cost(backfillPass)).toBe(30 + 12);
-    expect(await cost(recentPass)).toBe(10);
-    expect(await cost(monthPass)).toBe(10);
-    expect(await cost(allPass)).toBe(10 + 12);
+    expect(t.where(t.id, TRANSCRIPT)).toEqual([]);
+    expect(t.where(t.id)).toHaveLength(1);
+    // Neither it nor the call was read again besides.
+    expect(t.asked(TRANSCRIPTS)).toHaveLength(20);
+    expect(t.asked().filter((r) => r.ids)).toEqual([]);
+    await t.list(range);
+    expect(t.asked(TRANSCRIPTS)).toHaveLength(20);
+  });
+});
+
+describe("requests", () => {
+  type T = Awaited<ReturnType<typeof setup>>;
+  const cost = async (t: T, pass: Pass) => {
+    t.gong.requests.length = 0;
+    await t.run(pass);
+    return t.gong.requests.length;
+  };
+  const add = (t: T, count: number, of: (i: number) => object = () => ({ transcript: "hello" })) => {
+    for (let i = 0; i < count; i++) {
+      t.gong.addCall({ started: ago(1 + i / 2000), primaryUserId: "r1", ...of(i) });
+    }
+  };
+
+  it("for 1,000 calls are few, and fewer once they are mirrored", async () => {
+    const t = await setup();
+    add(t, 1000);
+    // The other 12 are for the months without any.
+    expect(await cost(t, backfillPass)).toBe(30 + 12);
+    expect(await cost(t, recentPass)).toBe(10);
+    expect(await cost(t, monthPass)).toBe(10);
+    expect(await cost(t, allPass)).toBe(10 + 12);
+    const other = await setup();
+    add(other, 1000);
+    // Ten pages, 40 times 25 calls' content, 20 times 50 transcripts.
+    expect(await cost(other, monthPass)).toBe(70);
+  });
+
+  it("for 600 calls, 2% of them without a transcript, are the pages alone on most runs", async () => {
+    const t = await setup();
+    add(t, 600, (i) => (i % 50 === 0 ? {} : { transcript: "hello" }));
+    expect(await cost(t, recentPass)).toBe(18);
+    expect(await cost(t, recentPass)).toBe(6);
+    expect(await cost(t, monthPass)).toBe(6);
+    // Two hours of runs every 15 minutes: asked for again at 15, 45 and 105 minutes.
+    const runs: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      t.wait(15 * MINUTE);
+      runs.push(await cost(t, recentPass));
+    }
+    expect(runs).toEqual([12, 6, 12, 6, 6, 6, 12, 6]);
+    expect(await cost(t, monthPass)).toBe(6);
+  }, 60_000);
+
+  it("for 600 calls with a page too large are the pages alone on the next runs", async () => {
+    const t = await setup();
+    add(t, 600, (i) => ({
+      transcript: "hello",
+      content: { brief: "x".repeat(i < 100 ? 60_000 : 10) },
+    }));
+    // Those from `i` 0 started last, so they are the last page.
+    expect(t.gong.calls[0]!.metaData.started > t.gong.calls[599]!.metaData.started).toBe(true);
+    await t.run(recentPass);
+    expect(t.asked().filter((r) => !r.ids)).toHaveLength(12);
+    expect(await cost(t, recentPass)).toBe(6);
+    expect(await cost(t, recentPass)).toBe(6);
   });
 });
 
@@ -864,8 +1128,8 @@ describe("a crash at any point", () => {
           const open = [...t.where("closed"), ...t.where("closed", TRANSCRIPT)].includes(old);
           expect(open, `still open as writing begins, crashed ${failed}`).toBe(false);
         }
-        // Before the next is the same place.
-        if (when === "after" && ++at === failAt) {
+        // Before the next change is the same place.
+        if (when === "after" && changes(what) && ++at === failAt) {
           failed = `after ${what}`;
           throw new Error("crash");
         }
@@ -892,7 +1156,7 @@ describe("a crash at any point", () => {
       const known = t.store.unseenCalls("other", { from: ago(9), to: ago(0) }, 1e9);
       expect(known, failed).toEqual(["same", "closed", "edited", "new"]);
     }
-    expect(points).toBeGreaterThan(40);
+    expect(points).toBeGreaterThan(30);
     // A hundred syncs, one for each point.
   }, 60_000);
 

@@ -342,7 +342,8 @@ export async function createMissing(
  * Puts each record in the space its spec names, and only there. Everything that moves leaves its
  * old space before anything is written, so a call made private closes first. A record given twice
  * is placed as given last. One too large for pear is not written, and returned: it still leaves a
- * space it no longer belongs in, but an earlier copy in the right space stays.
+ * space it no longer belongs in, but an earlier copy in the right space stays, unless it is not
+ * known what that holds: it could never be written again, and would be read for ever.
  * Runs under the tick's lease: two at once could undo each other.
  */
 export async function placeAll(
@@ -370,6 +371,7 @@ export async function placeAll(
 
   const writes: Write[] = [];
   const tooLarge: { collection: string; id: string }[] = [];
+  const unsettled: Stored[] = [];
   /** By key, the spaces that hold one of the items, or will. */
   const specs = new Map<string, Spec>();
   for (const { collection, id, rkey, key, spec, parent, value } of wanted) {
@@ -381,7 +383,8 @@ export async function placeAll(
     if (bytes > MAX_RECORD_BYTES) {
       console.warn("gong connector: record too large for pear", { collection, id, bytes });
       tooLarge.push({ collection, id });
-      if (there) specs.set(key, spec);
+      if (there?.hash === null) unsettled.push(there);
+      else if (there) specs.set(key, spec);
       continue;
     }
     specs.set(key, spec);
@@ -394,6 +397,7 @@ export async function placeAll(
       bytes,
     });
   }
+  await deleteCopies(ctx, store, unsettled);
   await createMissing(ctx, store, rules, [...specs.values()]);
 
   for (const part of batches(writes.map((w) => w.row))) await store.willWrite(part);

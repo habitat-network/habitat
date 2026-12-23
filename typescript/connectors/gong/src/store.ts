@@ -58,14 +58,17 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS gong_locations_parent ON gong_locations (collection, parent)
      WHERE parent IS NOT NULL`,
   // The calls Gong was seen to have. started is in ms; known is how many windows had begun when the
-  // call was first seen. transcript: it was read, though perhaps too large to keep. content_at:
-  // when its content was, in ms; 0 for never.
+  // call was first seen. transcript: it was read, though perhaps too large to keep. Until then,
+  // tries is how often Gong was asked for it, and asked_at when last, in ms. content_at: when its
+  // content was read, in ms; 0 for never.
   `CREATE TABLE IF NOT EXISTS gong_calls (
     id TEXT PRIMARY KEY,
     started INTEGER NOT NULL,
     workspace TEXT NOT NULL,
     known INTEGER NOT NULL,
     transcript INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    asked_at INTEGER NOT NULL DEFAULT 0,
     content_at INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE INDEX IF NOT EXISTS gong_calls_started ON gong_calls (started)`,
@@ -74,6 +77,12 @@ const SCHEMA = [
     pass TEXT NOT NULL,
     id TEXT NOT NULL,
     PRIMARY KEY (pass, id)
+  )`,
+  // How often a pass's window was started again since a listing of it got further than `pages`.
+  `CREATE TABLE IF NOT EXISTS gong_restarts (
+    pass TEXT PRIMARY KEY,
+    pages INTEGER NOT NULL,
+    restarts INTEGER NOT NULL
   )`,
   // Passes to run before their time.
   `CREATE TABLE IF NOT EXISTS gong_due (pass TEXT PRIMARY KEY)`,
@@ -115,9 +124,12 @@ export interface KnownCall {
   key?: string;
   /** Its transcript is in the space, or is too large to keep: do not ask for it. */
   transcript: boolean;
+  /** How often Gong was asked for the transcript and did not have it, and when last, in ms. */
+  tries: number;
+  askedAt: number;
   /**
-   * When its content was read, in ms. 0 when it never was, and when what the space holds of the call
-   * is not known: read it again. Set though there is no key, the call is too large to keep.
+   * When its content was read, in ms. 0 when it never was, and when it is not known what record of
+   * the call the space holds: read it again. Set though there is no key, the call is too large to keep.
    */
   contentAt: number;
 }
@@ -477,7 +489,14 @@ export class GongStore {
   /** Those of the calls that are known, by id. */
   call(ids: string[]): KnownCall[] {
     return this.sql
-      .exec<{ id: string; key: string | null; transcript: number; contentAt: number }>(
+      .exec<{
+        id: string;
+        key: string | null;
+        transcript: number;
+        tries: number;
+        askedAt: number;
+        contentAt: number;
+      }>(
         `WITH at AS (
            SELECT id, collection, key, hash FROM gong_locations
            WHERE collection IN (?, ?) AND id IN (SELECT value FROM json_each(?))
@@ -488,33 +507,46 @@ export class GongStore {
            c.transcript AND NOT EXISTS (
              SELECT 1 FROM at WHERE id = c.id AND collection = ? AND hash IS NULL
            ) AS transcript,
-           CASE WHEN EXISTS (SELECT 1 FROM at WHERE id = c.id AND hash IS NULL)
-             THEN 0 ELSE c.content_at END AS contentAt
+           c.tries, c.asked_at AS askedAt,
+           CASE WHEN EXISTS (
+             SELECT 1 FROM at WHERE id = c.id AND collection = ? AND hash IS NULL
+           ) THEN 0 ELSE c.content_at END AS contentAt
          FROM gong_calls c WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY c.id`,
         CALL,
         TRANSCRIPT,
         JSON.stringify(ids),
         CALL,
         TRANSCRIPT,
+        CALL,
         JSON.stringify(ids),
       )
-      .map(({ id, key, transcript, contentAt }) => ({
-        id,
+      .map(({ key, transcript, ...row }) => ({
+        ...row,
         ...(key !== null && { key }),
         transcript: transcript === 1,
-        contentAt,
       }));
   }
 
   /** The transcripts were read, and placed or found too large. */
   gotTranscript(ids: string[]): void {
     this.sql.exec(
-      "UPDATE gong_calls SET transcript = 1 WHERE id IN (SELECT value FROM json_each(?))",
+      `UPDATE gong_calls SET transcript = 1, tries = 0, asked_at = 0
+       WHERE id IN (SELECT value FROM json_each(?))`,
       JSON.stringify(ids),
     );
   }
 
-  /** The calls' content was read, and all that was to be placed of them has been. */
+  /** Gong answered without these transcripts: one more try each. */
+  noTranscript(ids: string[]): void {
+    this.sql.exec(
+      `UPDATE gong_calls SET transcript = 0, tries = tries + 1, asked_at = ?
+       WHERE id IN (SELECT value FROM json_each(?))`,
+      this.now(),
+      JSON.stringify(ids),
+    );
+  }
+
+  /** The calls' content was read, and placed or found too large. */
   gotContent(ids: string[]): void {
     this.sql.exec(
       "UPDATE gong_calls SET content_at = ? WHERE id IN (SELECT value FROM json_each(?))",
@@ -526,7 +558,7 @@ export class GongStore {
   /** Before the calls are taken out of a space: their content and transcripts are to be read again. */
   leavingSpace(ids: string[]): void {
     this.sql.exec(
-      `UPDATE gong_calls SET transcript = 0, content_at = 0
+      `UPDATE gong_calls SET transcript = 0, tries = 0, asked_at = 0, content_at = 0
        WHERE id IN (SELECT value FROM json_each(?))`,
       JSON.stringify(ids),
     );
@@ -571,6 +603,36 @@ export class GongStore {
         pass,
       )
       .map((r) => r.id);
+  }
+
+  /**
+   * Counts a restart of the pass's window, whose listing got through this many pages. Gives how many
+   * there were since one got further than any before it.
+   */
+  restarted(pass: string, pages: number): number {
+    return this.sql.exec<{ restarts: number }>(
+      `INSERT INTO gong_restarts (pass, pages, restarts) VALUES (?, ?, 1)
+       ON CONFLICT (pass) DO UPDATE SET
+         restarts = CASE WHEN excluded.pages > pages THEN 1 ELSE restarts + 1 END,
+         pages = max(excluded.pages, pages)
+       RETURNING restarts`,
+      pass,
+      pages,
+    )[0]!.restarts;
+  }
+
+  clearRestarts(pass: string): void {
+    this.sql.exec("DELETE FROM gong_restarts WHERE pass = ?", pass);
+  }
+
+  /** A page of recent calls with their content was too large. */
+  pageTooLarge(): void {
+    this.setCounter("pageTooLarge", this.now());
+  }
+
+  /** When one last was, in ms. */
+  pageTooLargeAt(): number | undefined {
+    return this.counter("pageTooLarge");
   }
 
   /** How far back calls are wanted: a year before this was first asked, unless set. */
@@ -687,12 +749,17 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   noteCalls: true,
   call: true,
   gotTranscript: true,
+  noTranscript: true,
   gotContent: true,
   leavingSpace: true,
   forgetCalls: true,
   beginWindow: true,
   sawCalls: true,
   unseenCalls: true,
+  restarted: true,
+  clearRestarts: true,
+  pageTooLarge: true,
+  pageTooLargeAt: true,
   since: true,
   setSince: true,
   backfilledTo: true,

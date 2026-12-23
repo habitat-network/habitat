@@ -11,6 +11,7 @@ import type { PassName } from "./handlers.ts";
 import type { PassRun, Step } from "./people.ts";
 import { CursorExpired, GongError, TooLarge, type GongCall, type Range } from "./source.ts";
 import { batches, NS, placeAll, removeAll, spaceKey, type CallsSpec } from "./spaces.ts";
+import type { KnownCall } from "./store.ts";
 
 const CALL = `${NS}.call`;
 const TRANSCRIPT = `${NS}.transcript`;
@@ -19,12 +20,19 @@ const SCORECARD = `${NS}.answeredScorecard`;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-/** Content read by id is read again once older. */
+/** Content read by id is read again once older; as long, a listing is not tried with content. */
 const REFRESH_MS = 4 * HOUR;
-/** Calls that started since are asked for a missing transcript by every pass that lists them. */
-const YOUNG_MS = 30 * DAY;
+/** The wait before a transcript is asked for a second time; it doubles with each try. */
+const RETRY_MS = HOUR / 4;
+const MAX_RETRY_MS = DAY;
+/** Then it is not asked for again: many calls never get one, and each asking costs a request. */
+const MAX_TRIES = 20;
+/** A window started again this often without a page gained is not going to end. */
+const MAX_RESTARTS = 3;
 /** Unseen calls asked for in one step: one request, unless some are missing. */
 const UNSEEN = 100;
+/** Calls whose content is read, placed and marked before the next are read. */
+const CONTENTS = 25;
 /** Transcripts held at once: a request's. A Worker has 128 MB, and each may be megabytes. */
 const TRANSCRIPTS = 50;
 
@@ -37,6 +45,8 @@ interface Window {
   begun?: number;
   /** Gong's cursor for the next page. */
   page?: string;
+  /** Pages listed since it began. */
+  pages?: number;
   /** Every page was listed: the calls not seen are to be asked for. */
   listed?: boolean;
 }
@@ -45,10 +55,11 @@ interface Pass {
   name: PassName;
   /** Lists calls with their content. */
   content: boolean;
-  /** Reads content again once it is old, where a listing came without. */
+  /**
+   * Lists the same calls again and again. So where listings come without content, it is read again
+   * once old; and that a page was too large is remembered, not found out by each run.
+   */
   refresh?: boolean;
-  /** Asks for a missing transcript however old the call is. */
-  everyTranscript?: boolean;
   /** The window after `last`, or the first; none when the pass is done. */
   next(run: PassRun, last?: Range): Promise<Range | undefined>;
   /** The window was listed, and its unseen calls were settled. */
@@ -68,7 +79,6 @@ const RECENT: Pass = {
   name: "recent",
   content: true,
   refresh: true,
-  everyTranscript: true,
   next: async (run, last) => (last ? undefined : lastDays(run, 2)),
 };
 
@@ -90,7 +100,6 @@ const ALL: Pass = {
 const BACKFILL: Pass = {
   name: "backfill",
   content: true,
-  everyTranscript: true,
   // From the store, not from the last window: the chosen date may have changed since.
   next: async ({ store, now }) => {
     const to = await store.backfilledTo();
@@ -129,13 +138,19 @@ async function step(pass: Pass, run: PassRun): Promise<Step> {
   if (!at) {
     const range = await pass.next(run);
     if (!range) return { done: true };
-    at = { range };
+    at = { range, withoutContent: await startsWithoutContent(pass, run) };
   }
   return at.listed ? settleUnseen(pass, run, at) : listPage(pass, run, at);
 }
 
+async function startsWithoutContent(pass: Pass, { store, now }: PassRun): Promise<boolean> {
+  if (!pass.refresh) return false;
+  const last = await store.pageTooLargeAt();
+  return last !== undefined && now - last < REFRESH_MS;
+}
+
 async function listPage(pass: Pass, run: PassRun, at: Window): Promise<Step> {
-  const { range, page } = at;
+  const { range, page, pages = 0 } = at;
   const content = pass.content && !at.withoutContent;
   const begun = at.begun ?? (await run.store.beginWindow(pass.name));
   let listed: { items: GongCall[]; cursor?: string };
@@ -143,15 +158,29 @@ async function listPage(pass: Pass, run: PassRun, at: Window): Promise<Step> {
     listed = await run.client.calls(range, content, page);
   } catch (err) {
     // From the window's start either way: a cursor belongs to the listing that gave it.
-    if (content && err instanceof TooLarge) return { cursor: { range, withoutContent: true } };
+    if (content && err instanceof TooLarge) {
+      if (pass.refresh) await run.store.pageTooLarge();
+      return { cursor: { range, withoutContent: true } satisfies Window };
+    }
     if (page && isBadRequest(err)) {
+      if ((await run.store.restarted(pass.name, pages)) > MAX_RESTARTS) {
+        // The saved cursor is still the refused one: later, the window must be able to start again.
+        await run.store.clearRestarts(pass.name);
+        throw err;
+      }
       return { cursor: { range, withoutContent: at.withoutContent } satisfies Window };
     }
     throw err;
   }
   await mirror(pass, run, range, listed.items, content);
   await run.store.sawCalls(pass.name, idsOf(listed.items));
-  const next: Window = { ...at, begun, page: listed.cursor, listed: !listed.cursor };
+  const next: Window = {
+    ...at,
+    begun,
+    page: listed.cursor,
+    pages: pages + 1,
+    listed: !listed.cursor,
+  };
   return { cursor: next };
 }
 
@@ -168,16 +197,17 @@ async function settleUnseen(pass: Pass, run: PassRun, at: Window): Promise<Step>
   const { range } = at;
   const unseen = (await store.unseenCalls(pass.name, range, at.begun!)).slice(0, UNSEEN);
   if (unseen.length > 0) {
-    const found = await client.callsById(unseen, pass.content);
+    const found = await client.callsById(unseen, false);
     const has = new Set(idsOf(found));
     const gone = unseen.filter((id) => !has.has(id));
     await takeOut(run, gone);
     await store.forgetCalls(gone);
-    await mirror(pass, run, range, found, pass.content);
+    await mirror(pass, run, range, found, false);
     await store.sawCalls(pass.name, idsOf(found));
     // Perhaps there are more.
     return { cursor: at };
   }
+  await store.clearRestarts(pass.name);
   await pass.finished?.(run, range);
   const next = await pass.next(run, range);
   return next ? { cursor: { range: next } satisfies Window } : { done: true };
@@ -185,8 +215,7 @@ async function settleUnseen(pass: Pass, run: PassRun, at: Window): Promise<Step>
 
 /**
  * Brings the calls' records to what Gong has. `content`: they were asked for with their content;
- * otherwise it is read by id for those that need it. gotContent comes last, so that a call whose
- * step did not end is taken as new again, and asked for its transcript whatever its age.
+ * otherwise it is read by id for those that need it.
  */
 async function mirror(
   pass: Pass,
@@ -196,7 +225,7 @@ async function mirror(
   content: boolean,
 ): Promise<void> {
   if (listed.length === 0) return;
-  const { ctx, store, client, now } = run;
+  const { store, client, now } = run;
   const people = await store.people();
   if (!people) throw new Error("gong connector: users and profiles come before calls");
   const rules = new Rules(people);
@@ -220,39 +249,60 @@ async function mirror(
     // It came with its content, so it costs nothing; but one too large to keep still is.
     return content && key !== undefined;
   });
-  const read = content ? wanted : await client.callsById(idsOf(wanted), true);
-  // The answer is newer than the listing.
-  const moved = content ? new Set<string>() : await leaveOldSpaces(run, read);
 
-  // One that came without its content, as too large, must not replace a record that may have it.
-  // With no hash, what is there is not known, and may be nothing.
-  const bare = idsOf(read.filter((call) => !hasContent(call)));
+  // The calls that are mirrored, by where. A new one Gong does not return is not: nor is its
+  // transcript to be.
+  const specs = new Map<string, CallsSpec>();
+  for (const call of listed) if (!isNew(call.metaData.id)) specs.set(call.metaData.id, specOf(call));
+  const place = async (calls: GongCall[]) => {
+    await placeCalls(run, rules, calls);
+    for (const call of calls) specs.set(call.metaData.id, specOf(call));
+    await store.gotContent(idsOf(calls));
+  };
+  if (content) await place(wanted);
+  else {
+    for (const part of batches(idsOf(wanted), CONTENTS)) {
+      const read = await client.callsById(part, true);
+      // The answer is newer than the listing.
+      await leaveOldSpaces(run, read);
+      await place(read);
+    }
+  }
+  await mirrorTranscripts(run, rules, specs);
+}
+
+/**
+ * Places the calls, except that one that came without its content, as too large, does not replace a
+ * record that may have it. It can only where the hash is null, say after a crash or while pear
+ * refused the space: what is there is then not known. It may be nothing, so the call is written,
+ * and a fuller record that was there after all is lost.
+ */
+async function placeCalls({ ctx, store }: PassRun, rules: Rules, calls: GongCall[]) {
+  const bare = idsOf(calls.filter((call) => !hasContent(call)));
   const copies = bare.length > 0 ? await store.locations(CALL, bare) : [];
   const kept = new Set(copies.filter((at) => at.hash !== null).map((at) => at.id));
-  const records = read.filter((call) => !kept.has(call.metaData.id));
-  await placeAll(
-    ctx,
-    store,
-    rules,
-    records.map((call) => ({
+  const items = calls
+    .filter((call) => !kept.has(call.metaData.id))
+    .map((call) => ({
       collection: CALL,
       id: call.metaData.id,
       spec: specOf(call),
       value: withoutCrm(call),
-    })),
-  );
+    }));
+  await placeAll(ctx, store, rules, items);
+}
 
-  // One that is new and was not returned is not there yet: neither is its transcript.
-  const there = new Map(
-    [...listed.filter((call) => !isNew(call.metaData.id)), ...read].map((c) => [c.metaData.id, c]),
-  );
-  const missing = [...there].filter(([id, { metaData }]) => {
-    if (isNew(id) || moved.has(id)) return true;
-    if (known.get(id)!.transcript) return false;
-    return pass.everyTranscript || now - Date.parse(metaData.started) < YOUNG_MS;
-  });
-  for (const part of batches(missing.map(([id]) => id), TRANSCRIPTS)) {
-    const { transcripts, tooLarge } = await client.transcripts(part);
+/** Asks for the transcripts that are missing and due, and puts each beside its call. */
+async function mirrorTranscripts(
+  run: PassRun,
+  rules: Rules,
+  specs: Map<string, CallsSpec>,
+): Promise<void> {
+  const { ctx, store, client, now } = run;
+  // Read only now: a call that moved meanwhile starts again.
+  const due = (await store.call([...specs.keys()])).filter((call) => isTranscriptDue(call, now));
+  for (const part of batches(due, TRANSCRIPTS)) {
+    const { transcripts, tooLarge } = await client.transcripts(part.map((call) => call.id));
     for (const id of tooLarge) {
       console.warn("gong connector: transcript too large for pear's proxy", {
         collection: TRANSCRIPT,
@@ -260,20 +310,34 @@ async function mirror(
         bytes: "over 5 MB",
       });
     }
-    await placeAll(
-      ctx,
-      store,
-      rules,
-      transcripts.map((value) => ({
-        collection: TRANSCRIPT,
-        id: value.callId,
-        spec: specOf(there.get(value.callId)!),
-        value,
-      })),
-    );
-    await store.gotTranscript([...transcripts.map((t) => t.callId), ...tooLarge]);
+    const items = transcripts.map((value) => ({
+      collection: TRANSCRIPT,
+      id: value.callId,
+      spec: specs.get(value.callId)!,
+      value,
+    }));
+    await placeAll(ctx, store, rules, items);
+    const got = new Set([...transcripts.map((t) => t.callId), ...tooLarge]);
+    const without = part.filter((call) => !got.has(call.id));
+    const last = without.filter((call) => call.tries + 1 >= MAX_TRIES).map((call) => call.id);
+    // Before it is noted that they will not be asked for again.
+    await removeUnsettled(run, [...tooLarge, ...last]);
+    await store.gotTranscript([...got]);
+    await store.noTranscript(without.map((call) => call.id));
   }
-  await store.gotContent(idsOf(read));
+}
+
+function isTranscriptDue({ transcript, tries, askedAt }: KnownCall, now: number): boolean {
+  if (transcript || tries >= MAX_TRIES) return false;
+  return tries === 0 || now - askedAt >= Math.min(RETRY_MS * 2 ** (tries - 1), MAX_RETRY_MS);
+}
+
+/** Removes those of the transcripts that may not be what was last written, and never will be. */
+async function removeUnsettled({ ctx, store }: PassRun, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const unsettled = (await store.locations(TRANSCRIPT, ids)).filter((at) => at.hash === null);
+  if (unsettled.length === 0) return;
+  await removeAll(ctx, store, TRANSCRIPT, unsettled.map((at) => at.id));
 }
 
 const idsOf = (calls: GongCall[]) => [...new Set(calls.map((call) => call.metaData.id))];
@@ -300,22 +364,21 @@ function withoutCrm(call: GongCall): Record<string, unknown> {
   return { ...without({ ...call }), parties: call.parties?.map((party) => without({ ...party })) };
 }
 
-/** Takes out the calls that are in another space than they belong in, and says which. */
-async function leaveOldSpaces(run: PassRun, calls: GongCall[]): Promise<Set<string>> {
+/** Takes out the calls that are in another space than they belong in. */
+async function leaveOldSpaces(run: PassRun, calls: GongCall[]): Promise<void> {
   const { store } = run;
   const target = new Map<string, string>();
   for (const call of calls) target.set(call.metaData.id, await spaceKey(specOf(call)));
   const ids = [...target.keys()];
   // Transcripts too: that of a call too large to keep has no call beside it.
   const copies = [...(await store.locations(CALL, ids)), ...(await store.locations(TRANSCRIPT, ids))];
-  const moved = new Set(copies.filter((at) => at.key !== target.get(at.id)).map((at) => at.id));
-  if (moved.size > 0) {
-    // First, as after a crash nothing would say that their scorecards went.
-    await store.makeDue("scorecards" satisfies PassName);
-    await store.leavingSpace([...moved]);
-    await takeOut(run, [...moved]);
-  }
-  return moved;
+  const away = copies.filter((at) => at.key !== target.get(at.id));
+  if (away.length === 0) return;
+  const moved = [...new Set(away.map((at) => at.id))];
+  // First, as after a crash nothing would say that their scorecards went.
+  await store.makeDue("scorecards" satisfies PassName);
+  await store.leavingSpace(moved);
+  await takeOut(run, moved);
 }
 
 /** Removes calls with all that hangs on them. The calls go last: by them a retry finds the rest. */

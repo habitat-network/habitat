@@ -423,6 +423,17 @@ describe("placeAll", () => {
       expect(t.pear.records(await t.uri(old), CALL).get("c")).toEqual({ id: "c", $type: CALL });
     });
 
+    it("removes a copy that may or may not be what was last written", async () => {
+      quiet();
+      const t = setup();
+      await t.place(call("c", old), call("d", old));
+      t.store.willWrite([{ collection: CALL, id: "c", key: await spaceKey(old), rkey: "c" }]);
+      const out = await t.place(large("c", old));
+      expect(out.tooLarge.map((r) => r.id)).toEqual(["c"]);
+      expect(t.copies("c")).toEqual([]);
+      expect(t.store.locations(CALL, ["c", "d"]).map((l) => l.id)).toEqual(["d"]);
+    });
+
     it("counts bytes, up to exactly a million", async () => {
       quiet();
       const t = setup();

@@ -314,10 +314,17 @@ describe("calls", () => {
   it("say where a call is, and what was read of it", () => {
     const store = placed();
     store.noteCalls([call("b")]);
-    const a = { id: "a", key: "calls/1", transcript: true, contentAt: 5 };
+    const a = {
+      id: "a",
+      key: "calls/1",
+      transcript: true,
+      tries: 0,
+      askedAt: 0,
+      contentAt: 5,
+    };
     expect(store.call(["b", "a", "unknown"])).toEqual([
       a,
-      { id: "b", transcript: false, contentAt: 0 },
+      { id: "b", transcript: false, tries: 0, askedAt: 0, contentAt: 0 },
     ]);
     store.noteCalls([call("a", "2026-11-10T10:00:00Z")]);
     expect(store.call(["a"])).toEqual([a]);
@@ -333,7 +340,36 @@ describe("calls", () => {
     expect(lost.call(["a"])).toMatchObject([{ transcript: false, contentAt: 0 }]);
     const cut = placed();
     cut.willDelete([{ collection: TRANSCRIPT, id: "a", key: "calls/1" }]);
-    expect(cut.call(["a"])).toMatchObject([{ transcript: false, contentAt: 0 }]);
+    // The call itself is as it was.
+    expect(cut.call(["a"])).toMatchObject([{ transcript: false, contentAt: 5 }]);
+  });
+
+  it("count the tries for a transcript until it comes or the call moves", () => {
+    let now = 7;
+    const { store } = setup(() => now);
+    const tries = () => store.call(["a"]).map((c) => [c.transcript, c.tries, c.askedAt])[0];
+    store.noteCalls([call("a")]);
+    store.noTranscript(["a"]);
+    now = 9;
+    store.noTranscript(["a"]);
+    store.noteCalls([call("a")]);
+    expect(tries()).toEqual([false, 2, 9]);
+    store.gotTranscript(["a"]);
+    expect(tries()).toEqual([true, 0, 0]);
+    store.noTranscript(["a"]);
+    expect(tries()).toEqual([false, 1, 9]);
+    store.leavingSpace(["a"]);
+    expect(tries()).toEqual([false, 0, 0]);
+  });
+
+  it("have windows whose restarts count until one gets further, or they end", () => {
+    const { store } = setup();
+    expect([3, 3, 2, 3].map((pages) => store.restarted("month", pages))).toEqual([1, 2, 3, 4]);
+    expect(store.restarted("all", 3)).toBe(1);
+    expect(store.restarted("month", 4)).toBe(1);
+    store.clearRestarts("month");
+    expect(store.restarted("month", 1)).toBe(1);
+    expect(store.restarted("all", 3)).toBe(2);
   });
 
   it("have no space while they may be in two", () => {
