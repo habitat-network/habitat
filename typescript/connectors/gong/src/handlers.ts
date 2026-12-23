@@ -73,13 +73,15 @@ async function applyReaders(
 ): Promise<void> {
   // Taken before the readers are read, so that older ones never land last.
   const guard = { key, gen: await ctx.state.nextGeneration(key) };
+  // Before they are read: a people pass in between must find the store waiting, or content would be
+  // written while the older readers are being given.
+  await store.willGive(key);
   const readers = await store.readers(key);
   // Deleted since this was queued.
   if (!readers) return;
   const { version, users, through } = readers;
   const space = spaceOf(ctx.group, key);
   const kind = key.slice(0, key.indexOf("/")) as Spec["kind"];
-  await store.willGive(key);
   let given: boolean;
   try {
     if (IS_MEMBERSPACE[kind]) {

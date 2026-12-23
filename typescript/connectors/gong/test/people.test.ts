@@ -472,6 +472,30 @@ describe("a first apply not known to have ended", () => {
     expect(await t.readers(stats("r2"))).toEqual(dids("all"));
     expect(t.store.waiting()).toBe(true);
   });
+
+  it("keeps the store waiting when the readers change right after they were read", async () => {
+    const t = await fresh();
+    let read = false;
+    const seen: boolean[] = [];
+    /** Whatever apply does next, a people pass comes before it. */
+    const change = () => {
+      if (!read) return;
+      read = false;
+      t.store.setReaders([{ key: "stats/r2", users: ["r2"], through: [] }]);
+      seen.push(t.store.waiting());
+    };
+    t.onStore((method) => {
+      change();
+      read = method === "readers";
+    });
+    t.onPear((_, __, run) => {
+      change();
+      return run();
+    });
+    await t.h.drain();
+    expect(seen).toEqual([true]);
+    expect(t.store.waiting()).toBe(true);
+  });
 });
 
 describe("a user missed while profiles are read", () => {
