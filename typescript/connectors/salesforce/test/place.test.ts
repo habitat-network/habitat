@@ -537,11 +537,32 @@ describe("a fetch that fails", () => {
     expect([amount(bed, "anna", id), amount(bed, "ben", id)]).toEqual([[null], ["2"]]);
   });
 
+  it("goes on for the others when one connection is told to wait", async () => {
+    for (const waiting of ["anna", "ben"]) {
+      const bed = await setup("anna", "ben");
+      const [own, other] = [waiting, waiting === "anna" ? "ben" : "anna"].map((name) => ({
+        name,
+        id: bed.record(OPP, { Amount: 1 }, name),
+      }));
+      bed.calm();
+      await bed.listAll(OPP);
+      failFetch(bed, waiting, "REQUEST_LIMIT_EXCEEDED", 403);
+      await place(bed);
+      await bed.drain();
+      expect(bed.reads(other!.name, other!.id)).toHaveLength(1);
+      expect(bed.reads(own!.name, own!.id)).toEqual([]);
+      expect(bed.store.progress.paused()).toEqual([]);
+    }
+  });
+
   it("stops at Salesforce's limit, keeps what is done and says so", async () => {
     const bed = await setup("anna", "ben");
     bed.record(OPP, { Amount: 1 }, "anna");
     bed.record(OPP, { Amount: 2 }, "ben");
+    bed.calm();
     await bed.listAll(OPP);
+    // The other was told so before.
+    bed.store.progress.limited(bed.slotOf("anna"), 60);
     failFetch(bed, "ben", "REQUEST_LIMIT_EXCEEDED", 403);
     await expect(place(bed)).rejects.toMatchObject({ name: "RateLimited" });
     expect(owed(bed)).toEqual([OPP]);
@@ -549,6 +570,7 @@ describe("a fetch that fails", () => {
     const copies = bed.copies().map((c) => [c.readers, c.value.Amount]);
     // Whichever came first; one that is placed is readable.
     for (const [readers] of copies) expect(readers).toHaveLength(1);
+    bed.clock += 15 * 60_000;
     await settle(bed);
     expect(bed.copies()).toHaveLength(2);
   });
@@ -2107,12 +2129,14 @@ describe("the handlers", () => {
     bed.store.setObjects([OPP]);
     const id = bed.record(OPP, { Amount: 1 }, "anna");
     await bed.listAll(OPP);
+    bed.calm();
     bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain();
     expect(amount(bed, "anna", id)).toEqual(["1"]);
     expect(bed.reads("anna", OPP)).toHaveLength(1);
     bed.store.setReaders([{ space: bed.store.spaces()[0]!.id, readers: "" }]);
     bed.store.setObjects(["Account"]);
+    bed.calm();
     bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain();
     expect(bed.h.pear.spaces.size).toBe(0);
@@ -2129,6 +2153,8 @@ describe("the handlers", () => {
     for (const object of [OPP, "Account"]) await settle(bed, object);
     for (const id of [one!, two!]) bed.share(id, "ben", false);
     for (const object of [OPP, "Account"]) await bed.listAll(object);
+    bed.calm();
+    bed.store.progress.limited(bed.slotOf("ben"), 60);
     failFetch(bed, "anna", "REQUEST_LIMIT_EXCEEDED", 403);
     bed.sf.requests.length = 0;
     bed.h.enqueue("content", { t: "tick" });
@@ -2136,6 +2162,7 @@ describe("the handlers", () => {
     expect(bed.h.failures).toMatchObject([{ error: { name: "RateLimited" } }]);
     expect(bed.sf.requests).toHaveLength(1);
     expect([bed.reads("ben", one!), bed.reads("ben", two!)]).toEqual([[], []]);
+    bed.clock += 15 * 60_000;
     await bed.h.drain();
     expect([bed.reads("anna", one!).length, bed.reads("anna", two!).length]).toEqual([1, 1]);
   });

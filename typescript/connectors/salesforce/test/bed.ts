@@ -1,14 +1,30 @@
-// A connector over a FakeSalesforce and the testkit's FakePear, for tests of placing. Rounds and
-// polling are not used: list, ask and refresh do by hand what they do. Every call to pear and every
-// store call that changes something goes past `hooks`, which can log it, refuse it, or crash there.
+// A connector over a FakeSalesforce and the testkit's FakePear. For tests of placing, connect, list,
+// ask and refresh do by hand what rounds and polling do; for tests of rounds, share and settle use
+// the connector's own. Every call to pear and every store call that changes something goes past
+// `hooks`, which can log it, refuse it, or crash there.
 
-import type { Connector, Did, GroupContext } from "@habitat-network/connector-sdk";
+import {
+  ConnectionUnavailable,
+  type Connector,
+  type Did,
+  type GroupContext,
+  type SharedSources,
+  type SourceFetch,
+} from "@habitat-network/connector-sdk";
 import { Harness, memorySql, type HarnessOptions } from "@habitat-network/connector-testkit";
 
+import { refreshConnections } from "../src/connections.ts";
 import { createSalesforceConnector, type SalesforceBody } from "../src/handlers.ts";
 import { viewOf } from "../src/objects.ts";
+import { roundStep } from "../src/rounds.ts";
 import { spaceOf, type Run } from "../src/run.ts";
-import { noAccess, SalesforceClient, type Listed, type Part } from "../src/source.ts";
+import {
+  noAccess,
+  SALESFORCE_PROVIDER,
+  SalesforceClient,
+  type Listed,
+  type Part,
+} from "../src/source.ts";
 import { asyncSalesforceStore, type AsyncSalesforceStore } from "../src/store-rpc.ts";
 import { SalesforceStore } from "../src/store.ts";
 import { FakeSalesforce } from "../src/testing/fake-salesforce.ts";
@@ -22,8 +38,17 @@ const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["org", "objects", "connections", "views", "describe", "toCheck", "lots", "inLot"] as const),
   ...(["mustLeave", "spaces", "schemaSpaces", "unusedSchemaSpaces", "toApply"] as const),
   ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "leftOut", "others"] as const),
-  ...(["silent", "current", "ready"] as const),
+  ...(["silent", "current", "ready", "paused", "round", "orgNames", "held", "aside", "resting"] as const),
+  ...(["nextPlacing", "lossesToPlace", "listingErrors", "placingErrors"] as const),
+  ...(["usersToRead", "people"] as const),
 ]);
+
+export interface Trouble {
+  match: RegExp;
+  status: number;
+  code: string;
+  headers?: Record<string, string>;
+}
 
 export class Crash extends Error {}
 
@@ -48,15 +73,39 @@ export class Bed {
   clock = 1_000_000;
   /** Members with a connection, by name, oldest first. */
   private live: string[] = [];
+  /** Whose connection pear cannot use, though it is shared still. */
+  readonly signedOut = new Set<string>();
+  /** Whose connection is to another org. */
+  readonly elsewhere = new Map<string, FakeSalesforce>();
+  /** Who signed in as someone else: the user's name. */
+  readonly signedInAs = new Map<string, string>();
+  /** By member: what their connection answers to these paths, for as long as it is here. */
+  readonly trouble = new Map<string, Trouble>();
+  /** Requests answered so, as "<member> <path>". */
+  readonly troubled: string[] = [];
+  /** What pear says instead of listing the connections. */
+  refusal?: Error;
+  readonly sources: SharedSources = {
+    connections: async () => {
+      if (this.refusal) throw this.refusal;
+      return this.live.map((name) => ({
+        id: `c-${name}`,
+        provider: SALESFORCE_PROVIDER,
+        member: did(name),
+        account: email(this.signedInAs.get(name) ?? name),
+        actions: ["proxy"],
+        status: "active",
+      }));
+    },
+    fetch: (connection) => this.source(connection.replace(/^c-/, "")),
+  };
   readonly connector: Connector<SalesforceBody>;
 
   constructor(opts: HarnessOptions = {}) {
     this.connector = createSalesforceConnector({
       store: () => this.remote,
-      sources: () => ({
-        connections: async () => [],
-        fetch: (connection) => this.sf.source(email(connection.replace(/^c-/, ""))),
-      }),
+      sources: () => this.sources,
+      now: () => this.clock,
     });
     const { handleAccess, handleContent } = this.connector;
     this.h = new Harness<SalesforceBody>(
@@ -99,7 +148,8 @@ export class Bed {
     await this.pause();
     this.alive();
     this.before(what, args);
-    this.log.push(what);
+    // The space of identities is not what tests of records count.
+    this.log.push(/\.identities\b/.test(String(args[0])) ? `${what} identities` : what);
     const out = await run();
     if (this.crashAfter(what)) {
       this.dead = true;
@@ -128,9 +178,26 @@ export class Bed {
     this.crashAfter = () => false;
   }
 
+  /** Requests through the member's connection. */
+  private source(name: string): SourceFetch {
+    const as = email(this.signedInAs.get(name) ?? name);
+    const own = (this.elsewhere.get(name) ?? this.sf).source(as);
+    return async (path, init) => {
+      if (this.refusal) throw this.refusal;
+      if (this.signedOut.has(name)) throw new ConnectionUnavailable("not active");
+      const t = this.trouble.get(name);
+      if (t?.match.test(path)) {
+        this.troubled.push(`${name} ${path}`);
+        const body = JSON.stringify([{ errorCode: t.code, message: "by the test" }]);
+        return new Response(body, { status: t.status, headers: t.headers });
+      }
+      return own(path, init);
+    };
+  }
+
   client(slot: number): SalesforceClient {
     const c = this.store.connections().find((x) => x.slot === slot)!;
-    return new SalesforceClient(this.sf.source(email(c.id.slice(2))));
+    return new SalesforceClient(this.source(c.id.slice(2)));
   }
 
   run(more: Partial<Run> = {}): Run {
@@ -174,7 +241,71 @@ export class Bed {
 
   share = (id: string, name: string, on = true): void => this.sf.share(id, this.user(name), on);
 
-  // ---- What rounds and polling will do -------------------------------------
+  // ---- Rounds ---------------------------------------------------------------
+
+  /** Exactly these members share a connection, oldest first. The connector is not told. */
+  shared(...names: string[]): void {
+    this.live = names;
+  }
+
+  /** Steps until nothing is left that can be done now. */
+  async steps(run = this.run()): Promise<void> {
+    for (let i = 0; !(await roundStep(run, 2)); i++) if (i > 500) throw new Error("never ends");
+  }
+
+  /** What ticks do until nothing is owed, without beginning a round. */
+  async settle(run?: Run): Promise<void> {
+    for (let i = 0; i < 12; i++) {
+      await refreshConnections(this.run(), this.sources);
+      await this.steps(run);
+      await this.drain();
+      const { progress } = this.store;
+      if (this.store.owedPlacings().length === 0 && progress.lossesToPlace().length === 0) return;
+      this.clock += 60_000;
+    }
+    throw new Error("does not settle");
+  }
+
+  async round(run?: Run): Promise<void> {
+    await refreshConnections(this.run(), this.sources);
+    this.store.progress.beginRound();
+    await this.settle(run);
+  }
+
+  /** As if a round had just ended and all is known of the connections: a tick asks nothing. */
+  calm(): void {
+    this.sql.exec("DELETE FROM sf_links");
+    for (const name of this.live) {
+      this.sql.exec(
+        "INSERT INTO sf_links (slot, account, known) VALUES (?, ?, 1)",
+        this.slotOf(name),
+        email(name),
+      );
+    }
+    const { state } = this.h;
+    state.clearRestage(
+      state.addIdentities(Object.fromEntries(this.live.map((n) => [this.user(n), did(n)]))),
+    );
+    this.store.progress.setOrgName(this.sf.org.id, this.sf.org);
+    this.store.progress.beginRound();
+    this.sql.exec("UPDATE sf_listings SET ask = 0, state = 'done'");
+    this.sql.exec("UPDATE sf_placings SET fresh = NULL");
+    this.store.progress.endRound();
+  }
+
+  /** One tick, and all messages after it, some time later. What it threw, if anything. */
+  async tick(later = 0): Promise<Error | undefined> {
+    this.clock += later;
+    const ctx = this.hooked(this.h.context("content"));
+    const err = await this.connector.handleContent(ctx, { t: "tick" }).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    await this.drain();
+    return err;
+  }
+
+  // ---- What rounds and polling do, by hand ---------------------------------
 
   /** What the connection sees of the object now; false when nothing. */
   async refresh(slot: number, object: string): Promise<boolean> {

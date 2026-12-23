@@ -82,12 +82,40 @@ export async function queueApply(ctx: GroupContext, keys: string[]): Promise<voi
 }
 
 /**
- * Whether nothing more should be asked: a limit is reached, or the group's session may use none of
- * the connections.
+ * Whether nothing more should be asked: the whole org waits, or the group's session may use none of
+ * the connections. That one connection is told to wait does not get this far: see toldToWait.
  */
 export const halts = (err: unknown) =>
   err instanceof RetryAfter ||
   (err instanceof PearError && (err.status === 429 || err.error === "NotAuthorized"));
+
+/** What may be logged or shown of an error: the message of a refusal can hold values. */
+export function reasonOf(err: unknown): string {
+  const { code, error, message } = err as { code?: unknown; error?: unknown; message?: string };
+  return String(code ?? error ?? message).slice(0, 300);
+}
+
+/**
+ * Whether the error is Salesforce's limit, or that it is busy. Then nothing is asked through the
+ * connection for a while. What it says of the others is only known once they were asked too:
+ * orgWaits.
+ */
+export async function toldToWait({ store }: Run, slot: number, err: unknown): Promise<boolean> {
+  if (!(err instanceof RetryAfter)) return false;
+  await store.limited(slot, err.retryAfterSeconds);
+  await store.setError(slot, reasonOf(err));
+  return true;
+}
+
+/** Whether every connection was told to wait, so that nothing more is to be asked. */
+export const orgWaits = async ({ store }: Run) => (await store.paused()).includes("limit");
+
+/** While the group may use no connection, the time that people's last listing lasts stands still. */
+export async function pauseFor(run: Run, err: unknown): Promise<void> {
+  if (err instanceof PearError && err.error === "NotAuthorized") {
+    await run.store.pause("notAuthorized");
+  }
+}
 
 /**
  * Runs each, though others fail, then throws the first failure: one space pear refuses must not
