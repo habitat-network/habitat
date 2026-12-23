@@ -897,9 +897,8 @@ func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Call
 		}, nil
 	}
 	return authn.Account{
-		DID:      cred.Subject,
-		Scopes:   scope.Granted(cred.Scopes, cred.Subject),
-		Unscoped: unscoped(cred.Scopes),
+		DID:    cred.Subject,
+		Scopes: scope.Granted(cred.Scopes, cred.Subject),
 	}, nil
 }
 

@@ -171,7 +171,7 @@ func mergeConnectedResourcesMiddleware(
 			if err != nil {
 				return result, err
 			}
-			_, caller, err := personOf(req)
+			caller, err := personOf(req)
 			if err != nil {
 				// No connected apps to add.
 				return result, nil
@@ -239,7 +239,7 @@ func proxyConnectedResourcesMiddleware(
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch params := req.GetParams().(type) {
 			case *mcp.ReadResourceParams:
-				_, caller, err := personOf(req)
+				caller, err := personOf(req)
 				if err != nil || isOwnResourceURI(params.URI) {
 					return next(ctx, method, req)
 				}
@@ -265,7 +265,7 @@ func proxyConnectedResourcesMiddleware(
 				if !ok {
 					return next(ctx, method, req)
 				}
-				_, caller, err := personOf(req)
+				caller, err := personOf(req)
 				if err != nil {
 					return nil, err
 				}

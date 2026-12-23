@@ -19,12 +19,7 @@ import (
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
-	"github.com/habitat-network/habitat/internal/spaces"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
-
-// contextSpace is a space of did:plc:caller on every newContextTestServer.
-var contextSpace = habitat_syntax.ConstructSpaceURI("did:plc:caller", "com.example.type", "k")
 
 // fakeBackend is a fedsearch backend answering with results, or failing with
 // err. It counts its searches.
@@ -97,14 +92,6 @@ func newContextTestServer(
 ) *httptest.Server {
 	t.Helper()
 	spacesStore, queries := setupStores(t)
-	_, err := spacesStore.CreateSpace(
-		t.Context(),
-		contextSpace.SpaceAuthority(),
-		contextSpace.SpaceType(),
-		contextSpace.SpaceKey(),
-		spaces.Policy{Type: spaces.PolicyMemberSpace},
-	)
-	require.NoError(t, err)
 	srv := New(
 		fakeTokens{},
 		spacesStore,
@@ -157,7 +144,7 @@ func TestGetContext(t *testing.T) {
 
 	t.Run("ranks every source's results together and suggests tools", func(t *testing.T) {
 		recordData, err := json.Marshal(search.RecordData{
-			Space: contextSpace, Collection: "com.example.note",
+			Space: "ats://did:plc:org/com.example.type/k", Collection: "com.example.note",
 			Value: map[string]any{"text": "hi"},
 		})
 		require.NoError(t, err)
@@ -182,7 +169,7 @@ func TestGetContext(t *testing.T) {
 		require.Equal(t, []string{"9 doc", "8 record", "1 doc"}, resultTitles(out))
 		require.Equal(t, contextResult{
 			Source: "records", Kind: "record", Title: "8 record", URL: "ats://r1",
-			Space: contextSpace.String(), Value: map[string]any{"text": "hi"},
+			Space: "ats://did:plc:org/com.example.type/k", Value: map[string]any{"text": "hi"},
 		}, out.Results[1])
 		require.Equal(t, "mcp:cloudflare/docs", out.Results[0].Source)
 		require.Equal(t, []contextBackend{

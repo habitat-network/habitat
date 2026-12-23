@@ -34,14 +34,14 @@ import (
 
 // fakeTokens is a TokenVerifier fake standing in for
 // oauthserver.OAuthServer: a token verifies as the account whose DID equals
-// the token string itself, with no scopes as MCP clients have, and any other token (including empty) is invalid.
+// the token string itself, and any other token (including empty) is invalid.
 type fakeTokens struct{}
 
 func (fakeTokens) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
 	if token == "" || token == "invalid" {
 		return nil, authn.ErrInvalidToken
 	}
-	return authn.Account{DID: syntax.DID(token), Unscoped: true}, nil
+	return authn.Account{DID: syntax.DID(token)}, nil
 }
 
 // bearerTransport adds a static bearer token to every outgoing request, so
@@ -87,7 +87,7 @@ func accessFor(t *testing.T, spacesStore *spaces.Store, queries *access.Queries)
 		"did:web:pear.example.com",
 	)
 	require.NoError(t, err)
-	return authn.NewAccess(enforcer, queries, groups, authn.EnforceNarrowedAccountScopes())
+	return authn.NewAccess(enforcer, queries, groups)
 }
 
 // testOrg is the org every test client connects to the MCP server as scoped to.

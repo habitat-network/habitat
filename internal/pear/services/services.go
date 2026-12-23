@@ -481,8 +481,9 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	s.CredentialRevocations = authn.NewCredentialRevocations(
 		kv.Namespace("space_credential_revoked"),
 	)
+	callerAccess := authn.NewAccess(s.Enforcer, s.AccessQueries, s.Groups)
 	s.Authenticator = authn.NewAuthenticator(
-		authn.NewAccess(s.Enforcer, s.AccessQueries, s.Groups),
+		callerAccess,
 		s.OAuthServer,
 		authn.NewServiceAuthMethod(s.HiveDir, cfg.HostDID(), cfg.Origin()),
 		authn.NewSpaceCredentialAuthMethod(s.HiveDir, s.CredentialRevocations),
@@ -587,11 +588,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	s.MCPServer = mcpserver.New(
 		s.OAuthServer,
 		s.SpacesStore,
-		// MCP clients are not told to request scopes, so a token without any
-		// reads what its person may; one that names scopes is held to them.
-		authn.NewAccess(
-			s.Enforcer, s.AccessQueries, s.Groups, authn.EnforceNarrowedAccountScopes(),
-		),
+		callerAccess,
 		s.MCPGatewayStore,
 		s.SpaceBlobs,
 		s.HiveDir,

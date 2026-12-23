@@ -369,7 +369,7 @@ func mergeConnectedToolsMiddleware(
 			if !ok {
 				return result, nil
 			}
-			_, caller, err := personOf(req)
+			caller, err := personOf(req)
 			if err != nil {
 				// No connected apps to add.
 				return result, nil
@@ -499,7 +499,7 @@ func proxyConnectedToolCallMiddleware(
 			if !ok {
 				return next(ctx, method, req)
 			}
-			_, caller, err := personOf(req)
+			caller, err := personOf(req)
 			if err != nil {
 				return nil, err
 			}

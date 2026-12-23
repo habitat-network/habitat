@@ -253,21 +253,8 @@ type Access struct {
 	policies      SpaceAuthorizer
 	spaceAccess   SpaceAccessChecker
 	groups        Groups
-	accountScopes accountScopes
+	accountScopes bool
 }
-
-// accountScopes is when a personal OAuth session's token scopes limit what
-// an [Account] may do, on top of the space's policy.
-type accountScopes int
-
-const (
-	// accountScopesIgnored: never.
-	accountScopesIgnored accountScopes = iota
-	// accountScopesNarrowed: unless the session is [Account.Unscoped].
-	accountScopesNarrowed
-	// accountScopesEnforced: always.
-	accountScopesEnforced
-)
 
 // EnforceAccountScopes makes a personal OAuth session's token scopes limit
 // what an [Account] may do, on top of the space's policy.
@@ -280,16 +267,7 @@ const (
 // blanket read scope), so turn it on only once those clients request the
 // space: and rpc: scopes for everything they call.
 func EnforceAccountScopes() utils.Opt[Access] {
-	return func(a *Access) { a.accountScopes = accountScopesEnforced }
-}
-
-// EnforceNarrowedAccountScopes is [EnforceAccountScopes] for every personal
-// session but an [Account.Unscoped] one, which the space's policy alone
-// limits. It suits an endpoint whose clients are never told to request
-// scopes, as MCP clients are not, but which also takes tokens issued to
-// clients that did.
-func EnforceNarrowedAccountScopes() utils.Opt[Access] {
-	return func(a *Access) { a.accountScopes = accountScopesNarrowed }
+	return func(a *Access) { a.accountScopes = true }
 }
 
 // NewAccess checks callers against policies for spaces, spaceAccess for

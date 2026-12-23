@@ -13,12 +13,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/habitat-network/habitat/internal/authn"
-	habitat_err "github.com/habitat-network/habitat/internal/error"
 	"github.com/habitat-network/habitat/internal/fedsearch"
 	"github.com/habitat-network/habitat/internal/mcpgateway"
 	"github.com/habitat-network/habitat/internal/search"
-	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 const (
@@ -116,12 +113,12 @@ func (a *contextAgent) handler() mcp.ToolHandlerFor[getContextInput, getContextO
 		req *mcp.CallToolRequest,
 		input getContextInput,
 	) (*mcp.CallToolResult, getContextOutput, error) {
-		caller, person, err := personOf(req)
+		caller, err := personOf(req)
 		if err != nil {
 			return nil, getContextOutput{}, err
 		}
 		if input.Cursor != nil {
-			out, err := a.page(ctx, caller, person, *input.Cursor)
+			out, err := a.page(ctx, caller, *input.Cursor)
 			return nil, out, err
 		}
 		if input.Query == "" {
@@ -136,7 +133,7 @@ func (a *contextAgent) handler() mcp.ToolHandlerFor[getContextInput, getContextO
 				"max_tools must be between 0 and %d", maxSuggestedTools,
 			)
 		}
-		out, err := a.gather(ctx, caller, person, input.Query, maxTools)
+		out, err := a.gather(ctx, caller, input.Query, maxTools)
 		return nil, out, err
 	}
 }
@@ -152,14 +149,13 @@ var errInvalidCursor = &jsonrpc.Error{
 // for a pending source as long as contextTimeout.
 func (a *contextAgent) page(
 	ctx context.Context,
-	caller authn.Caller,
-	person syntax.DID,
+	caller syntax.DID,
 	cursor string,
 ) (getContextOutput, error) {
 	if a.search == nil {
 		return getContextOutput{}, errInvalidCursor
 	}
-	page, err := a.search.Continue(ctx, person, cursor, contextPageSize, contextTimeout)
+	page, err := a.search.Continue(ctx, caller, cursor, contextPageSize, contextTimeout)
 	if errors.Is(err, fedsearch.ErrInvalidCursor) || errors.Is(err, fedsearch.ErrNotFound) {
 		return getContextOutput{}, errInvalidCursor
 	}
@@ -167,14 +163,13 @@ func (a *contextAgent) page(
 		return getContextOutput{}, err
 	}
 	out := getContextOutput{SuggestedTools: []suggestedTool{}}
-	fillFromPage(ctx, &out, caller, page)
+	fillFromPage(ctx, &out, page)
 	return out, nil
 }
 
 func (a *contextAgent) gather(
 	ctx context.Context,
-	caller authn.Caller,
-	person syntax.DID,
+	caller syntax.DID,
 	query string,
 	maxTools int,
 ) (getContextOutput, error) {
@@ -186,7 +181,7 @@ func (a *contextAgent) gather(
 	)
 	if a.search != nil {
 		wg.Go(func() {
-			s, err := a.search.Start(ctx, person, a.org, fedsearch.Query{Text: query})
+			s, err := a.search.Start(ctx, caller, a.org, fedsearch.Query{Text: query})
 			if err != nil {
 				pageErr = err
 				return
@@ -198,7 +193,7 @@ func (a *contextAgent) gather(
 	}
 	if a.connectedServers != nil && maxTools > 0 {
 		wg.Go(func() {
-			tools, err := a.selectTools(ctx, person, query, maxTools)
+			tools, err := a.selectTools(ctx, caller, query, maxTools)
 			if err != nil {
 				slog.WarnContext(ctx, "mcp: get_context tool selection", "err", err)
 				out.Notes = append(out.Notes, "suggesting tools failed")
@@ -211,21 +206,12 @@ func (a *contextAgent) gather(
 	if pageErr != nil {
 		return getContextOutput{}, fmt.Errorf("search: %w", pageErr)
 	}
-	fillFromPage(ctx, &out, caller, page)
+	fillFromPage(ctx, &out, page)
 	return out, nil
 }
 
 // fillFromPage sets out's results, backends and next cursor from page.
-//
-// The search ran as the caller's account, which may read more than this
-// request's token covers, so records of spaces caller may not read are left
-// out here. A page can come back short, but its cursor continues past them.
-func fillFromPage(
-	ctx context.Context,
-	out *getContextOutput,
-	caller authn.Caller,
-	page fedsearch.Page,
-) {
+func fillFromPage(ctx context.Context, out *getContextOutput, page fedsearch.Page) {
 	for _, b := range page.Backends {
 		if b.Status == fedsearch.StatusOK {
 			continue
@@ -236,35 +222,21 @@ func fillFromPage(
 		}
 		out.Backends = append(out.Backends, cb)
 	}
-	out.Results = make([]contextResult, 0, len(page.Results))
-	readable := make(map[habitat_syntax.SpaceURI]error)
-	for _, r := range page.Results {
-		result := contextResult{
+	out.Results = make([]contextResult, len(page.Results))
+	for i, r := range page.Results {
+		out.Results[i] = contextResult{
 			Source: string(r.Backend), Kind: string(r.Kind),
 			Title: r.Title, URL: r.URL, Snippet: r.Snippet,
 		}
-		if r.Kind == search.ResultKind {
-			var record search.RecordData
-			if err := json.Unmarshal(r.Data, &record); err != nil {
-				slog.WarnContext(ctx, "mcp: get_context record result", "id", r.ID, "err", err)
-				continue
-			}
-			err, checked := readable[record.Space]
-			if !checked {
-				err = readSpace(ctx, caller, record.Space)
-				readable[record.Space] = err
-				if err != nil && !errors.Is(err, habitat_err.ErrUnauthorized) {
-					slog.WarnContext(
-						ctx, "mcp: get_context record result", "id", r.ID, "err", err,
-					)
-				}
-			}
-			if err != nil {
-				continue
-			}
-			result.Space, result.Value = record.Space.String(), record.Value
+		if r.Kind != search.ResultKind {
+			continue
 		}
-		out.Results = append(out.Results, result)
+		var record search.RecordData
+		if err := json.Unmarshal(r.Data, &record); err != nil {
+			slog.WarnContext(ctx, "mcp: get_context record result", "id", r.ID, "err", err)
+			continue
+		}
+		out.Results[i].Space, out.Results[i].Value = record.Space.String(), record.Value
 	}
 	if page.Cursor != "" {
 		out.NextCursor = &page.Cursor
@@ -322,7 +294,7 @@ func callToolHandler(
 		req *mcp.CallToolRequest,
 		input callToolInput,
 	) (*mcp.CallToolResult, any, error) {
-		_, caller, err := personOf(req)
+		caller, err := personOf(req)
 		if err != nil {
 			return nil, nil, err
 		}

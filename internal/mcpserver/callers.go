@@ -69,19 +69,19 @@ func callerOf(req mcp.Request) (authn.Caller, error) {
 // by the rest of pear's per-member endpoints: the group is not one of its own
 // members, and may read and reach more than the member who authorized the
 // session.
-func personOf(req mcp.Request) (authn.Caller, syntax.DID, error) {
+func personOf(req mcp.Request) (syntax.DID, error) {
 	caller, err := callerOf(req)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	if _, isGroup := caller.AsGroupSession(); isGroup {
-		return nil, "", errGroupSession
+		return "", errGroupSession
 	}
 	did, ok := caller.Subject()
 	if !ok {
-		return nil, "", errNoCaller
+		return "", errNoCaller
 	}
-	return caller, did, nil
+	return did, nil
 }
 
 // readSpace checks that caller may read space, answering ErrUnauthorized if

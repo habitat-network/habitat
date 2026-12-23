@@ -157,7 +157,7 @@ func setupCallerHost(t *testing.T) callerHost {
 
 	srv := New(
 		h.tokens, store,
-		authn.NewAccess(enforcer, queries, groups, authn.EnforceNarrowedAccountScopes()),
+		authn.NewAccess(enforcer, queries, groups),
 		h.servers,
 		spaces.NewSpaceBlobs(store, blobs), newTestDirectory(),
 		"https://habitat.example", "https://habitat.example/mcp", WithSearch(svc),
@@ -199,14 +199,6 @@ func requireReads(t *testing.T, session *mcp.ClientSession, f fixture, want bool
 		_, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
 		require.Equal(t, want, err == nil, "%s of %s: %v", name, f.space, err)
 	}
-}
-
-func resultURLs(out getContextOutput) []string {
-	urls := []string{}
-	for _, r := range out.Results {
-		urls = append(urls, r.URL)
-	}
-	return urls
 }
 
 func TestMCPServerGroupSessionReadsWithinScopesAndRoles(t *testing.T) {
@@ -255,43 +247,19 @@ func TestMCPServerGroupSessionReadsWithinScopesAndRoles(t *testing.T) {
 	})
 }
 
-func TestMCPServerPersonalTokenReadsWithinScopes(t *testing.T) {
+// TestMCPServerPersonalTokenReadsAsThePerson checks that a personal token's
+// scopes do not limit it here, as they do not on pear's XRPC endpoints until
+// [authn.EnforceAccountScopes] is on: most MCP clients hold none.
+func TestMCPServerPersonalTokenReadsAsThePerson(t *testing.T) {
 	h := setupCallerHost(t)
-	account := func(scopes ...string) authn.Caller {
-		return authn.Account{DID: spaceOwner, Scopes: scope.Granted(scopes, spaceOwner)}
-	}
-
-	t.Run("a narrow token reads only what it names", func(t *testing.T) {
-		s := h.as(t, account("atproto", readNotes))
-		requireReads(t, s, h.notes, true)
-		requireReads(t, s, h.secret, false)
-
-		out, err := callGetContext(t, s, map[string]any{"query": "x"})
-		require.NoError(t, err)
-		require.Equal(t, []string{h.notes.record.String()}, resultURLs(out))
-	})
-	t.Run("a token reading every space reads what the person may", func(t *testing.T) {
-		s := h.as(t, account("atproto", readEverything))
+	for _, scopes := range [][]string{nil, {"mcp"}, {"atproto", readNotes}} {
+		s := h.as(t, authn.Account{
+			DID: spaceOwner, Scopes: scope.Granted(scopes, spaceOwner),
+		})
 		requireReads(t, s, h.notes, true)
 		requireReads(t, s, h.secret, true)
 		requireReads(t, s, h.shared, false)
-	})
-}
-
-// TestMCPServerUnscopedTokenReadsAsThePerson checks that MCP clients, which
-// are told of no scope to request, keep reading what their person may.
-func TestMCPServerUnscopedTokenReadsAsThePerson(t *testing.T) {
-	h := setupCallerHost(t)
-	s := h.as(t, authn.Account{DID: spaceOwner, Unscoped: true})
-	requireReads(t, s, h.notes, true)
-	requireReads(t, s, h.secret, true)
-	requireReads(t, s, h.shared, false)
-
-	out, err := callGetContext(t, s, map[string]any{"query": "x"})
-	require.NoError(t, err)
-	require.Equal(
-		t, []string{h.notes.record.String(), h.secret.record.String()}, resultURLs(out),
-	)
+	}
 }
 
 // TestMCPServerGroupSessionReachesNoConnectedApps checks that a group's
@@ -318,13 +286,15 @@ func TestMCPServerGroupSessionReachesNoConnectedApps(t *testing.T) {
 // token is not a way to read with another of the same account.
 func TestMCPServerChecksEachRequestsToken(t *testing.T) {
 	h := setupCallerHost(t)
-	h.tokens["wide"] = authn.Account{
-		DID: spaceOwner, Scopes: scope.Granted([]string{readEverything}, spaceOwner),
+	for token, authorizer := range map[string]syntax.DID{
+		"admin": groupAdmin, "member": groupMember,
+	} {
+		h.tokens[token] = authn.GroupSession{
+			Group: h.group, Authorizer: authorizer,
+			Scopes: scope.Granted([]string{readEverything}, h.group),
+		}
 	}
-	h.tokens["narrow"] = authn.Account{
-		DID: spaceOwner, Scopes: scope.Granted([]string{readNotes}, spaceOwner),
-	}
-	header := http.Header{"Authorization": {"Bearer wide"}}
+	header := http.Header{"Authorization": {"Bearer admin"}}
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
 	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
 		Endpoint:   h.url + Path + "/" + testOrg.String(),
@@ -334,9 +304,9 @@ func TestMCPServerChecksEachRequestsToken(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 	defer func() { _ = session.Close() }()
-	requireReads(t, session, h.secret, true)
+	requireReads(t, session, h.adminOnly, true)
 
-	header.Set("Authorization", "Bearer narrow")
-	requireReads(t, session, h.secret, false)
-	requireReads(t, session, h.notes, true)
+	header.Set("Authorization", "Bearer member")
+	requireReads(t, session, h.adminOnly, false)
+	requireReads(t, session, h.shared, true)
 }

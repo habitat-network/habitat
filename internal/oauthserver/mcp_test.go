@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/habitat-network/habitat/internal/authn"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -203,12 +202,6 @@ func TestMCPOAuthFullFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, mcpTestDID, cred.Subject.String())
-
-	// The client asked for no particular scope, so its token is not held to
-	// any by the MCP endpoint.
-	caller, err := ts.VerifyToken(t.Context(), access)
-	require.NoError(t, err)
-	require.Equal(t, authn.Account{DID: mcpTestDID, Unscoped: true}, caller)
 
 	t.Run("refresh token grant issues a valid token", func(t *testing.T) {
 		status, tok := ts.token(t, url.Values{

@@ -2,7 +2,6 @@ package oauthserver
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
@@ -29,17 +28,4 @@ func scopeStrategy(haystack []string, needle string) bool {
 		return false
 	}
 	return scope.Granted(haystack, scopeStrategySelf).AllowsAll(wanted)
-}
-
-// unscoped reports whether scopes, a personal token's, ask for no particular
-// access: there are none, as MCP clients are told of none to request, or only
-// ones that name nothing they grant. Any other scope, one that does not parse
-// included, makes the token a narrowed one.
-func unscoped(scopes []string) bool {
-	return !slices.ContainsFunc(scopes, func(raw string) bool {
-		return raw != scopeMCP && raw != "atproto" &&
-			!strings.HasPrefix(raw, "transition:") &&
-			// Retired, but still in tokens of clients that requested it.
-			!strings.HasPrefix(raw, "org:")
-	})
 }

@@ -72,9 +72,7 @@ func orgFromPath(p, prefix string) (syntax.AtIdentifier, error) {
 //   - tokens verifies bearer tokens presented to the MCP endpoint (in
 //     production, *oauthserver.OAuthServer).
 //   - access is what callers are checked against: every read of a space asks
-//     [authn.Caller.ReadSpace], as pear's XRPC endpoints do. Give it
-//     [authn.EnforceNarrowedAccountScopes], so a personal token's scopes
-//     limit it too.
+//     [authn.Caller.ReadSpace], as pear's XRPC endpoints do.
 //   - spacesStore backs record reads, offered both as a resource template
 //     (resources/read) and the "get_record" tool.
 //   - blobs backs blob reads, offered both as a resource template
