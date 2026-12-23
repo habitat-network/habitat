@@ -946,8 +946,8 @@ Design: `docs/superpowers/specs/2026-12-22-gong-connector-design.md`.
        call or transcript above it is left without that content;
      - whether permission profiles say what Gong's own pages allow. Compare a
        few people's calls in both before a company relies on it.
-145. **How long changes take was calculated or simulated.** At 200 users: an
-     hour for a profile or manager, 4 hours for a call of the last month made
+145. **How long changes take was calculated or simulated.** At 200 users: about
+     an hour for a profile or manager, 4 hours for a call of the last month made
      private, a day for an older one, 1 to 2 days for a scorecard hidden on
      an old call. At 2,000 users, with 200 calls each a year: 2 to 3 hours,
      16 hours, 7 days, and 5 to 6 days, or 41 if every call is scored. The
@@ -996,3 +996,26 @@ Design: `docs/superpowers/specs/2026-12-22-gong-connector-design.md`.
      company of three calls. The limit is 30 s an invocation. Watch it in
      Cloudflare's dashboard for the first company: full pages of 100 calls
      cost more.
+
+### Next
+
+154. **Gong's audit log could shorten the delays at large companies.**
+     `GET /v2/logs?logType=UserActivityLog` gives 300 entries a request, with
+     "audited actions users took, such as sharing a call or changing
+     permissions". Pear's provider already asks for its scope,
+     `api:logs:read`. Read once an hour, it could name the calls to ask for by
+     id and make the pass over users due at once, for a few dozen requests a
+     day: about an hour instead of the 16 hours and 7 days of 145, for what is
+     logged. Gong says that not every action is audited, and does not list
+     which are, so the sweeps stay. Look at a real log first, after doing each
+     of these in Gong:
+     - making a call private, and open again: is it logged, and does
+       `logRecord` hold the call's id? The reference gives the fields of other
+       log types only, where it is `call_id`. Without the id it is no use for
+       calls;
+     - deleting a call, and hiding or deleting a scorecard;
+     - moving someone to another profile, changing a profile, changing a
+       manager, deactivating a user;
+     - how soon an entry appears after the action, and how many entries a day
+       a large company has: at 300 a request they must fit in the day's
+       requests.

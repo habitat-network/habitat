@@ -168,17 +168,22 @@ behind a first sync.
   How long until a change in Gong shows, for 200 calls a user a year
   (calculated or simulated, not measured on a real account):
 
-| Change                                          | 200 users   | 2,000 users   |
-| ----------------------------------------------- | ----------- | ------------- |
-| Profile, manager, deactivated user              | 1 hour      | 2 to 3 hours  |
-| Call made private: up to 2 days old             | 15 minutes  | under an hour |
-| … up to 30 days old                             | 4 hours     | 16 hours      |
-| … older                                         | 1 day       | 7 days        |
-| Scorecard hidden or deleted, 1 call in 5 scored | 1 day       | 5 to 6 days   |
-| … every call scored                             | 2 days      | **41 days**   |
-| Task changed or reassigned                      | 1 to 2 days | 2 to 20 days  |
-| First task of a user who had none               | 1 to 3 days | 10 to 30 days |
+| Change                                          | 200 users     | 2,000 users   |
+| ----------------------------------------------- | ------------- | ------------- |
+| Profile, manager, deactivated user              | about an hour | 2 to 3 hours  |
+| Call made private: up to 2 days old             | 15 minutes    | about an hour |
+| … up to 30 days old                             | 4 hours       | 16 hours      |
+| … older                                         | 1 day         | 7 days        |
+| Scorecard hidden or deleted, 1 call in 5 scored | 1 day         | 5 to 6 days   |
+| … every call scored                             | 2 days        | **41 days**   |
+| Task changed or reassigned                      | 1 to 2 days   | 2 to 20 days  |
+| First task of a user who had none               | 1 to 3 days   | 10 to 30 days |
 
+- **When Gong limits requests** (429), the connector pauses for as long as Gong
+  says, and goes on from the last step. The pass over users and profiles is
+  one step, so it waits out up to a minute instead and sends the same request
+  again, up to 3 times. Its delay so stays under 3 hours at 2,000 users when
+  Gong refuses 1 request in 10 (simulated).
 - The scorecard times are the least: Gong has no way to ask which changed, so
   they are swept week by week. **A scorecard hidden on an older call stays
   readable that long.** A larger share is the remedy.
@@ -208,7 +213,8 @@ back if Gong Engage does.
 
 **Readers.** The rules of the main design hold: spaces are created with no
 readers, a partial listing removes nothing, and a failed sync keeps the last
-readers. Beyond them:
+readers. The connectors page says when who may see what was last read, once
+that is more than 6 hours ago. Beyond them:
 
 - Nothing new goes into a space while pear may still have older readers for
   it. Removals never wait. The connectors page says so if it takes long.
@@ -216,6 +222,15 @@ readers. Beyond them:
   failed here reached pear late.
 - A user missing from a workspace's profiles in one pass counts as having no
   access there until the next, as they may just be moving between two.
+
+**Another Gong company.** When no workspace of the last answer is left, the
+connection is another company's. The connector then forgets what it learned of
+the first one, and its first sync begins anew, back to the same date. The first
+company's readers go with that pass over users, its calls once the passes find
+them gone. Statistics of its users stay, read by nobody, as those of a
+deactivated user do. An answer without users or workspaces changes nothing of
+this. Links of its users to members stay too, and give nothing: the new
+company's users have other ids.
 
 ## What has to change elsewhere
 
