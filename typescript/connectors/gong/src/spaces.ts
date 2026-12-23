@@ -393,7 +393,8 @@ export async function createMissing(
  * holds: it could never be written again, and would be read for ever. So is one that pear refuses,
  * also by itself, and that loses any copy. Else no pass would get past it, to the calls after it
  * that were made private. But if pear refused all of several, the fault is hardly in each of them:
- * then it fails, and nothing is deleted.
+ * then it fails, and nothing is deleted. Those it refused before, while it took others, don't
+ * count: once the others are written, they are all that is sent.
  *
  * Nothing is written into a space that someone may still read who should not. What was to go there
  * is returned as `held`: it is neither written nor to be marked as read, so that a later run does
@@ -411,6 +412,7 @@ export async function placeAll(
   refused: { collection: string; id: string }[];
   held: { collection: string; id: string }[];
 }> {
+  const named = ({ collection, id }: { collection: string; id: string }) => ({ collection, id });
   const nameOf = (r: { collection: string; id: string }) => JSON.stringify([r.collection, r.id]);
   const targets = new Map<string, Placed & { key: string; rkey: string }>();
   for (const item of items) {
@@ -501,11 +503,15 @@ export async function placeAll(
       writes.push(...part);
     }
   }
-  if (bad.length > 1 && writes.length === 0 && missing.length === 0) throw refusal;
-  for (const { collection, id, key, rkey } of bad) {
-    console.warn("gong connector: pear refused a record", { collection, key, rkey });
-    refused.push({ collection, id });
+  if (bad.length > 1 && writes.length === 0 && missing.length === 0) {
+    if ((await store.countNotRefused(bad.map(named))) > 1) throw refusal;
   }
+  for (const { collection, key, rkey } of bad) {
+    console.warn("gong connector: pear refused a record", { collection, key, rkey });
+  }
+  refused.push(...bad.map(named));
+  // Before the others are known to be written, which would leave these alone after a crash.
+  if (bad.length > 0) await store.refuse(bad.map(named));
   const wrote = writes
     // An earlier batch of a space that then went missing went with it.
     .filter((w) => !missing.includes(w.row.key))
@@ -516,7 +522,7 @@ export async function placeAll(
 
   await deleteEmptySpaces(ctx, store);
   if (missing.length > 0) throw new SpacesMissing(missing);
-  return { refused, held: held.map(({ collection, id }) => ({ collection, id })) };
+  return { refused, held: held.map(named) };
 }
 
 /** Deletes records from every space they may be in, and the spaces that leaves empty. */

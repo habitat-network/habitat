@@ -71,6 +71,12 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS gong_locations_key ON gong_locations (key, collection)`,
   `CREATE INDEX IF NOT EXISTS gong_locations_parent ON gong_locations (collection, parent)
      WHERE parent IS NOT NULL`,
+  // Records that pear refused by themselves while it took others, and did not take since.
+  `CREATE TABLE IF NOT EXISTS gong_refused (
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (collection, id)
+  )`,
   // The calls Gong was seen to have. started is in ms; known is how many windows had begun when the
   // call was first seen. transcript: it was read, though perhaps too large to keep. Until then,
   // tries is how often Gong was asked for it, and asked_at when last, in ms. content_at: when its
@@ -739,7 +745,32 @@ export class GongStore {
         id,
         key,
       );
+      this.sql.exec("DELETE FROM gong_refused WHERE collection = ? AND id = ?", collection, id);
     }
+  }
+
+  /** Pear refuses these records, though not whatever it is sent. */
+  refuse(rows: { collection: string; id: string }[]): void {
+    for (const { collection, id } of rows) {
+      this.sql.exec(
+        "INSERT OR IGNORE INTO gong_refused (collection, id) VALUES (?, ?)",
+        collection,
+        id,
+      );
+    }
+  }
+
+  /** How many of these records pear is not known to refuse. */
+  countNotRefused(rows: { collection: string; id: string }[]): number {
+    const known = rows.filter(
+      ({ collection, id }) =>
+        this.sql.exec(
+          "SELECT 1 FROM gong_refused WHERE collection = ? AND id = ?",
+          collection,
+          id,
+        ).length > 0,
+    );
+    return rows.length - known.length;
   }
 
   /**
@@ -1557,6 +1588,8 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   locations: true,
   willWrite: true,
   wrote: true,
+  refuse: true,
+  countNotRefused: true,
   willDelete: true,
   deleted: true,
   parentsOf: true,

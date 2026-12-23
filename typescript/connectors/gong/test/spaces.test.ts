@@ -524,6 +524,37 @@ describe("placeAll", () => {
       for (const id of ids) expect(t.copies(id)).toHaveLength(1);
     });
 
+    it("leaves several out again that are all it sends once the others are there", async () => {
+      const t = await three();
+      t.bad.add("b").add("c");
+      const items = ids.map((id) => v2(id));
+      const refused = ["b", "c"].map((id) => ({ collection: CALL, id }));
+      expect((await t.place(...items)).refused).toEqual(refused);
+      expect((await t.place(...items)).refused).toEqual(refused);
+      // Of one that was written since, it is not known any more.
+      t.bad.clear();
+      await t.place(...items);
+      expect(await t.written()).toEqual(ids);
+      t.bad.add("b").add("c");
+      const changed = ["b", "c"].map((id) => call(id, x, { id, v: 3 }));
+      await expect(t.place(...changed)).rejects.toThrow("InvalidRequest: bad");
+    });
+
+    it("knows them also after a crash at any later point", async () => {
+      for (const at of ["wrote", "deleteRecords", "deleted"]) {
+        const t = await three();
+        t.bad.add("b").add("c");
+        t.setHook((when, what) => {
+          if (when === "after" && what === at) throw new Error("crash");
+        });
+        const items = ids.map((id) => v2(id));
+        await expect(t.place(...items)).rejects.toThrow("crash");
+        t.setHook(() => {});
+        expect((await t.place(...items)).refused, at).toHaveLength(2);
+        for (const id of ["b", "c"]) expect(t.copies(id), at).toEqual([]);
+      }
+    });
+
     it("tries nothing one by one that failed in another way", async () => {
       const t = await three();
       let puts = 0;
