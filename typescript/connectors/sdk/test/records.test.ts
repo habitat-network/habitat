@@ -38,6 +38,11 @@ describe("toRecordValue", () => {
     expect(toRecordValue({ a: undefined, b: "x" })).toEqual({ b: "x" });
   });
 
+  it("removes NUL characters from strings and keys, deeply", () => {
+    const value = { "a\u0000b": ["x\u0000y\u0000", { c: "\u0000" }], d: "plain" };
+    expect(toRecordValue(value)).toEqual({ ab: ["xy", { c: "" }], d: "plain" });
+  });
+
   it("leaves nulls out at every depth", () => {
     expect(withoutNulls({ a: null, b: [1, null, { c: null, d: "x" }], e: 0, f: "" })).toEqual({
       b: [1, { d: "x" }],
