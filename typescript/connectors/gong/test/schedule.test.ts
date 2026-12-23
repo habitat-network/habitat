@@ -509,6 +509,106 @@ describe("a pass that fails", () => {
   });
 });
 
+describe("a users pass that Gong limits", () => {
+  const limited = (seconds: number) =>
+    new Response("{}", { status: 429, headers: { "retry-after": String(seconds) } });
+
+  it("waits out a short Retry-After, and sends the same request again", async () => {
+    const t = setup({ people: { requests: 4 }, recent: {} });
+    const asked: string[] = [];
+    t.onRequest((path) => {
+      asked.push(path);
+      if (asked.length >= 2 && asked.length <= 4) return limited(60);
+    });
+    await t.tick();
+    expect(t.steps()).toEqual(["people", "recent"]);
+    expect(asked).toHaveLength(7);
+    expect(t.sleeps.filter((ms) => ms === MINUTE)).toHaveLength(3);
+    // Gong counts them too.
+    expect(t.store.spent().people).toBe(7);
+    expect(t.store.status().pause).toBeUndefined();
+  });
+
+  it("sends the refused request itself again, page and all", async () => {
+    const gong = new FakeGong();
+    for (let i = 0; i < 150; i++) gong.addUser({ emailAddress: `u${i}@example.com` });
+    const t = setup({ people: { run: peoplePass } }, gong);
+    const asked: string[] = [];
+    t.onRequest((path) => {
+      asked.push(path);
+      if (asked.length === 2) return limited(1);
+    });
+    await t.tick();
+    expect(asked[1]).toContain("cursor=");
+    expect(asked[2]).toBe(asked[1]);
+    expect(t.store.people()!.persons).toHaveLength(150);
+  });
+
+  it("gives up after 3 times, until Retry-After", async () => {
+    const t = setup({ people: { requests: 2 } });
+    t.onRequest(() => limited(20));
+    await t.tick();
+    expect(t.requestedAt).toHaveLength(4);
+    expect(t.pass("people")).toBeUndefined();
+    expect(t.store.status().pause).toEqual({ by: "gong", until: t.now() + 20_000 });
+  });
+
+  it("pauses at once for a longer one", async () => {
+    const t = setup({ people: { requests: 2 } });
+    t.onRequest(() => limited(61));
+    await t.tick();
+    expect(t.requestedAt).toHaveLength(1);
+    expect(t.store.status().pause).toEqual({ by: "gong", until: t.now() + 61_000 });
+  });
+
+  it("is the only one that waits", async () => {
+    const t = setup({ recent: { requests: 2 } });
+    t.onRequest(() => limited(1));
+    await t.tick();
+    expect(t.requestedAt).toHaveLength(1);
+    expect(t.store.status().pause?.by).toBe("gong");
+  });
+
+  it("waits no longer than a queue's consumer may run", async () => {
+    const t = setup({ people: { requests: 30 } });
+    const began = t.now();
+    // Each goes through at the third time.
+    t.onRequest(() => (t.requestedAt.length % 3 ? limited(60) : undefined));
+    await t.tick();
+    expect(t.pass("people")).toBeUndefined();
+    expect(t.now() - began).toBeGreaterThan(8 * MINUTE);
+    expect(t.now() - began).toBeLessThanOrEqual(10 * MINUTE);
+    expect(t.store.status().pause?.by).toBe("gong");
+  });
+
+  it("keeps the lease while it waits", async () => {
+    const t = setup({ people: { requests: 3 } });
+    let refused = 0;
+    t.onRequest(async () => {
+      const at = t.requestedAt.length;
+      t.wait(4.4 * MINUTE);
+      const before = t.ran.length;
+      await t.tick(["people"]);
+      if (t.ran.length === before) refused++;
+      if (at === 1) return limited(60);
+    });
+    await t.tick();
+    expect(refused).toBe(4);
+    expect(t.pass("people")!.finishedAt).toBeDefined();
+  });
+
+  it("does not put off the next run for what was sent again", async () => {
+    const t = setup({ people: { everyMs: HOUR, share: 400, requests: 16, spread: true } });
+    // Every other one, so 32 requests, of which the next run needs 16.
+    t.onRequest(() => (t.requestedAt.length % 2 ? limited(1) : undefined));
+    await t.tick();
+    t.onRequest(() => {});
+    t.wait(HOUR);
+    await t.tick();
+    expect(t.steps()).toEqual(["people", "people"]);
+  });
+});
+
 describe("the allowance", () => {
   /** Passes of one pool have their share together. */
   const sum = (of: readonly ScheduledPass[]) =>

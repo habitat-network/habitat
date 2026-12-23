@@ -3,7 +3,8 @@
 // the token.
 //
 // Failures:
-// - 429 → RateLimited (Retry-After, else a minute).
+// - 429 → RateLimited (Retry-After, else a minute), unless the client's `limited` waits it out: then
+//   the same request is sent again.
 // - 401, 403 → GongRefused, with Gong's message, which names a missing scope.
 // - A page cursor Gong no longer knows → CursorExpired: list again from the first page.
 // - An answer over the 5 MB pear's proxy returns → TooLarge: ask for less.
@@ -220,11 +221,20 @@ interface Listing {
 export class GongClient {
   private readonly source: SourceFetch;
   private readonly before: (byCalls: boolean) => Promise<void>;
+  private readonly limited: (err: RateLimited, tries: number) => Promise<boolean>;
 
-  /** before: waited for before each request; byCalls: it names the calls it is about. */
-  constructor(source: SourceFetch, before: (byCalls: boolean) => Promise<void> = async () => {}) {
+  /**
+   * before: waited for before each request; byCalls: it names the calls it is about.
+   * limited: waited for after a 429, the tries-th in a row for this request. True: send it again.
+   */
+  constructor(
+    source: SourceFetch,
+    before: (byCalls: boolean) => Promise<void> = async () => {},
+    limited: (err: RateLimited, tries: number) => Promise<boolean> = async () => false,
+  ) {
     this.source = source;
     this.before = before;
+    this.limited = limited;
   }
 
   /** The company's users, inactive ones included. */
@@ -565,23 +575,28 @@ export class GongClient {
       if (params.size > 0) target += `?${params}`;
     }
     const { callIds } = (body?.filter ?? {}) as { callIds?: string[] };
-    await this.before(callIds !== undefined);
     let res: Response;
-    try {
-      res = await this.source(target, {
-        method: body ? "POST" : "GET",
-        headers: { accept: "application/json", ...(body && { "content-type": "application/json" }) },
-        ...(body && { body: JSON.stringify({ ...body, cursor }) }),
-      });
-    } catch (err) {
-      if (isOverLimit(err)) throw new TooLarge(`gong ${path}: the answer is too large`);
-      throw err;
+    for (let tries = 1; ; tries++) {
+      await this.before(callIds !== undefined);
+      try {
+        res = await this.source(target, {
+          method: body ? "POST" : "GET",
+          headers: {
+            accept: "application/json",
+            ...(body && { "content-type": "application/json" }),
+          },
+          ...(body && { body: JSON.stringify({ ...body, cursor }) }),
+        });
+      } catch (err) {
+        if (isOverLimit(err)) throw new TooLarge(`gong ${path}: the answer is too large`);
+        throw err;
+      }
+      if (res.status !== 429) break;
+      await res.body?.cancel();
+      const err = RateLimited.fromResponse(res, DEFAULT_RETRY_SECONDS);
+      if (!(await this.limited(err, tries))) throw err;
     }
     // Errors name the path without its query, which can hold an email address.
-    if (res.status === 429) {
-      await res.body?.cancel();
-      throw RateLimited.fromResponse(res, DEFAULT_RETRY_SECONDS);
-    }
     const text = await res.text();
     if (!res.ok) {
       const Refusal = res.status === 401 || res.status === 403 ? GongRefused : GongError;
