@@ -30,7 +30,8 @@ const SCHEMA = [
   // stamp, id: where the next question starts. seen: the latest stamp there was. began: when the first
   // question of this poll was asked, null before it. open: 1 until it was polled to the end, or
   // failed for this time; tries: how often it did; failed: through whom, since it last did not. first:
-  // when it was first to be listed.
+  // when it was first to be listed. asked: the last question about it, by the count that questions
+  // have.
   `CREATE TABLE IF NOT EXISTS sf_polls (
     object TEXT PRIMARY KEY,
     stamp TEXT NOT NULL,
@@ -41,6 +42,7 @@ const SCHEMA = [
     open INTEGER NOT NULL DEFAULT 0,
     tries INTEGER NOT NULL DEFAULT 0,
     failed TEXT NOT NULL DEFAULT '',
+    asked INTEGER NOT NULL DEFAULT 0,
     error TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS sf_last_poll (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)`,
@@ -137,6 +139,7 @@ interface PollRow {
   began: number | null;
   tries: number;
   failed: Bits;
+  asked: number;
 }
 
 interface HeardRow {
@@ -249,20 +252,24 @@ export class SalesforceEdits {
   }
 
   /**
-   * One call's worth for each of up to `most` connections. An object whose best connection fails goes
-   * to the next best one, from the same place. When a few did, it waits for the next poll, which
+   * One call's worth for each of up to `most` connections, those objects first that were asked about
+   * the longest ago: some may have changes for hundreds of calls. An object whose best connection
+   * fails goes to the next best one, from the same place. When a few did, it waits for the next poll, which
    * begins with those that were not tried.
    */
   nextPolls(most: number): Poll[] {
     const open = new Map(
       this.sql
         .exec<PollRow>(
-          "SELECT object, stamp, id, seen, began, tries, failed FROM sf_polls WHERE open = 1",
+          `SELECT object, stamp, id, seen, began, tries, failed, asked FROM sf_polls
+           WHERE open = 1`,
         )
         .map((p) => [p.object, p]),
     );
+    const last = (object: string) => open.get(object)?.asked ?? 0;
+    const inTurn = [...this.store.objects()].sort((a, b) => last(a) - last(b));
     const calls = new Map<number, Poll["objects"]>();
-    for (const object of this.store.objects()) {
+    for (const object of inTurn) {
       const p = open.get(object);
       if (!p) continue;
       let slot = p.tries < MAX_TRIES ? this.bestSlot(object, p.failed) : undefined;
@@ -281,8 +288,13 @@ export class SalesforceEdits {
       const own = calls.get(slot) ?? [];
       if (own.length < PER_CALL) calls.set(slot, [...own, { object, since }]);
     }
-    const at = this.store.now();
-    return [...calls].slice(0, most).map(([slot, objects]) => ({ slot, at, objects }));
+    const { no, at } = this.question();
+    return [...calls].slice(0, most).map(([slot, objects]) => {
+      for (const { object } of objects) {
+        this.sql.exec("UPDATE sf_polls SET asked = ? WHERE object = ?", no, object);
+      }
+      return { slot, at, objects };
+    });
   }
 
   /**
