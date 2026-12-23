@@ -141,6 +141,35 @@ describe("FakePear", () => {
   });
 });
 
+describe("a refused session", () => {
+  it("every call fails 403 NotAuthorized, and changes nothing, while refused", async () => {
+    const pear = new FakePear(GROUP);
+    const space = await pear.createClosedSpace(TYPE, "s1");
+    pear.refused = true;
+    const refusal = { status: 403, error: "NotAuthorized" };
+    await expect(pear.deleteSpace(space)).rejects.toMatchObject(refusal);
+    await expect(pear.createClosedSpace(TYPE, "s2")).rejects.toMatchObject(refusal);
+    await expect(pear.listRecords(space, "a.b.c")).rejects.toMatchObject(refusal);
+    // As pear: a missing space is not told apart.
+    await expect(pear.listMembers("at:space/x/y/z")).rejects.toMatchObject(refusal);
+    pear.refused = false;
+    expect(pear.spaceKeys(TYPE)).toEqual(["s1"]);
+    await pear.deleteSpace(space);
+  });
+
+  it("refuseOnce refuses the first of each named call on each space", async () => {
+    const pear = new FakePear(GROUP);
+    const a = await pear.createClosedSpace(TYPE, "a");
+    const b = await pear.createClosedSpace(TYPE, "b");
+    pear.refuseOnce("deleteSpace");
+    await expect(pear.deleteSpace(a)).rejects.toMatchObject({ error: "NotAuthorized" });
+    await pear.listRecords(a, "a.b.c");
+    await pear.deleteSpace(a);
+    await expect(pear.deleteSpace(b)).rejects.toMatchObject({ error: "NotAuthorized" });
+    expect(pear.spaceKeys(TYPE)).toEqual(["b"]);
+  });
+});
+
 describe("drain", () => {
   type Chain = { n: number; lane: "access" | "content" };
   function chainConnector(log: string[]): Connector<Chain> {

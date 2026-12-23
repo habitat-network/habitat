@@ -143,6 +143,7 @@ async function harness(
   opts: {
     shuffle?: boolean;
     seed?: number;
+    maxAttempts?: number;
     source?: SourceFetch;
     pageSize?: number;
   } = {},
@@ -151,6 +152,7 @@ async function harness(
     group: GROUP,
     shuffle: opts.shuffle,
     seed: opts.seed,
+    maxAttempts: opts.maxAttempts,
     source: opts.source ?? sourceOf(ws.slack),
     allowedReaders: (state) => [
       ...Object.values(state.identities()),
@@ -1420,5 +1422,133 @@ describe("a change of links that reaches many spaces", () => {
     expect(h.queues.access[7]!.body).toEqual({ t: "channel.apply", channel: "C1007" });
     // And one for publishing the links.
     expect(h.sends).toBe(11);
+  });
+});
+
+describe("a deletion pear refuses", () => {
+  it("found by a crawl is made by the retry", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    // A channel; a message; a thread's parent, and with it the replies.
+    s.deleteChannel(ws.ch.secret!);
+    s.remove(ws.ch.general!, ws.msg.g2!);
+    s.remove(ws.ch.general!, ws.msg.g1!);
+    s.takeEvents();
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures.map((f) => (f.body as SlackBody).t).sort()).toEqual([
+      "crawl.gone",
+      "crawl.gone",
+    ]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, s);
+  });
+
+  it("of a thread's replies, found by a crawl, is made by the retry", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    const general = ws.ch.general!;
+    // One reply is gone from a thread; another thread is gone whole.
+    const kept = s.post(general, "U2", "first", { thread_ts: ws.msg.g2! });
+    deliver(h, s);
+    await h.drain();
+    s.remove(general, kept);
+    s.remove(general, ws.msg.g1!);
+    s.takeEvents();
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    for (const thread of [ws.msg.g1!, ws.msg.g2!])
+      h.enqueue("content", { t: "crawl.replies", channel: general, thread });
+    await h.drain();
+    expect(h.failures).toHaveLength(1);
+    expect(h.pear.records(space(general), REPLY_COLLECTION).size).toBe(0);
+    h.enqueue("content", { t: "crawl.messages", channel: general });
+    await h.drain();
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, s);
+  });
+
+  it("a large one keeps its progress: the retry deletes only the rest", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const general = ws.ch.general!;
+    // 1,000 messages known here and gone from Slack, 300 with a thread.
+    const gone = Array.from({ length: 1_000 }, (_, i) => `100.${String(i).padStart(6, "0")}`);
+    h.state.rememberAll(`messages:${general}`, gone);
+    h.state.rememberAll(`replies:${general}`, gone.slice(0, 300));
+    let deletions = 0;
+    h.pear.refused = ({ method }) => method === "deleteRecords" && ++deletions === 3;
+    h.enqueue("content", { t: "crawl.messages", channel: general });
+    const { sends } = h;
+    await h.drain();
+    expect(h.failures).toHaveLength(1);
+    // Five of 200, and the refused one again.
+    expect(deletions).toBe(6);
+    expect(h.sends - sends).toBeLessThan(20);
+    expectMirror(h, ws.slack);
+    expect(h.state.keys(`messages:${general}`)).not.toContain(gone[0]);
+  });
+
+  it("a channel that came back since the crawl began is not deleted", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const [first, second] = [ws.ch.random!, ws.ch.secret!].sort();
+    ws.slack.leave(first!, ws.slack.botUserId);
+    ws.slack.leave(second!, ws.slack.botUserId);
+    ws.slack.takeEvents();
+    // An event brings the second back while the first is being deleted.
+    h.pear.refused = ({ method }) => {
+      if (method === "deleteSpace") h.state.remember("channels", second!);
+      return false;
+    };
+    h.enqueue("content", { t: "crawl.channels" });
+    await h.drain();
+    expect(h.pear.spaces.has(space(first!))).toBe(false);
+    expect(h.pear.spaces.has(space(second!))).toBe(true);
+    expect(h.state.isKnown("channels", second!)).toBe(true);
+  });
+
+  it("again and again repeats no other work", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws, { maxAttempts: 11 });
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    const general = ws.ch.general!;
+    const [stuck, other] = [ws.ch.random!, ws.ch.secret!];
+    s.deleteChannel(stuck);
+    s.deleteChannel(other);
+    s.remove(general, ws.msg.g2!);
+    s.takeEvents();
+    h.pear.refused = ({ method, space: at }) =>
+      (method === "deleteSpace" && at === space(stuck)) ||
+      (method === "deleteRecords" && at === space(general));
+    h.sent.length = 0;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures).toHaveLength(22);
+    expect(h.deadLetters.map((m) => (m.body as SlackBody).t)).toEqual(["crawl.gone", "crawl.gone"]);
+    expect(h.repeats()).toEqual([]);
+    expect(h.sent.map((m) => m.body)).toContainEqual({ t: "crawl.messages", channel: general });
+    expect(h.pear.spaces.has(space(other))).toBe(false);
+    // Still owed: the next crawl deletes them.
+    expect(h.state.isKnown("channels", stuck)).toBe(true);
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expectMirror(h, s);
   });
 });

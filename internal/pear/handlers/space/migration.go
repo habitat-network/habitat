@@ -314,6 +314,10 @@ func ImportSpaceMeta(s *services.Services, w http.ResponseWriter, r *http.Reques
 
 	if err := importSpaceMeta(s, r, caller, subject, meta); err != nil {
 		switch {
+		case errors.Is(err, authn.ErrSessionRefused):
+			// The question asked, and so err's text, says whether the space
+			// exists.
+			handlers.Fail(w, r, err)
 		case errors.Is(err, authn.ErrDenied):
 			httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		case errors.Is(err, spaces.ErrUnsupportedPolicy):

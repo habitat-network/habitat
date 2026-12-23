@@ -132,12 +132,13 @@ function sourceOf(ws: Workspace, before?: (path: string) => Promise<void>): Sour
 
 async function harness(
   ws: Workspace,
-  opts: { shuffle?: boolean; seed?: number; source?: SourceFetch } = {},
+  opts: { shuffle?: boolean; seed?: number; maxAttempts?: number; source?: SourceFetch } = {},
 ) {
   const h = new Harness<ReferenceBody>(referenceConnector, {
     group: GROUP,
     shuffle: opts.shuffle,
     seed: opts.seed,
+    maxAttempts: opts.maxAttempts,
     source: opts.source ?? sourceOf(ws),
     allowedReaders: (state) => [...Object.values(state.identities()), ...MEMBERS],
   });
@@ -503,5 +504,69 @@ describe("a change of links that reaches many spaces", () => {
     expect(h.queues.access[7]!.body).toEqual({ t: "channel.apply", channel: "C1007" });
     // And one for publishing the links.
     expect(h.sends).toBe(11);
+  });
+});
+
+describe("a deletion pear refuses", () => {
+  it("found by a crawl is made by the retry", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    await admin("DELETE", `/${ws.id}/channels/${ws.ch.random}`);
+    await admin("DELETE", `/${ws.id}/messages/${ws.msg.g2}`);
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures.map((f) => (f.body as ReferenceBody).t).sort()).toEqual([
+      "crawl.gone",
+      "crawl.gone",
+    ]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, ws.id);
+  });
+
+  it("a large one keeps its progress: the retry deletes only the rest", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const gone = Array.from({ length: 1_000 }, (_, i) => `gone${1_000 + i}`);
+    h.state.rememberAll(`messages:${ws.ch.general}`, gone);
+    let deletions = 0;
+    h.pear.refused = ({ method }) => method === "deleteRecords" && ++deletions === 3;
+    h.enqueue("content", { t: "crawl.messages", channel: ws.ch.general! });
+    await h.drain();
+    expect(h.failures).toHaveLength(1);
+    expect(deletions).toBe(6);
+    expectMirror(h, ws.id);
+  });
+
+  it("again and again repeats no other work", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws, { maxAttempts: 11 });
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const [stuck, other] = ["gone1", "gone2"];
+    for (const channel of [stuck!, other!]) {
+      await h.pear.forLane("content").createClosedSpace(SPACE_TYPE, channel);
+      h.state.remember("channels", channel);
+    }
+    h.pear.refused = ({ method, space: at }) => method === "deleteSpace" && at === space(stuck!);
+    h.sent.length = 0;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures).toHaveLength(11);
+    expect(h.deadLetters.map((m) => (m.body as ReferenceBody).t)).toEqual(["crawl.gone"]);
+    expect(h.repeats()).toEqual([]);
+    expect(h.sent.map((m) => m.body)).toContainEqual({ t: "crawl.messages", channel: ws.ch.general });
+    expect(h.pear.spaces.has(space(other!))).toBe(false);
+    // Still owed: the next crawl deletes it.
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expectMirror(h, ws.id);
   });
 });

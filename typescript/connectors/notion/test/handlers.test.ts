@@ -1117,3 +1117,45 @@ describe("notion connector", () => {
     expect(normalizeId("59833787 2cf94fdf8782e53db20768a5".replace(" ", ""))).toBe("59833787-2cf9-4fdf-8782-e53db20768a5");
   });
 });
+
+describe("a deletion pear refuses", () => {
+  it("found by a sync is made by the retry", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    // Alice's plan and its child go; bob's notes go, and with them their space.
+    o.n.trash(o.p.b!);
+    o.n.trash(o.p.c!);
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    await h.drain();
+    expect(h.failures.length).toBeGreaterThan(0);
+    expect(h.deadLetters).toEqual([]);
+    expect(h.violations).toEqual([]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expect(view(h)).toEqual({ [`${ALICE},${BOB}`]: ["Handbook"] });
+  });
+
+  it("again and again holds up no other page, and is still owed", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    const alices = await space(h, [ALICE]);
+    const bobs = await space(h, [BOB]);
+    // Alice keeps only the plan's child's space in use; bob's notes go.
+    o.n.trash(o.p.c!);
+    o.n.trash(o.p.b1!);
+    h.pear.refused = (c) => c.method === "deleteRecords" && c.space === alices;
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    await h.drain();
+    expect(h.deadLetters.map((m) => (m.body as NotionBody).t)).toEqual(["sync.settle"]);
+    expect(h.pear.spaces.has(bobs)).toBe(false);
+    expect(h.state.isKnown("pages", normalizeId(o.p.c!))).toBe(false);
+    expect(h.state.isKnown("pages", normalizeId(o.p.b1!))).toBe(true);
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    await sync(h);
+    expect(view(h)).toEqual({ [`${ALICE},${BOB}`]: ["Handbook"], [ALICE]: ["Alice's plan"] });
+  });
+});
