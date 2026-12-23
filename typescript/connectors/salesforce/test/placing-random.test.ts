@@ -29,6 +29,12 @@ const NOT_MIRRORED = ["LastViewedDate", "LastReferencedDate"];
 // More of them, to look for something rare: BLOCKS=60 SEEDS=10 npx vitest run test/placing-random
 const BLOCKS = Number(process.env.BLOCKS ?? 5);
 const SEEDS = Number(process.env.SEEDS ?? 8);
+const FIRST = Number(process.env.FIRST ?? 0);
+/**
+ * Seeds that found a leak: a space got readers while a record that had failed was in it. The last
+ * one still does when widen does not ask the store; calls were added since the first two did.
+ */
+const FOUND = [50042, 70285, 200160];
 const STEPS = 25;
 
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
@@ -538,7 +544,7 @@ class World {
       for (const reader of readers) {
         const only = bits.of([this.slotOf(reader.replace("did:plc:", ""))!]);
         if (!bits.and(views.get(space.view) ?? "", only)) continue;
-        if (beside.some((other) => lost(other, only))) continue;
+        if (!bits.and(now, only) && beside.some((other) => lost(other, only))) continue;
         const own = copies.filter((c) => c.rkey === rkey && c.readers.includes(reader));
         const has = own.some((c) => String(c.value.SystemModstamp) >= stamp);
         if (!has) throw new Error(`${at}: ${reader} lost ${rkey} at ${stamp}, which they may read`);
@@ -632,7 +638,8 @@ class World {
   /**
    * Everyone reads all they should, in its version, but for what must wait: in each view, what is
    * only for the one who fetches nothing, or is or belongs in the space that refuses, or the record
-   * that fails; and what is in a space with one of these, as that may get no new readers.
+   * that fails; and what is in a space with one that belongs in the space that refuses, as that may
+   * get no new readers.
    */
   private checkOthers(at: string): void {
     const { bed, sick, refusing, bad } = this;
@@ -648,14 +655,15 @@ class World {
       const refused = own.find((s) => bed.uri(s.key) === refusing?.uri);
       const inside = (copies: string) =>
         own.filter((s) => copies.split(",").some((c) => parseInt(c, 10) === s.id));
-      const waits = rows.filter((row) => {
+      const isRefused = (row: { target: string; copies: string }) => {
         const group = bits.and(row.target, slots);
-        const alone = only !== undefined && group === bits.of([only]);
-        const isRefused =
-          refused && (group === refused.readers || inside(row.copies).includes(refused));
-        return alone || isRefused || row.id === bad?.id;
+        return refused && (group === refused.readers || inside(row.copies).includes(refused));
+      };
+      const waits = rows.filter((row) => {
+        const alone = only !== undefined && bits.and(row.target, slots) === bits.of([only]);
+        return alone || isRefused(row) || row.id === bad?.id;
       });
-      const held = new Set(waits.flatMap((row) => inside(row.copies)));
+      const held = new Set(rows.filter(isRefused).flatMap((row) => inside(row.copies)));
       const free = rows.filter(
         (row) => !waits.includes(row) && !inside(row.copies).some((s) => held.has(s)),
       );
@@ -736,7 +744,8 @@ it.each(Array.from({ length: BLOCKS }, (_, i) => i))(
   "shows nobody what Salesforce never did, and in the end all it does (block %i)",
   { timeout: 20_000 },
   async (block) => {
-    for (let seed = block * SEEDS; seed < (block + 1) * SEEDS; seed++) {
+    const seeds = Array.from({ length: SEEDS }, (_, i) => FIRST + block * SEEDS + i);
+    for (const seed of block === 0 ? [...FOUND, ...seeds] : seeds) {
       const world = new World(seed);
       for (let i = 0; i < STEPS; i++) {
         await world.step(`seed ${seed}, step ${i}`);

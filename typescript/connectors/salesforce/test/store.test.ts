@@ -1081,7 +1081,7 @@ describe("a record left out for now", () => {
         .lots(OBJ, "changed")
         .some((lot) => !lot.without && store.inLot(OBJ, lot, 10).some((r) => r.id === id(1)));
     };
-    return { store, hold, due, tick: (ms: number) => (clock += ms) };
+    return { sql, store, hold, due, tick: (ms: number) => (clock += ms) };
   }
 
   it("is changed again after 15 minutes, then after twice as long, up to a day", () => {
@@ -1095,6 +1095,27 @@ describe("a record left out for now", () => {
       tick(1);
       expect(due()).toBe(true);
     }
+  });
+
+  it("is changed again in each view whose time has come, and only there", () => {
+    const { sql, store, tick } = failing();
+    const { id: space } = store.addSpace(OBJ, "full");
+    store.willWrite(OBJ, ids(1), [space]);
+    const stamps = { [id(1)]: at(1), [id(2)]: at(1) };
+    const out = (view: string) => store.leaveOut(OBJ, ids(1, 2), view, stamps, "retry");
+    for (const view of ["a", "ab", "b"]) out(view);
+    tick(MINUTE);
+    out("ab");
+    const copies = () => sql.exec<{ copies: string }>("SELECT copies FROM sf_records ORDER BY id");
+    expect(copies().map((r) => r.copies)).toEqual([`${space}*,!a,!ab,!b`, "!a,!ab,!b"]);
+    tick(14 * MINUTE);
+    store.beginPlacing(OBJ, false);
+    expect(copies().map((r) => r.copies)).toEqual([`${space}*,!ab`, "!ab"]);
+    tick(DAY);
+    store.beginPlacing(OBJ, false);
+    expect(copies().map((r) => r.copies)).toEqual([`${space}*`, ""]);
+    expect(store.lots(OBJ, "changed").map((l) => l.records)).toEqual([1, 1]);
+    expect(store.spaces()).toMatchObject([{ records: 1 }]);
   });
 
   it("is forgotten as such once it is placed, or is gone", () => {
@@ -1115,6 +1136,97 @@ describe("a record left out for now", () => {
     hold();
     store.answered(0, OBJ, ids(1), [rec(1, 2)]);
     expect(due()).toBe(true);
+  });
+});
+
+describe("a space that is to get readers", () => {
+  /** In the space, which A reads, are records 1 and 2; both are for A and B, but C sees only 1. */
+  function there() {
+    const all = setup("a", "b", "c");
+    const { store } = all;
+    listAll(store, [0, 1], [rec(1), rec(2)]);
+    listAll(store, [2], [rec(1)]);
+    const { id: space } = put(store, [0], [rec(1), rec(2)]);
+    const ready = (slots: number[], made?: number[]) =>
+      store.ready(OBJ, [{ space, readers: bits.of(slots) }], made).length === 1;
+    return { ...all, space, ready };
+  }
+
+  it("is ready for those who may read every record in it", () => {
+    const { store, space, ready } = there();
+    expect([ready([0, 1]), ready([0, 2]), ready([0, 1, 2])]).toEqual([true, false, false]);
+    store.willWrite(OBJ, ids(2), [space]);
+    store.left(OBJ, ids(2), [space]);
+    expect(ready([0, 1, 2])).toBe(true);
+  });
+
+  it("is not ready while a record waits, or is of another version, but for a new space", () => {
+    const { store, space, ready } = there();
+    store.willWrite(OBJ, ids(1), [space]);
+    expect([ready([0, 1]), ready([0, 1], [space]), ready([0])]).toEqual([false, true, true]);
+    store.placed(OBJ, ids(1), space, { [id(1)]: at(1) });
+    expect(ready([0, 1])).toBe(true);
+    store.check(OBJ, ids(1));
+    expect([ready([0, 1]), ready([0, 1], [space])]).toEqual([false, false]);
+  });
+
+  it("names records that are current in it, with their readers", () => {
+    const { store, space } = there();
+    expect(store.current(OBJ, space, ids(1), 3)).toEqual({ rows: [rec(2)], readers: bits.of([0, 1]) });
+    store.willWrite(OBJ, ids(2), [space]);
+    expect(store.current(OBJ, space, ids(1), 3)).toBeUndefined();
+    expect(store.current(OBJ, space, [], 3)).toEqual({
+      rows: [rec(1)],
+      readers: bits.of([0, 1, 2]),
+    });
+    store.check(OBJ, ids(1));
+    expect(store.current(OBJ, space, [], 3)).toBeUndefined();
+  });
+});
+
+describe("a connection that fetches nothing", () => {
+  it("is known with the time since, by object, until it does or has no view", () => {
+    let clock = 0;
+    const sql = memorySql();
+    const store = new SalesforceStore(sql, new GroupState(sql), () => clock);
+    store.setOrg(ORG);
+    connect(store, "a", "b");
+    for (const slot of [0, 1]) store.setView(slot, OBJ, FULL);
+    store.fetchedNothing(0, OBJ);
+    clock = 5;
+    store.fetchedNothing(0, OBJ);
+    store.fetchedNothing(1, OBJ);
+    store.setView(0, OBJ, LESS);
+    expect(store.silent(OBJ)).toEqual([
+      { slot: 0, ms: 5 },
+      { slot: 1, ms: 0 },
+    ]);
+    expect(store.silent("Contact")).toEqual([]);
+    store.fetched(1, OBJ);
+    store.setView(0, OBJ, null);
+    store.setView(0, OBJ, FULL);
+    expect(store.silent(OBJ)).toEqual([]);
+  });
+
+  it("is not refused any more when it lists, describes, or answers about records", () => {
+    const { store } = setup("a");
+    const d = { name: OBJ, fields: [] } as unknown as Describe;
+    const isRefused = () => store.connections()[0]!.refused !== undefined;
+    const after = [
+      () => store.page(0, OBJ, {}, [rec(1)]),
+      () => store.answered(0, OBJ, ids(1), [rec(1)]),
+      () => store.setView(0, OBJ, FULL, d),
+    ].map((work) => {
+      store.refused(0);
+      expect(isRefused()).toBe(true);
+      work();
+      return isRefused();
+    });
+    expect(after).toEqual([false, false, false]);
+    store.refused(0);
+    // This may stand for a connection that could not be asked.
+    store.answered(0, OBJ, ids(1), []);
+    expect(isRefused()).toBe(true);
   });
 });
 

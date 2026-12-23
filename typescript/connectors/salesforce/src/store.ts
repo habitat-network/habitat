@@ -62,12 +62,14 @@ const SCHEMA = [
     refused INTEGER
   )`,
   // Which view a connection has of an object. hash null: none now, but its bits may still be in the
-  // records, from when it had one.
+  // records, from when it had one. silent: since when each fetch of the object through it fails, by
+  // the clock; null once one does not.
   `CREATE TABLE IF NOT EXISTS sf_slot_views (
     object TEXT NOT NULL,
     slot INTEGER NOT NULL,
     hash TEXT,
     dropped TEXT NOT NULL DEFAULT '[]',
+    silent INTEGER,
     PRIMARY KEY (object, slot)
   )`,
   // describer: the connection whose describe is kept. Others' may differ in labels, by language.
@@ -376,9 +378,41 @@ export class SalesforceStore {
     return c ? this.now() - c.refused : 0;
   }
 
-  /** Salesforce answered it: its session is good. */
+  /** Salesforce answered it, whatever it was asked: its session is good. */
   worked(slot: number): void {
-    this.sql.exec("UPDATE sf_connections SET refused = NULL WHERE slot = ?", slot);
+    this.sql.exec(
+      "UPDATE sf_connections SET refused = NULL WHERE slot = ? AND refused IS NOT NULL",
+      slot,
+    );
+  }
+
+  /** Nothing of the object can be fetched through it now; it keeps what it reads. */
+  fetchedNothing(slot: number, object: string): void {
+    this.sql.exec(
+      "UPDATE sf_slot_views SET silent = ? WHERE object = ? AND slot = ? AND silent IS NULL",
+      this.now(),
+      object,
+      slot,
+    );
+  }
+
+  /** Something of the object was fetched through it. */
+  fetched(slot: number, object: string): void {
+    this.sql.exec(
+      "UPDATE sf_slot_views SET silent = NULL WHERE object = ? AND slot = ?",
+      object,
+      slot,
+    );
+  }
+
+  /** The connections through which nothing of the object can be fetched, and for how long, in ms. */
+  silent(object: string): { slot: number; ms: number }[] {
+    return this.sql.exec(
+      `SELECT slot, ? - silent AS ms FROM sf_slot_views
+       WHERE object = ? AND hash IS NOT NULL AND silent IS NOT NULL ORDER BY slot`,
+      this.now(),
+      object,
+    );
   }
 
   /**
@@ -423,6 +457,8 @@ export class SalesforceStore {
       if (had?.hash) this.leaveView(object, slot);
       return;
     }
+    // It was described just now.
+    if (d) this.worked(slot);
     const dropped = JSON.stringify(view.dropped);
     if (had?.hash !== view.hash || had.dropped !== dropped) {
       if (had?.hash === null) this.clearSlot(object, slot);
@@ -489,6 +525,7 @@ export class SalesforceStore {
     rows: Listed[],
   ): number {
     if (!bits.has(this.viewers(object), slot)) return 0;
+    this.worked(slot);
     const ids = JSON.stringify(rows.map((r) => r.id));
     const missing = `object = ? AND id > ? AND id <= ?
       AND (${hasSlot("target", slot)} OR ${hasSlot("listed", slot)})
@@ -544,6 +581,7 @@ export class SalesforceStore {
   answered(slot: number, object: string, asked: string[], rows: Listed[]): void {
     const viewers = this.viewers(object);
     if (!bits.has(viewers, slot)) return;
+    if (rows.length > 0) this.worked(slot);
     const answers = new Map(rows.map((r) => [r.id, r.stamp]));
     const ids = [...new Set([...asked, ...answers.keys()])];
     const known = this.records(object, ids);
@@ -774,6 +812,66 @@ export class SalesforceStore {
       if (other) found.push(other.id);
     }
     return found;
+  }
+
+  /**
+   * At most `limit` records, but for these, whose copy in the space is current, and those who should
+   * read them there: to find out whether pear takes what it took before.
+   */
+  current(
+    object: string,
+    space: number,
+    but: string[],
+    limit: number,
+  ): { rows: Listed[]; readers: Bits } | undefined {
+    const [s] = this.named([space]);
+    if (!s) return undefined;
+    const viewers = this.viewers(object, s.view);
+    for (const copies of this.copyLists(object)) {
+      if (!copies.split(",").includes(`${space}`)) continue;
+      for (const target of this.targetsOf(object, copies)) {
+        const readers = bits.and(target, viewers);
+        if (readers === "") continue;
+        const rows = this.sql.exec<Listed>(
+          `SELECT id, stamp FROM sf_records INDEXED BY sf_records_lots
+           WHERE object = ? AND copies = ? AND target = ? AND flags < ${CHECK}
+             AND id NOT IN (SELECT value FROM json_each(?)) LIMIT ?`,
+          object,
+          copies,
+          target,
+          JSON.stringify(but),
+          limit,
+        );
+        if (rows.length > 0) return { rows, readers };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Those of these changes that let nobody in who may not read all that is in the space: each record
+   * in it is for them too, waits for no answers, and is there in its version. In spaces `made` in
+   * this placement there never was another version. Asks the index a few times for each different
+   * `copies` of the object, however many records there are: so once a placement, not once a space.
+   */
+  ready(object: string, rows: Change[], made: number[] = []): Change[] {
+    const lists = this.copyLists(object).map((text) => ({ text, ...copiesIn(text) }));
+    const spaces = new Map(this.named(rows.map((r) => r.space)).map((s) => [s.id, s]));
+    return rows.filter(({ space, readers }) => {
+      const s = spaces.get(space);
+      if (!s) return false;
+      const all = bits.slots(bits.and(readers, this.viewers(object, s.view)));
+      const come = bits.of(all.filter((slot) => !bits.has(s.readers, slot)));
+      if (come === "") return true;
+      return lists
+        .filter((c) => c.spaces.includes(space))
+        .every(
+          ({ text, old }) =>
+            (made.includes(space) || !old.includes(space)) &&
+            !this.waits(object, text) &&
+            this.targetsOf(object, text).every((target) => bits.and(come, target) === come),
+        );
+    });
   }
 
   /**
@@ -1254,7 +1352,7 @@ export class SalesforceStore {
 
   private leaveView(object: string, slot: number): void {
     this.sql.exec(
-      "UPDATE sf_slot_views SET hash = NULL WHERE object = ? AND slot = ?",
+      "UPDATE sf_slot_views SET hash = NULL, silent = NULL WHERE object = ? AND slot = ?",
       object,
       slot,
     );
@@ -1290,18 +1388,26 @@ export class SalesforceStore {
       object,
       now,
     );
-    const due = this.sql.exec<{ id: string; view: string }>(
-      "SELECT id, view FROM sf_left_out WHERE object = ? AND until <= ?",
+    // One view at a time: a record may be left out in more than one. Not record by record, as very
+    // many may be due at once. No space gets or loses any by this.
+    const due = this.sql.exec<{ view: string }>(
+      "SELECT DISTINCT view FROM sf_left_out WHERE object = ? AND until <= ?",
       object,
       now,
     );
-    // One view at a time: a record may be left out in more than one.
-    for (const { id, view } of due) {
-      for (const r of this.records(object, [id]).values()) {
-        const had = copiesIn(r.copies);
-        if (!had.without.includes(view)) continue;
-        this.move(object, r, { ...had, without: less(had.without, [view]) }, r.flags | CHANGED);
-      }
+    for (const { view } of due) {
+      this.sql.exec(
+        `UPDATE sf_records SET flags = flags | ${CHANGED},
+           copies = trim(replace(',' || copies || ',', ?, ','), ',')
+         WHERE object = ? AND instr(',' || copies || ',', ?) > 0
+           AND id IN (SELECT id FROM sf_left_out WHERE object = ? AND view = ? AND until <= ?)`,
+        `,!${view},`,
+        object,
+        `,!${view},`,
+        object,
+        view,
+        now,
+      );
     }
   }
 
@@ -1447,6 +1553,34 @@ export class SalesforceStore {
       if (!next) return lists;
       lists.push((last = next.copies));
     }
+  }
+
+  /** Every target that records with these copies have; each is sought too. */
+  private targetsOf(object: string, copies: string): Bits[] {
+    const targets: Bits[] = [];
+    for (let at = ">="; ; at = ">") {
+      const [next] = this.sql.exec<{ target: Bits }>(
+        `SELECT target FROM sf_records INDEXED BY sf_records_lots
+         WHERE object = ? AND copies = ? AND target ${at} ? ORDER BY target LIMIT 1`,
+        object,
+        copies,
+        targets.at(-1) ?? "",
+      );
+      if (!next) return targets;
+      targets.push(next.target);
+    }
+  }
+
+  /** Whether a record with these copies waits to be checked. */
+  private waits(object: string, copies: string): boolean {
+    const some = this.sql.exec(
+      `SELECT 1 FROM sf_records INDEXED BY sf_records_todo
+       WHERE object = ? AND flags <> 0 AND flags IN (${CHECK}, ${CHANGED | CHECK}) AND copies = ?
+       LIMIT 1`,
+      object,
+      copies,
+    );
+    return some.length > 0;
   }
 
   private allSpaces(object?: string, dying = false): Space[] {

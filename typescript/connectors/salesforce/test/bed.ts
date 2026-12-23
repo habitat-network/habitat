@@ -22,6 +22,7 @@ const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["org", "objects", "connections", "views", "describe", "toCheck", "lots", "inLot"] as const),
   ...(["mustLeave", "spaces", "schemaSpaces", "unusedSchemaSpaces", "toApply"] as const),
   ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "leftOut", "others"] as const),
+  ...(["silent", "current", "ready"] as const),
 ]);
 
 export class Crash extends Error {}

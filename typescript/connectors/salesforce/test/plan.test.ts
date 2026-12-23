@@ -69,6 +69,25 @@ describe("planObject", () => {
     ]);
   });
 
+  it("lets nobody wait for what only silent connections could move", () => {
+    const own = lot([1], set(A), 1);
+    const plan = (first: Lot, now: Bits, silent: Bits) => {
+      const p = planObject([first, lot([1], set(A, B), 9)], [space(1, now, 10)], all, silent);
+      return [p.homes.map((h) => h.to), p.widen];
+    };
+    const wide = [{ space: 1, readers: set(A, B) }];
+    const [alone, both] = [`new:full:${set(A)}`, `new:full:${set(A, B)}`];
+    expect(plan(own, set(A), "")).toEqual([[[alone], [1]], wide]);
+    expect(plan(own, set(A), set(A))).toEqual([[[1], [both]], []]);
+    // C is taken out for all of them, and B still not let in.
+    expect(plan(own, set(A, C), set(A))).toEqual([[[1], [both]], []]);
+    // Someone else can fetch it, or it is not to be fetched.
+    expect(plan(lot([1], set(A, C), 1), set(A), set(A))[1]).toEqual(wide);
+    expect(plan({ ...own, without: ["full"] }, set(A), set(A))[1]).toEqual(wide);
+    // A space that nobody was let into yet is for those who could not get it otherwise.
+    expect(plan(own, "", set(A))).toEqual([[[1], [both]], [{ space: 1, readers: set(A) }]]);
+  });
+
   it("moves out what leaves before widening for what stays", () => {
     const lots = [lot([1], set(A, B), 9), lot([1], set(A), 1)];
     const plan = planObject(lots, [space(1, set(A), 10)], all);
@@ -236,7 +255,8 @@ describe("planObject, on random cases", () => {
   it.each(Array.from({ length: 20 }, (_, i) => i))("holds its promises (block %i)", (block) => {
     for (let seed = block * 200; seed < (block + 1) * 200; seed++) {
       const { views, spaces, lots, untold } = randomCase(seed);
-      const plan = planObject(lots, spaces, views);
+      const silent = seed % 2 ? random(seed + 1e6).subset(6, 0.4) : "";
+      const plan = planObject(lots, spaces, views, silent);
       const at = `seed ${seed}`;
       const byId = new Map(spaces.map((s) => [s.id, s]));
       const now = (s: Space) => bits.and(s.readers, views[s.view] ?? "");
@@ -253,6 +273,20 @@ describe("planObject, on random cases", () => {
         after.set(id, readers);
       }
       const changed = new Set([...plan.narrow, ...plan.widen, ...plan.held].map((c) => c.space));
+
+      // Nobody, but the silent ones, waits for a copy to leave that only those could fetch.
+      for (const { space: id, readers } of [...plan.widen, ...plan.held]) {
+        if (bits.and(readers, silent) === readers) continue;
+        for (const { lot: l, to, lost } of plan.homes) {
+          if (!l.spaces.includes(id) || to.includes(id) || lost?.includes(id)) continue;
+          const { view } = byId.get(id)!;
+          // It has a copy in its home already.
+          if (l.spaces.some((h) => to.includes(h) && byId.get(h)!.view === view)) continue;
+          const group = bits.and(l.readers, views[view]!);
+          const stuck = group !== "" && bits.and(group, silent) === group;
+          expect(stuck, `${at}: ${id} waits for ${group}`).toBe(false);
+        }
+      }
 
       expect(plan.homes.map((h) => h.lot), at).toEqual(lots);
       for (const { lot: l, to, held, lost } of plan.homes) {
@@ -345,7 +379,8 @@ describe("planObject, on random cases", () => {
       const give = (rows: { space: number; readers: Bits }[]) => {
         for (const { space: id, readers } of rows) now.get(id)!.readers = readers;
       };
-      let plan = planObject(lots, [...now.values()], views);
+      const silent = seed % 2 ? random(seed + 1e6).subset(6, 0.4) : "";
+      let plan = planObject(lots, [...now.values()], views, silent);
       for (let turn = 0; turn < 4; turn++) {
         give(plan.narrow);
         const names = new Map<string, number>();
@@ -374,7 +409,7 @@ describe("planObject, on random cases", () => {
         });
         give(plan.widen);
         for (const s of now.values()) s.settled = true;
-        plan = planObject(lots, [...now.values()], views);
+        plan = planObject(lots, [...now.values()], views, silent);
       }
       expect(plan, `seed ${seed}`).toMatchObject({ narrow: [], widen: [], held: [] });
       for (const h of plan.homes) expect(h, `seed ${seed}`).toEqual({ lot: h.lot, to: h.lot.spaces });

@@ -105,9 +105,15 @@ function largest(parts: Map<Bits, number>, now: Bits): Bits {
 /**
  * views: the live slots of each view of the object. Slots in no view read
  * nothing. The lots may be only some of the object's: a space that holds
- * records in none of them keeps its readers.
+ * records in none of them keeps its readers. silent: slots through which nothing
+ * can be fetched, for so long that nobody is to wait for it any more.
  */
-export function planObject(lots: Lot[], spaces: Space[], views: Record<string, Bits>): Plan {
+export function planObject(
+  lots: Lot[],
+  spaces: Space[],
+  views: Record<string, Bits>,
+  silent: Bits = "",
+): Plan {
   const readersNow = (s: Space) => bits.and(s.readers, views[s.view] ?? "");
   const names = Object.keys(views).sort();
   /** For each lot, its readers of each view. */
@@ -132,15 +138,29 @@ export function planObject(lots: Lot[], spaces: Space[], views: Record<string, B
     byId.set(s.id, s);
     const now = readersNow(s);
     const parts = new Map<Bits, number>();
+    /** Those of them that nobody can fetch, to put them in another space. */
+    const stuck = new Map<Bits, number>();
     let known = 0;
     for (const i of inside.get(s.id) ?? []) {
       known += lots[i]!.records;
       const wants = groups[i]!.get(s.view) ?? "";
       // An old copy that is not to be written again is no reason to let anybody in.
       const group = lots[i]!.without?.includes(s.view) ? bits.and(now, wants) : wants;
-      if (group) parts.set(group, (parts.get(group) ?? 0) + lots[i]!.records);
+      if (!group) continue;
+      parts.set(group, (parts.get(group) ?? 0) + lots[i]!.records);
+      // What is left out is deleted when others come.
+      const isOut = !!lots[i]!.without?.includes(s.view);
+      if (!isOut && within(group, silent)) stuck.set(group, parts.get(group)!);
     }
-    finalReaders.set(s.id, known >= s.records ? largest(parts, now) : now);
+    let final = known >= s.records ? largest(parts, now) : now;
+    // Were others let in, these would have to leave first, but for what somebody who stays lost, as
+    // that is deleted. So nobody is let in, and the rest leaves: that can be fetched.
+    const both = bits.and(now, final);
+    const held = [...stuck.keys()].filter((group) => group !== final && within(both, group));
+    if (held.length > 0 && !within(final, now)) {
+      final = (held.some((group) => within(now, group)) ? now : both) || largest(stuck, "");
+    }
+    finalReaders.set(s.id, final);
   }
 
   /** For each lot, the spaces it stays in for each view: one, but for a view it is left out in. */
