@@ -130,3 +130,28 @@ func TestOrgClientFor(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 }
+
+func TestAppProviders(t *testing.T) {
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	provider := func(id credentials.ProviderID, app credentials.AppID, private bool) credentials.Provider {
+		p := redirectOnly(fake)
+		p.ID, p.App, p.Private = id, app, private
+		return p
+	}
+	reg, err := credentials.NewRegistry(
+		provider("b.example", "shared", false),
+		provider("a.example", "shared", false),
+		provider("private.example", "shared", true),
+		provider("other.example", "other", false),
+	)
+	require.NoError(t, err)
+	s := newStoreWithRegistry(t, reg)
+
+	var ids []credentials.ProviderID
+	for _, p := range s.AppProviders("shared") {
+		ids = append(ids, p.ID)
+	}
+	require.Equal(t, []credentials.ProviderID{"a.example", "b.example"}, ids)
+	// A provider with no app shares none with anyone.
+	require.Empty(t, s.AppProviders(""))
+}

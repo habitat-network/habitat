@@ -1,4 +1,9 @@
-import { Field, FieldLabel, Input } from "internal/components/ui";
+import {
+  Field,
+  FieldDescription,
+  FieldLabel,
+  Input,
+} from "internal/components/ui";
 
 export type CredentialField = {
   name: string;
@@ -14,14 +19,18 @@ export function CredentialFields({
   fields,
   values,
   onChange,
+  hint,
 }: {
   idPrefix: string;
   fields: CredentialField[];
   values: Record<string, string>;
   onChange: (name: string, value: string) => void;
+  // What to say under a field's input, if anything.
+  hint?: (field: CredentialField) => string | undefined;
 }) {
   return fields.map((f) => {
     const id = `${idPrefix}-${f.name}`;
+    const help = hint?.(f);
     return (
       <Field key={f.name}>
         <FieldLabel htmlFor={id}>{f.label}</FieldLabel>
@@ -34,6 +43,7 @@ export function CredentialFields({
           value={values[f.name] ?? ""}
           onChange={(e) => onChange(f.name, e.target.value)}
         />
+        {help && <FieldDescription>{help}</FieldDescription>}
       </Field>
     );
   });

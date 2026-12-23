@@ -241,3 +241,45 @@ func TestReconnectUsesOrgClient(t *testing.T) {
 	require.Equal(t, conn.ID, again.ID)
 	require.Equal(t, oc.ID, again.Client)
 }
+
+func TestPutClientOverlaysSecrets(t *testing.T) {
+	s, _, _ := newStore(t)
+	in := orgClient("org")
+	in.Secrets = map[string]string{"client_secret": "cs", "signing_secret": "sign"}
+	_, err := s.PutClient(t.Context(), orgA, in)
+	require.NoError(t, err)
+	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	require.NoError(t, err)
+
+	// One secret is rotated; the other, not sent or sent empty, is kept.
+	in.Secrets = map[string]string{"client_secret": "rotated", "signing_secret": ""}
+	_, err = s.PutClient(t.Context(), orgA, in)
+	require.NoError(t, err)
+	_, src, err := s.LoadSource(t.Context(), orgA, conn.ID)
+	require.NoError(t, err)
+	require.Equal(t,
+		map[string]string{"client_secret": "rotated", "signing_secret": "sign"},
+		src.Client.Secrets)
+}
+
+func TestOrgClientSecretNames(t *testing.T) {
+	s, _, _ := newStore(t)
+	in := orgClient("org")
+	in.Secrets = map[string]string{"signing_secret": "sign", "client_secret": "cs"}
+	oc, err := s.PutClient(t.Context(), orgA, in)
+	require.NoError(t, err)
+
+	names, err := s.OrgClientSecretNames(t.Context(), orgA, oc.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"client_secret", "signing_secret"}, names)
+
+	// Another org's client is not this org's.
+	_, err = s.OrgClientSecretNames(t.Context(), orgB, oc.ID)
+	require.ErrorIs(t, err, credentials.ErrNotFound)
+
+	bare, err := s.PutClient(t.Context(), orgB, credentials.NewClient{App: "fake", ClientID: "x"})
+	require.NoError(t, err)
+	names, err = s.OrgClientSecretNames(t.Context(), orgB, bare.ID)
+	require.NoError(t, err)
+	require.Empty(t, names)
+}

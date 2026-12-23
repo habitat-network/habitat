@@ -152,6 +152,11 @@ func TestFinishURL(t *testing.T) {
 			want: "https://app.example/x?provider=slack.com",
 		},
 		{
+			name: "success with neither connection nor provider",
+			got:  finishURL("https://app.example/x?keep=1", "", "", ""),
+			want: "https://app.example/x?keep=1",
+		},
+		{
 			name: "failure",
 			got:  finishURL("https://app.example/x", "c1", "", returnDenied),
 			want: "https://app.example/x?error=denied",

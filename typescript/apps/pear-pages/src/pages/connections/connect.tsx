@@ -5,6 +5,7 @@ import {
   type CredentialField,
   CredentialFields,
 } from "@/components/CredentialFields";
+import { SignedInAs } from "@/components/SignedInAs";
 
 // The connection page: an app links a person here to connect an account, for
 // an org or for themselves. pear (internal/oauthserver,
@@ -62,7 +63,6 @@ export default function ConnectPage({
     ),
   });
   const cancel = useForm({ cancel: true });
-  const signOut = useForm({ did: person.did, return: self });
   const action = `/ui/connections/connect?${query}`;
   const app = using === "org" ? `${org.name}'s own` : "Habitat's";
   const processing = form.processing || cancel.processing;
@@ -75,23 +75,7 @@ export default function ConnectPage({
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
       <Head title={`Connect ${provider.name}`} />
-      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        <span className="mr-auto break-all">
-          {`Signed in as ${person.handle}`}
-        </span>
-        <a href={switchAccount} className="underline underline-offset-4">
-          Switch account
-        </a>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={signOut.processing}
-          onClick={() => signOut.post("/ui/session/sign-out")}
-        >
-          Sign out
-        </Button>
-      </div>
+      <SignedInAs person={person} switchAccount={switchAccount} self={self} />
       <h1 className="text-2xl font-semibold break-words">
         Connect {provider.name} to {org.name}
       </h1>

@@ -34,6 +34,10 @@ type fakeCredentials struct {
 	providers map[credentials.ProviderID]credentials.Provider
 	// orgClients are the org's own clients, by app.
 	orgClients map[credentials.AppID]credentials.OrgClient
+	// secretNames are the secrets stored with each client.
+	secretNames map[credentials.ClientID][]string
+	// clientConns are the connections that use each client.
+	clientConns map[credentials.ClientID][]credentials.Connection
 	// st records the connect calls and answers them; nil answers
 	// ErrNotSupported.
 	st *fakeConnectState
@@ -54,6 +58,57 @@ type fakeConnectState struct {
 	redirects  []string
 	completes  []completeCall
 	added      []credentials.Connection
+
+	putErr    error
+	deleteErr error
+	puts      []putCall
+	deletes   []deleteCall
+}
+
+type putCall struct {
+	org syntax.DID
+	in  credentials.NewClient
+}
+
+type deleteCall struct {
+	org, by syntax.DID
+	id      credentials.ClientID
+}
+
+func (f fakeCredentials) AppProviders(app credentials.AppID) []credentials.Provider {
+	var out []credentials.Provider
+	for _, p := range f.providers {
+		if p.App == app && !p.Private {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (f fakeCredentials) PutClient(
+	_ context.Context, org syntax.DID, in credentials.NewClient,
+) (credentials.OrgClient, error) {
+	f.st.puts = append(f.st.puts, putCall{org, in})
+	return credentials.OrgClient{}, f.st.putErr
+}
+
+func (f fakeCredentials) DeleteClient(
+	_ context.Context, org syntax.DID, id credentials.ClientID, by syntax.DID,
+) error {
+	f.st.deletes = append(f.st.deletes, deleteCall{org: org, id: id, by: by})
+	return f.st.deleteErr
+}
+
+func (f fakeCredentials) ListClientConnections(
+	_ context.Context, _ syntax.DID, id credentials.ClientID,
+) ([]credentials.Connection, error) {
+	return f.clientConns[id], nil
+}
+
+func (f fakeCredentials) OrgClientSecretNames(
+	_ context.Context, _ syntax.DID, id credentials.ClientID,
+) ([]string, error) {
+	return f.secretNames[id], nil
 }
 
 type completeCall struct {

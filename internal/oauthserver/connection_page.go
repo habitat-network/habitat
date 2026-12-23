@@ -58,14 +58,20 @@ const (
 	ownerMember connectionOwner = "member"
 )
 
+// linkTarget is what every page an app links to takes from its link, once
+// checked.
+type linkTarget struct {
+	Person   syntax.DID
+	Org      syntax.DID
+	Provider credentials.Provider
+	ReturnTo string // validated, or ""
+}
+
 // connectTarget is a connection-page link once every check has passed.
 type connectTarget struct {
-	Person    syntax.DID
-	Org       syntax.DID
+	linkTarget
 	Owner     connectionOwner
-	Provider  credentials.Provider
 	Reconnect credentials.ConnectionID // "" for a new connection
-	ReturnTo  string                   // validated, or ""
 	Option    credentials.ConnectOption
 }
 
@@ -77,31 +83,46 @@ func (t connectTarget) member() syntax.DID {
 	return ""
 }
 
-// checkConnect runs checks 1 to 8 of the spec, in order, on the link's
-// parameters. A non-nil response means stop and send it.
-func (o *OAuthServer) checkConnect(r *web.Request, q url.Values) (connectTarget, *web.Response) {
+// checkLink runs checks 1 to 4 and 7 of the spec on the link's parameters: a
+// person signed in, the provider, their membership of the org, and where to
+// send them back. A non-nil response means stop and send it.
+func (o *OAuthServer) checkLink(r *web.Request, q url.Values) (linkTarget, *web.Response) {
 	ctx := r.Context()
 	// Nothing about the link is judged, or shown, until a person is chosen.
 	person, stop := o.pickAccount(r)
 	if stop != nil {
-		return connectTarget{}, stop
+		return linkTarget{}, stop
 	}
 	unavailable := web.Abortf(http.StatusNotFound, msgConnectorUnavailable)
 	if o.credentials == nil {
-		return connectTarget{}, unavailable
+		return linkTarget{}, unavailable
 	}
 	provider, ok := o.credentials.Provider(credentials.ProviderID(q.Get("provider")))
 	if !ok || provider.Private {
-		return connectTarget{}, unavailable
+		return linkTarget{}, unavailable
 	}
 	org, stop := o.memberOrg(ctx, q.Get("org"), person)
+	if stop != nil {
+		return linkTarget{}, stop
+	}
+	return linkTarget{
+		Person: person, Org: org, Provider: provider,
+		ReturnTo: o.validReturn(ctx, org, q.Get("client_id"), q.Get("return_to")),
+	}, nil
+}
+
+// checkConnect runs checks 1 to 8 of the spec on the link's parameters. A
+// non-nil response means stop and send it.
+func (o *OAuthServer) checkConnect(r *web.Request, q url.Values) (connectTarget, *web.Response) {
+	ctx := r.Context()
+	link, stop := o.checkLink(r, q)
 	if stop != nil {
 		return connectTarget{}, stop
 	}
 	target := connectTarget{
-		Person: person, Org: org, Provider: provider,
-		Owner:     connectionOwner(q.Get("owner")),
-		Reconnect: credentials.ConnectionID(q.Get("reconnect")),
+		linkTarget: link,
+		Owner:      connectionOwner(q.Get("owner")),
+		Reconnect:  credentials.ConnectionID(q.Get("reconnect")),
 	}
 	if stop := o.requireOwner(ctx, target); stop != nil {
 		return connectTarget{}, stop
@@ -109,17 +130,42 @@ func (o *OAuthServer) checkConnect(r *web.Request, q url.Values) (connectTarget,
 	if stop := o.requireReconnectable(ctx, target); stop != nil {
 		return connectTarget{}, stop
 	}
-	target.ReturnTo = o.validReturn(ctx, org, q.Get("client_id"), q.Get("return_to"))
-	option, err := o.credentials.ConnectOptionFor(ctx, org, provider.ID)
+	option, err := o.credentials.ConnectOptionFor(ctx, link.Org, link.Provider.ID)
 	switch {
 	case errors.Is(err, credentials.ErrNoClient):
-		return connectTarget{}, web.Abortf(http.StatusConflict, msgNoClient)
+		return connectTarget{}, o.notSetUp(ctx, q, link)
 	case err != nil:
 		return connectTarget{}, web.Abortf(
 			http.StatusInternalServerError, "failed to get connect option: %w", err)
 	}
 	target.Option = option
 	return target, nil
+}
+
+// notSetUp refuses a link to connect a provider the org has no client for,
+// with a link to the client page for whoever may use it.
+func (o *OAuthServer) notSetUp(ctx context.Context, q url.Values, t linkTarget) *web.Response {
+	refuse := web.Abortf(http.StatusConflict, msgNoClient)
+	if t.Provider.ClientForm == nil {
+		return refuse
+	}
+	manage, err := o.mayManageClient(ctx, t.Org, t.Person, t.Provider.App)
+	if err != nil {
+		slog.WarnContext(ctx, "check manage for client page link", "org", t.Org, "err", err)
+	}
+	if !manage {
+		return refuse
+	}
+	query := url.Values{"provider": {string(t.Provider.ID)}, "org": {t.Org.String()}}
+	if t.ReturnTo != "" {
+		query.Set("client_id", q.Get("client_id"))
+		query.Set("return_to", t.ReturnTo)
+	}
+	// web.Abortf's error page has no room for a link.
+	return inertia.Render("Error", inertia.Props{
+		"error":      map[string]any{"status": http.StatusConflict, "message": msgNoClient},
+		"clientPage": withLoginHint(clientPagePath+"?"+query.Encode(), t.Person),
+	}).WithStatus(http.StatusConflict)
 }
 
 // memberOrg is raw as an org that person is a member of.
@@ -240,12 +286,6 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 		return stop
 	}
 
-	// The form posts back this query, so the submit acts as the person shown.
-	q.Set("login_hint", t.Person.String())
-	query := q.Encode()
-	// Without the hint, or signing out would ask for whoever just left.
-	self := withLoginHint(connectPagePath+"?"+query, "")
-
 	using := "habitat"
 	if t.Provider.App != "" {
 		_, own, err := o.credentials.OrgClientFor(ctx, t.Org, t.Provider.App)
@@ -273,30 +313,42 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 	if showFailure && t.Reconnect == "" && failed.Name != "" {
 		name = failed.Name
 	}
+	props := o.linkProps(ctx, connectPagePath, q, t.linkTarget)
+	props["owner"] = t.Owner
+	props["using"] = using
+	props["reconnect"] = t.Reconnect != ""
+	props["name"] = name
+	props["kind"] = t.Option.Kind
+	props["fields"] = credentialFields(t.Option.Fields)
+	if showFailure {
+		props["error"] = failed.Message
+		props["values"] = failed.Values
+	}
+	return inertia.Render("connections/connect", props)
+}
+
+// linkProps are the props of every page an app links to: who is acting, for
+// which org and provider, and where they go next. It pins q to that person.
+func (o *OAuthServer) linkProps(
+	ctx context.Context, path string, q url.Values, t linkTarget,
+) inertia.Props {
+	// The form posts back this query, so the submit acts as the person shown.
+	q.Set("login_hint", t.Person.String())
+	query := q.Encode()
+	// Without the hint, or signing out would ask for whoever just left.
+	self := withLoginHint(path+"?"+query, "")
 	providerName := t.Provider.Name
 	if providerName == "" {
 		providerName = string(t.Provider.ID)
-	}
-	fields := []credentialField{}
-	for _, f := range t.Option.Fields {
-		fields = append(fields, credentialField{
-			Name: f.Name, Label: f.Label, Secret: f.Secret, Optional: f.Optional,
-		})
 	}
 	returnHost := ""
 	if u, err := url.Parse(t.ReturnTo); err == nil {
 		returnHost = u.Host
 	}
-	props := inertia.Props{
+	return inertia.Props{
 		"person":     connectPerson{DID: t.Person, Handle: o.handleOf(ctx, t.Person)},
 		"org":        connectOrg{DID: t.Org, Name: o.orgName(ctx, t.Org)},
 		"provider":   connectProvider{ID: t.Provider.ID, Name: providerName},
-		"owner":      t.Owner,
-		"using":      using,
-		"reconnect":  t.Reconnect != "",
-		"name":       name,
-		"kind":       t.Option.Kind,
-		"fields":     fields,
 		"returnHost": returnHost,
 		"query":      query,
 		"self":       self,
@@ -304,11 +356,29 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 			"return": {self},
 		}.Encode(),
 	}
-	if showFailure {
-		props["error"] = failed.Message
-		props["values"] = failed.Values
+}
+
+// credentialFields is fields as a page's props.
+func credentialFields(fields []credentials.Field) []credentialField {
+	out := []credentialField{}
+	for _, f := range fields {
+		out = append(out, credentialField{
+			Name: f.Name, Label: f.Label, Secret: f.Secret, Optional: f.Optional,
+		})
 	}
-	return inertia.Render("connections/connect", props)
+	return out
+}
+
+// publicValues are the values of the fields that aren't secret. Only a field
+// says what is secret, so values of no field are dropped.
+func publicValues(fields []credentials.Field, values map[string]string) map[string]string {
+	kept := map[string]string{}
+	for _, f := range fields {
+		if v, ok := values[f.Name]; ok && !f.Secret {
+			kept[f.Name] = v
+		}
+	}
+	return kept
 }
 
 // connectPageSubmit connects what a link asks for, or cancels. It acts as the
@@ -504,16 +574,10 @@ func (o *OAuthServer) connectPageFailed(
 	values := form.Values
 	slog.WarnContext(r.Context(), "connect from connection page",
 		"provider", t.Provider.ID, "error", redact(err.Error(), values))
-	// Only the provider's fields say what is secret, so others are dropped.
-	kept := map[string]string{}
-	for _, f := range t.Option.Fields {
-		if v, ok := values[f.Name]; ok && !f.Secret {
-			kept[f.Name] = v
-		}
-	}
 	r.Session().Flash(connectErrorKey, connectError{
 		Provider: t.Provider.ID, Org: t.Org, Person: t.Person, Owner: t.Owner,
-		Message: connectFailure(err, values), Name: form.Name, Values: kept,
+		Message: connectFailure(err, values), Name: form.Name,
+		Values: publicValues(t.Option.Fields, values),
 	})
 	return seeOther(page)
 }

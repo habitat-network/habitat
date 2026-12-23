@@ -34,6 +34,8 @@ type pageGroups struct {
 	members   map[syntax.DID]bool
 	aboutErr  error
 	manageErr error
+	// unmanaged are providers nobody may manage.
+	unmanaged map[string]bool
 }
 
 func (g pageGroups) IsMember(_ context.Context, org, actor syntax.DID) (bool, error) {
@@ -45,9 +47,10 @@ func (g pageGroups) IsMember(_ context.Context, org, actor syntax.DID) (bool, er
 }
 
 func (g pageGroups) AllowsCredential(
-	_ context.Context, org, actor syntax.DID, _, _ string, action scope.CredentialAction,
+	_ context.Context, org, actor syntax.DID, provider, _ string, action scope.CredentialAction,
 ) (bool, error) {
 	manage, ok := g.members[actor]
+	manage = manage && !g.unmanaged[provider]
 	return org == testGroup && ok && (manage || action != scope.CredentialManage), g.manageErr
 }
 
