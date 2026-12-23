@@ -32,14 +32,22 @@ import (
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
+// groupSessionToken is the token [fakeTokens] verifies as a session of testOrg
+// with no scopes, authorized by an account that is not one of its members.
+const groupSessionToken = "group-session"
+
 // fakeTokens is a TokenVerifier fake standing in for
-// oauthserver.OAuthServer: a token verifies as the account whose DID equals
-// the token string itself, and any other token (including empty) is invalid.
+// oauthserver.OAuthServer: groupSessionToken verifies as a group session, a
+// token that is a DID as that account, and "invalid" or an empty token as
+// nobody.
 type fakeTokens struct{}
 
 func (fakeTokens) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
 	if token == "" || token == "invalid" {
 		return nil, authn.ErrInvalidToken
+	}
+	if token == groupSessionToken {
+		return authn.GroupSession{Group: testOrg, Authorizer: "did:plc:former"}, nil
 	}
 	return authn.Account{DID: syntax.DID(token)}, nil
 }
@@ -61,6 +69,14 @@ func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req.Header[k] = v
 	}
 	return http.DefaultTransport.RoundTrip(req)
+}
+
+// switchingTransport authorizes each request with whatever token points at
+// when it is sent.
+type switchingTransport struct{ token *string }
+
+func (t switchingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return bearerTransport{token: *t.token}.RoundTrip(req)
 }
 
 // setupStores builds a spaces.Store and the access queries over the same
@@ -523,6 +539,63 @@ func TestMCPServerAcceptsDPoPScheme(t *testing.T) {
 	require.NotEqual(t, http.StatusUnauthorized, status("Bearer did:plc:owner"))
 	require.Equal(t, http.StatusUnauthorized, status("DPoP invalid"))
 	require.Equal(t, http.StatusUnauthorized, status("Basic did:plc:owner"))
+}
+
+// The space policy always admits a space's authority, so a group session
+// acting as its group would read every space of the group whatever its scopes
+// and its authorizer's roles. The endpoint is used by members in their own
+// name, and refuses it before any tool or resource is reached.
+func TestMCPServerRefusesGroupSessions(t *testing.T) {
+	ctx := t.Context()
+	spacesStore, queries := setupStores(t)
+	spaceURI, err := spacesStore.CreateSpace(
+		ctx,
+		testOrg,
+		syntax.NSID("network.habitat.space.type"),
+		habitat_syntax.SpaceKey("test"),
+		spaces.Policy{Type: spaces.PolicyMemberSpace},
+	)
+	require.NoError(t, err)
+	recordURI, _, err := spacesStore.PutRecord(
+		ctx, spaceURI, testOrg, "network.habitat.example", "abc123",
+		spaces_testutil.MustMarshalRecord(t, map[string]any{"hello": "world"}),
+	)
+	require.NoError(t, err)
+	srv := New(
+		fakeTokens{}, spacesStore, enforcerFor(t, spacesStore, queries),
+		nil, nil,
+		newTestDirectory(), "https://habitat.example", "https://habitat.example/mcp",
+	)
+
+	httpServer := httptest.NewServer(srv.Handler())
+	defer httpServer.Close()
+
+	// The group's session is refused outright, under either scheme.
+	for _, scheme := range []string{"Bearer", "DPoP"} {
+		req := httptest.NewRequest(http.MethodPost, Path+"/"+testOrg.String(), http.NoBody)
+		req.Header.Set("Authorization", scheme+" "+groupSessionToken)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, scheme)
+		require.Contains(t, rec.Body.String(), "sign in as a member", scheme)
+	}
+
+	// Nor can it get in on a session a member opened: every request is
+	// authenticated, so no tool or resource is reached.
+	token := "did:plc:member"
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             httpServer.URL + Path + "/" + testOrg.String(),
+		HTTPClient:           &http.Client{Transport: switchingTransport{token: &token}},
+		DisableStandaloneSSE: true,
+	}, nil)
+	require.NoError(t, err)
+	defer func() { _ = session.Close() }()
+	token = groupSessionToken
+	_, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_record", Arguments: map[string]any{"uri": recordURI.String()},
+	})
+	require.Error(t, err)
 }
 
 func TestMCPServerProtectedResourceMetadataIsPerOrg(t *testing.T) {

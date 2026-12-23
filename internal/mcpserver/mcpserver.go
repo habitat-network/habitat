@@ -257,13 +257,24 @@ type TokenVerifier interface {
 }
 
 // verifyToken adapts a TokenVerifier to the go-sdk's auth.TokenVerifier
-// shape. The MCP endpoint acts as the account the token identifies.
+// shape. The MCP endpoint acts as the account the token identifies, and is
+// used by members in their own name, so a group's session is refused.
+//
+// The tools and resources only learn that account, and ask only the space's
+// policy about it. That is not enough for a group session, which is also
+// bounded by its scopes and its authorizer's current roles (see
+// [authn.GroupSession]): the policy always admits a group to its own spaces.
 func verifyToken(tokens TokenVerifier) auth.TokenVerifier {
 	return func(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 		caller, err := tokens.VerifyToken(ctx, token)
 		if err != nil {
 			slog.WarnContext(ctx, "mcp: invalid token", "err", err)
 			return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
+		}
+		if _, isGroup := caller.AsGroupSession(); isGroup {
+			return nil, fmt.Errorf(
+				"%w: a group's session can't use MCP; sign in as a member", auth.ErrInvalidToken,
+			)
 		}
 		subject, ok := caller.Subject()
 		if !ok {
