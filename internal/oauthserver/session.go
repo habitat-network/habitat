@@ -73,23 +73,44 @@ func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(accounts, func(a browserAccount) bool { return a.DID == did }), nil
+	return hasAccount(accounts, did), nil
 }
 
-// safeReturn is raw if it is a path on pear, else "/".
+// hasAccount reports whether did is one of accounts.
+func hasAccount(accounts []browserAccount, did syntax.DID) bool {
+	return slices.ContainsFunc(accounts, func(a browserAccount) bool { return a.DID == did })
+}
+
+// safeReturn is raw, re-serialized, if it is a path on pear, else "/". Its
+// result stays a path on pear however often it is parsed and written again.
 func safeReturn(raw string) string {
+	u, ok := parseLocalPath(raw)
+	if !ok {
+		return "/"
+	}
+	// Writing u again can re-escape its path, turning a "%2F" into a slash, so
+	// what will be sent is judged too.
+	written := u.String()
+	if _, ok := parseLocalPath(written); !ok {
+		return "/"
+	}
+	return written
+}
+
+// parseLocalPath parses raw, reporting whether it names a path on this site.
+func parseLocalPath(raw string) (*url.URL, bool) {
 	// A browser reads "//host" and "/\host" as another site.
 	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
 		strings.HasPrefix(raw, `/\`) {
-		return "/"
+		return nil, false
 	}
 	// Parse also refuses control characters, which a browser would strip,
 	// turning "/\t/host" into "//host".
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "" || u.Host != "" {
-		return "/"
+		return nil, false
 	}
-	return raw
+	return u, true
 }
 
 // signInURL is the sign-in page that comes back to returnPath.
@@ -102,11 +123,12 @@ func signInURL(returnPath, loginHint string) string {
 }
 
 // withLoginHint is path with its login_hint query value set to did, or
-// removed when did is "".
+// removed when did is "". Like safeReturn, it is "/" for anything that would
+// not be a path on pear.
 func withLoginHint(path string, did syntax.DID) string {
 	u, err := url.Parse(path)
 	if err != nil {
-		// Callers pass paths safeReturn accepted, which all parse.
+		// Callers pass what safeReturn returned, which always parses.
 		return "/"
 	}
 	query := u.Query()
@@ -116,7 +138,7 @@ func withLoginHint(path string, did syntax.DID) string {
 		query.Set("login_hint", did.String())
 	}
 	u.RawQuery = query.Encode()
-	return u.String()
+	return safeReturn(u.String())
 }
 
 // pickAccount says who the page at r acts as, per the spec's table in
@@ -133,7 +155,7 @@ func (o *OAuthServer) pickAccount(r *web.Request) (syntax.DID, *web.Response) {
 		return "", seeOther(signInURL(returnPath, hint))
 	}
 	if did := o.hintedDID(r.Context(), hint); did != "" {
-		if slices.ContainsFunc(accounts, func(a browserAccount) bool { return a.DID == did }) {
+		if hasAccount(accounts, did) {
 			return did, nil
 		}
 		return "", seeOther(signInURL(returnPath, hint))
@@ -293,9 +315,7 @@ func (o *OAuthServer) sessionSignOut(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to read sign-ins: %w", err)
 	}
-	signedIn := slices.ContainsFunc(
-		accounts, func(a browserAccount) bool { return a.DID == did },
-	)
+	signedIn := hasAccount(accounts, did)
 	everyone := did == "" || (signedIn && len(accounts) == 1)
 	res := seeOther(safeReturn(form.Return))
 	if !everyone && !signedIn {

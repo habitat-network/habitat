@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +133,8 @@ func TestBrowserIDNotInResponse(t *testing.T) {
 // several people in.
 type anyoneProvider struct {
 	*login_testutil.PassthroughProvider
+	// instead, when set, is who comes back from every sign-in.
+	instead *syntax.DID
 }
 
 func (p anyoneProvider) Authorize(
@@ -144,6 +147,9 @@ func (p anyoneProvider) Authorize(
 func (p anyoneProvider) Exchange(
 	_ context.Context, _ url.Values, providerStateKey string,
 ) (string, login.Profile, error) {
+	if *p.instead != "" {
+		return p.instead.String(), login.Profile{}, nil
+	}
 	return providerStateKey, login.Profile{}, nil
 }
 
@@ -194,6 +200,9 @@ type sessionFixture struct {
 	browserFixture
 	sessions keyval.Store
 	now      time.Time
+	// providerSignsIn, when set, is who the provider says signed in, whoever
+	// was asked for.
+	providerSignsIn syntax.DID
 
 	// What the probe route last saw.
 	browser    BrowserID
@@ -210,9 +219,10 @@ const (
 func newSessionFixture(t *testing.T) *sessionFixture {
 	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
+	f := &sessionFixture{sessions: keyval_testutil.New(t), now: signInStart}
 	o, err := NewOAuthServer(
 		encrypt.TestKey,
-		&login.Router{Pds: anyoneProvider{pds}},
+		&login.Router{Pds: anyoneProvider{pds, &f.providerSignsIn}},
 		namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url")},
 		dbtestutil.NewDB(t, Models()),
 		keyval_testutil.New(t),
@@ -225,7 +235,6 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 		"",
 	)
 	require.NoError(t, err)
-	f := &sessionFixture{sessions: keyval_testutil.New(t), now: signInStart}
 	o.now = func() time.Time { return f.now }
 	browser := newBrowserWith(t, f.sessions, func(rt *routing.Router) {
 		o.BrowserRoutes(rt)
@@ -809,4 +818,67 @@ func TestSessionSignOutNeedsCSRF(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.status, res.body)
 	require.Equal(t, "token-mismatch", res.header.Get("X-Csrf-Error"))
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
+}
+
+// offSite are paths that look local until re-serializing them turns their %2F
+// into a slash.
+var offSite = []string{
+	"/%2Fevil.example/é",
+	`/%2Fevil.example/"`,
+	"/%2Fevil.example/ ",
+}
+
+// requireOnPear checks a browser would read path as one on the same site.
+func requireOnPear(t *testing.T, path string) {
+	t.Helper()
+	require.True(t, strings.HasPrefix(path, "/"), "%q", path)
+	require.False(t, strings.HasPrefix(path, "//"), "%q", path)
+	require.False(t, strings.HasPrefix(path, `/\`), "%q", path)
+}
+
+func TestReturnStaysOnPearOnceReserialized(t *testing.T) {
+	for _, raw := range offSite {
+		requireOnPear(t, safeReturn(raw))
+		requireOnPear(t, withLoginHint(safeReturn(raw), didA))
+		requireOnPear(t, withLoginHint(safeReturn(raw), ""))
+		requireOnPear(t, withLoginHint(raw, didA))
+	}
+}
+
+func TestChoosePageOffSiteReturn(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.signInAs(t, b, didA)
+
+	for _, raw := range offSite {
+		page := b.visit(sessionChoosePath + "?" + url.Values{"return": {raw}}.Encode())
+
+		accounts := page.Prop[[]chooserAccount]("accounts")
+		require.Len(t, accounts, 1)
+		requireOnPear(t, accounts[0].Href)
+	}
+}
+
+func TestSessionSignInOffSiteReturn(t *testing.T) {
+	for _, raw := range offSite {
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+
+		callback := f.finishSignIn(t, b, raw, handleA.String())
+
+		require.Equal(t, http.StatusSeeOther, callback.status, callback.body)
+		requireOnPear(t, callback.header.Get("Location"))
+	}
+}
+
+func TestSessionSignInWrongAccount(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.providerSignsIn = didB
+
+	callback := f.finishSignIn(t, b, "/", handleA.String())
+
+	require.Equal(t, http.StatusUnauthorized, callback.status, callback.body)
+	require.Empty(t, callback.header.Get("Location"))
+	require.Empty(t, f.probe(t, b))
 }
