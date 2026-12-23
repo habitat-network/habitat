@@ -65,6 +65,11 @@ export interface GongStatus {
    */
   oldestTasksAt?: number;
   requestsToday: number;
+  /**
+   * How many spaces get nothing new, as Habitat has not yet changed who reads them, and since when,
+   * in ms. Only once that takes too long.
+   */
+  held?: { spaces: number; since: number };
   /** Whoever limits the connector's requests, and until when. */
   pause?: { by: "gong" | "pear"; until: number };
   /** Those that ran, in the order they first did. */

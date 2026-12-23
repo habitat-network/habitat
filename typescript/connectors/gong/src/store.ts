@@ -1449,8 +1449,6 @@ export class GongStore {
       };
     });
     const held = this.longStale();
-    const people = passes.find((p) => p.name === "people");
-    if (held && people) people.error = people.error ? `${people.error}; ${held}` : held;
     // The one that ends last.
     const [pause] = (["gong", "pear"] as const)
       .map((by) => ({ by, until: this.pausedUntil(by) ?? 0 }))
@@ -1462,13 +1460,14 @@ export class GongStore {
       firstSyncDone: !this.firstSyncOpen() && !this.due().backfill,
       ...(oldestTasksAt !== undefined && { oldestTasksAt }),
       requestsToday: spending.reduce((sum, r) => sum + r.requests, 0),
+      ...(held && { held }),
       ...(pause && { pause }),
       passes,
     };
   }
 
-  /** What to say of the spaces that nothing new was put in for too long, if there are any. */
-  private longStale(): string | undefined {
+  /** The spaces that nothing new was put in for too long, if there are any. */
+  private longStale(): GongStatus["held"] {
     const long = this.now() - STALE_LONG_MS;
     const stale = `SELECT p.key, p.stale_at FROM gong_spaces p WHERE ${STALE} AND p.stale_at <= ?`;
     const [first] = this.sql.exec<{ since: number | null }>(
@@ -1483,10 +1482,7 @@ export class GongStore {
          OR EXISTS (SELECT 1 FROM json_each(s.through) t WHERE t.value IN (SELECT key FROM stale))`,
       long,
     );
-    const which = row!.spaces === 1 ? "1 space" : `${row!.spaces} spaces`;
-    const since = new Date(first.since).toISOString();
-    const why = "Habitat has not yet changed who reads them";
-    return `nothing new goes into ${which} since ${since}: ${why}`;
+    return { spaces: row!.spaces, since: first.since };
   }
 
   // ---- Counters -----------------------------------------------------------

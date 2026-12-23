@@ -793,20 +793,20 @@ describe("while readers wait to be applied", () => {
   it("says so when it lasts, and no longer than it does", async () => {
     const t = setup();
     await t.tick();
-    const since = new Date(t.now()).toISOString();
+    const since = t.now();
     t.owe(2, true);
     t.wait(14 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
     t.wait(MINUTE);
-    expect(t.pass("people")!.error).toBe(
-      `nothing new goes into 2 spaces since ${since}: Habitat has not yet changed who reads them`,
-    );
-    for (const key of t.store.toApply(5)) t.store.applied(key, t.store.beginApply(key)!);
+    expect(t.store.status().held).toEqual({ spaces: 2, since });
+    // It is no failure of any pass.
     expect(t.pass("people")!.error).toBeUndefined();
+    for (const key of t.store.toApply(5)) t.store.applied(key, t.store.beginApply(key)!);
+    expect(t.store.status().held).toBeUndefined();
     // Another wait counts from its own beginning.
     t.owe(1, true);
     t.wait(14 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
   });
 
   it("finishes working out readers after a crash, before any content", async () => {
@@ -1599,17 +1599,17 @@ describe("a space whose readers pear refuses to change", () => {
 
   it("is counted in status after 15 minutes, with those read through it", async () => {
     const t = await refused();
-    const since = t.pass("people")!.error;
-    expect(since).toMatch(/^nothing new goes into 2 spaces since 2026-12-20T1\d:/);
-    expect(since).toContain("Habitat has not yet changed who reads them");
+    const { spaces, since } = t.store.status().held!;
+    expect(spaces).toBe(2);
+    expect(new Date(since).toISOString()).toMatch(/^2026-12-20T1\d:/);
     t.accept();
     await t.failing(20 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
     t.owe(1, true);
     t.wait(14 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
     t.wait(MINUTE);
-    expect(t.pass("people")!.error).toMatch("nothing new goes into 1 space since");
+    expect(t.store.status().held).toMatchObject({ spaces: 1 });
   });
 });
 
