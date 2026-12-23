@@ -19,6 +19,10 @@ type metrics struct {
 
 	// HandleToken
 	refreshTokenRequestCtr metric.Int64Counter
+
+	// browser sessions
+	sessionSignInCtr  metric.Int64Counter
+	sessionSignOutCtr metric.Int64Counter
 }
 
 func newMetrics(meter metric.Meter) (*metrics, error) {
@@ -67,12 +71,32 @@ func newMetrics(meter metric.Meter) (*metrics, error) {
 		return nil, err
 	}
 
+	sessionSignInCtr, err := meter.Int64Counter(
+		"oauth.session.sign_in",
+		metric.WithUnit("Item"),
+		metric.WithDescription("counts people signing in to a browser session"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	sessionSignOutCtr, err := meter.Int64Counter(
+		"oauth.session.sign_out",
+		metric.WithUnit("Item"),
+		metric.WithDescription("counts sign-outs from a browser session"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	return &metrics{
 		authorizeErrCtr:        authorizeErrCtr,
 		authorizeSuccessCtr:    authorizeSuccessCtr,
 		callbackErrCtr:         callbackErrCtr,
 		callbackSuccessCtr:     callbackSuccessCtr,
 		refreshTokenRequestCtr: refreshTokenRequestCtr,
+		sessionSignInCtr:       sessionSignInCtr,
+		sessionSignOutCtr:      sessionSignOutCtr,
 	}, nil
 }
 
@@ -115,4 +139,13 @@ func (m *metrics) callbackSuccess() {
 		context.Background(),
 		1,
 	)
+}
+
+func (m *metrics) sessionSignIn(ctx context.Context) {
+	m.sessionSignInCtr.Add(ctx, 1)
+}
+
+//nolint:unused // Nothing signs anyone out yet; the sign-out handler will call it.
+func (m *metrics) sessionSignOut(ctx context.Context) {
+	m.sessionSignOutCtr.Add(ctx, 1)
 }

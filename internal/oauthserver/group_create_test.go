@@ -243,6 +243,10 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 			},
 		}}, creator.created)
 		require.NotEmpty(t, run.token)
+		// The creator is who signed in, never the group.
+		var signedIn []browserAccount
+		require.NoError(t, run.server.storage.db.Find(&signedIn).Error)
+		require.Equal(t, []syntax.DID{testCreator}, didsOf(signedIn))
 		credential, ok, err := run.server.ValidateRaw(t.Context(), run.token)
 		require.NoError(t, err)
 		require.True(t, ok)
@@ -290,6 +294,10 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
 		require.Equal(t, map[string]string{"handle": errHandleTaken}, run.sentBack)
+		// No group was made, but the creator did sign in.
+		var signedIn []browserAccount
+		require.NoError(t, run.server.storage.db.Find(&signedIn).Error)
+		require.Equal(t, []syntax.DID{testCreator}, didsOf(signedIn))
 	})
 
 	t.Run("sends an invalid handle back to the form", func(t *testing.T) {

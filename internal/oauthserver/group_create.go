@@ -218,6 +218,10 @@ func (o *OAuthServer) completeGroupCreate(
 		o.metrics.callbackErr(ctx, err, "complete_login")
 		return nil, web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
 	}
+	if err := o.signIn(r, creator); err != nil {
+		o.metrics.callbackErr(ctx, err, "save_sign_in")
+		return nil, web.Abortf(http.StatusInternalServerError, "failed to save sign-in: %w", err)
+	}
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  hop.Create.Handle,
 		Creator: creator,

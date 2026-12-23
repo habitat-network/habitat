@@ -636,7 +636,7 @@ func (s *store) RevokeRefreshToken(_ context.Context, _ string) error {
 // Models returns the GORM models this package persists. Their tables are
 // created by db.Migrate.
 func Models() []any {
-	return []any{&RegisteredClient{}}
+	return []any{&RegisteredClient{}, &browserAccount{}}
 }
 
 // retiredScopes are scopes clients used to request and have since stopped

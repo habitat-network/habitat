@@ -18,6 +18,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"go.laravel.com/routing"
 	"go.laravel.com/vite"
 	"go.laravel.com/webtest"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -25,6 +26,7 @@ import (
 
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
@@ -45,14 +47,23 @@ type browserHandler struct {
 // sessions and a production build's manifest.
 func newBrowser(t *testing.T, o *OAuthServer) *browserHandler {
 	t.Helper()
+	return newBrowserWith(t, keyval_testutil.New(t), o.BrowserRoutes)
+}
+
+// newBrowserWith is newBrowser with the session store and routes given, for a
+// test that reads the store or registers a route of its own.
+func newBrowserWith(
+	t *testing.T, sessions keyval.Store, routes func(*routing.Router),
+) *browserHandler {
+	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", ".vite"), 0o755))
 	require.NoError(t, os.WriteFile(
 		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
 	))
 	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
-		Routes:    o.BrowserRoutes,
+		Sessions:  webui.KeyvalSessions(sessions, 30*time.Minute),
+		Routes:    routes,
 		PublicDir: dir,
 	})
 	require.NoError(t, err)
@@ -81,8 +92,15 @@ func newOAuthTestServer(
 	t *testing.T, o *OAuthServer, extra map[string]http.HandlerFunc,
 ) *httptest.Server {
 	t.Helper()
+	return serveOAuth(t, o, newBrowser(t, o), extra)
+}
+
+// serveOAuth is newOAuthTestServer with the browser routes already built.
+func serveOAuth(
+	t *testing.T, o *OAuthServer, browser *browserHandler, extra map[string]http.HandlerFunc,
+) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
-	browser := newBrowser(t, o)
 	for _, path := range browser.ui.Paths() {
 		mux.Handle(path, browser)
 	}

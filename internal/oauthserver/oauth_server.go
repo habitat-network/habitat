@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -101,6 +102,9 @@ type OAuthServer struct {
 	// credentials lists the connections consent offers; nil grants no
 	// credential scope.
 	credentials Credentials
+
+	// now is the clock sign-ins are recorded and expire by.
+	now func() time.Time
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -211,6 +215,7 @@ func NewOAuthServer(
 		groupCreator:  groupCreator,
 		emailResolver: emailResolver,
 		loginHint:     loginHint,
+		now:           time.Now,
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -544,6 +549,10 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "complete_login")
 		return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
+	}
+	if err := o.signIn(r, signingIn); err != nil {
+		o.metrics.callbackErr(ctx, err, "save_sign_in")
+		return web.Abortf(http.StatusInternalServerError, "failed to save sign-in: %w", err)
 	}
 	if isGroupAccount {
 		proof.Authorizer = hop.GroupAuthorizer
