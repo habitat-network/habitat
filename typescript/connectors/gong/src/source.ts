@@ -84,6 +84,8 @@ export interface Range {
 export interface GongUser {
   id: string;
   emailAddress?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
   active?: boolean;
   managerId?: string | null;
   [field: string]: unknown;

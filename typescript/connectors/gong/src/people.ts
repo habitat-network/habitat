@@ -94,11 +94,14 @@ async function readProfiles(client: GongClient, workspace: string): Promise<Prof
   return out;
 }
 
-function personOf({ id, emailAddress, active, managerId }: GongUser): Person {
+function personOf(user: GongUser): Person {
+  const { id, emailAddress, firstName, lastName, active, managerId } = user;
+  const name = [firstName, lastName].map((part) => part?.trim()).filter(Boolean).join(" ");
   return {
     id,
     active: active === true,
     ...(emailAddress && { email: emailAddress }),
+    ...(name && { name }),
     ...(managerId && { managerId }),
   };
 }
