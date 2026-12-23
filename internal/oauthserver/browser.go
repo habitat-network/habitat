@@ -61,6 +61,8 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Post(sessionSignInPath, o.sessionSignIn)
 	rt.Get(sessionChoosePath, o.sessionChoosePage)
 	rt.Post(sessionSignOutPath, o.sessionSignOut)
+
+	rt.Get(connectPagePath, o.connectPage)
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey

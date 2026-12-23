@@ -1,13 +1,8 @@
 import { useForm } from "@inertiajs/react";
-import {
-  Badge,
-  Button,
-  Field,
-  FieldLabel,
-  Input,
-} from "internal/components/ui";
+import { Badge, Button } from "internal/components/ui";
 import { KeyRound } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { CredentialFields } from "./CredentialFields";
 import {
   actionSummary,
   type CredentialEntry,
@@ -216,25 +211,12 @@ function ConnectForm({
   };
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-2">
-      {fields.map((f) => {
-        const id = `credential-${entry.provider}-${f.name}`;
-        return (
-          <Field key={f.name}>
-            <FieldLabel htmlFor={id}>{f.label}</FieldLabel>
-            <Input
-              id={id}
-              name={f.name}
-              type={f.secret ? "password" : "text"}
-              autoComplete="off"
-              required={!f.optional}
-              value={values[f.name] ?? ""}
-              onChange={(e) =>
-                setValues((v) => ({ ...v, [f.name]: e.target.value }))
-              }
-            />
-          </Field>
-        );
-      })}
+      <CredentialFields
+        idPrefix={`credential-${entry.provider}`}
+        fields={fields}
+        values={values}
+        onChange={(name, value) => setValues((v) => ({ ...v, [name]: value }))}
+      />
       <Button
         type="submit"
         variant="outline"

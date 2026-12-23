@@ -30,6 +30,10 @@ type fakeCredentials struct {
 	// names are the providers' display names; a provider absent from it has
 	// none.
 	names map[credentials.ProviderID]string
+	// providers are the registered providers.
+	providers map[credentials.ProviderID]credentials.Provider
+	// orgClients are the org's own clients, by app.
+	orgClients map[credentials.AppID]credentials.OrgClient
 	// st records the connect calls and answers them; nil answers
 	// ErrNotSupported.
 	st *fakeConnectState
@@ -71,6 +75,29 @@ func (f fakeCredentials) ListConnections(
 		}
 	}
 	return out, nil
+}
+
+func (f fakeCredentials) Provider(id credentials.ProviderID) (credentials.Provider, bool) {
+	p, ok := f.providers[id]
+	return p, ok
+}
+
+func (f fakeCredentials) GetConnection(
+	_ context.Context, org syntax.DID, id credentials.ConnectionID,
+) (credentials.Connection, error) {
+	for _, c := range f.conns {
+		if c.Org == org && c.ID == id {
+			return c, nil
+		}
+	}
+	return credentials.Connection{}, credentials.ErrNotFound
+}
+
+func (f fakeCredentials) OrgClientFor(
+	_ context.Context, _ syntax.DID, app credentials.AppID,
+) (credentials.OrgClient, bool, error) {
+	c, ok := f.orgClients[app]
+	return c, ok, nil
 }
 
 func (f fakeCredentials) ConnectOptionFor(

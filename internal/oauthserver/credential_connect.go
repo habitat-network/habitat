@@ -84,7 +84,7 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	if option.Kind == credentials.ConnectRedirect {
 		return o.startCredentialRedirect(r, browser, form, in)
 	}
-	names, err := o.freeNames(ctx, org, form.Provider)
+	names, err := o.freeNames(ctx, org, "", form.Provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}
@@ -133,11 +133,12 @@ func (o *OAuthServer) requireConnectable(
 
 // freeNames returns the names a new connection of provider may take, in
 // order of preference: the provider ID, then "-2" to "-9" suffixes, leaving
-// out those org's connections already use.
+// out those member's connections in org already use; member "" means the
+// org's own.
 func (o *OAuthServer) freeNames(
-	ctx context.Context, org syntax.DID, provider string,
+	ctx context.Context, org, member syntax.DID, provider string,
 ) ([]string, error) {
-	conns, err := o.credentials.ListConnections(ctx, org, "")
+	conns, err := o.credentials.ListConnections(ctx, org, member)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +168,7 @@ func (o *OAuthServer) startCredentialRedirect(
 	in credentials.ConnectInput,
 ) *web.Response {
 	ctx := r.Context()
-	names, err := o.freeNames(ctx, in.Org, form.Provider)
+	names, err := o.freeNames(ctx, in.Org, "", form.Provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}

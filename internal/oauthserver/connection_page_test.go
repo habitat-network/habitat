@@ -1,0 +1,393 @@
+package oauthserver
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/stretchr/testify/require"
+
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/scope"
+)
+
+const (
+	slackID  = credentials.ProviderID("slack.com")
+	openaiID = credentials.ProviderID("openai.com")
+)
+
+// pageGroups is testGroup with the members given, each holding manage or not.
+// Any other org is one pear has never heard of.
+type pageGroups struct {
+	fakeGroups
+	members  map[syntax.DID]bool
+	aboutErr error
+}
+
+func (g pageGroups) IsMember(_ context.Context, org, actor syntax.DID) (bool, error) {
+	if org != testGroup {
+		return false, errors.New("unknown org")
+	}
+	_, ok := g.members[actor]
+	return ok, nil
+}
+
+func (g pageGroups) AllowsCredential(
+	_ context.Context, org, actor syntax.DID, _, _ string, action scope.CredentialAction,
+) (bool, error) {
+	manage, ok := g.members[actor]
+	return org == testGroup && ok && (manage || action != scope.CredentialManage), nil
+}
+
+func (g pageGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
+	return atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"}, g.aboutErr
+}
+
+// connectFixture is a sessionFixture whose testGroup has alice, who manages,
+// and bob, who doesn't, with a redirect provider, a form provider and a
+// private one.
+type connectFixture struct {
+	*sessionFixture
+	creds  fakeCredentials
+	groups pageGroups
+}
+
+func newConnectFixture(t *testing.T) *connectFixture {
+	t.Helper()
+	f := &connectFixture{sessionFixture: newSessionFixture(t)}
+	f.creds = fakeCredentials{
+		providers: map[credentials.ProviderID]credentials.Provider{
+			slackID:  {ID: slackID, Name: "Slack", App: "slack"},
+			openaiID: {ID: openaiID},
+			"mcp":    {ID: "mcp", Private: true},
+		},
+		options: map[credentials.ProviderID]credentials.ConnectOption{
+			slackID: {Kind: credentials.ConnectRedirect},
+			openaiID: {Kind: credentials.ConnectForm, Fields: []credentials.Field{
+				{Name: "apiKey", Label: "API key", Secret: true},
+			}},
+		},
+		st: &fakeConnectState{},
+	}
+	f.groups = pageGroups{
+		fakeGroups: fakeGroups{member: didA, apps: []string{f.app.clientID()}},
+		members:    map[syntax.DID]bool{didA: true, didB: false},
+	}
+	f.use()
+	return f
+}
+
+// use makes the server see the fixture's creds and groups as they are now.
+func (f *connectFixture) use() {
+	f.o.credentials = f.creds
+	f.o.groups = f.groups
+}
+
+// link is a connection-page link for the org's own Slack connection, with
+// overrides applied; an empty value removes a parameter.
+func link(overrides ...string) string {
+	q := url.Values{
+		"provider": {string(slackID)}, "org": {testGroup.String()}, "owner": {"org"},
+	}
+	for i := 0; i < len(overrides); i += 2 {
+		if overrides[i+1] == "" {
+			q.Del(overrides[i])
+		} else {
+			q.Set(overrides[i], overrides[i+1])
+		}
+	}
+	return connectPagePath + "?" + q.Encode()
+}
+
+// signedIn is a new browser with dids signed in, in that order.
+func (f *connectFixture) signedIn(t *testing.T, dids ...syntax.DID) *testBrowser {
+	t.Helper()
+	b := newTestBrowser(t, f.srv)
+	for _, did := range dids {
+		f.signInAs(t, b, did)
+		f.now = f.now.Add(time.Minute)
+	}
+	return b
+}
+
+// inertiaGet is an Inertia visit to u, without following its answer.
+func inertiaGet(b *testBrowser, u string) landing {
+	b.t.Helper()
+	req := b.newRequest(http.MethodGet, u, nil)
+	req.Header.Set("X-Inertia", "true")
+	return b.do(req, false)
+}
+
+// requireError requires u to show the error page with status and message.
+func requireError(b *testBrowser, u string, status int, message string) {
+	b.t.Helper()
+	inertiaGet(b, u).res.AssertStatus(status).
+		AssertInertia("Error").
+		AssertProp("error.message", message)
+}
+
+// linkQuery is u's query with login_hint set to did.
+func linkQuery(t *testing.T, u string, did syntax.DID) string {
+	t.Helper()
+	parsed, err := url.Parse(u)
+	require.NoError(t, err)
+	q := parsed.Query()
+	q.Set("login_hint", did.String())
+	return q.Encode()
+}
+
+func TestConnectPageAnonymousGoesToSignInAndBack(t *testing.T) {
+	f := newConnectFixture(t)
+	b := newTestBrowser(t, f.srv)
+	page := link("login_hint", didA.String())
+
+	signIn := redirectOf(t, b.step(page))
+	require.Equal(t, sessionSignInPath, signIn.Path)
+	require.Equal(t, page, signIn.Query().Get("return"))
+	require.Equal(t, didA.String(), signIn.Query().Get("login_hint"))
+
+	callback := f.finishSignIn(t, b, signIn.Query().Get("return"), didA.String())
+	back := redirectOf(t, callback)
+	require.Equal(t, connectPagePath, back.Path)
+	b.visit(back.String()).
+		AssertInertia("connections/connect").
+		AssertProp("person.did", didA.String())
+}
+
+func TestConnectPageProps(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	page := link("provider", string(openaiID), "extra", "x y")
+	query := linkQuery(t, page, didA)
+	self := connectPagePath + "?" + query
+
+	b.visit(page).
+		AssertInertia("connections/connect").
+		AssertProp("person", connectPerson{DID: didA, Handle: handleA.String()}).
+		AssertProp("org", connectOrg{DID: testGroup, Name: "Gardeners"}).
+		AssertProp("provider", connectProvider{ID: openaiID, Name: string(openaiID)}).
+		AssertProp("owner", "org").
+		AssertProp("using", "habitat").
+		AssertProp("reconnect", false).
+		AssertProp("name", string(openaiID)).
+		AssertProp("kind", "form").
+		AssertProp("fields", []credentialField{{Name: "apiKey", Label: "API key", Secret: true}}).
+		AssertProp("returnHost", "").
+		AssertProp("query", query).
+		AssertProp("self", self).
+		AssertProp("switchAccount",
+			sessionChoosePath+"?"+url.Values{"return": {
+				withLoginHint(self, ""),
+			}}.Encode())
+}
+
+func TestConnectPageOrgName(t *testing.T) {
+	f := newConnectFixture(t)
+	f.groups.aboutErr = errors.New("no about record")
+	f.use()
+	b := f.signedIn(t, didA)
+
+	b.visit(link()).AssertProp("org.name", f.o.handleOf(t.Context(), testGroup))
+}
+
+func TestConnectPageUsingOrgClient(t *testing.T) {
+	f := newConnectFixture(t)
+	f.creds.orgClients = map[credentials.AppID]credentials.OrgClient{"slack": {}}
+	f.use()
+	b := f.signedIn(t, didA)
+
+	b.visit(link()).
+		AssertProp("using", "org").
+		AssertProp("kind", "redirect").
+		AssertProp("fields", []credentialField{}).
+		AssertProp("provider.name", "Slack")
+}
+
+func TestConnectPageActsAsHintedPerson(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA, didB)
+
+	b.visit(link("login_hint", didA.String())).AssertProp("person.did", didA.String())
+	requireError(b, link("login_hint", didB.String()),
+		http.StatusForbidden, msgAdminMustConnect)
+}
+
+func TestConnectPageTwoPeopleNoHint(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA, didB)
+
+	choose := redirectOf(t, b.step(link()))
+	require.Equal(t, sessionChoosePath, choose.Path)
+	require.Equal(t, link(), choose.Query().Get("return"))
+
+	chosen := withLoginHint(choose.Query().Get("return"), didA)
+	b.visit(chosen).AssertProp("person.did", didA.String())
+}
+
+func TestConnectPageHintNotSignedIn(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	// A link that fails every check still shows nothing about itself.
+	page := link("provider", "nope", "login_hint", didC.String())
+
+	signIn := redirectOf(t, b.step(page))
+
+	require.Equal(t, sessionSignInPath, signIn.Path)
+	require.Equal(t, page, signIn.Query().Get("return"))
+	require.Equal(t, didC.String(), signIn.Query().Get("login_hint"))
+	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
+}
+
+func TestConnectPageQueryPinsPerson(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+
+	for _, page := range []string{link(), link("login_hint", handleA.String())} {
+		b.visit(page).AssertProp("query", linkQuery(t, page, didA))
+	}
+}
+
+func TestConnectPagePrivateOrUnknownProvider(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+
+	for _, provider := range []string{"mcp", "nope", ""} {
+		requireError(b, link("provider", provider),
+			http.StatusNotFound, msgConnectorUnavailable)
+	}
+}
+
+func TestConnectPageNonMemberAndUnknownOrgLookTheSame(t *testing.T) {
+	f := newConnectFixture(t)
+	f.groups.members = map[syntax.DID]bool{didA: true}
+	f.use()
+	member, outsider := f.signedIn(t, didA), f.signedIn(t, didB)
+
+	requireError(outsider, link(), http.StatusNotFound, msgNoSuchOrg)
+	requireError(outsider, link("owner", "member"), http.StatusNotFound, msgNoSuchOrg)
+	requireError(member, link("org", "did:plc:nosuchorg"), http.StatusNotFound, msgNoSuchOrg)
+	requireError(member, link("org", "gardeners.example.com"), http.StatusNotFound, msgNoSuchOrg)
+	requireError(member, link("org", ""), http.StatusNotFound, msgNoSuchOrg)
+}
+
+func TestConnectPageOrgOwnerNeedsManage(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didB)
+
+	requireError(b, link(), http.StatusForbidden, msgAdminMustConnect)
+	for _, owner := range []string{"", "everyone"} {
+		inertiaGet(b, link("owner", owner)).res.AssertStatus(http.StatusBadRequest)
+	}
+}
+
+func TestConnectPageMemberOwnerNeedsNoRole(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didB)
+
+	b.visit(link("owner", "member")).
+		AssertInertia("connections/connect").
+		AssertProp("owner", "member")
+}
+
+func TestConnectPageReconnectMustMatch(t *testing.T) {
+	f := newConnectFixture(t)
+	mine := conn(testGroup, "mine", string(slackID))
+	mine.Member = didA
+	bobs := conn(testGroup, "bobs", string(slackID))
+	bobs.Member = didB
+	f.creds.conns = []credentials.Connection{
+		conn(testGroup, "orgs", string(slackID)),
+		conn(testGroup, "other", string(openaiID)),
+		conn("did:plc:otherorg", "elsewhere", string(slackID)),
+		mine, bobs,
+	}
+	f.use()
+	b := f.signedIn(t, didA)
+
+	for owner, id := range map[string]string{"org": "orgs", "member": "mine"} {
+		b.visit(link("owner", owner, "reconnect", id)).
+			AssertProp("reconnect", true).
+			AssertProp("name", "")
+	}
+	for _, tc := range []struct{ owner, id string }{
+		{"org", "missing"},
+		{"org", "other"},
+		{"org", "elsewhere"},
+		{"org", "mine"},
+		{"member", "orgs"},
+		{"member", "bobs"},
+	} {
+		requireError(b, link("owner", tc.owner, "reconnect", tc.id),
+			http.StatusNotFound, msgNoSuchConnection)
+	}
+}
+
+func TestConnectPageReturn(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	returnTo, err := url.Parse(f.app.redirectURI())
+	require.NoError(t, err)
+
+	b.visit(link("client_id", f.app.clientID(), "return_to", f.app.redirectURI())).
+		AssertProp("returnHost", returnTo.Host)
+}
+
+func TestConnectPageDropsBadReturn(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	stranger := newTestClientApp(t, "atproto")
+
+	for name, page := range map[string]string{
+		"other origin": link(
+			"client_id", f.app.clientID(), "return_to", "https://evil.example/back"),
+		"unknown client": link("return_to", f.app.redirectURI()),
+		"no app access": link(
+			"client_id", stranger.clientID(), "return_to", stranger.redirectURI()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			b.t = t
+			b.visit(page).
+				AssertInertia("connections/connect").
+				AssertProp("returnHost", "")
+		})
+	}
+}
+
+func TestConnectPageNoClient(t *testing.T) {
+	f := newConnectFixture(t)
+	f.creds.optionErrs = map[credentials.ProviderID]error{slackID: credentials.ErrNoClient}
+	f.use()
+	b := f.signedIn(t, didA)
+
+	requireError(b, link(), http.StatusConflict, msgNoClient)
+}
+
+func TestConnectPageDefaultName(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+
+	b.visit(link()).AssertProp("name", "slack.com")
+
+	taken := conn(testGroup, "c1", string(slackID))
+	taken.Name = "slack.com"
+	f.creds.conns = []credentials.Connection{taken}
+	f.use()
+	b.visit(link()).AssertProp("name", "slack.com-2")
+	// The org's names don't take up a member's own.
+	b.visit(link("owner", "member")).AssertProp("name", "slack.com")
+}
+
+func TestConnectPageGetChangesNothing(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+
+	b.visit(link())
+	b.visit(link("provider", string(openaiID)))
+
+	require.Equal(t, fakeConnectState{}, *f.creds.st)
+}

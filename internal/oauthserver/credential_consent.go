@@ -14,9 +14,18 @@ import (
 	"github.com/habitat-network/habitat/internal/scope"
 )
 
-// Credentials is what consent needs from the credential store.
+// Credentials is what consent and the connection page need from the
+// credential store.
 type Credentials interface {
 	ListConnections(ctx context.Context, org, member syntax.DID) ([]credentials.Connection, error)
+	GetConnection(
+		ctx context.Context, org syntax.DID, id credentials.ConnectionID,
+	) (credentials.Connection, error)
+	Provider(id credentials.ProviderID) (credentials.Provider, bool)
+	// OrgClientFor is the org's own client for app, if it has registered one.
+	OrgClientFor(
+		ctx context.Context, org syntax.DID, app credentials.AppID,
+	) (credentials.OrgClient, bool, error)
 	ConnectOptionFor(
 		ctx context.Context, org syntax.DID, provider credentials.ProviderID,
 	) (credentials.ConnectOption, error)

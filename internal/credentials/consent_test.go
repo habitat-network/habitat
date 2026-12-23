@@ -92,3 +92,41 @@ func TestStoreSupports(t *testing.T) {
 	require.False(t, bare.Supports("fake.example", credentials.ActionToken))
 	require.False(t, bare.Supports("fake.example", credentials.ActionVerify))
 }
+
+func TestProvider(t *testing.T) {
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	s := storeWith(t, redirectOnly(fake))
+
+	p, ok := s.Provider("fake.example")
+	require.True(t, ok)
+	require.Equal(t, credentials.AppID("fake"), p.App)
+
+	_, ok = s.Provider("nope")
+	require.False(t, ok)
+}
+
+func TestOrgClientFor(t *testing.T) {
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	s := storeWith(t, redirectOnly(fake))
+
+	_, ok, err := s.OrgClientFor(t.Context(), orgA, "fake")
+	require.NoError(t, err)
+	require.False(t, ok, "Habitat's client is not the org's")
+
+	_, err = s.PutClient(t.Context(), orgA, orgClient("c1"))
+	require.NoError(t, err)
+	named := orgClient("c2")
+	named.Name = "second"
+	_, err = s.PutClient(t.Context(), orgB, named)
+	require.NoError(t, err)
+
+	got, ok, err := s.OrgClientFor(t.Context(), orgA, "fake")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "c1", got.ClientID)
+
+	// A named client is not the one a connection gets by default.
+	_, ok, err = s.OrgClientFor(t.Context(), orgB, "fake")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
