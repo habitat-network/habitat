@@ -8,10 +8,8 @@ import { GongRefused, type GongClient, type GongProfile, type GongUser } from ".
 import {
   batches,
   coverageOf,
-  createMissing,
   desiredReaders,
   IS_MEMBERSPACE,
-  runAll,
   type Spec,
 } from "./spaces.ts";
 import type { AsyncGongStore, ReadersRow } from "./store.ts";
@@ -33,17 +31,11 @@ const SPACES_PAGE = 500;
 
 /** Reads the users and profiles, and sets every space's readers by them, all in one step. */
 export async function peoplePass({ ctx, store, client }: PassRun): Promise<Step> {
-  // Left by a crash. First, as reading Gong may fail, and these readers are due already.
-  if (await store.recomputeOwed()) await recompute(store);
   const read = await readPeople(client);
   const missed = missedProfiles((await store.people())?.profiles ?? [], read.profiles);
-  const people = { ...read, profiles: [...read.profiles, ...missed] };
-  await store.setPeople(people);
+  await store.setPeople({ ...read, profiles: [...read.profiles, ...missed] });
   await recompute(store);
   await ctx.enqueue("access", { t: "identities.match" } satisfies IdentityAccessBody);
-  // Here too, as nothing may ever be placed in them again. Last: pear may refuse one.
-  const rules = new Rules(people);
-  await runAll(await store.missingSpaces(), ({ spec }) => createMissing(ctx, store, rules, [spec]));
   return { done: true };
 }
 
@@ -137,7 +129,7 @@ function missedProfiles(last: Profile[], now: Profile[]): Profile[] {
 }
 
 /** Sets who should read each space by the stored people. Done again from the start if cut off. */
-async function recompute(store: AsyncGongStore): Promise<void> {
+export async function recompute(store: AsyncGongStore): Promise<void> {
   const people = await store.people();
   if (!people) return;
   const rules = new Rules(people);

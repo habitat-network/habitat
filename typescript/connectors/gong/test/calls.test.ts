@@ -316,7 +316,7 @@ describe.each(ORDERS)("calls, %s", (_, order) => {
     // Its scorecard comes back by the scorecards pass; the other call's stayed.
     expect(t.where("s1", SCORECARD)).toEqual([]);
     expect(t.where("s2", SCORECARD)).toHaveLength(1);
-    expect(t.store.due()).toEqual(["scorecards"]);
+    expect(Object.keys(t.store.due())).toEqual(["scorecards"]);
     for (const c of added) expect(t.where(c, TRANSCRIPT)).toEqual([before]);
   });
 
@@ -336,7 +336,7 @@ describe.each(ORDERS)("calls, %s", (_, order) => {
       expect(t.where(id!, collection)).toHaveLength(1);
     }
     expect(t.store.call([gone])).toEqual([]);
-    expect(t.store.due()).toEqual([]);
+    expect(Object.keys(t.store.due())).toEqual([]);
   });
 
   it("goes back month by month, newest first, to the chosen date", async () => {
@@ -517,7 +517,7 @@ describe("what is asked for", () => {
       expect(t.where(id, TRANSCRIPT)).toEqual([await t.uri(spec(["r1"], true))]);
     }
     expect(t.where("s1", SCORECARD)).toEqual([]);
-    expect(t.store.due()).toEqual(["scorecards"]);
+    expect(Object.keys(t.store.due())).toEqual(["scorecards"]);
   });
 });
 
@@ -657,7 +657,7 @@ describe("a call missing from its window", () => {
     Object.assign(t.gong.calls[0]!.metaData, { started: ago(50), isPrivate: true });
     await t.run(monthPass);
     expect(t.readers(id)).toEqual(dids("r1"));
-    expect(t.store.due()).toEqual(["scorecards"]);
+    expect(Object.keys(t.store.due())).toEqual(["scorecards"]);
   });
 
   it("asks for 100 a step, and gets through them all", async () => {
@@ -1151,7 +1151,7 @@ describe("a crash at any point", () => {
       expect(heldBy(t), `crashed ${failed}`).toEqual(want);
       expect(t.where("s1", SCORECARD), failed).toEqual([]);
       expect(t.where("s2", SCORECARD), failed).toEqual([]);
-      expect(t.store.due(), failed).toEqual(["scorecards"]);
+      expect(Object.keys(t.store.due()), failed).toEqual(["scorecards"]);
       expect(t.readers("closed"), failed).toEqual(dids("r1"));
       const known = t.store.unseenCalls("other", { from: ago(9), to: ago(0) }, 1e9);
       expect(known, failed).toEqual(["same", "closed", "edited", "new"]);

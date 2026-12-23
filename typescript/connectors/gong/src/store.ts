@@ -8,6 +8,7 @@
 import type { Did, GroupState, Sql } from "@habitat-network/connector-sdk";
 
 import type { People } from "./access.ts";
+import type { GongStatus, PassName } from "./schedule.ts";
 import type { Range } from "./source.ts";
 import { NS, type Spec } from "./spaces.ts";
 
@@ -24,8 +25,9 @@ const SCHEMA = [
   // users (Gong ids) and through (coverage space keys) are who should read the space; version is
   // when that last changed, and applied the version pear is known to have. given: pear may have
   // some readers for it, whatever applied says. missing: pear said it has no such space, which it
-  // also says while the group's session is denied. empty: no record is or may be in it, so it can
-  // be deleted. A coverage space never holds any and is never empty.
+  // also says while the group's session is denied; it is not asked for before ask_at. queued is the
+  // version last queued to be applied, and queued_at when, in ms. empty: no record is or may be in
+  // it, so it can be deleted. A coverage space never holds any and is never empty.
   `CREATE TABLE IF NOT EXISTS gong_spaces (
     key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -36,6 +38,9 @@ const SCHEMA = [
     applied INTEGER NOT NULL DEFAULT 0,
     given INTEGER NOT NULL DEFAULT 0,
     missing INTEGER NOT NULL DEFAULT 0,
+    ask_at INTEGER NOT NULL DEFAULT 0,
+    queued INTEGER NOT NULL DEFAULT 0,
+    queued_at INTEGER NOT NULL DEFAULT 0,
     empty INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS gong_spaces_kind ON gong_spaces (kind, key)`,
@@ -84,8 +89,21 @@ const SCHEMA = [
     pages INTEGER NOT NULL,
     restarts INTEGER NOT NULL
   )`,
-  // Passes to run before their time.
-  `CREATE TABLE IF NOT EXISTS gong_due (pass TEXT PRIMARY KEY)`,
+  // Passes to run before their time; seq grows with each time one is made due.
+  `CREATE TABLE IF NOT EXISTS gong_due (
+    pass TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL
+  )`,
+  // Where each pass stands: a PassRow as JSON.
+  `CREATE TABLE IF NOT EXISTS gong_passes (
+    pass TEXT PRIMARY KEY,
+    json TEXT NOT NULL
+  )`,
+  // The requests each pass made on the UTC day in the counter spentDay.
+  `CREATE TABLE IF NOT EXISTS gong_spent (
+    pass TEXT PRIMARY KEY,
+    requests INTEGER NOT NULL
+  )`,
 ];
 
 const CALL = `${NS}.call`;
@@ -93,6 +111,32 @@ const TRANSCRIPT = `${NS}.transcript`;
 
 /** Characters of the people's JSON in one row: under 2 MB, as the JSON is made ASCII first. */
 const PEOPLE_PART = 1_000_000;
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+/** The group's lease a tick runs under, and how long it lasts unless renewed. */
+const TICK_LEASE = "tick";
+const TICK_LEASE_MS = 10 * MINUTE;
+/** An apply queued this long ago and not run is taken for lost. */
+const REQUEUE_MS = 10 * MINUTE;
+/** Content waits a few minutes after most changes of readers; longer, something is wrong. */
+const WAITS_LONG_MS = 15 * MINUTE;
+
+/** Where a pass stands. Times in ms; marks are the numbers due() gives. */
+export interface PassRow {
+  /** When its last run began, also one still going. */
+  startedAt?: number;
+  /** A run not finished: where it stopped, and the pass's mark when it began. */
+  run?: { mark: number; cursor: unknown };
+  /** Of its last run that ended, with how long that took. */
+  finishedAt?: number;
+  tookMs?: number;
+  /** Of its last step, if that failed: not to be run again before retryAt, unless marked since. */
+  error?: string;
+  retryAt?: number;
+  failedMark?: number;
+}
 
 /** Who should read a space: Gong user ids, and coverage spaces whose readers do too. */
 export interface ReadersRow {
@@ -220,7 +264,7 @@ export class GongStore {
            ? <> 'coverage' AND NOT EXISTS (SELECT 1 FROM gong_locations l WHERE l.key = ?))
          ON CONFLICT (key) DO UPDATE SET
            users = excluded.users, through = excluded.through, version = excluded.version,
-           given = max(given, missing), missing = 0`,
+           given = max(given, missing), missing = 0, ask_at = 0`,
         key,
         spec.kind,
         JSON.stringify(spec),
@@ -301,7 +345,7 @@ export class GongStore {
 
   /** Pear has the readers of this version, so also the space. A change since stays to apply. */
   applied(key: string, version: number): void {
-    this.sql.exec("UPDATE gong_spaces SET missing = 0 WHERE key = ?", key);
+    this.sql.exec("UPDATE gong_spaces SET missing = 0, ask_at = 0 WHERE key = ?", key);
     this.sql.exec(
       "UPDATE gong_spaces SET applied = ? WHERE key = ? AND applied < ?",
       version,
@@ -325,6 +369,33 @@ export class GongStore {
         limit,
       )
       .map((r) => r.key);
+  }
+
+  /**
+   * Those of toApply to queue: not queued since their readers last changed, or so long ago that the
+   * message must be lost.
+   */
+  toQueue(): { key: string; version: number }[] {
+    const now = this.now();
+    return this.sql.exec<{ key: string; version: number }>(
+      `SELECT key, version FROM gong_spaces
+       WHERE version > applied AND (queued < version OR queued_at NOT BETWEEN ? AND ?)
+       ORDER BY version`,
+      now - REQUEUE_MS + 1,
+      now,
+    );
+  }
+
+  /** What toQueue gave was queued. */
+  queued(rows: { key: string; version: number }[]): void {
+    for (const { key, version } of rows) {
+      this.sql.exec(
+        "UPDATE gong_spaces SET queued = ?, queued_at = ? WHERE key = ?",
+        version,
+        this.now(),
+        key,
+      );
+    }
   }
 
   /**
@@ -368,6 +439,22 @@ export class GongStore {
         "SELECT key, spec FROM gong_spaces WHERE missing = 1 ORDER BY key",
       )
       .map((r) => ({ key: r.key, spec: JSON.parse(r.spec) as Spec }));
+  }
+
+  /** Of those, the ones to ask pear for now. */
+  missingToAsk(limit: number): { key: string; spec: Spec }[] {
+    return this.sql
+      .exec<{ key: string; spec: string }>(
+        "SELECT key, spec FROM gong_spaces WHERE missing = 1 AND ask_at <= ? ORDER BY key LIMIT ?",
+        this.now(),
+        limit,
+      )
+      .map((r) => ({ key: r.key, spec: JSON.parse(r.spec) as Spec }));
+  }
+
+  /** Pear refused to make the missing space: it is not asked again for so long. */
+  putOffMissing(key: string, ms: number): void {
+    this.sql.exec("UPDATE gong_spaces SET ask_at = ? WHERE key = ?", this.now() + ms, key);
   }
 
   // ---- Where records are --------------------------------------------------
@@ -647,8 +734,10 @@ export class GongStore {
     return new Date(since).toISOString();
   }
 
+  /** The first sync goes on, should it have ended, to read what is now wanted. */
   setSince(iso: string): void {
     this.setCounter("since", msOf(iso));
+    this.makeDue("backfill" satisfies PassName);
   }
 
   /** Every call since then was read once, up to when the first sync began. */
@@ -665,14 +754,155 @@ export class GongStore {
 
   /** The pass is to run before its time. */
   makeDue(pass: string): void {
-    this.sql.exec("INSERT INTO gong_due (pass) VALUES (?) ON CONFLICT DO NOTHING", pass);
+    this.sql.exec(
+      `INSERT INTO gong_due (pass, seq) VALUES (?, ?)
+       ON CONFLICT (pass) DO UPDATE SET seq = excluded.seq`,
+      pass,
+      this.count("marks"),
+    );
   }
 
-  /** The passes made due. */
-  due(): string[] {
-    return this.sql
-      .exec<{ pass: string }>("SELECT pass FROM gong_due ORDER BY pass")
-      .map((r) => r.pass);
+  /** The passes made due, each with its mark: greater than any given before it. */
+  due(): Record<string, number> {
+    const rows = this.sql.exec<{ pass: string; seq: number }>(
+      "SELECT pass, seq FROM gong_due ORDER BY pass",
+    );
+    return Object.fromEntries(rows.map((r) => [r.pass, r.seq]));
+  }
+
+  /**
+   * Takes the lease for a new tick, and gives the tick's number; none while another holds it. The
+   * number tells a tick whose lease ran out that another came after it, even one that has ended.
+   */
+  beginTick(): number | undefined {
+    const tick = (this.counter("tick") ?? 0) + 1;
+    if (!this.state.acquireLease(TICK_LEASE, String(tick), TICK_LEASE_MS)) return undefined;
+    this.setCounter("tick", tick);
+    return tick;
+  }
+
+  /** Renews the tick's lease; false if another tick began since. */
+  holdTick(tick: number): boolean {
+    if (this.counter("tick") !== tick) return false;
+    return this.state.acquireLease(TICK_LEASE, String(tick), TICK_LEASE_MS);
+  }
+
+  endTick(tick: number): void {
+    this.state.releaseLease(TICK_LEASE, String(tick));
+  }
+
+  /** Where the pass stands; empty if it never ran. */
+  pass(name: string): PassRow {
+    const [row] = this.sql.exec<{ json: string }>(
+      "SELECT json FROM gong_passes WHERE pass = ?",
+      name,
+    );
+    return row ? (JSON.parse(row.json) as PassRow) : {};
+  }
+
+  /**
+   * Saves where the pass stands, unless another tick began since this one: then false. settled: the
+   * pass ran to its end after being made due with this mark; made due again since, it stays due.
+   */
+  savePass(tick: number, name: string, row: PassRow, settled?: number): boolean {
+    if (this.counter("tick") !== tick) return false;
+    this.sql.exec(
+      `INSERT INTO gong_passes (pass, json) VALUES (?, ?)
+       ON CONFLICT (pass) DO UPDATE SET json = excluded.json`,
+      name,
+      JSON.stringify(row),
+    );
+    if (settled !== undefined) {
+      this.sql.exec("DELETE FROM gong_due WHERE pass = ? AND seq <= ?", name, settled);
+    }
+    return true;
+  }
+
+  /** Counts one request of the pass, or gives false if it made `share` of them this UTC day. */
+  spend(name: string, share: number): boolean {
+    const day = this.spendingDay();
+    if (day !== this.counter("spentDay")) {
+      this.sql.exec("DELETE FROM gong_spent");
+      this.setCounter("spentDay", day);
+    }
+    const [row] = this.sql.exec<{ requests: number }>(
+      "SELECT requests FROM gong_spent WHERE pass = ?",
+      name,
+    );
+    if ((row?.requests ?? 0) >= share) return false;
+    this.sql.exec(
+      `INSERT INTO gong_spent (pass, requests) VALUES (?, 1)
+       ON CONFLICT (pass) DO UPDATE SET requests = requests + 1`,
+      name,
+    );
+    return true;
+  }
+
+  /**
+   * The UTC day requests count for. Just after midnight a clock may go back to the day before,
+   * which must not start that day's count again.
+   */
+  private spendingDay(): number {
+    const today = Math.floor(this.now() / DAY);
+    const last = this.counter("spentDay");
+    return last === today + 1 ? last : today;
+  }
+
+  /** Gong is to be asked for nothing before then, in ms. */
+  pauseUntil(ms: number): void {
+    this.setCounter("pausedUntil", Math.ceil(ms));
+  }
+
+  pausedUntil(): number | undefined {
+    return this.counter("pausedUntil");
+  }
+
+  /** Whether a pass that writes content was held up by waiting(); status says so if it lasts. */
+  contentWaits(waits: boolean): void {
+    if (!waits) this.sql.exec("DELETE FROM gong_counters WHERE name = 'contentWaits'");
+    else if (this.counter("contentWaits") === undefined) {
+      this.setCounter("contentWaits", this.now());
+    }
+  }
+
+  /** For the connectors page. */
+  status(): GongStatus {
+    const [spent] = this.sql.exec<{ requests: number | null }>(
+      "SELECT sum(requests) AS requests FROM gong_spent",
+    );
+    const backfilledTo = this.backfilledTo();
+    const passes = this.sql
+      .exec<{ pass: PassName }>("SELECT pass FROM gong_passes ORDER BY rowid")
+      .map(({ pass: name }): GongStatus["passes"][number] => {
+        const { finishedAt, tookMs, error } = this.pass(name);
+        return {
+          name,
+          ...(finishedAt !== undefined && { finishedAt, tookMs }),
+          ...(error !== undefined && { error }),
+        };
+      });
+    const stuck = this.contentStuck();
+    const people = passes.find((p) => p.name === "people");
+    if (stuck && people) people.error = people.error ? `${people.error}; ${stuck}` : stuck;
+    return {
+      since: this.since(),
+      ...(backfilledTo && { backfilledTo }),
+      firstSyncDone: this.pass("backfill").finishedAt !== undefined && !this.due().backfill,
+      requestsToday: this.spendingDay() === this.counter("spentDay") ? (spent?.requests ?? 0) : 0,
+      passes,
+    };
+  }
+
+  /** What to say when content has waited too long for readers to be applied. */
+  private contentStuck(): string | undefined {
+    const since = this.counter("contentWaits");
+    if (since === undefined || this.now() - since < WAITS_LONG_MS || !this.waiting()) return;
+    const [{ spaces }] = this.sql.exec<{ spaces: number }>(
+      "SELECT count(*) AS spaces FROM gong_spaces WHERE version > applied AND given = 1",
+    ) as [{ spaces: number }];
+    const from = new Date(since).toISOString();
+    const which = `${spaces} space${spaces === 1 ? "" : "s"}`;
+    return `nothing new is copied since ${from}: Habitat has not yet changed who reads ${which}`;
   }
 
   // ---- Counters -----------------------------------------------------------
@@ -735,10 +965,14 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   applied: true,
   touch: true,
   toApply: true,
+  toQueue: true,
+  queued: true,
   emptySpaces: true,
   dropSpaces: true,
   markMissing: true,
   missingSpaces: true,
+  missingToAsk: true,
+  putOffMissing: true,
   locations: true,
   willWrite: true,
   wrote: true,
@@ -766,6 +1000,16 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   setBackfilledTo: true,
   makeDue: true,
   due: true,
+  beginTick: true,
+  holdTick: true,
+  endTick: true,
+  pass: true,
+  savePass: true,
+  spend: true,
+  pauseUntil: true,
+  pausedUntil: true,
+  contentWaits: true,
+  status: true,
 };
 
 /** Runs one method by name; a name that is not a store method is refused. */

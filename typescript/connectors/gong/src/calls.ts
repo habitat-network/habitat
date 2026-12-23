@@ -7,8 +7,8 @@
 // listed to its end is asked for by id, and removed only if Gong then says it has no such call.
 
 import { Rules } from "./access.ts";
-import type { PassName } from "./handlers.ts";
 import type { PassRun, Step } from "./people.ts";
+import type { PassName } from "./schedule.ts";
 import { CursorExpired, GongError, TooLarge, type GongCall, type Range } from "./source.ts";
 import { batches, NS, placeAll, removeAll, spaceKey, type CallsSpec } from "./spaces.ts";
 import type { KnownCall } from "./store.ts";

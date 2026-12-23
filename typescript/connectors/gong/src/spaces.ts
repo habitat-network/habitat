@@ -213,7 +213,7 @@ export function batches<T>(
   return out;
 }
 
-const isRateLimit = (err: unknown) =>
+export const isRateLimit = (err: unknown) =>
   err instanceof RetryAfter || (err instanceof PearError && err.status === 429);
 
 /**

@@ -15,6 +15,7 @@ import { Harness, memorySql } from "@habitat-network/connector-testkit";
 
 import { Rules } from "../src/access.ts";
 import { createGongConnector, identitiesSet, type GongBody } from "../src/handlers.ts";
+import { PASSES } from "../src/schedule.ts";
 import {
   desiredReaders,
   IS_MEMBERSPACE,
@@ -39,6 +40,7 @@ const levels = (level: string) => ({
   insightsAccess: access(level),
 });
 const USERS = "/v2/permission-profile/users";
+const MINUTE = 60_000;
 
 /**
  * vp over m1 over r1 and r2; m2 reports to nobody; "all" sees everything. All have a profile in
@@ -76,6 +78,7 @@ afterEach(() => {
 
 function setup(order: Order = {}, gong = company()) {
   const sql = memorySql();
+  let now = Date.parse("2026-12-20T12:00:00Z");
   /** Runs before each request, and may answer it. */
   let onRequest: (path: string) => Response | void = () => {};
   /** Runs before each of the connector's store calls. */
@@ -97,7 +100,13 @@ function setup(order: Order = {}, gong = company()) {
     const pear = Object.fromEntries(Object.entries(ctx.pear).map(wrap));
     return { ...ctx, pear: pear as unknown as GroupContext<L>["pear"] };
   };
-  const inner = createGongConnector({ store: () => asyncStore });
+  const inner = createGongConnector({
+    store: () => asyncStore,
+    now: () => now,
+    sleep: async (ms) => void (now += ms),
+    // The passes over calls have their own tests.
+    passes: PASSES.filter((p) => p.name === "people"),
+  });
   const connector: Connector<GongBody> = {
     handleContent: (ctx, body) => inner.handleContent(hooked(ctx), body),
     handleAccess: (ctx, body) => inner.handleAccess(hooked(ctx), body),
@@ -105,13 +114,14 @@ function setup(order: Order = {}, gong = company()) {
   const h = new Harness<GongBody>(connector, {
     ...order,
     sql,
+    now: () => now,
     group: "did:plc:group",
     // A failure stays one: each test says when to try again.
     maxAttempts: 1,
     source: async (path, init) => onRequest(path) ?? base(path, init),
   });
   harnesses.push(h);
-  const store = new GongStore(sql, h.state);
+  const store = new GongStore(sql, h.state, () => now);
   h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
 
   const readers = async (spec: Spec) =>
@@ -128,14 +138,19 @@ function setup(order: Order = {}, gong = company()) {
     uri: async (spec: Spec) => spaceOf(h.group, await spaceKey(spec)),
     user: (id: string) => gong.users.find((u) => u.id === id)!,
     profile: (id: string) => gong.profiles.find((p) => p.id === id)!,
-    /** Runs a tick and all it queues. */
+    wait: (ms: number) => (now += ms),
+    /** Why the last users pass failed, if it did. */
+    error: () => store.status().passes.find((p) => p.name === "people")?.error,
+    /** Runs a tick, with a users pass, and all it queues. */
     async tick() {
-      h.enqueue("content", { t: "tick" });
+      h.enqueue("content", { t: "tick", now: ["people"] });
       await h.drain();
     },
     /** A tick whose queued work is lost. */
     async crashedTick() {
-      await connector.handleContent(h.context("content"), { t: "tick" }).catch(() => {});
+      await connector
+        .handleContent(h.context("content"), { t: "tick", now: ["people"] })
+        .catch(() => {});
       h.queues.access.length = 0;
     },
     /** Puts a record in each space, and applies its readers. */
@@ -151,9 +166,10 @@ function setup(order: Order = {}, gong = company()) {
       h.enqueue("access", { t: "apply", keys: store.toApply(1000) });
       await h.drain();
     },
-    /** Every space's readers in pear are those the stored people give it. */
-    async expectApplied() {
+    /** Every space's readers in pear are what the people give it; error: the last pass's. */
+    async expectApplied(error?: string) {
       expect(h.failures).toEqual([]);
+      expect(store.status().passes.map((p) => p.error)).toEqual([error]);
       expect(store.toApply(1000)).toEqual([]);
       expect(store.waiting()).toBe(false);
       const rules = new Rules(store.people()!);
@@ -213,10 +229,10 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     });
     await t.tick();
     expect(reads).toBe(3);
-    expect(t.h.failures.splice(0)).toHaveLength(1);
+    expect(t.error()).toBe(`gong ${USERS}: HTTP 500`);
     expect(t.store.people()).toEqual(people);
     expect(await t.readers(calls(["r1"]))).toEqual(before);
-    await t.expectApplied();
+    await t.expectApplied(`gong ${USERS}: HTTP 500`);
 
     await t.tick();
     expect(await t.readers(calls(["r1"]))).toEqual([]);
@@ -311,6 +327,7 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     await t.connector.handleAccess(t.h.context("access"), work!.body);
     t.h.queues.access.length = 0;
     expect(t.store.waiting()).toBe(true);
+    t.wait(10 * MINUTE);
     await t.tick();
     expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "r1", "vp"));
     expect(t.store.waiting()).toBe(false);
@@ -324,6 +341,7 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     await t.crashedTick();
     expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m1", "r1", "vp"));
     expect(t.store.waiting()).toBe(true);
+    t.wait(10 * MINUTE);
     await t.tick();
     expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m2", "r1"));
     await t.expectApplied();
@@ -359,10 +377,10 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     expect(await t.readers(stats("r2"))).toEqual(dids("all", "m1", "r2", "vp"));
 
     t.onRequest(() => new Response("{}", { status: 500 }));
+    t.wait(10 * MINUTE);
     await t.tick();
-    expect(t.h.failures.splice(0)).toHaveLength(1);
     for (const spec of EVERY_KIND.slice(0, 7)) expect(await t.readers(spec)).toEqual([]);
-    await t.expectApplied();
+    await t.expectApplied("gong /v2/users: HTTP 500");
   });
 
   it("still revokes in a live space that was refused as missing for a while", async () => {
@@ -461,10 +479,13 @@ describe("a space pear refuses to make", () => {
       return run();
     });
     await t.tick();
-    expect(t.h.failures.splice(0).map((f) => f.error)).toEqual([denied]);
+    // The users and profiles were read all the same.
+    expect(t.h.failures).toEqual([]);
+    expect(t.error()).toBeUndefined();
     for (const spec of EVERY_KIND.slice(3, 7)) expect(await t.readers(spec)).toEqual([]);
     expect(t.store.missingSpaces().map((s) => s.key)).toEqual([keys[0]]);
     t.onPear((_, __, run) => run());
+    t.wait(60 * MINUTE);
     await t.tick();
     await t.expectApplied();
   });
@@ -640,7 +661,7 @@ describe("a profile Gong refuses", () => {
       if (path === usersOf("P3") && at >= 0) t.gong.profiles.splice(at, 1);
     });
     await t.tick();
-    expect(t.h.failures).toEqual([]);
+    expect(t.error()).toBeUndefined();
     expect(t.store.people()!.profiles.map((p) => p.id)).toEqual(["P1", "P2", "P4", "missed"]);
     expect(await t.readers(calls(["r1"]))).toEqual(dids("m1", "r1", "vp"));
   });
@@ -658,7 +679,7 @@ describe("a profile Gong refuses", () => {
     });
     await t.tick();
     expect(refused).toBe(2);
-    expect(t.h.failures).toMatchObject([{ error: { name: "GongRefused", status: 401 } }]);
+    expect(t.error()).toBe(`gong ${USERS}: HTTP 401 (Unauthorized)`);
     expect(t.store.people()).toEqual(people);
   });
 
@@ -671,10 +692,10 @@ describe("a profile Gong refuses", () => {
       if (at >= 0 && ["P3", "P4"].includes(t.gong.profiles[at]!.id)) t.gong.profiles.splice(at, 1);
     });
     await t.tick();
-    expect(t.h.failures).toMatchObject([{ error: { status: 401 } }]);
+    expect(t.error()).toMatch("HTTP 401");
     expect(t.store.people()).toEqual(people);
     await t.tick();
-    expect(t.h.failures).toHaveLength(1);
+    expect(t.error()).toBeUndefined();
   });
 
   it("lists the profiles again only for a 401", async () => {
@@ -683,7 +704,7 @@ describe("a profile Gong refuses", () => {
       if (path.startsWith(USERS)) return new Response("{}", { status: 403 });
     });
     await t.tick();
-    expect(t.h.failures).toMatchObject([{ error: { status: 403 } }]);
+    expect(t.error()).toMatch("HTTP 403");
     expect(t.gong.requests.filter((r) => r.path.includes("all-permission"))).toHaveLength(1);
   });
 });

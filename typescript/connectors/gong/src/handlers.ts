@@ -13,25 +13,12 @@ import {
   type Lane,
 } from "@habitat-network/connector-sdk";
 
-import { peoplePass, type Step } from "./people.ts";
-import { GongClient } from "./source.ts";
+import { queueApply, tick, type PassName, type ScheduledPass } from "./schedule.ts";
 import { batches, IS_MEMBERSPACE, NS, runAll, spaceOf, type Spec } from "./spaces.ts";
 import type { AsyncGongStore } from "./store.ts";
 
 export const IDENTITIES_SPACE_TYPE = `${NS}.identities`;
 export const IDENTITY_COLLECTION = `${NS}.identity`;
-
-export type PassName =
-  | "people"
-  | "recent"
-  | "month"
-  | "scorecards"
-  | "catalog"
-  | "stats"
-  | "coaching"
-  | "tasks"
-  | "all"
-  | "backfill";
 
 export type GongBody =
   /** now: passes to run whether due or not. */
@@ -49,19 +36,32 @@ export interface GongOptions {
   now?: () => number;
   /** Waits between requests. Default setTimeout. */
   sleep?: (ms: number) => Promise<void>;
+  /** What a tick runs, in priority order. Default PASSES; for tests. */
+  passes?: readonly ScheduledPass[];
 }
 
-/** Spaces in one apply message. */
-const APPLY_BATCH = 25;
+/** When a company connects, and now and then after: a tick, and the links of users to members. */
+export function crawlStart(): Work[] {
+  return [
+    ...poll(),
+    { lane: "access", body: { t: "identities.match" } },
+    { lane: "access", body: { t: "identities.access" } },
+  ];
+}
+
+/** What the cron queues every 5 minutes. */
+export function poll(): Work[] {
+  return [{ lane: "content", body: { t: "tick" } }];
+}
+
+/** Someone wants what is new now, whatever the time and whatever failed before. */
+export function syncNow(): Work[] {
+  return [{ lane: "content", body: { t: "tick", now: ["people", "recent"] } }];
+}
 
 /** Replaces the mapping of Gong user ids to member DIDs; readers follow, without asking Gong. */
 export function identitiesSet(map: Record<string, Did>): Work[] {
   return [{ lane: "access", body: { t: "identities.set", map, at: Date.now() } }];
-}
-
-async function queueApply(ctx: GroupContext, keys: string[]): Promise<void> {
-  const bodies = batches(keys, APPLY_BATCH).map((part): GongBody => ({ t: "apply", keys: part }));
-  await ctx.enqueueAll("access", bodies);
 }
 
 /** Gives pear one space's stored readers. */
@@ -91,7 +91,7 @@ async function applyReaders(
     }
   } catch (err) {
     if (!isSpaceNotFound(err)) throw err;
-    // Perhaps only refused: the readers stay owed, and the people pass asks for the space again.
+    // Perhaps only refused: the readers stay owed, and the next tick asks for the space again.
     await store.markMissing(key);
     return;
   }
@@ -100,8 +100,6 @@ async function applyReaders(
 }
 
 export function createGongConnector(o: GongOptions): Connector<GongBody> {
-  const now = o.now ?? Date.now;
-
   const identities = createIdentities({
     spaceType: IDENTITIES_SPACE_TYPE,
     collection: IDENTITY_COLLECTION,
@@ -113,24 +111,9 @@ export function createGongConnector(o: GongOptions): Connector<GongBody> {
       const keys = await ctx.state.stagedSpaces(changed);
       const store = o.store(ctx);
       for (const part of batches(keys)) await store.touch(part);
-      await queueApply(ctx, keys);
+      await queueApply(ctx, store);
     },
   });
-
-  /** Until there is a schedule, every tick reads the users and profiles. */
-  async function tick(ctx: GroupContext<"content">): Promise<void> {
-    const store = o.store(ctx);
-    const client = new GongClient(ctx.source);
-    try {
-      let step: Step = { cursor: undefined };
-      while ("cursor" in step) {
-        step = await peoplePass({ ctx, store, client, now: now(), cursor: step.cursor });
-      }
-    } finally {
-      // Even when Gong does not answer: readers from before may still wait.
-      await queueApply(ctx, await store.toApply(Number.MAX_SAFE_INTEGER));
-    }
-  }
 
   async function apply(ctx: GroupContext<"access">, keys: string[]): Promise<void> {
     const store = o.store(ctx);
@@ -139,7 +122,7 @@ export function createGongConnector(o: GongOptions): Connector<GongBody> {
 
   return {
     async handleContent(ctx, body) {
-      if (body.t === "tick") return tick(ctx);
+      if (body.t === "tick") return tick(o, ctx, body.now);
       if (await identities.handleContent(ctx, body)) return;
       throw new Error(`gong connector: no content handler for ${body.t}`);
     },

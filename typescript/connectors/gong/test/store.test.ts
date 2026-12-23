@@ -416,10 +416,38 @@ describe("calls", () => {
 
   it("make a pass due, however often", () => {
     const { store } = setup();
-    expect(store.due()).toEqual([]);
+    expect(store.due()).toEqual({});
     store.makeDue("scorecards");
     store.makeDue("scorecards");
-    expect(store.due()).toEqual(["scorecards"]);
+    expect(Object.keys(store.due())).toEqual(["scorecards"]);
+  });
+});
+
+describe("ticks", () => {
+  it("run one at a time, and only the newest saves where a pass stands", () => {
+    let now = Date.parse("2026-12-20T12:00:00Z");
+    const sql = memorySql();
+    const store = new GongStore(sql, new GroupState(sql, () => now), () => now);
+    const first = store.beginTick()!;
+    expect(store.beginTick()).toBeUndefined();
+    now += 9 * 60_000;
+    expect(store.holdTick(first)).toBe(true);
+    now += 9 * 60_000;
+    expect(store.beginTick()).toBeUndefined();
+    expect(store.savePass(first, "recent", { startedAt: 1 })).toBe(true);
+    now += 60_000;
+    const second = store.beginTick()!;
+    store.makeDue("recent");
+    // Though the second gave up its lease, the first is over.
+    store.endTick(second);
+    expect(store.holdTick(first)).toBe(false);
+    expect(store.savePass(first, "recent", { startedAt: 2 }, 99)).toBe(false);
+    expect(store.pass("recent")).toEqual({ startedAt: 1 });
+    expect(Object.keys(store.due())).toEqual(["recent"]);
+    // Nor does the first end a third one's lease.
+    expect(store.beginTick()).toBeDefined();
+    store.endTick(first);
+    expect(store.beginTick()).toBeUndefined();
   });
 });
 
