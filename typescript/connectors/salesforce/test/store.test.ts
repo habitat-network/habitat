@@ -477,6 +477,41 @@ describe("placing", () => {
   });
 });
 
+describe("a change that is not stored yet", () => {
+  /** Record 1 is in S{a}, b gains it, and there is a crash before S is widened. */
+  function gained() {
+    const { store } = setup("a", "b");
+    listAll(store, [0], [rec(1)]);
+    put(store, [0], [rec(1)]);
+    store.page(1, OBJ, {}, [rec(1)]);
+    store.gains(OBJ);
+    expect(store.lots(OBJ, "changed")).toHaveLength(1);
+    return store;
+  }
+
+  it("is owed no more once the member who gained leaves", () => {
+    const store = gained();
+    connect(store, "a");
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+  });
+
+  it("is owed no more once that member sees nothing of the object", () => {
+    const store = gained();
+    store.setView(1, OBJ, null);
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+  });
+
+  it("is no loss any more either once a change of view took the reader out", () => {
+    const { store } = setup("a", "b");
+    listAll(store, [0, 1], [rec(1)]);
+    put(store, [0, 1], [rec(1)]);
+    store.page(1, OBJ, {}, []);
+    expect(store.lots(OBJ, "changed")).toHaveLength(1);
+    store.setView(1, OBJ, LESS);
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+  });
+});
+
 describe("connections", () => {
   it("lists a space to apply when a member's connection goes, and leaves records alone", () => {
     const { store, writes } = setup("a", "b");

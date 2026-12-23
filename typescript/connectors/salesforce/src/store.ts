@@ -10,7 +10,8 @@
 //
 // CHANGED stays on a record until its copies are current and its spaces have exactly its readers,
 // so what a crash left undone is found among the changed ones. No record that is in a space and
-// not current is without it.
+// not current is without it. Records that must move only because a connection's view changed, or a
+// connection went, are not flagged, as that would rewrite them all: only the full lots show those.
 //
 // Sets are kept with the bits of connections that are gone, as clearing them would rewrite every
 // record when a member leaves. So a set from sf_records is only read together with viewers(). Sets
@@ -325,7 +326,10 @@ export class SalesforceStore {
       );
     }
     this.saveView(slot, object, view, d);
-    if (had?.hash && had.hash !== view.hash) this.dropUnusedViews(object);
+    if (had?.hash && had.hash !== view.hash) {
+      this.dropUnusedViews(object);
+      this.settleRecords(object);
+    }
   }
 
   /** The views of the object that some connection has now. */
@@ -977,6 +981,8 @@ export class SalesforceStore {
     );
     this.leaveSpaces(object, slot);
     this.dropUnusedViews(object);
+    // What was owed only for this connection's sake is owed no more.
+    this.settleRecords(object);
   }
 
   /** Takes the connection out of the object's spaces, but for those of one view. */
