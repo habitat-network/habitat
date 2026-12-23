@@ -180,6 +180,24 @@ const FIELD =
   "name label type inlineHelpText length precision scale custom calculated nameField nillable " +
   "relationshipName referenceTo";
 
+const PICKLIST = ["value", "label", "active", "defaultValue"];
+const RECORD_TYPE = ["recordTypeId", "name", "developerName", "active", "master"];
+
+/**
+ * The part of a describe that objectRecord and recordValue read, to be stored: a whole one can take
+ * megabytes, most of it child relationships and what screens are drawn from.
+ */
+export function usedOf(d: Describe): Describe {
+  return {
+    ...pick(d, OBJECT.split(" ")),
+    recordTypeInfos: picks(d.recordTypeInfos, RECORD_TYPE),
+    fields: d.fields.map((f) => ({
+      ...pick(f, FIELD.split(" ")),
+      picklistValues: picks(f.picklistValues, PICKLIST),
+    })),
+  } as unknown as Describe;
+}
+
 /**
  * The object's schema, for the people of one view. It describes the view's
  * fields and, so that nobody looks for them in vain, its dropped ones, whose
@@ -194,15 +212,9 @@ export function objectRecord(d: Describe, view: View): Record<string, unknown> {
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((f) => ({
       ...pick(f, FIELD.split(" ")),
-      picklistValues: picks(f.picklistValues, ["value", "label", "active", "defaultValue"]),
+      picklistValues: picks(f.picklistValues, PICKLIST),
     }));
-  const recordTypeInfos = picks(d.recordTypeInfos, [
-    "recordTypeId",
-    "name",
-    "developerName",
-    "active",
-    "master",
-  ]);
+  const recordTypeInfos = picks(d.recordTypeInfos, RECORD_TYPE);
   const record = { ...pick(d, OBJECT.split(" ")), fields, recordTypeInfos };
   return withoutNulls(toRecordValue(record)) as Record<string, unknown>;
 }

@@ -5,8 +5,12 @@
 // version we know (`stamp`); `target` are those who should read it in Habitat. A loss leaves both
 // at once; a gain reaches `target` when the round is done with the object (gains), or when the
 // connection was asked about that record (answered). When a record turns out to be edited, nobody
-// has listed the new version yet, so it waits, its old copies as they are, until every connection
-// has answered for the new one.
+// has listed the new version yet, so it waits until every connection has answered for the new one.
+// Meanwhile `target` gains nobody, as its copies are of the old version; losses still count at once.
+//
+// CHANGED stays on a record until its copies are current and its spaces have exactly its readers,
+// so what a crash left undone is found among the changed ones. No record that is in a space and
+// not current is without it.
 //
 // Sets are kept with the bits of connections that are gone, as clearing them would rewrite every
 // record when a member leaves. So a set from sf_records is only read together with viewers(). Sets
@@ -20,14 +24,17 @@
 import type { Did, GroupState, Sql } from "@habitat-network/connector-sdk";
 
 import { bits, type Bits } from "./bits.ts";
-import { DEFAULT_OBJECTS, type Describe, type View } from "./objects.ts";
-import type { Lot, Space } from "./plan.ts";
+import { hasSlot, withoutSlot } from "./bits-sql.ts";
+import { DEFAULT_OBJECTS, usedOf, type Describe, type View } from "./objects.ts";
+import type { Change, Lot, Space } from "./plan.ts";
 import type { Listed } from "./source.ts";
 
 /** flags of a record: its copies are not as they should be. */
 const CHANGED = 1;
 /** Also a flag: it waits until every connection has answered for its version. */
 const CHECK = 2;
+/** Every value of flags but 0: listed, SQLite seeks past the many records in no space. */
+const FLAGGED = `${CHANGED}, ${CHECK}, ${CHANGED | CHECK}`;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sf_counters (
@@ -89,7 +96,7 @@ const SCHEMA = [
      WHERE flags <> 0`,
   // version: when its readers last changed; applied: the version pear is known to have; given: the
   // last one pear may have, null if it was never about to be given any. missing: pear said it has
-  // no such space, which it also says when it refuses us.
+  // no such space, which it also says when it refuses us. schema: it holds its view's object record.
   `CREATE TABLE IF NOT EXISTS sf_spaces (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
@@ -100,7 +107,8 @@ const SCHEMA = [
     version INTEGER NOT NULL DEFAULT 0,
     applied INTEGER NOT NULL DEFAULT 0,
     given INTEGER,
-    missing INTEGER NOT NULL DEFAULT 0
+    missing INTEGER NOT NULL DEFAULT 0,
+    schema INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE INDEX IF NOT EXISTS sf_spaces_object ON sf_spaces (object)`,
 ];
@@ -129,7 +137,6 @@ export interface ConnectionRow {
 /** A field view of an object that some connection has. `dropped`: only what all of them drop. */
 export interface ViewRow extends View {
   slots: Bits;
-  describe?: Describe;
 }
 
 interface RecordRow {
@@ -151,32 +158,19 @@ interface SpaceRow {
   readers: Bits;
   records: number;
   settled: number;
+  schema: number;
 }
 
-const SPACE = `id, key, object, view, readers, records,
+const SPACE = `id, key, object, view, readers, records, schema,
   missing = 0 AND (given IS NULL OR applied = version) AS settled`;
-const spaceIn = (r: SpaceRow): Space => ({ ...r, settled: r.settled === 1 });
+const spaceIn = ({ schema, settled, ...r }: SpaceRow): Space => ({
+  ...r,
+  settled: settled === 1,
+  ...(schema ? { schema: true as const } : {}),
+});
 
 const idsIn = (spaces: string) => (spaces === "" ? [] : spaces.split(",").map(Number));
 const spacesOf = (ids: Iterable<number>) => [...new Set(ids)].sort((a, b) => a - b).join(",");
-
-// Bits in SQL, on the hex digit that holds a slot's. Past the front of the text, substr gives ''.
-const HEX = "0123456789abcdef";
-const digitOf = (column: string, slot: number) => `substr(${column}, -${(slot >> 2) + 1}, 1)`;
-/** Whether the set in the column has the slot. */
-function hasSlot(column: string, slot: number): string {
-  const digits = [...HEX].filter((_, n) => n & (1 << (slot & 3))).map((d) => `'${d}'`);
-  return `${digitOf(column, slot)} IN (${digits.join(",")})`;
-}
-/** The set in the column, without the slot. */
-function withoutSlot(column: string, slot: number): string {
-  const places = (slot >> 2) + 1;
-  const digit = `substr('${HEX}', instr('${HEX}', ${digitOf(column, slot)}) - ${1 << (slot & 3)}, 1)`;
-  const front = `substr(${column}, 1, length(${column}) - ${places})`;
-  const back = `substr(${column}, length(${column}) - ${places - 2})`;
-  return `CASE WHEN ${hasSlot(column, slot)}
-    THEN ltrim(${front} || ${digit} || ${back}, '0') ELSE ${column} END`;
-}
 
 export class SalesforceStore {
   private readonly sql: Sql;
@@ -206,7 +200,7 @@ export class SalesforceStore {
       `UPDATE sf_records SET stamp = '', listed = '', target = '', asked = '', written = '',
          flags = ${CHANGED}`,
     );
-    for (const s of this.spaces()) this.setSpaceReaders(s, "");
+    for (const s of this.allSpaces()) this.setSpaceReaders(s, "");
     // In no view, no space takes records of the new org.
     this.sql.exec("UPDATE sf_spaces SET view = ''");
     for (const t of ["sf_slot_views", "sf_views", "sf_describes"]) this.sql.exec(`DELETE FROM ${t}`);
@@ -351,15 +345,19 @@ export class SalesforceStore {
         const dropped = own
           .map((s) => JSON.parse(s.dropped) as string[])
           .reduce((all, some) => all.filter((f) => some.includes(f)));
-        const json = this.describeJson(object, hash);
         return {
           hash,
           fields: JSON.parse(fields) as string[],
           dropped,
           slots: bits.of(own.map((s) => s.slot)),
-          ...(json ? { describe: JSON.parse(json) as Describe } : {}),
         };
       });
+  }
+
+  /** The describe of one of the view's connections: what usedOf keeps of it. */
+  describe(object: string, hash: string): Describe | undefined {
+    const json = this.describeJson(object, hash);
+    return json ? (JSON.parse(json) as Describe) : undefined;
   }
 
   // ---- Listing --------------------------------------------------------------
@@ -422,7 +420,8 @@ export class SalesforceStore {
 
   /**
    * What a connection answered when asked about these records: `rows` are those it can read. It
-   * counts at once, unlike a page. For a connection that cannot be asked, rows is [].
+   * counts at once, unlike a page; but while a record waits, nobody is added to who should read it,
+   * only taken away. For a connection that cannot be asked, rows is [].
    */
   answered(slot: number, object: string, asked: string[], rows: Listed[]): void {
     const viewers = this.viewers(object);
@@ -431,6 +430,7 @@ export class SalesforceStore {
     const ids = [...new Set([...asked, ...answers.keys()])];
     const known = this.records(object, ids);
     const only = bits.of([slot]);
+    let right: ReturnType<typeof this.rightReaders> | undefined;
     for (const id of ids) {
       const had = known.get(id);
       const stamp = answers.get(id);
@@ -441,11 +441,10 @@ export class SalesforceStore {
         r.target = bits.drop(r.target, slot);
       } else if (stamp > r.stamp) {
         // Those who answered before did so for an older version.
-        Object.assign(r, { stamp, listed: only, target: bits.add(r.target, slot), asked: "" });
-        r.flags = CHANGED | CHECK;
+        Object.assign(r, { stamp, listed: only, asked: "", flags: CHANGED | CHECK });
       } else if (stamp === r.stamp) {
         r.listed = bits.add(r.listed, slot);
-        r.target = bits.add(r.target, slot);
+        if (!(r.flags & CHECK)) r.target = bits.add(r.target, slot);
       } else {
         continue; // Read before what is known was: it says nothing of this version.
       }
@@ -455,6 +454,11 @@ export class SalesforceStore {
         if (bits.and(viewers, r.asked) === viewers) {
           if (r.target !== r.listed) r.flags |= CHANGED;
           Object.assign(r, { target: r.listed, asked: "", flags: r.flags & ~CHECK });
+          if (r.written === r.stamp && r.spaces) {
+            // It had not changed after all: there may be nothing to do.
+            right ??= this.rightReaders(object);
+            if (right(this.named(idsIn(r.spaces)), r.target)) r.flags = 0;
+          }
         }
       }
       const changed =
@@ -476,6 +480,7 @@ export class SalesforceStore {
        WHERE object = ? AND target <> listed AND flags < ${CHECK}`,
       object,
     );
+    this.settleRecords(object);
     // Records nobody reads, in no space.
     const viewers = this.viewers(object);
     const dead = this.sql
@@ -517,60 +522,82 @@ export class SalesforceStore {
   // ---- Placing --------------------------------------------------------------
 
   /**
-   * The object's records by where they are and who should read them; with "changed", only those
-   * known to need placing, which does not find what changed for all because a connection or its
-   * view did. Records in no space that nobody reads yet are left out.
+   * The object's records by where they are and who should read them. With "changed", only those
+   * known to need placing, without those that wait to be checked. That does not find what changed
+   * for all because a connection or its view did, so after such a change, and at the end of a
+   * round, use the full lots. They read the whole object: call them once a placement, not once a
+   * batch. Records in no space that nobody reads yet are left out.
    */
   lots(object: string, only?: "changed"): Lot[] {
     const viewers = this.viewers(object);
     const changed = only === "changed";
-    const rows = this.sql.exec<{ spaces: string; target: Bits; n: number; waiting: number }>(
-      changed
-        ? `SELECT spaces, target, COUNT(*) AS n, 0 AS waiting
-           FROM sf_records INDEXED BY sf_records_todo
-           WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} GROUP BY spaces, target`
-        : `SELECT spaces, target, COUNT(*) AS n, SUM(flags >= ${CHECK}) AS waiting
-           FROM sf_records INDEXED BY sf_records_lots
-           WHERE object = ? GROUP BY spaces, target`,
+    type Counted = { spaces: string; target: Bits; n: number };
+    const rows = this.sql.exec<Counted>(
+      `SELECT spaces, target, COUNT(*) AS n
+       FROM sf_records INDEXED BY ${changed ? "sf_records_todo" : "sf_records_lots"}
+       WHERE object = ? ${changed ? `AND flags <> 0 AND flags = ${CHANGED}` : ""}
+       GROUP BY spaces, target`,
+      object,
+    );
+    const stale = this.sql.exec<Counted>(
+      `SELECT spaces, target, COUNT(*) AS n FROM sf_records INDEXED BY sf_records_todo
+       WHERE object = ? AND flags <> 0 AND flags IN (${changed ? CHANGED : FLAGGED})
+         AND spaces > '' AND (flags >= ${CHECK} OR written <> stamp)
+       GROUP BY flags, spaces, target`,
       object,
     );
     const lots = new Map<string, Lot>();
-    for (const { spaces, target, n, waiting } of rows) {
-      const readers = bits.and(target, viewers);
-      if (spaces === "" && readers === "") continue;
-      const name = `${spaces}/${readers}`;
-      const lot = lots.get(name) ?? {
-        spaces: idsIn(spaces),
+    const name = (r: Counted) => `${r.spaces}/${bits.and(r.target, viewers)}`;
+    for (const r of rows) {
+      const readers = bits.and(r.target, viewers);
+      if (r.spaces === "" && readers === "") continue;
+      const lot = lots.get(name(r)) ?? {
+        spaces: idsIn(r.spaces),
         readers,
         records: 0,
         targets: [],
         ...(changed ? { changed } : {}),
       };
-      lot.records += n;
-      lot.targets!.push(target);
-      // What nobody reads can be deleted without asking anyone.
-      if (waiting && readers) lot.waiting = (lot.waiting ?? 0) + waiting;
-      lots.set(name, lot);
+      lot.records += r.n;
+      lot.targets!.push(r.target);
+      lots.set(name(r), lot);
+    }
+    for (const r of stale) {
+      const lot = lots.get(name(r));
+      if (lot) lot.stale = (lot.stale ?? 0) + r.n;
     }
     return [...lots.values()];
   }
 
   /**
-   * Some of a lot's records, without those that wait to be checked. `written`: every copy holds
-   * this version already.
+   * Some of a lot's records, without those that wait to be checked, unless nobody reads the lot:
+   * those can be deleted without asking anyone. `written`: every copy holds this version already.
+   *
+   * For a lot that moves, call it until it is empty: records leave the lot as they are placed. For
+   * one that stays, ask for the "unwritten" ones; there are none if lot.stale is not set. Those are
+   * written in place, for which the space must be settled just as for a move: read `settled` again
+   * after storing narrow.
    */
-  inLot(object: string, lot: Lot, limit: number): (Listed & { written: boolean })[] {
-    const flags = lot.changed
-      ? `flags = ${CHANGED}`
-      : lot.readers === ""
-        ? "flags >= 0"
-        : `flags < ${CHECK}`;
+  inLot(
+    object: string,
+    lot: Lot,
+    limit: number,
+    only?: "unwritten",
+  ): (Listed & { written: boolean })[] {
+    const flagged = lot.changed || only === "unwritten";
+    const flags =
+      lot.changed || (flagged && lot.readers)
+        ? `flags = ${CHANGED}`
+        : lot.readers === ""
+          ? "flags >= 0"
+          : `flags < ${CHECK}`;
     return this.sql
       .exec<Listed & { written: string }>(
         `SELECT id, stamp, written
-         FROM sf_records INDEXED BY ${lot.changed ? "sf_records_todo" : "sf_records_lots"}
+         FROM sf_records INDEXED BY ${flagged ? "sf_records_todo" : "sf_records_lots"}
          WHERE object = ? AND spaces = ? AND target IN (SELECT value FROM json_each(?))
-           AND ${flags} ${lot.changed ? "AND flags <> 0" : ""} LIMIT ?`,
+           AND ${flags} ${flagged ? "AND flags <> 0" : ""}
+           ${only ? "AND (written = '' OR written <> stamp)" : ""} LIMIT ?`,
         object,
         spacesOf(lot.spaces),
         JSON.stringify(lot.targets ?? [lot.readers]),
@@ -580,12 +607,59 @@ export class SalesforceStore {
   }
 
   /**
+   * Records that wait to be checked, in spaces where someone reads them who no longer should. They
+   * cannot be written again yet, but the loss is not to wait for the others' answers: willWrite
+   * with no spaces, delete them `from` these spaces in pear, then `left`. Call it after storing
+   * narrow, which may take the reader away without that. At most `limit` records.
+   */
+  mustLeave(object: string, limit: number): { ids: string[]; from: number[] }[] {
+    const lots = this.sql.exec<{ spaces: string; target: Bits }>(
+      `SELECT DISTINCT spaces, target FROM sf_records INDEXED BY sf_records_todo
+       WHERE object = ? AND flags <> 0 AND flags IN (${CHECK}, ${CHANGED | CHECK}) AND spaces > ''`,
+      object,
+    );
+    if (lots.length === 0) return [];
+    const readers = new Map(this.spaces(object).map((s) => [s.id, s.readers]));
+    const out: { ids: string[]; from: number[] }[] = [];
+    for (const { spaces, target } of lots) {
+      const from = idsIn(spaces).filter((id) => {
+        const now = readers.get(id) ?? "";
+        return bits.and(now, target) !== now;
+      });
+      if (from.length === 0 || limit <= 0) continue;
+      const ids = this.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM sf_records INDEXED BY sf_records_lots
+           WHERE object = ? AND spaces = ? AND target = ? AND flags >= ${CHECK} LIMIT ?`,
+          object,
+          spaces,
+          target,
+          limit,
+        )
+        .map((r) => r.id);
+      limit -= ids.length;
+      out.push({ ids, from });
+    }
+    return out;
+  }
+
+  /** The records are deleted from these spaces. They still wait, or are changed, as before. */
+  left(object: string, ids: string[], from: number[]): void {
+    for (const r of this.records(object, ids).values()) {
+      const spaces = idsIn(r.spaces).filter((id) => !from.includes(id));
+      this.move(object, r, spaces, { written: "", flags: r.flags | CHANGED });
+    }
+  }
+
+  /**
    * Before anything is written to these spaces or deleted from others: the records may be in them
    * from now on, and what their copies hold is not known. With no spaces, before only deleting.
+   * Each space must be settled at that time, also one the records are in already: read `settled`
+   * again after storing narrow, as that unsettles spaces.
    */
   willWrite(object: string, ids: string[], spaces: number[]): void {
-    const known = this.knownSpaces();
-    const unknown = spaces.filter((s) => !known.has(s));
+    const known = this.named(spaces);
+    const unknown = spaces.filter((s) => !known.some((k) => k.id === s));
     if (unknown.length) throw new Error(`salesforce: no space ${unknown.join(", ")}`);
     const rows = this.records(object, ids);
     for (const id of new Set(ids)) {
@@ -599,7 +673,9 @@ export class SalesforceStore {
 
   /**
    * The records are in exactly these spaces, which hold the versions `stamps`. One that should by
-   * now have other readers than those it was placed for, or is a newer version, stays changed.
+   * now have other readers than those it was placed for, or is a newer version, stays changed. So
+   * does one whose spaces do not have those readers yet, until setReaders. With no spaces, a record
+   * that has a stamp is one that gets no copy (it is too large): it is left alone until it changes.
    */
   placed(
     object: string,
@@ -609,15 +685,18 @@ export class SalesforceStore {
     stamps: Record<string, string>,
   ): void {
     const viewers = this.viewers(object);
-    const known = this.knownSpaces();
-    const there = spaces.filter((s) => known.has(s));
+    const found = this.named(spaces);
+    const there = found.map((s) => s.id);
+    const right = this.rightReaders(object);
     for (const r of this.records(object, ids).values()) {
       const written = stamps[r.id] ?? (spacesOf(there) === r.spaces ? r.written : "");
       const target = bits.and(r.target, viewers);
+      const none = spaces.length === 0;
       const done =
-        there.length === spaces.length &&
+        there.length === new Set(spaces).size &&
         target === bits.and(readers, viewers) &&
-        (written === r.stamp || (target === "" && there.length === 0));
+        (none || right(found, target)) &&
+        (written === r.stamp || (none && target === ""));
       this.move(object, r, there, { written, flags: done ? r.flags & ~CHANGED : r.flags });
     }
   }
@@ -640,34 +719,59 @@ export class SalesforceStore {
 
   // ---- Spaces ---------------------------------------------------------------
 
+  /** The spaces of records, without those of object records. */
   spaces(object?: string): Space[] {
+    return this.allSpaces(object).filter((s) => !s.schema);
+  }
+
+  /** The spaces of object records: made with "schema", at most one a view. */
+  schemaSpaces(object?: string): Space[] {
+    return this.allSpaces(object).filter((s) => s.schema);
+  }
+
+  /** Those whose view no connection has any more: to be deleted, then dropSpaces. */
+  unusedSchemaSpaces(limit: number): Space[] {
     return this.sql
       .exec<SpaceRow>(
-        `SELECT ${SPACE} FROM sf_spaces ${object === undefined ? "" : "WHERE object = ?"}
-         ORDER BY id`,
-        ...(object === undefined ? [] : [object]),
+        `SELECT ${SPACE} FROM sf_spaces s WHERE schema = 1 AND NOT EXISTS
+           (SELECT 1 FROM sf_slot_views v WHERE v.object = s.object AND v.hash = s.view)
+         ORDER BY id LIMIT ?`,
+        limit,
       )
       .map(spaceIn);
   }
 
-  /** A space to make in pear. It is empty, and emptySpaces lists it, until willWrite names it. */
-  addSpace(object: string, view: string): Space {
+  /**
+   * A space to make in pear. It is empty, and emptySpaces lists it, until willWrite names it. With
+   * "schema" it is for its view's object record, and none of the methods about records know it.
+   */
+  addSpace(object: string, view: string, holds?: "schema"): Space {
     const [row] = this.sql.exec<SpaceRow>(
-      `INSERT INTO sf_spaces (id, key, object, view) VALUES (?, ?, ?, ?) RETURNING ${SPACE}`,
+      `INSERT INTO sf_spaces (id, key, object, view, schema) VALUES (?, ?, ?, ?, ?)
+       RETURNING ${SPACE}`,
       this.nextNumber("space"),
       crypto.randomUUID(),
       object,
       view,
+      holds === "schema" ? 1 : 0,
     );
     return spaceIn(row!);
   }
 
-  /** Who should read each space. A connection without the space's view is left out. */
-  setReaders(rows: { space: number; readers: Bits }[]): void {
-    const spaces = new Map(this.spaces().map((s) => [s.id, s]));
+  /**
+   * Who should read each space. A connection without the space's view is left out. A space that
+   * pear may have given readers is not settled after this, until the new ones are applied: read
+   * `settled` again before writing to it, also for records that stay in it. Records that are
+   * current and now have the right readers are changed no more.
+   */
+  setReaders(rows: Change[]): void {
+    const spaces = new Map(this.named(rows.map((r) => r.space)).map((s) => [s.id, s]));
     for (const { space, readers } of rows) {
       const s = spaces.get(space);
       if (s) this.setSpaceReaders(s, bits.and(readers, this.viewers(s.object, s.view)));
+    }
+    for (const object of new Set([...spaces.values()].map((s) => s.object))) {
+      this.settleRecords(object, new Set(spaces.keys()));
     }
   }
 
@@ -678,6 +782,14 @@ export class SalesforceStore {
    */
   renameView(object: string, from: string, to: string): void {
     if (from === to) return;
+    const schemas = this.schemaSpaces(object);
+    if (schemas.some((s) => s.view === to)) {
+      // One is enough: the other is left behind, to be deleted.
+      for (const s of schemas.filter((o) => o.view === from)) {
+        this.setSpaceReaders(s, "");
+        this.sql.exec("UPDATE sf_spaces SET view = '' WHERE id = ?", s.id);
+      }
+    }
     this.sql.exec("UPDATE sf_spaces SET view = ? WHERE object = ? AND view = ?", to, object, from);
     this.sql.exec(
       "UPDATE sf_slot_views SET hash = ? WHERE object = ? AND hash = ?",
@@ -771,7 +883,8 @@ export class SalesforceStore {
 
   /**
    * Pear has the space. Not `made`: it was there all along, with readers we may not know of. `made`:
-   * it was gone and is there again, empty, so its records are to be written again.
+   * it was gone and is there again, empty, so its records are to be written again. The caller must
+   * write the object record of a schema space again: the store does not know of those.
    */
   found(key: string, made: boolean): void {
     const [s] = this.sql.exec<{ id: number; object: string }>(
@@ -785,10 +898,14 @@ export class SalesforceStore {
     else this.applying(key, 0);
   }
 
-  /** Spaces no record is or may be in, new ones too. */
+  /** Spaces no record is or may be in, new ones too, but for those of object records. */
   emptySpaces(limit: number): Space[] {
     return this.sql
-      .exec<SpaceRow>(`SELECT ${SPACE} FROM sf_spaces WHERE records = 0 ORDER BY id LIMIT ?`, limit)
+      .exec<SpaceRow>(
+        `SELECT ${SPACE} FROM sf_spaces WHERE records = 0 AND schema = 0
+         ORDER BY id LIMIT ?`,
+        limit,
+      )
       .map(spaceIn);
   }
 
@@ -864,7 +981,7 @@ export class SalesforceStore {
 
   /** Takes the connection out of the object's spaces, but for those of one view. */
   private leaveSpaces(object: string, slot: number, but?: string): void {
-    for (const s of this.spaces(object)) {
+    for (const s of this.allSpaces(object)) {
       if (s.view !== but) this.setSpaceReaders(s, bits.drop(s.readers, slot));
     }
   }
@@ -919,7 +1036,7 @@ export class SalesforceStore {
       describer !== slot &&
       bits.has(this.viewers(object, view.hash), describer);
     if (taken) return;
-    const json = JSON.stringify(d).replace(
+    const json = JSON.stringify(usedOf(d)).replace(
       /[^\x00-\x7f]/g,
       (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
     );
@@ -990,8 +1107,74 @@ export class SalesforceStore {
     );
   }
 
-  private knownSpaces(): Set<number> {
-    return new Set(this.sql.exec<{ id: number }>("SELECT id FROM sf_spaces").map((s) => s.id));
+  private allSpaces(object?: string): Space[] {
+    return this.sql
+      .exec<SpaceRow>(
+        `SELECT ${SPACE} FROM sf_spaces ${object === undefined ? "" : "WHERE object = ?"}
+         ORDER BY id`,
+        ...(object === undefined ? [] : [object]),
+      )
+      .map(spaceIn);
+  }
+
+  /** Those of these spaces that there are. */
+  private named(ids: number[]): Space[] {
+    if (ids.length === 0) return [];
+    return this.sql
+      .exec<SpaceRow>(
+        `SELECT ${SPACE} FROM sf_spaces WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`,
+        JSON.stringify(ids),
+      )
+      .map(spaceIn);
+  }
+
+  /** Whether spaces are one for each view the readers have, of exactly those readers. */
+  private rightReaders(object: string): (spaces: Space[], readers: Bits) => boolean {
+    const views = new Map<string, Bits>();
+    for (const v of this.sql.exec<{ slot: number; hash: string }>(
+      "SELECT slot, hash FROM sf_slot_views WHERE object = ? AND hash IS NOT NULL",
+      object,
+    )) {
+      views.set(v.hash, bits.add(views.get(v.hash) ?? "", v.slot));
+    }
+    return (spaces, readers) => {
+      const wanted = [...views].flatMap(([view, slots]) => {
+        const group = bits.and(readers, slots);
+        return group ? [`${view}:${group}`] : [];
+      });
+      const had = new Set(spaces.map((s) => `${s.view}:${s.readers}`));
+      return spaces.length === wanted.length && wanted.every((w) => had.has(w));
+    };
+  }
+
+  /**
+   * Records that are current, and whose spaces have the right readers, are changed no more. By lots:
+   * a space of many thousands may just have gained a reader. `among`: only those in these spaces.
+   */
+  private settleRecords(object: string, among?: Set<number>): void {
+    const lots = this.sql
+      .exec<{ spaces: string; target: Bits }>(
+        `SELECT DISTINCT spaces, target FROM sf_records INDEXED BY sf_records_todo
+         WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} AND spaces > ''`,
+        object,
+      )
+      .filter((l) => !among || idsIn(l.spaces).some((id) => among.has(id)));
+    if (lots.length === 0) return;
+    const spaces = new Map(this.spaces(object).map((s) => [s.id, s]));
+    const right = this.rightReaders(object);
+    for (const { spaces: list, target } of lots) {
+      const ids = idsIn(list);
+      const there = ids.flatMap((id) => spaces.get(id) ?? []);
+      if (there.length !== ids.length || !right(there, target)) continue;
+      this.sql.exec(
+        `UPDATE sf_records INDEXED BY sf_records_todo SET flags = 0
+         WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} AND spaces = ? AND target = ?
+           AND written <> '' AND written = stamp`,
+        object,
+        list,
+        target,
+      );
+    }
   }
 
   private records(object: string, ids: string[]): Map<string, RecordRow> {
@@ -1060,72 +1243,3 @@ const blank = (id: string): RecordRow => ({
   written: "",
   flags: 0,
 });
-
-type StoreMethods = Omit<SalesforceStore, "now">;
-
-/** SalesforceStore as seen across Durable Object RPC. */
-export type AsyncSalesforceStore = {
-  [M in keyof StoreMethods]: (
-    ...args: Parameters<StoreMethods[M]>
-  ) => Promise<ReturnType<StoreMethods[M]>>;
-};
-
-/** Every method a caller may name; a record, so that leaving one out does not compile. */
-const METHODS: Record<keyof AsyncSalesforceStore, true> = {
-  org: true,
-  setOrg: true,
-  objects: true,
-  setObjects: true,
-  syncConnections: true,
-  learn: true,
-  setError: true,
-  connections: true,
-  setView: true,
-  views: true,
-  page: true,
-  answered: true,
-  gains: true,
-  toCheck: true,
-  check: true,
-  lots: true,
-  inLot: true,
-  willWrite: true,
-  placed: true,
-  forget: true,
-  spaces: true,
-  addSpace: true,
-  setReaders: true,
-  renameView: true,
-  readers: true,
-  applying: true,
-  applied: true,
-  toApply: true,
-  missing: true,
-  missingSpaces: true,
-  found: true,
-  emptySpaces: true,
-  dropSpaces: true,
-};
-
-/** Runs one method by name; a name that is not a store method is refused. */
-export function callStore(store: SalesforceStore, method: string, args: unknown[]): unknown {
-  if (!Object.hasOwn(METHODS, method)) {
-    throw new TypeError(`SalesforceStore has no method ${method}`);
-  }
-  const run = store[method as keyof AsyncSalesforceStore] as (...a: unknown[]) => unknown;
-  return run.apply(store, args);
-}
-
-/** An AsyncSalesforceStore that sends each call, by name, through `call`. */
-export function storeVia(
-  call: (method: string, args: unknown[]) => Promise<unknown>,
-): AsyncSalesforceStore {
-  return Object.fromEntries(
-    Object.keys(METHODS).map((m) => [m, (...args: unknown[]) => call(m, args)]),
-  ) as unknown as AsyncSalesforceStore;
-}
-
-/** Wraps a SalesforceStore as an AsyncSalesforceStore (tests, and in-process use). */
-export function asyncSalesforceStore(store: SalesforceStore): AsyncSalesforceStore {
-  return storeVia(async (method, args) => callStore(store, method, args));
-}

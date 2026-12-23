@@ -4,10 +4,17 @@ import { GroupState, type Did, type Sql } from "@habitat-network/connector-sdk";
 import { memorySql } from "@habitat-network/connector-testkit";
 
 import { bits } from "../src/bits.ts";
-import { DEFAULT_OBJECTS, type Describe, type View } from "../src/objects.ts";
+import {
+  DEFAULT_OBJECTS,
+  objectRecord,
+  recordValue,
+  type Describe,
+  type View,
+} from "../src/objects.ts";
 import { planObject, type Lot } from "../src/plan.ts";
 import type { Listed } from "../src/source.ts";
-import { asyncSalesforceStore, callStore, SalesforceStore } from "../src/store.ts";
+import { asyncSalesforceStore, callStore } from "../src/store-rpc.ts";
+import { SalesforceStore } from "../src/store.ts";
 
 const ORG = "00D000000000001AAA";
 const OBJ = "Account";
@@ -178,7 +185,7 @@ describe("listing", () => {
     store.page(0, OBJ, {}, [rec(1, 5), rec(2)]);
     store.gains(OBJ);
     const [lot] = store.lots(OBJ);
-    expect(lot).toMatchObject({ spaces: [s.id], readers: bits.of([0, 1]), records: 2, waiting: 1 });
+    expect(lot).toMatchObject({ spaces: [s.id], readers: bits.of([0, 1]), records: 2, stale: 1 });
     expect(store.inLot(OBJ, lot!, 10).map((r) => r.id)).toEqual(ids(2));
     expect(store.lots(OBJ, "changed")).toEqual([]);
     for (const slot of [0, 1]) store.answered(slot, OBJ, ids(1), [rec(1, 5)]);
@@ -233,7 +240,7 @@ describe("answers", () => {
     const { store } = setup("a", "b");
     store.answered(0, OBJ, ids(1), [rec(1)]);
     expect(store.toCheck(OBJ, 10)).toEqual([rec(1)]);
-    expect(store.inLot(OBJ, store.lots(OBJ)[0]!, 10)).toEqual([]);
+    expect(store.lots(OBJ)).toEqual([]);
     store.answered(1, OBJ, ids(1), []);
     expect(store.toCheck(OBJ, 10)).toEqual([]);
     expect(plain(store.lots(OBJ, "changed"))).toEqual([{ spaces: [], readers: [0], records: 1 }]);
@@ -267,6 +274,15 @@ describe("answers", () => {
     expect(spaceOf(store, s.id).records).toBe(1);
   });
 
+  it("leave nothing to do for a record that had not changed", () => {
+    const { store } = setup("a", "b");
+    listAll(store, [0, 1], [rec(1)]);
+    put(store, [0, 1], [rec(1)]);
+    store.check(OBJ, ids(1));
+    for (const slot of [0, 1]) store.answered(slot, OBJ, ids(1), [rec(1)]);
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+  });
+
   it("wait for nobody when nobody can be asked", () => {
     const { store } = setup("a", "b");
     listAll(store, [0, 1], [rec(1)]);
@@ -283,6 +299,77 @@ describe("answers", () => {
   });
 });
 
+describe("an edit that changes who reads", () => {
+  /** S{a} holds record 1 at version 1; b can read version 2. */
+  function edited() {
+    const { store } = setup("a", "b");
+    listAll(store, [0], [rec(1)]);
+    return { store, s: put(store, [0], [rec(1)]) };
+  }
+  const v2 = { [id(1)]: at(2) };
+
+  it.each([[[1, 0]], [[0, 1]]])("shows nobody new the old version (asked: %j)", (order) => {
+    const { store, s } = edited();
+    store.answered(order[0]!, OBJ, ids(1), [rec(1, 2)]);
+    expect(plain(store.lots(OBJ))).toEqual([{ spaces: [s.id], readers: [0], records: 1 }]);
+    expect(planNow(store)).toMatchObject({ narrow: [], widen: [], held: [] });
+    store.answered(order[1]!, OBJ, ids(1), [rec(1, 2)]);
+    const held = [{ space: s.id, readers: bits.of([0, 1]) }];
+    expect(planNow(store)).toMatchObject({ narrow: [], widen: [], held, homes: [{ to: [s.id] }] });
+
+    // Rewritten in place first. A write under way is not a current copy either.
+    const [lot] = store.lots(OBJ, "changed");
+    expect(store.inLot(OBJ, lot!, 10, "unwritten")).toEqual([{ ...rec(1, 2), written: false }]);
+    store.willWrite(OBJ, ids(1), [s.id]);
+    expect(planNow(store)).toMatchObject({ widen: [], held });
+    store.placed(OBJ, ids(1), [s.id], bits.of([0, 1]), v2);
+    expect(store.inLot(OBJ, lot!, 10, "unwritten")).toEqual([]);
+    // Were there a crash now, the changed lots still show that b is owed it.
+    const changed = planObject(store.lots(OBJ, "changed"), store.spaces(OBJ), {
+      full: bits.of([0, 1]),
+    });
+    expect(changed).toMatchObject({ widen: held, held: [] });
+    store.setReaders(changed.widen);
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+  });
+
+  it("takes the old copy from who lost it, before everyone has answered", () => {
+    const { store } = setup("a", "b");
+    listAll(store, [0, 1], [rec(1), rec(2)]);
+    const s = put(store, [0, 1], [rec(1), rec(2)]);
+    store.page(0, OBJ, {}, [rec(1, 2), rec(2)]);
+    expect(store.mustLeave(OBJ, 10)).toEqual([]);
+    store.page(1, OBJ, {}, [rec(2)]);
+    expect(store.mustLeave(OBJ, 10)).toEqual([{ ids: ids(1), from: [s.id] }]);
+    store.willWrite(OBJ, ids(1), []);
+    expect(store.mustLeave(OBJ, 10)).toEqual([{ ids: ids(1), from: [s.id] }]);
+    store.left(OBJ, ids(1), [s.id]);
+    expect(store.mustLeave(OBJ, 10)).toEqual([]);
+    expect(spaceOf(store, s.id).records).toBe(1);
+    // It still waits, and is written for a once checked.
+    expect(store.toCheck(OBJ, 10)).toEqual([rec(1, 2)]);
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+    store.answered(0, OBJ, ids(1), [rec(1, 2)]);
+    store.answered(1, OBJ, ids(1), []);
+    const [lot] = store.lots(OBJ, "changed");
+    expect(plain([lot!])).toEqual([{ spaces: [], readers: [0], records: 1 }]);
+    expect(store.inLot(OBJ, lot!, 10)).toEqual([{ ...rec(1, 2), written: false }]);
+  });
+
+  it("leaves a waiting record where a narrowed space already took the reader away", () => {
+    const { store } = setup("a", "b");
+    listAll(store, [0, 1], [rec(1), rec(2), rec(3)]);
+    const s = put(store, [0, 1], [rec(1), rec(2), rec(3)]);
+    store.check(OBJ, ids(1, 2, 3));
+    store.page(1, OBJ, {}, []);
+    expect(store.mustLeave(OBJ, 2)).toEqual([{ ids: ids(1, 2), from: [s.id] }]);
+    const { narrow } = planNow(store);
+    expect(narrow).toEqual([{ space: s.id, readers: bits.of([0]) }]);
+    store.setReaders(narrow);
+    expect(store.mustLeave(OBJ, 10)).toEqual([]);
+  });
+});
+
 describe("placing", () => {
   it("keeps every space a record may be in until it is placed", () => {
     const { store } = setup("a", "b");
@@ -296,6 +383,9 @@ describe("placing", () => {
     expect(store.inLot(OBJ, lot!, 10)).toEqual([{ ...rec(1), written: false }]);
     expect(store.spaces().map((x) => x.records)).toEqual([1, 1]);
     store.placed(OBJ, ids(1), [next.id], bits.of([0]), { [id(1)]: at(1) });
+    // It stays changed until its space has its readers.
+    expect(store.lots(OBJ, "changed")).toHaveLength(1);
+    store.setReaders([{ space: next.id, readers: bits.of([0]) }]);
     expect(store.lots(OBJ, "changed")).toEqual([]);
     expect(plain(store.lots(OBJ))).toEqual([{ spaces: [next.id], readers: [0], records: 1 }]);
     expect(store.spaces().map((x) => x.records)).toEqual([0, 1]);
@@ -333,6 +423,25 @@ describe("placing", () => {
     const [whole] = store.lots(OBJ);
     expect(store.inLot(OBJ, whole!, 10)).toHaveLength(3);
     expect(store.inLot(OBJ, whole!, 2)).toHaveLength(2);
+  });
+
+  it("needs no call for each record when a whole space gains a reader", () => {
+    const { store } = setup("a", "b");
+    listAll(store, [0], [rec(1), rec(2)]);
+    put(store, [0], [rec(1), rec(2)]);
+    listAll(store, [1], [rec(1), rec(2)]);
+    expect(store.lots(OBJ, "changed")[0]!.records).toBe(2);
+    const plan = planNow(store);
+    expect(store.inLot(OBJ, plan.homes[0]!.lot, 10, "unwritten")).toEqual([]);
+    store.setReaders(plan.widen);
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+  });
+
+  it("does not take up a record that is too large to copy again and again", () => {
+    const { store } = setup("a");
+    listAll(store, [0], [rec(1)]);
+    store.placed(OBJ, ids(1), [], bits.of([0]), { [id(1)]: at(1) });
+    expect(store.lots(OBJ, "changed")).toEqual([]);
   });
 
   it("refuses to write to a space it does not know, and changes nothing", () => {
@@ -517,16 +626,46 @@ describe("views", () => {
     } as Describe;
     store.setView(0, OBJ, FULL, d);
     store.setView(1, OBJ, { ...FULL, dropped: ["F", "H"] }, { ...d, label: "Account" });
-    expect(store.views(OBJ)).toEqual([{ ...FULL, slots: bits.of([0, 1]), describe: d }]);
+    expect(store.views(OBJ)).toEqual([{ ...FULL, slots: bits.of([0, 1]) }]);
+    expect(store.describe(OBJ, "full")).toEqual(d);
+    expect(store.describe(OBJ, "none")).toBeUndefined();
     writes.length = 0;
     store.setView(0, OBJ, FULL, d);
     expect(writes).toEqual([]);
     store.setView(0, OBJ, LESS);
     store.setView(1, OBJ, FULL, { ...d, label: "Account" });
-    expect(store.views(OBJ).map((v) => [v.hash, v.describe?.label])).toEqual([
-      ["full", "Account"],
-      ["less", undefined],
-    ]);
+    expect(store.views(OBJ).map((v) => v.hash)).toEqual(["full", "less"]);
+    expect(store.describe(OBJ, "full")!.label).toBe("Account");
+    expect(store.describe(OBJ, "less")).toBeUndefined();
+  });
+
+  it("keep of a describe what makes the same object record and values", () => {
+    const { store } = setup("a");
+    const d: Describe = {
+      name: OBJ,
+      label: "Account",
+      labelPlural: "Accounts",
+      keyPrefix: "001",
+      custom: false,
+      queryable: true,
+      urls: { describe: "/x" },
+      childRelationships: [{ childSObject: "Secret__c" }],
+      recordTypeInfos: [{ name: "Main", recordTypeId: "012", active: true, urls: {} }],
+      fields: [
+        { name: "Amount", type: "currency", label: "Amount", scale: 2, soapType: "xsd:double" },
+        { name: "F", type: "string", calculated: true, calculatedFormula: "Secret__c" },
+        {
+          name: "Id",
+          type: "picklist",
+          picklistValues: [{ value: "a", label: "A", active: true, validFor: "x" }],
+        },
+      ],
+    };
+    store.setView(0, OBJ, FULL, d);
+    const kept = store.describe(OBJ, "full")!;
+    expect(JSON.stringify(kept)).not.toMatch(/Secret__c|soapType|validFor|urls/);
+    expect(objectRecord(kept, FULL)).toEqual(objectRecord(d, FULL));
+    expect(recordValue(kept, { Amount: 5 })).toEqual(recordValue(d, { Amount: 5 }));
   });
 
   it("keep their spaces when renamed, whose records are then written again", () => {
@@ -679,6 +818,54 @@ describe("spaces and pear", () => {
     const lots = store.lots(OBJ, "changed").filter((l) => !l.spaces.includes(other.id));
     expect(plain(lots)).toEqual([{ spaces: [space.id], readers: [0, 1], records: 1 }]);
     expect(store.inLot(OBJ, lots[0]!, 10)).toEqual([{ ...rec(1), written: false }]);
+  });
+});
+
+describe("spaces of object records", () => {
+  it("are kept apart from the records', and otherwise like any space", () => {
+    const { store } = setup("a", "b");
+    const s = store.addSpace(OBJ, "full", "schema");
+    expect(s).toMatchObject({ view: "full", schema: true, settled: true });
+    expect(store.schemaSpaces(OBJ)).toEqual([s]);
+    expect(store.schemaSpaces("Case")).toEqual([]);
+    expect(store.spaces()).toEqual([]);
+    expect(store.emptySpaces(10)).toEqual([]);
+    store.setReaders([{ space: s.id, readers: bits.of([0, 1]) }]);
+    expect(store.toApply(10)).toEqual([s.key]);
+    applyAll(store);
+    connect(store, "a");
+    expect(store.readers(s.key)!.users).toEqual([did("a")]);
+    expect(store.toApply(10)).toEqual([s.key]);
+    store.missing(s.key);
+    expect(store.missingSpaces(10)).toMatchObject([{ id: s.id, schema: true }]);
+    store.found(s.key, true);
+    expect(store.missingSpaces(10)).toEqual([]);
+  });
+
+  it("are to be deleted once no connection has their view", () => {
+    const { store } = setup("a", "b");
+    const s = store.addSpace(OBJ, "full", "schema");
+    store.setView(0, OBJ, LESS);
+    expect(store.unusedSchemaSpaces(10)).toEqual([]);
+    store.setView(1, OBJ, LESS);
+    expect(store.unusedSchemaSpaces(10).map((x) => x.id)).toEqual([s.id]);
+    store.dropSpaces([s.id]);
+    expect(store.schemaSpaces()).toEqual([]);
+    const next = store.addSpace(OBJ, "less", "schema");
+    store.setOrg(null);
+    expect(store.unusedSchemaSpaces(10).map((x) => x.id)).toEqual([next.id]);
+  });
+
+  it("follow a renamed view, unless it has one", () => {
+    const { store } = setup("a", "b");
+    const s = store.addSpace(OBJ, "full", "schema");
+    store.renameView(OBJ, "full", "more");
+    expect(store.schemaSpaces(OBJ)).toMatchObject([{ id: s.id, view: "more" }]);
+    store.setView(1, OBJ, LESS);
+    const other = store.addSpace(OBJ, "less", "schema");
+    store.setReaders([{ space: other.id, readers: bits.of([1]) }]);
+    store.renameView(OBJ, "less", "more");
+    expect(store.unusedSchemaSpaces(10)).toMatchObject([{ id: other.id, readers: "" }]);
   });
 });
 

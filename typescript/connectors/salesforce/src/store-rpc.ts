@@ -1,0 +1,78 @@
+// SalesforceStore across Durable Object RPC: one method that takes a store method's name and its
+// arguments, and the store as the connector sees it from a Worker.
+
+import type { SalesforceStore } from "./store.ts";
+
+type StoreMethods = Omit<SalesforceStore, "now">;
+
+/** SalesforceStore as seen across Durable Object RPC. */
+export type AsyncSalesforceStore = {
+  [M in keyof StoreMethods]: (
+    ...args: Parameters<StoreMethods[M]>
+  ) => Promise<ReturnType<StoreMethods[M]>>;
+};
+
+/** Every method a caller may name; a record, so that leaving one out does not compile. */
+const METHODS: Record<keyof AsyncSalesforceStore, true> = {
+  org: true,
+  setOrg: true,
+  objects: true,
+  setObjects: true,
+  syncConnections: true,
+  learn: true,
+  setError: true,
+  connections: true,
+  setView: true,
+  views: true,
+  describe: true,
+  page: true,
+  answered: true,
+  gains: true,
+  toCheck: true,
+  check: true,
+  lots: true,
+  inLot: true,
+  mustLeave: true,
+  left: true,
+  willWrite: true,
+  placed: true,
+  forget: true,
+  spaces: true,
+  schemaSpaces: true,
+  unusedSchemaSpaces: true,
+  addSpace: true,
+  setReaders: true,
+  renameView: true,
+  readers: true,
+  applying: true,
+  applied: true,
+  toApply: true,
+  missing: true,
+  missingSpaces: true,
+  found: true,
+  emptySpaces: true,
+  dropSpaces: true,
+};
+
+/** Runs one method by name; a name that is not a store method is refused. */
+export function callStore(store: SalesforceStore, method: string, args: unknown[]): unknown {
+  if (!Object.hasOwn(METHODS, method)) {
+    throw new TypeError(`SalesforceStore has no method ${method}`);
+  }
+  const run = store[method as keyof AsyncSalesforceStore] as (...a: unknown[]) => unknown;
+  return run.apply(store, args);
+}
+
+/** An AsyncSalesforceStore that sends each call, by name, through `call`. */
+export function storeVia(
+  call: (method: string, args: unknown[]) => Promise<unknown>,
+): AsyncSalesforceStore {
+  return Object.fromEntries(
+    Object.keys(METHODS).map((m) => [m, (...args: unknown[]) => call(m, args)]),
+  ) as unknown as AsyncSalesforceStore;
+}
+
+/** Wraps a SalesforceStore as an AsyncSalesforceStore (tests, and in-process use). */
+export function asyncSalesforceStore(store: SalesforceStore): AsyncSalesforceStore {
+  return storeVia(async (method, args) => callStore(store, method, args));
+}

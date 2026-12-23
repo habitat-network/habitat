@@ -16,10 +16,11 @@ const space = (id: number, readers: Bits, records: number, more: Partial<Space> 
   settled: true,
   ...more,
 });
-const lot = (spaces: number[], readers: Bits, records: number): Lot => ({
+const lot = (spaces: number[], readers: Bits, records: number, stale = 0): Lot => ({
   spaces,
   readers,
   records,
+  ...(stale ? { stale } : {}),
 });
 const to = (lots: Lot[], spaces: Space[], views: Record<string, Bits>) =>
   planObject(lots, spaces, views).homes.map((h) => h.to);
@@ -33,6 +34,7 @@ describe("planObject", () => {
     expect(planObject([l], [], views)).toEqual({
       narrow: [],
       widen: [],
+      held: [],
       homes: [{ lot: l, to: [`new:full:${set(A, B)}`, `new:less:${set(C)}`] }],
     });
   });
@@ -86,16 +88,62 @@ describe("planObject", () => {
 
   it("puts records only in settled or new spaces", () => {
     const unsettled = space(1, set(A, B), 5, { settled: false });
-    expect(to([lot([], set(A, B), 1)], [unsettled], all)).toEqual([[`new:full:${set(A, B)}`]]);
-    // What is in it already stays.
-    expect(to([lot([1], set(A, B), 5)], [unsettled], all)).toEqual([[1]]);
-    // One this plan changes is not settled either.
-    const changing = [lot([1], set(A, B), 5), lot([], set(A, B), 1), lot([], set(A, B, C), 1)];
-    expect(to(changing, [space(1, set(A, B, C), 5)], all)).toEqual([
-      [1],
-      [`new:full:${set(A, B)}`],
-      [`new:full:${set(A, B, C)}`],
+    const lots = [lot([], set(A, B), 1), lot([], set(A), 1)];
+    // It waits for the space with its readers, rather than have another made beside it.
+    expect(planObject(lots, [unsettled], all).homes).toEqual([
+      { lot: lots[0], to: [1], held: true },
+      { lot: lots[1], to: [`new:full:${set(A)}`] },
     ]);
+    // A settled one is better, though it holds less.
+    expect(planObject(lots, [unsettled, space(2, set(A, B), 1)], all).homes[0]).toEqual({
+      lot: lots[0],
+      to: [2],
+    });
+    // What is in it already stays.
+    const inside = lot([1], set(A, B), 5);
+    expect(planObject([inside], [unsettled], all).homes).toEqual([{ lot: inside, to: [1] }]);
+  });
+
+  it("waits for a space that this plan gives the readers wanted", () => {
+    // A member joins who sees everything, and there is a new record.
+    const lots = [lot([1], set(A, B), 5), lot([], set(A, B), 1), lot([], set(A), 1)];
+    const plan = planObject(lots, [space(1, set(A), 5)], all);
+    expect(plan.widen).toEqual([{ space: 1, readers: set(A, B) }]);
+    expect(plan.homes[1]).toEqual({ lot: lots[1], to: [1], held: true });
+    expect(plan.homes[2]).toEqual({ lot: lots[2], to: [`new:full:${set(A)}`] });
+    // Not for one whose change is itself held: they could wait for each other.
+    const later = planObject([lot([1], set(A, B), 5, 1), lots[1]!], [space(1, set(A), 5)], all);
+    expect(later.homes[1]).toEqual({ lot: lots[1], to: [`new:full:${set(A, B)}`] });
+  });
+
+  it("widens no space that holds a copy that is not current", () => {
+    const stays = [lot([1], set(A, B), 5, 1)];
+    expect(planObject(stays, [space(1, set(A), 5)], all)).toMatchObject({
+      narrow: [],
+      widen: [],
+      held: [{ space: 1, readers: set(A, B) }],
+      homes: [{ to: [1] }],
+    });
+    const leaves = [lot([1], set(A, B), 5), lot([1], "", 1, 1)];
+    expect(planObject(leaves, [space(1, set(A), 6)], all)).toMatchObject({
+      widen: [],
+      held: [{ space: 1, readers: set(A, B) }],
+    });
+  });
+
+  it("holds up no loss", () => {
+    // In place, though what is gained must wait.
+    const both = planObject([lot([1], set(B, C), 5, 5)], [space(1, set(A, B), 5)], all);
+    expect(both.narrow).toEqual([{ space: 1, readers: set(B) }]);
+    expect(both.held).toEqual([{ space: 1, readers: set(B, C) }]);
+    // By moving, though the space it goes to is not settled: it is to be deleted meanwhile.
+    const lots = [lot([1], set(A, B, C), 9), lot([1], set(A), 1)];
+    const spaces = [space(1, set(A, B), 10), space(2, set(A), 3, { settled: false })];
+    const plan = planObject(lots, spaces, all);
+    expect(plan.homes[1]).toEqual({ lot: lots[1], to: [2], held: true, lost: [1] });
+    // While it is there, nobody new may come.
+    expect(plan.widen).toEqual([]);
+    expect(plan.held).toEqual([{ space: 1, readers: set(A, B, C) }]);
   });
 
   it("deletes a lot nobody reads", () => {
@@ -162,7 +210,9 @@ function randomCase(seed: number) {
   for (let i = r.below(12); i > 0; i--) {
     const inside = spaces.filter(() => r.chance(0.25)).map((s) => s.id);
     const readers = r.subset(slots, 0.5);
-    lots.set(`${inside}/${readers}`, lot(inside, readers, 1 + r.below(9)));
+    const records = 1 + r.below(9);
+    const stale = inside.length && r.chance(0.2) ? 1 + r.below(records) : 0;
+    lots.set(`${inside}/${readers}`, lot(inside, readers, records, stale));
   }
   for (const l of lots.values()) for (const id of l.spaces) spaces[id - 1]!.records += l.records;
   // Records the plan is not told of, as when only the changed ones are planned.
@@ -185,15 +235,16 @@ describe("planObject, on random cases", () => {
         expect(readers, at).not.toBe(after.get(id));
         after.set(id, readers);
       }
-      for (const { space: id, readers } of plan.widen) {
+      const narrowed = new Map(after);
+      for (const { space: id, readers } of [...plan.widen, ...plan.held]) {
         expect(bits.and(readers, after.get(id)!), at).toBe(after.get(id));
         expect(readers, at).not.toBe(after.get(id));
         after.set(id, readers);
       }
-      const changed = new Set([...plan.narrow, ...plan.widen].map((c) => c.space));
+      const changed = new Set([...plan.narrow, ...plan.widen, ...plan.held].map((c) => c.space));
 
       expect(plan.homes.map((h) => h.lot), at).toEqual(lots);
-      for (const { lot: l, to } of plan.homes) {
+      for (const { lot: l, to, held, lost } of plan.homes) {
         const copies = to.map((h) => {
           if (typeof h === "number") return `${byId.get(h)!.view}:${after.get(h)}`;
           return h.replace(/^new:/, "");
@@ -204,8 +255,16 @@ describe("planObject, on random cases", () => {
         expect(copies.sort(), at).toEqual(wanted.sort());
         for (const h of to) {
           if (typeof h !== "number" || l.spaces.includes(h)) continue;
-          expect(byId.get(h)!.settled && !changed.has(h), `${at}: into ${h}`).toBe(true);
+          const open = byId.get(h)!.settled && !changed.has(h);
+          expect(open || held, `${at}: into ${h}`).toBe(true);
+          expect(plan.held.some((x) => x.space === h), `${at}: waits for ${h}`).toBe(false);
         }
+        // Whoever lost it loses it now, wherever it goes and whatever is held.
+        const losing = l.spaces.filter((id) => {
+          const group = bits.and(l.readers, views[byId.get(id)!.view] ?? "");
+          return bits.and(narrowed.get(id)!, group) !== narrowed.get(id);
+        });
+        expect(lost ?? [], at).toEqual(losing);
       }
 
       for (const id of changed) {
@@ -216,6 +275,12 @@ describe("planObject, on random cases", () => {
         for (const { lot: l } of staying) {
           expect(bits.and(l.readers, views[view]!), at).toBe(after.get(id));
         }
+      }
+
+      for (const { space: id } of plan.widen) {
+        const inside = plan.homes.filter((h) => h.lot.spaces.includes(id));
+        expect(inside.some((h) => h.lot.stale), `${at}: ${id} is not current`).toBe(false);
+        expect(inside.some((h) => h.held && !h.to.includes(id)), `${at}: ${id}`).toBe(false);
       }
 
       for (const s of spaces) {
@@ -230,33 +295,40 @@ describe("planObject, on random cases", () => {
     }
   });
 
-  it("has nothing left to do once carried out", () => {
+  it("ends, with nothing held, once carried out a few times", () => {
     for (let seed = 0; seed < 1000; seed++) {
-      const { views, spaces, lots } = randomCase(seed);
-      const plan = planObject(lots, spaces, views);
-      const next = new Map(spaces.map((s) => [s.id, { ...s, settled: true }]));
-      for (const { space: id, readers } of [...plan.narrow, ...plan.widen]) {
-        next.get(id)!.readers = readers;
-      }
-      const made = new Map<string, number>();
-      const moved = plan.homes.map(({ lot: l, to }) => {
-        for (const id of l.spaces) next.get(id)!.records -= l.records;
-        const ids = to.map((h) => {
-          if (typeof h === "number") return h;
-          const [, view, readers] = h.split(":");
-          if (!made.has(h)) {
-            const id = 100 + made.size;
-            made.set(h, id);
-            next.set(id, space(id, readers!, 0, { view: view! }));
-          }
-          return made.get(h)!;
+      const { views, spaces, lots: first } = randomCase(seed);
+      const now = new Map(spaces.map((s) => [s.id, { ...s }]));
+      let lots = first;
+      let made = 100;
+      const give = (rows: { space: number; readers: Bits }[]) => {
+        for (const { space: id, readers } of rows) now.get(id)!.readers = readers;
+      };
+      let plan = planObject(lots, [...now.values()], views);
+      for (let turn = 0; turn < 4; turn++) {
+        give(plan.narrow);
+        const names = new Map<string, number>();
+        lots = plan.homes.map(({ lot: l, to, held, lost = [] }) => {
+          const ids = to.map((h) => {
+            if (held || typeof h === "number") return h as number;
+            const [, view, readers] = h.split(":");
+            if (!names.has(h)) {
+              names.set(h, made);
+              now.set(made, space(made++, readers!, 0, { view: view! }));
+            }
+            return names.get(h)!;
+          });
+          const next = held ? l.spaces.filter((id) => !lost.includes(id)) : ids;
+          for (const id of l.spaces) now.get(id)!.records -= l.records;
+          for (const id of next) now.get(id)!.records += l.records;
+          return lot([...next].sort((a, b) => a - b), l.readers, l.records);
         });
-        for (const id of ids) next.get(id)!.records += l.records;
-        return { ...l, spaces: ids.sort((a, b) => a - b) };
-      });
-      const again = planObject(moved, [...next.values()], views);
-      expect(again.narrow.length + again.widen.length, `seed ${seed}`).toBe(0);
-      for (const h of again.homes) expect(h.to, `seed ${seed}`).toEqual(h.lot.spaces);
+        give(plan.widen);
+        for (const s of now.values()) s.settled = true;
+        plan = planObject(lots, [...now.values()], views);
+      }
+      expect(plan, `seed ${seed}`).toMatchObject({ narrow: [], widen: [], held: [] });
+      for (const h of plan.homes) expect(h, `seed ${seed}`).toEqual({ lot: h.lot, to: h.lot.spaces });
     }
   });
 });

@@ -13,7 +13,8 @@ import {
 } from "@habitat-network/connector-sdk/worker";
 import type { GroupContext } from "@habitat-network/connector-sdk";
 
-import { callStore, SalesforceStore, storeVia, type AsyncSalesforceStore } from "./store.ts";
+import { callStore, storeVia, type AsyncSalesforceStore } from "./store-rpc.ts";
+import { SalesforceStore } from "./store.ts";
 
 /** The host's group object for Salesforce: implement pearFetch as for any ConnectorGroup. */
 export abstract class SalesforceConnectorGroup<E = unknown> extends SharedConnectionsGroup<E> {
