@@ -236,10 +236,9 @@ browser; it never signs anyone in.
 ### Cookie
 
 Unchanged attributes. The cookie stays host-only (no `Domain`), so sibling
-subdomains cannot read it. Renaming it to `__Host-pear_session` so browsers
-also refuse one written by a subdomain is left to the builder if the kernel
-allows a prefixed name; regeneration at sign-in is the required defence
-either way.
+subdomains cannot read it. It is named `__Host-pear_session` so browsers
+also refuse one written by a subdomain; regeneration at sign-in is the
+required defence either way.
 
 ### Headers
 

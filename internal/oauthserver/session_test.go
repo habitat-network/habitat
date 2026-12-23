@@ -78,8 +78,8 @@ func TestBrowserIDSurvivesRegenerate(t *testing.T) {
 	rec := newBrowserIDRecorder(t)
 	client := webtest.New(t, rec.ui)
 
-	before := client.Get(testSessionBase + "/ui/id").AssertOK().Cookie("pear_session")
-	after := client.Get(testSessionBase + "/ui/regenerate").AssertOK().Cookie("pear_session")
+	before := client.Get(testSessionBase + "/ui/id").AssertOK().Cookie(webui.SessionCookie)
+	after := client.Get(testSessionBase + "/ui/regenerate").AssertOK().Cookie(webui.SessionCookie)
 	client.Get(testSessionBase + "/ui/id").AssertOK()
 
 	require.NotNil(t, before)
@@ -325,11 +325,11 @@ func TestSignInSetsSessionAndRegenerates(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 
 	started, callbackURL := f.startSignIn(t, b, didA)
-	before := cookieNamed(t, started, "pear_session")
+	before := cookieNamed(t, started, webui.SessionCookie)
 	callback := b.step(callbackURL)
 	require.Equal(t, http.StatusSeeOther, callback.status, callback.body)
 
-	require.NotEqual(t, before, cookieNamed(t, callback, "pear_session"))
+	require.NotEqual(t, before, cookieNamed(t, callback, webui.SessionCookie))
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 	require.Equal(t, map[syntax.DID]bool{didA: true, didB: false}, f.isSignedIn)
 }
@@ -354,7 +354,7 @@ func TestPlantedSessionIsAnonymousAfterSignIn(t *testing.T) {
 
 	started, callbackURL := f.startSignIn(t, victim, didA)
 	planted := newTestBrowser(t, f.srv)
-	planted.client.SetCookie("pear_session", cookieNamed(t, started, "pear_session"))
+	planted.client.SetCookie(webui.SessionCookie, cookieNamed(t, started, webui.SessionCookie))
 	victim.get(callbackURL)
 
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, victim))
@@ -427,7 +427,7 @@ func TestIdledOutSessionIsAnonymous(t *testing.T) {
 	f := newSessionFixture(t)
 	b := newTestBrowser(t, f.srv)
 	_, callbackURL := f.startSignIn(t, b, didA)
-	sessionID := cookieNamed(t, b.step(callbackURL), "pear_session")
+	sessionID := cookieNamed(t, b.step(callbackURL), webui.SessionCookie)
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 	browser := f.browser
 
@@ -713,7 +713,7 @@ func (f *sessionFixture) requireSignedOut(
 	t *testing.T, b *testBrowser, res landing, browser BrowserID, session string,
 ) {
 	t.Helper()
-	require.NotEqual(t, session, cookieNamed(t, res, "pear_session"))
+	require.NotEqual(t, session, cookieNamed(t, res, webui.SessionCookie))
 	hint := hintCookie(res)
 	require.NotNil(t, hint)
 	require.Negative(t, hint.MaxAge)
@@ -734,7 +734,7 @@ func TestSessionSignOut(t *testing.T) {
 	res := signOut(b, probePath, "")
 
 	require.Equal(t, probePath, redirectOf(t, res).String())
-	f.requireSignedOut(t, b, res, browser, cookieNamed(t, consent, "pear_session"))
+	f.requireSignedOut(t, b, res, browser, cookieNamed(t, consent, webui.SessionCookie))
 }
 
 func TestSessionSignOutLast(t *testing.T) {
@@ -747,7 +747,7 @@ func TestSessionSignOutLast(t *testing.T) {
 	res := signOut(b, "//evil.example", didA)
 
 	require.Equal(t, "/", redirectOf(t, res).String())
-	f.requireSignedOut(t, b, res, browser, cookieNamed(t, consent, "pear_session"))
+	f.requireSignedOut(t, b, res, browser, cookieNamed(t, consent, webui.SessionCookie))
 }
 
 func TestSessionSignOutOne(t *testing.T) {

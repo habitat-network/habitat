@@ -106,7 +106,7 @@ func TestKernelSessionCookieIsServerSide(t *testing.T) {
 	client := webtest.New(t, newBuiltUI(t))
 
 	res := client.Get(base + "/ui/login/test").AssertOK()
-	sess := res.Cookie("pear_session")
+	sess := res.Cookie(SessionCookie)
 	require.NotNil(t, sess)
 	require.Len(t, sess.Value, 40)
 	require.True(t, sess.HttpOnly)
@@ -127,7 +127,7 @@ func TestKernelRejectsCrossSitePost(t *testing.T) {
 
 func TestKernelGarbageSessionCookieStartsFresh(t *testing.T) {
 	for _, c := range []*http.Cookie{
-		{Name: "pear_session", Value: "not-a-real-id"},
+		{Name: SessionCookie, Value: "not-a-real-id"},
 		// The gorilla/sessions cookie pear set before it moved to Laravel
 		// sessions may still be in browsers.
 		{Name: "auth-session", Value: "MTcwMDAwMDAwMHxEdi1CQkFFQ180SUFBUkFCRUFBQV98"},
@@ -277,7 +277,7 @@ func TestKernelInvalidRedirectKeepsForwardedScheme(t *testing.T) {
 		WithoutRedirects()
 	client.Get("http://pear.example/ui/login/form?request=k").
 		AssertOK().
-		AssertCookiePresent("pear_session")
+		AssertCookiePresent(SessionCookie)
 
 	res := client.
 		WithHeader("X-Inertia", "true").
@@ -296,4 +296,55 @@ func TestNewRequiresSessions(t *testing.T) {
 	_, err := New(Options{PublicDir: builtPublicDir(t), Routes: testRoutes})
 
 	require.Error(t, err)
+}
+
+// Every response the Kernel writes for a routed path must refuse framing and
+// send no referrer, including those it builds outside the route's middleware.
+func TestEveryPageSendsSecurityHeaders(t *testing.T) {
+	u := newTestUI(t, Options{PublicDir: builtPublicDir(t), Routes: func(rt *routing.Router) {
+		testRoutes(rt)
+		rt.Get("/ui/login/redirect", func(*web.Request) *web.Response {
+			return web.Redirect("/ui/login/test").WithStatus(http.StatusSeeOther)
+		})
+	}})
+
+	for _, c := range []struct {
+		name   string
+		method string
+		path   string
+		status int
+	}{
+		{"page", http.MethodGet, "/ui/login/test", http.StatusOK},
+		{"redirect", http.MethodGet, "/ui/login/redirect", http.StatusSeeOther},
+		{"abort", http.MethodGet, "/ui/login/fail", http.StatusBadRequest},
+		{"csrf mismatch", http.MethodPost, "/ui/login/test", http.StatusForbidden},
+		{"method not allowed", http.MethodPut, "/ui/login/test", http.StatusMethodNotAllowed},
+		{"options", http.MethodOptions, "/ui/login/test", http.StatusOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(c.method, base+c.path, http.NoBody)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			res := httptest.NewRecorder()
+
+			u.ServeHTTP(res, req)
+
+			require.Equal(t, c.status, res.Code)
+			require.Equal(t, "frame-ancestors 'none'", res.Header().Get("Content-Security-Policy"))
+			require.Equal(t, "no-referrer", res.Header().Get("Referrer-Policy"))
+		})
+	}
+}
+
+// Browsers accept a __Host- cookie only if it is Secure, has Path=/ and names
+// no Domain, so a sibling subdomain can't plant one.
+func TestSessionCookieIsHostPrefixed(t *testing.T) {
+	sess := webtest.New(t, newBuiltUI(t)).Get(base + "/ui/login/test").
+		AssertOK().
+		Cookie("__Host-pear_session")
+
+	require.NotNil(t, sess)
+	require.Equal(t, "/", sess.Path)
+	require.True(t, sess.Secure)
+	require.True(t, sess.HttpOnly)
+	require.Empty(t, sess.Domain)
 }
