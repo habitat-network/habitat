@@ -18,10 +18,10 @@ const row = (key: string, users: string[] = [], through: string[] = []) => ({
   through,
 });
 
-function setup() {
+function setup(now?: () => number) {
   const sql = memorySql();
   const state = new GroupState(sql);
-  return { state, store: new GongStore(sql, state) };
+  return { state, store: new GongStore(sql, state, now) };
 }
 
 /** Applies what is listed, as the access lane does. */
@@ -289,6 +289,101 @@ describe("locations", () => {
     expect(store.childrenOf(CALL, ["p1", "p3"])).toEqual(["a"]);
     expect(store.idsIn("stats/1", CALL)).toEqual(["a", "b", "c"]);
     expect(store.idsIn("stats/1", "other")).toEqual([]);
+  });
+});
+
+describe("calls", () => {
+  const TRANSCRIPT = "network.habitat.connector.gong.transcript";
+  const DEC = { from: "2026-12-01T00:00:00Z", to: "2027-01-01T00:00:00Z" };
+  const call = (id: string, started = "2026-12-10T10:00:00Z") => ({ id, started, workspace: "1" });
+
+  /** A store where the call "a" was placed with its transcript, and its content read at 5. */
+  function placed() {
+    const { store } = setup(() => 5);
+    store.noteCalls([call("a")]);
+    for (const collection of [CALL, TRANSCRIPT]) {
+      const at = { collection, id: "a", key: "calls/1" };
+      store.willWrite([{ ...at, rkey: "a" }]);
+      store.wrote([{ ...at, hash: "h" }]);
+    }
+    store.gotTranscript(["a"]);
+    store.gotContent(["a"]);
+    return store;
+  }
+
+  it("say where a call is, and what was read of it", () => {
+    const store = placed();
+    store.noteCalls([call("b")]);
+    const a = { id: "a", key: "calls/1", transcript: true, contentAt: 5 };
+    expect(store.call(["b", "a", "unknown"])).toEqual([
+      a,
+      { id: "b", transcript: false, contentAt: 0 },
+    ]);
+    store.noteCalls([call("a", "2026-11-10T10:00:00Z")]);
+    expect(store.call(["a"])).toEqual([a]);
+    store.leavingSpace(["a"]);
+    expect(store.call(["a"])).toEqual([{ ...a, transcript: false, contentAt: 0 }]);
+    store.forgetCalls(["a"]);
+    expect(store.call(["a"])).toEqual([]);
+  });
+
+  it("count as not read while what is in the space is not known", () => {
+    const lost = placed();
+    lost.markMissing("calls/1");
+    expect(lost.call(["a"])).toMatchObject([{ transcript: false, contentAt: 0 }]);
+    const cut = placed();
+    cut.willDelete([{ collection: TRANSCRIPT, id: "a", key: "calls/1" }]);
+    expect(cut.call(["a"])).toMatchObject([{ transcript: false, contentAt: 0 }]);
+  });
+
+  it("have no space while they may be in two", () => {
+    const store = placed();
+    store.willWrite([{ collection: CALL, id: "a", key: "calls/2", rkey: "a" }]);
+    expect(store.call(["a"])[0]).not.toHaveProperty("key");
+  });
+
+  it("are unseen when known before the window began, in its range, and not listed since", () => {
+    const { store } = setup();
+    store.noteCalls([
+      call("last", "2027-01-01T00:00:00Z"),
+      call("first", "2026-12-01T01:00:00+01:00"),
+      call("before", "2026-12-01T00:30:00+01:00"),
+      call("listed"),
+      call("missed"),
+    ]);
+    const begun = store.beginWindow("month");
+    store.noteCalls([call("later"), call("listed")]);
+    store.sawCalls("month", ["listed"]);
+    store.sawCalls("all", ["missed"]);
+    expect(store.unseenCalls("month", DEC, begun)).toEqual(["first", "missed"]);
+    // Begun again, nothing was listed yet.
+    const again = store.beginWindow("month");
+    expect(store.unseenCalls("month", DEC, again)).toEqual(["first", "later", "listed", "missed"]);
+    // The other pass's window is its own.
+    expect(store.unseenCalls("all", DEC, begun)).toEqual(["first", "listed"]);
+  });
+
+  it("have a chosen date, first a year back, and how far back they were read", () => {
+    let now = Date.parse("2028-02-29T10:00:00Z");
+    const { store } = setup(() => now);
+    expect(store.backfilledTo()).toBeUndefined();
+    expect(store.since()).toBe("2027-03-01T10:00:00.000Z");
+    now += 1e9;
+    expect(store.since()).toBe("2027-03-01T10:00:00.000Z");
+    store.setSince("2026-01-02");
+    store.setBackfilledTo("2027-05-01T02:00:00+02:00");
+    expect(store.since()).toBe("2026-01-02T00:00:00.000Z");
+    expect(store.backfilledTo()).toBe("2027-05-01T00:00:00.000Z");
+    expect(() => store.setSince("soon")).toThrow(RangeError);
+    expect(store.since()).toBe("2026-01-02T00:00:00.000Z");
+  });
+
+  it("make a pass due, however often", () => {
+    const { store } = setup();
+    expect(store.due()).toEqual([]);
+    store.makeDue("scorecards");
+    store.makeDue("scorecards");
+    expect(store.due()).toEqual(["scorecards"]);
   });
 });
 

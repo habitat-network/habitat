@@ -395,7 +395,10 @@ describe("placeAll", () => {
       const t = setup();
       const out = await t.place(large("big", next), call("c", old));
       expect(out).toEqual({ tooLarge: [{ collection: CALL, id: "big" }] });
-      expect(warn.mock.calls).toEqual([[expect.any(String), { collection: CALL, id: "big" }]]);
+      const bytes = JSON.stringify({ id: "big", text: "", $type: CALL }).length + 1_000_000;
+      expect(warn.mock.calls).toEqual([
+        [expect.any(String), { collection: CALL, id: "big", bytes }],
+      ]);
       expect(t.copies("big")).toEqual([]);
       expect(t.store.locations(CALL, ["big"])).toEqual([]);
       expect(t.copies("c")).toEqual([await t.uri(old)]);

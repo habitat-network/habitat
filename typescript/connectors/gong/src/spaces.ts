@@ -379,7 +379,7 @@ export async function placeAll(
     const bytes = new TextEncoder().encode(json).length;
     const there = inPlace.get(nameOf({ collection, id }));
     if (bytes > MAX_RECORD_BYTES) {
-      console.warn("gong connector: record too large for pear", { collection, id });
+      console.warn("gong connector: record too large for pear", { collection, id, bytes });
       tooLarge.push({ collection, id });
       if (there) specs.set(key, spec);
       continue;

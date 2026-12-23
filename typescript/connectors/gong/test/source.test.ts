@@ -219,7 +219,7 @@ describe("asking by id", () => {
   it("returns the other transcripts when one is still being processed", async () => {
     const { gong, client, ids } = withCalls(50);
     gong.processing("125");
-    const transcripts = await client.transcripts(ids);
+    const { transcripts } = await client.transcripts(ids);
     expect(transcripts.map((t) => t.callId)).toEqual(ids.filter((id) => id !== "125"));
     expect(transcripts[0]!.transcript).toHaveLength(1);
     expect(gong.requests).toHaveLength(2);
@@ -248,7 +248,7 @@ describe("asking by id", () => {
   it("halves transcripts that are too large", async () => {
     const { gong, client, ids } = withCalls(4);
     gong.responseLimit = 500;
-    expect((await client.transcripts(ids)).map((t) => t.callId)).toEqual(ids);
+    expect((await client.transcripts(ids)).transcripts.map((t) => t.callId)).toEqual(ids);
     expect(asked(gong).slice(0, 2)).toEqual([ids, ["101", "102"]]);
   });
 
@@ -257,8 +257,10 @@ describe("asking by id", () => {
     const long = "word ".repeat(1000);
     gong.addCall({ id: "999", started: STARTED, primaryUserId: owner, transcript: long });
     gong.responseLimit = 1000;
-    const transcripts = await client.transcripts(["999", ...ids]);
+    const { transcripts, tooLarge } = await client.transcripts(["999", ...ids]);
     expect(transcripts.map((t) => t.callId)).toEqual(ids);
+    // Named, as one that is not ready is not.
+    expect(tooLarge).toEqual(["999"]);
   });
 
   it("reads a call that is too large alone without its content, never as gone", async () => {
@@ -278,7 +280,7 @@ describe("asking by id", () => {
     expect(await client.callsById(ids, false)).toHaveLength(120);
     expect(asked(gong).map((list) => list.length)).toEqual([100, 20]);
     gong.requests.length = 0;
-    expect(await client.transcripts(ids)).toHaveLength(120);
+    expect((await client.transcripts(ids)).transcripts).toHaveLength(120);
     expect(asked(gong).map((list) => list.length)).toEqual([50, 50, 20]);
     gong.requests.length = 0;
     const flows = Array.from({ length: 21 }, (_, i) => gong.addFlow({ name: `Flow ${i}` }));
@@ -290,7 +292,7 @@ describe("asking by id", () => {
     // Without ids Gong would answer with everything.
     const { gong, client } = withCalls(1);
     expect(await client.callsById([], true)).toEqual([]);
-    expect(await client.transcripts([])).toEqual([]);
+    expect(await client.transcripts([])).toEqual({ transcripts: [], tooLarge: [] });
     expect(await client.flowSteps([])).toEqual([]);
     expect(gong.requests).toEqual([]);
   });

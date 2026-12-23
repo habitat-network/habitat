@@ -97,6 +97,10 @@ export interface GongCall {
     isPrivate?: boolean;
   };
   parties?: { userId?: string; methods?: string[] }[];
+  // What content adds.
+  content?: unknown;
+  interaction?: unknown;
+  collaboration?: unknown;
 }
 
 export interface Transcript {
@@ -266,7 +270,10 @@ export class GongClient {
     });
   }
 
-  /** Those of the calls Gong has and has finished processing. */
+  /**
+   * Those of the calls Gong has and has finished processing. One whose content is too large to be
+   * returned comes without it, though content was asked for: never put it over a fuller record.
+   */
   async callsById(ids: string[], content: boolean): Promise<GongCall[]> {
     return this.byIds(ids, CALLS_BY_ID, {
       read: (some) =>
@@ -283,17 +290,22 @@ export class GongClient {
     });
   }
 
-  /** The transcripts that are ready, and small enough to be read. */
-  async transcripts(ids: string[]): Promise<Transcript[]> {
-    return this.byIds(ids, TRANSCRIPTS_BY_ID, {
+  /** The transcripts that are ready, and the ids of those too large to be read. */
+  async transcripts(ids: string[]): Promise<{ transcripts: Transcript[]; tooLarge: string[] }> {
+    const tooLarge: string[] = [];
+    const transcripts = await this.byIds<Transcript>(ids, TRANSCRIPTS_BY_ID, {
       read: (some) =>
         this.everyPage<Transcript>({
           path: "/v2/calls/transcript",
           list: "callTranscripts",
           body: { filter: { callIds: some } },
         }),
-      tooLarge: async () => [],
+      tooLarge: async (id) => {
+        tooLarge.push(id);
+        return [];
+      },
     });
+    return { transcripts, tooLarge };
   }
 
   /**

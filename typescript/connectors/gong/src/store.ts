@@ -1,5 +1,6 @@
 // GongStore: the connector's own tables, beside GroupState's in the group's database. They hold who
-// should read each space, and which space each record is in. Tables are prefixed gong_.
+// should read each space, which space each record is in, and the calls known. Tables are prefixed
+// gong_.
 //
 // A Durable Object binds at most 100 parameters a statement and holds at most 2 MB in a row, so
 // lists go in as one JSON parameter or a row at a time, and the people are split over rows.
@@ -7,7 +8,8 @@
 import type { Did, GroupState, Sql } from "@habitat-network/connector-sdk";
 
 import type { People } from "./access.ts";
-import type { Spec } from "./spaces.ts";
+import type { Range } from "./source.ts";
+import { NS, type Spec } from "./spaces.ts";
 
 const SCHEMA = [
   // The last People read, as JSON split over rows.
@@ -55,7 +57,30 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS gong_locations_key ON gong_locations (key, collection)`,
   `CREATE INDEX IF NOT EXISTS gong_locations_parent ON gong_locations (collection, parent)
      WHERE parent IS NOT NULL`,
+  // The calls Gong was seen to have. started is in ms; known is how many windows had begun when the
+  // call was first seen. transcript: it was read, though perhaps too large to keep. content_at:
+  // when its content was, in ms; 0 for never.
+  `CREATE TABLE IF NOT EXISTS gong_calls (
+    id TEXT PRIMARY KEY,
+    started INTEGER NOT NULL,
+    workspace TEXT NOT NULL,
+    known INTEGER NOT NULL,
+    transcript INTEGER NOT NULL DEFAULT 0,
+    content_at INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS gong_calls_started ON gong_calls (started)`,
+  // The calls listed so far in each pass's window.
+  `CREATE TABLE IF NOT EXISTS gong_seen (
+    pass TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (pass, id)
+  )`,
+  // Passes to run before their time.
+  `CREATE TABLE IF NOT EXISTS gong_due (pass TEXT PRIMARY KEY)`,
 ];
+
+const CALL = `${NS}.call`;
+const TRANSCRIPT = `${NS}.transcript`;
 
 /** Characters of the people's JSON in one row: under 2 MB, as the JSON is made ASCII first. */
 const PEOPLE_PART = 1_000_000;
@@ -81,6 +106,27 @@ export interface Copy {
   collection: string;
   id: string;
   key: string;
+}
+
+/** A call Gong was seen to have. */
+export interface KnownCall {
+  id: string;
+  /** The space it may be in; none when it is in no space, or may be in two. */
+  key?: string;
+  /** Its transcript is in the space, or is too large to keep: do not ask for it. */
+  transcript: boolean;
+  /**
+   * When its content was read, in ms. 0 when it never was, and when what the space holds of the call
+   * is not known: read it again. Set though there is no key, the call is too large to keep.
+   */
+  contentAt: number;
+}
+
+/** A date-time in ms; one that is none would be stored as null. */
+function msOf(iso: string): number {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) throw new RangeError("not a date-time");
+  return ms;
 }
 
 /** The same ids give the same text, whatever their order. */
@@ -410,15 +456,195 @@ export class GongStore {
       .map((r) => r.id);
   }
 
+  // ---- Calls --------------------------------------------------------------
+
+  /** Before a call is placed: whatever is in a space must be found again once Gong lacks it. */
+  noteCalls(rows: { id: string; started: string; workspace: string }[]): void {
+    const windows = this.counter("windows") ?? 0;
+    for (const { id, started, workspace } of rows) {
+      this.sql.exec(
+        `INSERT INTO gong_calls (id, started, workspace, known) VALUES (?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET
+           started = excluded.started, workspace = excluded.workspace`,
+        id,
+        msOf(started),
+        workspace,
+        windows,
+      );
+    }
+  }
+
+  /** Those of the calls that are known, by id. */
+  call(ids: string[]): KnownCall[] {
+    return this.sql
+      .exec<{ id: string; key: string | null; transcript: number; contentAt: number }>(
+        `WITH at AS (
+           SELECT id, collection, key, hash FROM gong_locations
+           WHERE collection IN (?, ?) AND id IN (SELECT value FROM json_each(?))
+         )
+         SELECT c.id,
+           (SELECT CASE WHEN count(*) = 1 THEN max(key) END FROM at
+             WHERE id = c.id AND collection = ?) AS key,
+           c.transcript AND NOT EXISTS (
+             SELECT 1 FROM at WHERE id = c.id AND collection = ? AND hash IS NULL
+           ) AS transcript,
+           CASE WHEN EXISTS (SELECT 1 FROM at WHERE id = c.id AND hash IS NULL)
+             THEN 0 ELSE c.content_at END AS contentAt
+         FROM gong_calls c WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY c.id`,
+        CALL,
+        TRANSCRIPT,
+        JSON.stringify(ids),
+        CALL,
+        TRANSCRIPT,
+        JSON.stringify(ids),
+      )
+      .map(({ id, key, transcript, contentAt }) => ({
+        id,
+        ...(key !== null && { key }),
+        transcript: transcript === 1,
+        contentAt,
+      }));
+  }
+
+  /** The transcripts were read, and placed or found too large. */
+  gotTranscript(ids: string[]): void {
+    this.sql.exec(
+      "UPDATE gong_calls SET transcript = 1 WHERE id IN (SELECT value FROM json_each(?))",
+      JSON.stringify(ids),
+    );
+  }
+
+  /** The calls' content was read, and all that was to be placed of them has been. */
+  gotContent(ids: string[]): void {
+    this.sql.exec(
+      "UPDATE gong_calls SET content_at = ? WHERE id IN (SELECT value FROM json_each(?))",
+      this.now(),
+      JSON.stringify(ids),
+    );
+  }
+
+  /** Before the calls are taken out of a space: their content and transcripts are to be read again. */
+  leavingSpace(ids: string[]): void {
+    this.sql.exec(
+      `UPDATE gong_calls SET transcript = 0, content_at = 0
+       WHERE id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(ids),
+    );
+  }
+
+  /** Once nothing of the calls is in any space. */
+  forgetCalls(ids: string[]): void {
+    this.sql.exec(
+      "DELETE FROM gong_calls WHERE id IN (SELECT value FROM json_each(?))",
+      JSON.stringify(ids),
+    );
+  }
+
+  /** Begins listing a window; what the pass saw before does not count. For unseenCalls. */
+  beginWindow(pass: string): number {
+    this.sql.exec("DELETE FROM gong_seen WHERE pass = ?", pass);
+    return this.count("windows");
+  }
+
+  sawCalls(pass: string, ids: string[]): void {
+    this.sql.exec(
+      `INSERT INTO gong_seen (pass, id) SELECT ?, value FROM json_each(?) WHERE true
+       ON CONFLICT DO NOTHING`,
+      pass,
+      JSON.stringify(ids),
+    );
+  }
+
+  /**
+   * The calls that started in the range, were known before the window began, and were not seen in
+   * it. Known only since, a call may have been added where the listing had already passed.
+   */
+  unseenCalls(pass: string, range: Range, begun: number): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM gong_calls c WHERE started >= ? AND started < ? AND known < ?
+           AND NOT EXISTS (SELECT 1 FROM gong_seen s WHERE s.pass = ? AND s.id = c.id)
+         ORDER BY started, id`,
+        msOf(range.from),
+        msOf(range.to),
+        begun,
+        pass,
+      )
+      .map((r) => r.id);
+  }
+
+  /** How far back calls are wanted: a year before this was first asked, unless set. */
+  since(): string {
+    let since = this.counter("since");
+    if (since === undefined) {
+      const date = new Date(this.now());
+      date.setUTCFullYear(date.getUTCFullYear() - 1);
+      since = date.getTime();
+      this.setCounter("since", since);
+    }
+    return new Date(since).toISOString();
+  }
+
+  setSince(iso: string): void {
+    this.setCounter("since", msOf(iso));
+  }
+
+  /** Every call since then was read once, up to when the first sync began. */
+  backfilledTo(): string | undefined {
+    const to = this.counter("backfilledTo");
+    return to === undefined ? undefined : new Date(to).toISOString();
+  }
+
+  setBackfilledTo(iso: string): void {
+    this.setCounter("backfilledTo", msOf(iso));
+  }
+
+  // ---- Passes -------------------------------------------------------------
+
+  /** The pass is to run before its time. */
+  makeDue(pass: string): void {
+    this.sql.exec("INSERT INTO gong_due (pass) VALUES (?) ON CONFLICT DO NOTHING", pass);
+  }
+
+  /** The passes made due. */
+  due(): string[] {
+    return this.sql
+      .exec<{ pass: string }>("SELECT pass FROM gong_due ORDER BY pass")
+      .map((r) => r.pass);
+  }
+
+  // ---- Counters -----------------------------------------------------------
+
   /**
    * Counts over all spaces, never per space: a space deleted and made again must not get a version
    * that an apply still running for the old one would report as applied.
    */
   private nextVersion(): number {
+    return this.count("version");
+  }
+
+  private count(name: string): number {
     return this.sql.exec<{ value: number }>(
-      `INSERT INTO gong_counters (name, value) VALUES ('version', 1)
+      `INSERT INTO gong_counters (name, value) VALUES (?, 1)
        ON CONFLICT (name) DO UPDATE SET value = value + 1 RETURNING value`,
+      name,
     )[0]!.value;
+  }
+
+  private counter(name: string): number | undefined {
+    return this.sql.exec<{ value: number }>(
+      "SELECT value FROM gong_counters WHERE name = ?",
+      name,
+    )[0]?.value;
+  }
+
+  private setCounter(name: string, value: number): void {
+    this.sql.exec(
+      `INSERT INTO gong_counters (name, value) VALUES (?, ?)
+       ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
+      name,
+      value,
+    );
   }
 }
 
@@ -458,6 +684,21 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   deleted: true,
   childrenOf: true,
   idsIn: true,
+  noteCalls: true,
+  call: true,
+  gotTranscript: true,
+  gotContent: true,
+  leavingSpace: true,
+  forgetCalls: true,
+  beginWindow: true,
+  sawCalls: true,
+  unseenCalls: true,
+  since: true,
+  setSince: true,
+  backfilledTo: true,
+  setBackfilledTo: true,
+  makeDue: true,
+  due: true,
 };
 
 /** Runs one method by name; a name that is not a store method is refused. */
