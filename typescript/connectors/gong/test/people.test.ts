@@ -1,0 +1,623 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  MEMBER_EMAIL_COLLECTION,
+  METADATA_SPACE_TYPE,
+  RateLimited,
+  type AccessPear,
+  type Did,
+} from "@habitat-network/connector-sdk";
+import { Harness, memorySql } from "@habitat-network/connector-testkit";
+
+import { Rules } from "../src/access.ts";
+import { createGongConnector, identitiesSet, type GongBody } from "../src/handlers.ts";
+import {
+  desiredReaders,
+  IS_MEMBERSPACE,
+  placeAll,
+  removeAll,
+  spaceKey,
+  spaceOf,
+  type CallsSpec,
+  type Spec,
+} from "../src/spaces.ts";
+import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
+import { FakeGong } from "../src/testing/fake-gong.ts";
+
+const NS = "network.habitat.connector.gong";
+const CALL = `${NS}.call`;
+const did = (user: string) => `did:plc:${user}` as Did;
+const dids = (...users: string[]) => users.map(did);
+const access = (permissionLevel: string) => ({ permissionLevel, teamLeadIds: [] });
+const levels = (level: string) => ({
+  callsAccess: access(level),
+  coachingAccess: access(level),
+  insightsAccess: access(level),
+});
+const USERS = "/v2/permission-profile/users";
+
+/**
+ * vp over m1 over r1 and r2; m2 reports to nobody; "all" sees everything. All have a profile in
+ * Main ("W1"); r1 has one in "W2" too.
+ */
+function company() {
+  const gong = new FakeGong();
+  gong.workspaces.length = 0;
+  gong.addWorkspace({ id: "W1", name: "Main" });
+  gong.addWorkspace({ id: "W2", name: "West" });
+  const user = (id: string, managerId?: string) =>
+    gong.addUser({ id, emailAddress: `${id}@example.com`, managerId });
+  user("vp");
+  user("m1", "vp");
+  user("m2");
+  user("r1", "m1");
+  user("r2", "m1");
+  user("all");
+  gong.addProfile({ id: "P1", ...levels("report-to-them"), userIds: ["vp", "m1", "m2"] });
+  gong.addProfile({ id: "P2", ...levels("own"), userIds: ["r1", "r2"] });
+  gong.addProfile({ id: "P3", ...levels("all"), userIds: ["all"] });
+  gong.addProfile({ id: "P4", ...levels("own"), workspaceId: "W2", userIds: ["r1"] });
+  return gong;
+}
+
+interface Order {
+  shuffle?: boolean;
+  seed?: number;
+}
+
+const harnesses: Harness<GongBody>[] = [];
+afterEach(() => {
+  for (const h of harnesses.splice(0)) expect(h.violations).toEqual([]);
+});
+
+function setup(order: Order = {}, gong = company()) {
+  const sql = memorySql();
+  /** Runs before each request, and may answer it. */
+  let onRequest: (path: string) => Response | void = () => {};
+  /** Runs before each of the connector's store calls. */
+  let onStore: (method: string, args: unknown[]) => void = () => {};
+  const base = gong.source();
+  const asyncStore = storeVia(async (method, args) => {
+    onStore(method, args);
+    return callStore(store, method, structuredClone(args));
+  });
+  const connector = createGongConnector({ store: () => asyncStore });
+  const h = new Harness<GongBody>(connector, {
+    ...order,
+    sql,
+    group: "did:plc:group",
+    // A failure stays one: each test says when to try again.
+    maxAttempts: 1,
+    source: async (path, init) => onRequest(path) ?? base(path, init),
+  });
+  harnesses.push(h);
+  const store = new GongStore(sql, h.state);
+  h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
+
+  const readers = async (spec: Spec) =>
+    h.pear.effectiveReaders(spaceOf(h.group, await spaceKey(spec)));
+  return {
+    gong,
+    h,
+    store,
+    connector,
+    readers,
+    onRequest: (f: typeof onRequest) => (onRequest = f),
+    onStore: (f: typeof onStore) => (onStore = f),
+    user: (id: string) => gong.users.find((u) => u.id === id)!,
+    profile: (id: string) => gong.profiles.find((p) => p.id === id)!,
+    /** Runs a tick and all it queues. */
+    async tick() {
+      h.enqueue("content", { t: "tick" });
+      await h.drain();
+    },
+    /** A tick whose queued work is lost. */
+    async crashedTick() {
+      await connector.handleContent(h.context("content"), { t: "tick" }).catch(() => {});
+      h.queues.access.length = 0;
+    },
+    /** Puts a record in each space, and applies its readers. */
+    async place(...specs: Spec[]) {
+      const items = await Promise.all(
+        specs.map(async (spec) => {
+          const id = (await spaceKey(spec)).replace("/", ":");
+          return { collection: CALL, id, spec, value: { id } };
+        }),
+      );
+      const rules = new Rules(store.people()!);
+      await placeAll(h.context("content"), asyncGongStore(store), rules, items);
+      h.enqueue("access", { t: "apply", keys: store.toApply(1000) });
+      await h.drain();
+    },
+    /** Every space's readers in pear are those the stored people give it. */
+    async expectApplied() {
+      expect(h.failures).toEqual([]);
+      expect(store.toApply(1000)).toEqual([]);
+      expect(store.waiting()).toBe(false);
+      const rules = new Rules(store.people()!);
+      for (const kind of Object.keys(IS_MEMBERSPACE) as Spec["kind"][]) {
+        for (const { key, spec } of store.spaces(kind)) {
+          const want = await desiredReaders(rules, spec);
+          const through = want.through.flatMap((k) =>
+            h.pear.effectiveReaders(spaceOf(h.group, k)),
+          );
+          const all = [...new Set([...dids(...want.users), ...through])].sort();
+          expect(h.pear.effectiveReaders(spaceOf(h.group, key)), key).toEqual(all);
+        }
+      }
+    },
+  };
+}
+
+const calls = (people: string[], isPrivate = false): CallsSpec => ({
+  kind: "calls",
+  workspace: "W1",
+  private: isPrivate,
+  people,
+});
+const stats = (user: string): Spec => ({ kind: "stats", user });
+const coverage = (user: string): Spec => ({ kind: "coverage", workspace: "W1", user });
+const EVERY_KIND: Spec[] = [
+  calls(["r1"]),
+  calls(["r1", "r2"], true),
+  { kind: "scorecards", call: calls(["r1"]), readers: "call" },
+  { kind: "scorecards", call: calls(["r1", "r2"], true), readers: "call" },
+  { kind: "scorecards", call: calls(["r1"]), readers: "managers", user: "r1" },
+  stats("r2"),
+  { kind: "coachings", workspace: "W1", people: ["m1", "r1", "r2"] },
+  { kind: "tasks", user: "r1" },
+  { kind: "catalog", workspace: "W1" },
+  { kind: "catalog", workspace: null },
+];
+
+const ORDERS: [string, Order][] = [
+  ["in order", {}],
+  ...[1, 2, 3, 4, 5].map((seed): [string, Order] => [`seed ${seed}`, { shuffle: true, seed }]),
+];
+
+describe.each(ORDERS)("readers, %s", (_, order) => {
+  it("keeps the last readers when reading profiles fails halfway", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    await t.expectApplied();
+    const [before, people] = [await t.readers(calls(["r1"])), t.store.people()];
+    expect(before).toEqual(dids("all", "m1", "r1", "vp"));
+
+    for (const profile of t.gong.profiles) Object.assign(profile, levels("none"));
+    let reads = 0;
+    t.onRequest((path) => {
+      if (path.startsWith(USERS) && ++reads === 3) return new Response("{}", { status: 500 });
+    });
+    await t.tick();
+    expect(reads).toBe(3);
+    expect(t.h.failures.splice(0)).toHaveLength(1);
+    expect(t.store.people()).toEqual(people);
+    expect(await t.readers(calls(["r1"]))).toEqual(before);
+    await t.expectApplied();
+
+    await t.tick();
+    expect(await t.readers(calls(["r1"]))).toEqual([]);
+    await t.expectApplied();
+  });
+
+  it("gives a new manager their reports' calls without moving a call", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    t.h.pear.calls.length = 0;
+    t.user("r1").managerId = "m2";
+    await t.tick();
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m2", "r1"));
+    const methods = t.h.pear.calls.map((c) => c.method);
+    expect(methods).not.toContain("putRecords");
+    expect(methods).not.toContain("deleteRecords");
+    await t.expectApplied();
+  });
+
+  it("closes calls to someone whose profile becomes none", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    Object.assign(t.profile("P3"), levels("none"));
+    await t.tick();
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("m1", "r1", "vp"));
+    await t.expectApplied();
+  });
+
+  it("closes a private call to an attendee who is deactivated", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    const call = calls(["r1", "r2"], true);
+    const scorecard: Spec = { kind: "scorecards", call, readers: "call" };
+    expect(await t.readers(call)).toEqual(dids("r1", "r2"));
+    t.user("r2").active = false;
+    await t.tick();
+    expect(await t.readers(call)).toEqual(dids("r1"));
+    expect(await t.readers(scorecard)).toEqual(dids("r1"));
+    await t.expectApplied();
+  });
+
+  it("links active Gong users to members by email, without asking Gong", async () => {
+    const t = setup(order);
+    t.h.state.setIdentities({});
+    t.user("r2").active = false;
+    const emails = await t.h.pear.createClosedSpace(METADATA_SPACE_TYPE, "self");
+    const record = (user: string, email: string) => ({
+      collection: MEMBER_EMAIL_COLLECTION,
+      rkey: did(user),
+      value: { email },
+    });
+    await t.h.pear.putRecords(emails, [
+      record("r1", "R1@example.com"),
+      record("r2", "r2@example.com"),
+    ]);
+    await t.tick();
+    expect(t.h.state.identities()).toEqual({ r1: did("r1") });
+
+    await t.place(...EVERY_KIND);
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("r1"));
+    await t.h.pear.putRecords(emails, [record("m1", "m1@example.com")]);
+    t.gong.requests.length = 0;
+    t.h.enqueue("access", { t: "identities.match" });
+    await t.h.drain();
+    expect(t.h.state.identities()).toEqual({ m1: did("m1"), r1: did("r1") });
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("m1", "r1"));
+    expect(t.gong.requests).toEqual([]);
+    expect(t.h.failures).toEqual([]);
+  });
+
+  it("closes spaces to a member who is no longer linked", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    const { m1: _, ...rest } = t.h.state.identities();
+    for (const { lane, body } of identitiesSet(rest)) t.h.enqueue(lane, body);
+    await t.h.drain();
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "r1", "vp"));
+    expect(t.store.toApply(10)).toEqual([]);
+    expect(t.h.failures).toEqual([]);
+  });
+
+  it("applies a changed link whose queued apply was lost", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    const { m1: _, ...rest } = t.h.state.identities();
+    const [work] = identitiesSet(rest);
+    await t.connector.handleAccess(t.h.context("access"), work!.body);
+    t.h.queues.access.length = 0;
+    expect(t.store.waiting()).toBe(true);
+    await t.tick();
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "r1", "vp"));
+    expect(t.store.waiting()).toBe(false);
+  });
+
+  it("applies readers a crash left unapplied", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    t.user("r1").managerId = "m2";
+    await t.crashedTick();
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m1", "r1", "vp"));
+    expect(t.store.waiting()).toBe(true);
+    await t.tick();
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m2", "r1"));
+    await t.expectApplied();
+  });
+
+  it("ignores an apply for a space deleted meanwhile", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(stats("r2"));
+    const key = await spaceKey(stats("r2"));
+    t.h.enqueue("access", { t: "apply", keys: [key] });
+    const id = key.replace("/", ":");
+    await removeAll(t.h.context("content"), asyncGongStore(t.store), CALL, [id]);
+    await t.h.drain();
+    expect(t.h.failures).toEqual([]);
+    expect(t.h.pear.spaces.has(spaceOf(t.h.group, key))).toBe(false);
+    await t.expectApplied();
+  });
+
+  it("finishes setting readers after a crash, though Gong no longer answers", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    for (const profile of t.gong.profiles) Object.assign(profile, levels("none"));
+    let sets = 0;
+    t.onStore((method) => {
+      if (method === "setReaders" && ++sets === 2) throw new Error("crash");
+    });
+    await t.crashedTick();
+    expect(sets).toBe(2);
+    expect(t.store.waiting()).toBe(true);
+    expect(t.store.recomputeOwed()).toBe(true);
+    expect(await t.readers(stats("r2"))).toEqual(dids("all", "m1", "r2", "vp"));
+
+    t.onRequest(() => new Response("{}", { status: 500 }));
+    await t.tick();
+    expect(t.h.failures.splice(0)).toHaveLength(1);
+    for (const spec of EVERY_KIND.slice(0, 7)) expect(await t.readers(spec)).toEqual([]);
+    await t.expectApplied();
+  });
+
+  it("makes a lost coverage space again, though no call changes", async () => {
+    const t = setup(order);
+    await t.tick();
+    await t.place(...EVERY_KIND);
+    const lost = await spaceKey(coverage("r1"));
+    await t.h.pear.deleteSpace(spaceOf(t.h.group, lost));
+    t.user("r1").managerId = "m2";
+    await t.tick();
+    expect(t.h.failures).toEqual([]);
+    expect(t.store.knownSpaces([lost])).toEqual([]);
+    expect(t.store.waiting()).toBe(false);
+    await t.tick();
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m2", "r1"));
+    await t.expectApplied();
+  });
+});
+
+describe("a user missed while profiles are read", () => {
+  it("keeps their statistics closed for one pass, and no longer", async () => {
+    const t = setup();
+    await t.tick();
+    await t.place(stats("r1"));
+    // "all" covers r1 in W1, but nobody else does in W2.
+    expect(await t.readers(stats("r1"))).toEqual(dids("r1"));
+    t.profile("P4").userIds = [];
+    await t.tick();
+    expect(await t.readers(stats("r1"))).toEqual([]);
+    const none = { level: "none", teamLeadIds: [] };
+    expect(t.store.people()!.profiles.filter((p) => p.workspace === "W2")).toEqual([
+      expect.objectContaining({ id: "P4", userIds: [] }),
+      {
+        id: "missed",
+        workspace: "W2",
+        userIds: ["r1"],
+        access: { calls: none, coaching: none, insights: none },
+      },
+    ]);
+    await t.tick();
+    expect(t.store.people()!.profiles.map((p) => p.id)).toEqual(["P1", "P2", "P3", "P4"]);
+    expect(await t.readers(stats("r1"))).toEqual(dids("all", "m1", "r1", "vp"));
+    await t.expectApplied();
+  });
+
+  it("changes nothing for one found again in the next pass", async () => {
+    const t = setup();
+    await t.tick();
+    await t.place(stats("r1"));
+    t.profile("P4").userIds = [];
+    await t.tick();
+    t.profile("P4").userIds = ["r1"];
+    await t.tick();
+    expect(t.store.people()!.profiles.map((p) => p.id)).toEqual(["P1", "P2", "P3", "P4"]);
+    expect(await t.readers(stats("r1"))).toEqual(dids("r1"));
+  });
+
+  it("holds when the workspace itself is no longer listed", async () => {
+    const t = setup();
+    await t.tick();
+    await t.place(stats("r1"));
+    t.gong.workspaces.pop();
+    await t.tick();
+    expect(await t.readers(stats("r1"))).toEqual([]);
+  });
+
+  it("does not count one moved to another profile there", async () => {
+    const t = setup();
+    await t.tick();
+    t.profile("P2").userIds = ["r2"];
+    t.profile("P1").userIds.push("r1");
+    await t.tick();
+    expect(t.store.people()!.profiles.map((p) => p.id)).toEqual(["P1", "P2", "P3", "P4"]);
+  });
+});
+
+describe("a page a profile does not open", () => {
+  const accessOf = async (fields: Record<string, unknown>) => {
+    const t = setup();
+    Object.assign(t.profile("P3"), fields);
+    await t.tick();
+    const { calls, coaching, insights } = t.store
+      .people()!
+      .profiles.find((p) => p.id === "P3")!.access;
+    return [calls.level, coaching.level, insights.level];
+  };
+
+  it.each([
+    [{}, ["all", "all", "all"]],
+    [{ coaching: false }, ["all", "none", "all"]],
+    [{ coaching: undefined }, ["all", "none", "all"]],
+    [{ coaching: "true" }, ["all", "none", "all"]],
+    [{ teamStats: false }, ["all", "all", "none"]],
+    [{ teamStats: undefined }, ["all", "all", "none"]],
+    [{ activity: false }, ["all", "all", "none"]],
+    [{ activity: undefined }, ["all", "all", "none"]],
+    [{ callsAndSearch: false }, ["all", "all", "all"]],
+    [{ callsAndSearch: undefined }, ["all", "all", "all"]],
+  ])("%j leaves calls, coaching and insights at %j", async (fields, want) => {
+    expect(await accessOf(fields)).toEqual(want);
+  });
+
+  it("gives no team leads either", async () => {
+    const t = setup();
+    Object.assign(t.profile("P2"), {
+      coaching: false,
+      teamStats: false,
+      coachingAccess: { permissionLevel: "own", teamLeadIds: ["m1"] },
+      insightsAccess: { permissionLevel: "own", teamLeadIds: ["m1"] },
+    });
+    await t.tick();
+    const { access } = t.store.people()!.profiles.find((p) => p.id === "P2")!;
+    expect([access.coaching.teamLeadIds, access.insights.teamLeadIds]).toEqual([[], []]);
+  });
+});
+
+describe("a profile Gong refuses", () => {
+  const usersOf = (id: string) => `${USERS}?profileId=${id}`;
+
+  it("is left out when it was deleted since the profiles were listed", async () => {
+    const t = setup();
+    await t.tick();
+    await t.place(calls(["r1"]));
+    t.onRequest((path) => {
+      const at = t.gong.profiles.findIndex((p) => p.id === "P3");
+      if (path === usersOf("P3") && at >= 0) t.gong.profiles.splice(at, 1);
+    });
+    await t.tick();
+    expect(t.h.failures).toEqual([]);
+    expect(t.store.people()!.profiles.map((p) => p.id)).toEqual(["P1", "P2", "P4", "missed"]);
+    expect(await t.readers(calls(["r1"]))).toEqual(dids("m1", "r1", "vp"));
+  });
+
+  it("fails the pass when it is still listed and still refused", async () => {
+    const t = setup();
+    await t.tick();
+    const people = t.store.people();
+    t.user("r1").managerId = "m2";
+    let refused = 0;
+    t.onRequest((path) => {
+      if (path !== usersOf("P3")) return;
+      refused++;
+      return new Response(JSON.stringify({ errors: ["Unauthorized"] }), { status: 401 });
+    });
+    await t.tick();
+    expect(refused).toBe(2);
+    expect(t.h.failures).toMatchObject([{ error: { name: "GongRefused", status: 401 } }]);
+    expect(t.store.people()).toEqual(people);
+  });
+
+  it("fails the pass at a second one, in whichever workspace", async () => {
+    const t = setup();
+    await t.tick();
+    const people = t.store.people();
+    t.onRequest((path) => {
+      const at = t.gong.profiles.findIndex((p) => path === usersOf(p.id));
+      if (at >= 0 && ["P3", "P4"].includes(t.gong.profiles[at]!.id)) t.gong.profiles.splice(at, 1);
+    });
+    await t.tick();
+    expect(t.h.failures).toMatchObject([{ error: { status: 401 } }]);
+    expect(t.store.people()).toEqual(people);
+    await t.tick();
+    expect(t.h.failures).toHaveLength(1);
+  });
+
+  it("lists the profiles again only for a 401", async () => {
+    const t = setup();
+    t.onRequest((path) => {
+      if (path.startsWith(USERS)) return new Response("{}", { status: 403 });
+    });
+    await t.tick();
+    expect(t.h.failures).toMatchObject([{ error: { status: 403 } }]);
+    expect(t.gong.requests.filter((r) => r.path.includes("all-permission"))).toHaveLength(1);
+  });
+});
+
+describe("reading people", () => {
+  it("reads every page of users, and takes a user not said to be active as inactive", async () => {
+    const t = setup();
+    t.gong.pageSize = 2;
+    Object.assign(t.user("vp"), { active: undefined, managerId: null, emailAddress: null });
+    await t.tick();
+    const { persons, workspaces } = t.store.people()!;
+    expect(persons.map((p) => p.id)).toEqual(["vp", "m1", "m2", "r1", "r2", "all"]);
+    expect(persons.slice(0, 2)).toEqual([
+      { id: "vp", active: false },
+      { id: "m1", email: "m1@example.com", active: true, managerId: "vp" },
+    ]);
+    expect(workspaces).toEqual(["W1", "W2"]);
+  });
+
+  it("sends the store no more at once than it takes, however many readers", async () => {
+    const gong = company();
+    const ids = Array.from({ length: 60 }, (_, i) => `${i}-`.padEnd(1500, "x"));
+    for (const id of ids) gong.addUser({ id, emailAddress: `${id.slice(0, 5)}@example.com` });
+    gong.addProfile({ id: "P5", ...levels("all"), userIds: ids });
+    const t = setup({}, gong);
+    t.store.addSpaces(
+      ids.map((user, i) => {
+        return { key: `coverage/${i}`, spec: coverage(user), users: [], through: [] };
+      }),
+    );
+    const sizes: number[] = [];
+    t.onStore((method, args) => {
+      if (method === "setReaders") sizes.push(JSON.stringify(args[0]).length);
+    });
+    await t.crashedTick();
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...sizes)).toBeLessThan(4_100_000);
+    expect(t.store.recomputeOwed()).toBe(false);
+  });
+});
+
+describe("apply", () => {
+  /** A company with two spaces whose changed readers are not applied, and an access context. */
+  async function changed(pear: Partial<AccessPear>) {
+    const t = setup();
+    await t.tick();
+    await t.place(stats("r1"), stats("r2"));
+    for (const profile of t.gong.profiles) Object.assign(profile, levels("none"));
+    await t.crashedTick();
+    const keys = t.store.toApply(10);
+    expect(keys).toEqual(["stats/r1", "stats/r2"]);
+    const ctx = t.h.context("access");
+    const run = () =>
+      t.connector.handleAccess({ ...ctx, pear: { ...ctx.pear, ...pear } }, { t: "apply", keys });
+    return { ...t, ctx, run };
+  }
+
+  it("does not say readers are applied when a newer apply had claimed them", async () => {
+    // The newer one may still have failed: it says so itself when it has not.
+    const t = await changed({ setMembers: async () => false });
+    await t.run();
+    expect(t.store.toApply(10)).toEqual(["stats/r1", "stats/r2"]);
+  });
+
+  it("applies the rest when one space fails, and then fails", async () => {
+    const limited = new RateLimited(5);
+    const t = await changed({
+      setMembers: async (space, readers, guard) => {
+        if (space.endsWith("/r1")) throw limited;
+        return t.ctx.pear.setMembers(space, readers, guard);
+      },
+    });
+    await expect(t.run()).rejects.toBe(limited);
+    expect(t.store.toApply(10)).toEqual(["stats/r1"]);
+    expect(await t.readers(stats("r2"))).toEqual([]);
+  });
+
+  it("does not forget a space made again while its apply found it missing", async () => {
+    const t = await changed({
+      setMembers: async (space, readers, guard) => {
+        const row = t.store.spaces("stats").find(({ key }) => space.endsWith(key.slice(6)))!;
+        const uri = spaceOf(t.h.group, row.key);
+        await t.h.pear.deleteSpace(uri);
+        try {
+          return await t.ctx.pear.setMembers(space, readers, guard);
+        } finally {
+          await t.h.pear.createClosedSpace(`${NS}.stats`, row.key.slice(6));
+          t.store.addSpaces([{ ...row, users: [], through: [] }]);
+        }
+      },
+    });
+    await t.run();
+    expect(t.store.toApply(10)).toEqual(["stats/r1", "stats/r2"]);
+  });
+
+  it("is queued for at most 25 spaces a message", async () => {
+    const t = setup();
+    const users = Array.from({ length: 60 }, (_, i) => `u${String(i).padStart(2, "0")}`);
+    t.store.addSpaces(
+      users.map((u) => ({ key: `stats/${u}`, spec: stats(u), users: [], through: [] })),
+    );
+    await t.connector.handleContent(t.h.context("content"), { t: "tick" });
+    const bodies = t.h.queues.access.map((m) => m.body as GongBody);
+    const keys = bodies.flatMap((b) => (b.t === "apply" ? [b.keys] : []));
+    expect(keys.map((k) => k.length)).toEqual([25, 25, 10]);
+    expect(keys.flat()).toEqual(users.map((u) => `stats/${u}`));
+  });
+});

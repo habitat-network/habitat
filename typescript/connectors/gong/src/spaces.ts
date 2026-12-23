@@ -286,8 +286,11 @@ async function deleteEmptySpaces(
   }
 }
 
-/** Makes the spaces that do not exist, with no readers, and records who should read them. */
-async function createMissing(
+/**
+ * Makes the spaces that do not exist, those they read through included, with no readers, and
+ * records who should read them.
+ */
+export async function createMissing(
   ctx: GroupContext<"content">,
   store: AsyncGongStore,
   rules: Rules,

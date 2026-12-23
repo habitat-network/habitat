@@ -177,10 +177,20 @@ export class FakeGong {
     return id;
   }
 
-  /** In the first workspace unless told otherwise. */
+  /** In the first workspace, with every page open, unless told otherwise. */
   addProfile(p: Partial<FakeProfile>): string {
     const id = p.id ?? this.newId();
-    this.profiles.push({ name: `Profile ${id}`, workspaceId: this.main(), userIds: [], ...p, id });
+    this.profiles.push({
+      name: `Profile ${id}`,
+      workspaceId: this.main(),
+      userIds: [],
+      callsAndSearch: true,
+      coaching: true,
+      teamStats: true,
+      activity: true,
+      ...p,
+      id,
+    });
     return id;
   }
 

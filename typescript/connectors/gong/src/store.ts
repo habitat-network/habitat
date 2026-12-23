@@ -102,7 +102,12 @@ export class GongStore {
     return JSON.parse(parts.map((p) => p.json).join("")) as People;
   }
 
+  /** Also owes the readers of every space: they were worked out from the people before. */
   setPeople(p: People): void {
+    this.sql.exec(
+      `INSERT INTO gong_counters (name, value) VALUES ('recompute', 1)
+       ON CONFLICT (name) DO UPDATE SET value = 1`,
+    );
     const json = JSON.stringify(p).replace(
       /[^\x00-\x7f]/g,
       (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -115,6 +120,26 @@ export class GongStore {
         json.slice(at, at + PEOPLE_PART),
       );
     }
+  }
+
+  /** Whether the people changed and not every space has had its readers worked out since. */
+  recomputeOwed(): boolean {
+    return this.sql.exec("SELECT 1 FROM gong_counters WHERE name = 'recompute'").length > 0;
+  }
+
+  /** Every space's readers are those the people give it. */
+  recomputed(): void {
+    this.sql.exec("DELETE FROM gong_counters WHERE name = 'recompute'");
+  }
+
+  /**
+   * Whether someone who should no longer read a space may still: readers are owed, or pear has
+   * older ones than the store. Write no content then, or they could read what is new. A space pear
+   * was never given readers for does not count, as nobody reads it.
+   */
+  waiting(): boolean {
+    const older = "SELECT 1 FROM gong_spaces WHERE version > applied AND applied > 0 LIMIT 1";
+    return this.recomputeOwed() || this.sql.exec(older).length > 0;
   }
 
   // ---- Spaces and their readers -------------------------------------------
@@ -252,8 +277,10 @@ export class GongStore {
   /**
    * Forgets a space, a coverage space too, that pear turned out not to have: someone else deleted
    * it, and what was in it. So the next placement makes it again and writes its records again.
+   * With a version, only if the space is still at it: a later one may be of a space made since.
    */
-  lost(key: string): void {
+  lost(key: string, version?: number): void {
+    if (version !== undefined && this.readers(key)?.version !== version) return;
     this.sql.exec("DELETE FROM gong_spaces WHERE key = ?", key);
     this.sql.exec("UPDATE gong_locations SET hash = NULL WHERE key = ?", key);
     this.state.dropStaged(key);
@@ -382,6 +409,9 @@ export type AsyncGongStore = {
 const METHODS: Record<keyof AsyncGongStore, true> = {
   people: true,
   setPeople: true,
+  recomputeOwed: true,
+  recomputed: true,
+  waiting: true,
   addSpaces: true,
   setReaders: true,
   spaces: true,

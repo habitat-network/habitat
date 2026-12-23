@@ -190,12 +190,55 @@ describe("spaces", () => {
     expect(store.knownSpaces(["coverage/1:2"])).toEqual([]);
   });
 
+  it("stay when they changed since the version that was found missing", () => {
+    const { store } = setup();
+    store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
+    const { version } = store.readers("stats/1")!;
+    store.setReaders([row("stats/1", ["2"])]);
+    store.lost("stats/1", version);
+    expect(store.readers("stats/1")).toBeDefined();
+    store.lost("stats/1", store.readers("stats/1")!.version);
+    expect(store.readers("stats/1")).toBeUndefined();
+  });
+
   it("never drops a coverage space", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("coverage/1:2"), spec: coverage("2") }]);
     expect(store.emptySpaces(10)).toEqual([]);
     store.dropSpaces(["coverage/1:2"]);
     expect(store.knownSpaces(["coverage/1:2"])).toEqual(["coverage/1:2"]);
+  });
+});
+
+describe("waiting", () => {
+  const people = { persons: [], profiles: [], workspaces: [] };
+
+  it("is from setting the people until every space's readers were worked out", () => {
+    const { store } = setup();
+    expect([store.waiting(), store.recomputeOwed()]).toEqual([false, false]);
+    store.setPeople(people);
+    expect([store.waiting(), store.recomputeOwed()]).toEqual([true, true]);
+    store.recomputed();
+    expect([store.waiting(), store.recomputeOwed()]).toEqual([false, false]);
+    store.setPeople(people);
+    expect(store.waiting()).toBe(true);
+  });
+
+  it("is while a space that had readers applied has a newer change", () => {
+    const { store } = setup();
+    store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
+    // Never applied: pear has no readers for it, so nobody reads too much.
+    expect(store.waiting()).toBe(false);
+    applyAll(store);
+    expect(store.waiting()).toBe(false);
+    store.setReaders([row("stats/1", ["2"])]);
+    expect(store.waiting()).toBe(true);
+    applyAll(store);
+    expect(store.waiting()).toBe(false);
+    store.touch(["stats/1"]);
+    expect(store.waiting()).toBe(true);
+    store.lost("stats/1");
+    expect(store.waiting()).toBe(false);
   });
 });
 
