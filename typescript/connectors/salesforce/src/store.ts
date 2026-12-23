@@ -63,13 +63,14 @@ const SCHEMA = [
   )`,
   // Which view a connection has of an object. hash null: none now, but its bits may still be in the
   // records, from when it had one. silent: since when each fetch of the object through it fails, by
-  // the clock; null once one does not.
+  // the clock; null once one does not. silent_last: when the last one failed.
   `CREATE TABLE IF NOT EXISTS sf_slot_views (
     object TEXT NOT NULL,
     slot INTEGER NOT NULL,
     hash TEXT,
     dropped TEXT NOT NULL DEFAULT '[]',
     silent INTEGER,
+    silent_last INTEGER,
     PRIMARY KEY (object, slot)
   )`,
   // describer: the connection whose describe is kept. Others' may differ in labels, by language.
@@ -389,7 +390,9 @@ export class SalesforceStore {
   /** Nothing of the object can be fetched through it now; it keeps what it reads. */
   fetchedNothing(slot: number, object: string): void {
     this.sql.exec(
-      "UPDATE sf_slot_views SET silent = ? WHERE object = ? AND slot = ? AND silent IS NULL",
+      `UPDATE sf_slot_views SET silent = IFNULL(silent, ?), silent_last = ?
+       WHERE object = ? AND slot = ?`,
+      this.now(),
       this.now(),
       object,
       slot,
@@ -405,11 +408,15 @@ export class SalesforceStore {
     );
   }
 
-  /** The connections through which nothing of the object can be fetched, and for how long, in ms. */
-  silent(object: string): { slot: number; ms: number }[] {
+  /**
+   * The connections through which nothing of the object was fetched when it was last tried: for how
+   * long that has been so, and how long ago that was, in ms.
+   */
+  silent(object: string): { slot: number; ms: number; last: number }[] {
     return this.sql.exec(
-      `SELECT slot, ? - silent AS ms FROM sf_slot_views
+      `SELECT slot, ? - silent AS ms, ? - silent_last AS last FROM sf_slot_views
        WHERE object = ? AND hash IS NOT NULL AND silent IS NOT NULL ORDER BY slot`,
+      this.now(),
       this.now(),
       object,
     );

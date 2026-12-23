@@ -194,6 +194,9 @@ describe("a move", () => {
     expect(spaces.size).toBe(2);
     expect(amount(bed, "ben", lost)).toEqual([]);
     bed.revive();
+    // The space that took nothing has no readers: it is filled now, and opened by the next.
+    expect(await place(bed, "changed")).toBe(false);
+    await bed.drain();
     expect(await place(bed, "changed")).toBe(true);
     await bed.drain();
     expect([amount(bed, "anna", lost), amount(bed, "ben", extra)]).toEqual([["1"], ["9"]]);
@@ -662,6 +665,8 @@ describe("a record that fails by itself", () => {
       expect(bed.store.leftOut(OPP)).toEqual([]);
       expect(owed(bed)).toEqual([OPP]);
       state.failing = false;
+      // The space that pear put nothing in is there, without readers: it is filled, then opened.
+      if (how === "pear") expect(await placeObject(run, OPP)).toBe(false);
       expect(await placeObject(run, OPP)).toBe(true);
       await bed.drain();
       expect(readable()).toBe(1);
@@ -738,16 +743,24 @@ describe("a record that fails by itself", () => {
     };
     await expect(place(bed)).rejects.toThrow("BadGateway");
     expect(bed.store.leftOut(OPP)).toEqual([]);
-    // The space takes others, so it is that record: a refusal that comes as a 500 is one too.
-    bed.record(OPP, { Amount: 2 }, "anna");
+    // Now another one is taken: so it is that record, and a refusal that comes as a 500 is one too.
+    const good = bed.record(OPP, { Amount: 2 }, "anna");
     await bed.listAll(OPP);
     bed.before = (what, args) => {
       const has = what === "pear.putRecords" && JSON.stringify(args[1]).includes(bad);
       if (has) throw new PearError(500, "InternalServerError");
     };
     quiet();
+    // It comes first, when pear has taken nothing yet that could show whether its space works. That
+    // holds up nobody: the other one has a space of its own.
+    await expect(place(bed)).rejects.toThrow("InternalServerError");
+    await bed.drain();
+    expect(bed.reads("anna", good)).toHaveLength(1);
+    expect(bed.store.leftOut(OPP)).toEqual([]);
+    // Now it is known, and the next has nothing left to do but to delete its empty space.
+    expect(await place(bed)).toBe(false);
+    expect(bed.store.leftOut(OPP).map((x) => x.id)).toEqual([bad]);
     expect(await place(bed)).toBe(true);
-    expect(bed.store.leftOut(OPP)).toHaveLength(1);
   });
 
   it("does not bring back, by halves, a record that was just sent to be checked", async () => {
@@ -949,7 +962,13 @@ describe("the trouble of one", () => {
     await bed.drain();
     expect(many(bed, "anna", [id!, ...rest])).toBe(3);
     bed.revive();
-    for (let i = 0; i < 2; i++) await round(bed);
+    // Its new space is filled, then opened, and only then it leaves the old one.
+    const copies: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      await round(bed);
+      copies.push(bed.reads("anna", id!).length);
+    }
+    expect(copies).toEqual([1, 2, 1]);
     expect([many(bed, "anna", [id!, ...rest]), many(bed, "ben", [id!])]).toEqual([3, 1]);
     expect(bed.copies().filter((c) => c.rkey === id)).toHaveLength(1);
   });
@@ -1221,6 +1240,78 @@ describe("the trouble of one", () => {
     }
     expect(many(bed, "ben", others)).toBe(4);
     expect(bed.store.leftOut(OPP).map((x) => x.id)).toEqual([bad]);
+  });
+
+  it.each([
+    "nothing else goes wrong",
+    "calls run out",
+    "time runs out",
+    "a fetch fails",
+    "a crash comes",
+  ])("is a record's too when %s in the first placement", async (what) => {
+    quiet();
+    const bed = await org("anna", "ben", "cat");
+    bed.sf.hideField(OPP, "Amount", bed.user("cat"), false);
+    const [bad, ...others] = records(bed, 7, "anna", "ben");
+    await settle(bed);
+    for (const x of others) bed.share(x, "cat");
+    await edit(bed, [bad!]);
+    let fetches = 0;
+    const first = through(bed, ["anna", "ben", "cat"], () =>
+      ++fetches > 1 && what === "a fetch fails" ? new Error("HTTP 500") : undefined,
+    );
+    if (what === "calls run out") first.more = () => fetches < 1;
+    first.until = bed.clock + QUARTER + 1000;
+    const isBad = (ids: string[]) => ids.includes(bad!);
+    refuse(bed, (ids) => {
+      if (what === "time runs out") bed.clock += 1000;
+      return isBad(ids);
+    });
+    bed.crashAfter = (call) => what === "a crash comes" && call === "store.willWrite";
+    await round(bed, first);
+    bed.revive();
+    refuse(bed, isBad);
+    for (let i = 0; i < 4; i++) await round(bed);
+    expect(["anna", "ben", "cat"].map((n) => many(bed, n, others))).toEqual([6, 6, 6]);
+    expect(bed.reads("cat", bad!)).toEqual([]);
+    expect(bed.store.leftOut(OPP).map((x) => x.id)).toEqual([bad]);
+  });
+
+  it("is a record's too when it is new, and alone in a space of its own", async () => {
+    quiet();
+    const bed = await org("anna", "ben");
+    const others = records(bed, 3, "anna", "ben");
+    await settle(bed);
+    const [bad] = records(bed, 1, "anna");
+    await bed.listAll(OPP);
+    refuse(bed, (ids) => ids.includes(bad!));
+    await round(bed);
+    expect(bed.store.leftOut(OPP).map((x) => x.id)).toEqual([bad]);
+    expect(await place(bed, "changed")).toBe(true);
+    expect(["anna", "ben"].map((n) => many(bed, n, others))).toEqual([3, 3]);
+    expect(bed.copies()).toHaveLength(3);
+  });
+
+  it("is not a connection's for a fetch that failed long ago", async () => {
+    quiet();
+    const bed = await org("cat", "ben");
+    bed.sf.hideField(OPP, "Amount", bed.user("cat"), false);
+    const ids = records(bed, 20, "cat");
+    await settle(bed);
+    const [gone] = records(bed, 1, "cat");
+    await bed.listAll(OPP);
+    await round(bed, sick(bed, "cat"));
+    bed.sf.remove(gone!);
+    bed.clock += 7 * 24 * 60 * 60_000;
+    for (const id of ids.slice(1)) bed.share(id, "ben");
+    await bed.listAll(OPP);
+    // Only a full placement sees that all the others change alike.
+    bed.store.beginPlacing(OPP, true);
+    let put = 0;
+    refuse(bed, (some) => ((put += some.length), false));
+    for (let i = 0; i < 3; i++) await round(bed);
+    // The one that Ben does not see, and not all the others.
+    expect([put, many(bed, "ben", ids)]).toEqual([1, 19]);
   });
 
   it("puts nothing in a space to see whether it works that is not for its readers", async () => {

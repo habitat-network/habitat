@@ -63,7 +63,10 @@ const MAX_TRIES = 3;
  * in a later one: pear may hand on a refusal while it waits to renew the token.
  */
 const REFUSED_MS = 5 * 60_000;
-/** So long nobody new waits for what only a connection that fetches nothing could fetch. */
+/**
+ * After this long nobody new waits for what only a connection that fetches nothing could fetch. The
+ * last failure is to be as recent: one alone, long ago, says nothing of now.
+ */
 const SILENT_MS = 60 * 60_000;
 /** How often one call plans an object again, as something changed that the plan counted on. */
 const MAX_PASSES = 5;
@@ -193,8 +196,8 @@ class Placement {
     await this.readSpaces();
     const silent = await store.silent(this.object);
     for (const { slot } of silent) this.silent.add(slot);
-    const long = bits.of(silent.filter(({ ms }) => ms >= SILENT_MS).map(({ slot }) => slot));
-    const plan = planObject(lots, [...this.spaces.values()], slots, long);
+    const long = silent.filter(({ ms, last }) => ms >= SILENT_MS && last <= SILENT_MS);
+    const plan = planObject(lots, [...this.spaces.values()], slots, bits.of(long.map((c) => c.slot)));
     await this.setReaders(plan.narrow);
     await this.readSpaces();
 
@@ -675,8 +678,8 @@ class Placement {
 
   /**
    * When all fails that is put in a space: whether it takes what pear took before. That is a record
-   * whose copy there is current, put again as it is; or, if the space is new, so that nobody reads
-   * it, one of those that `from` holds, which is deleted again. Tried once in a placement.
+   * whose copy there is current, put again as it is; or, if nobody reads the space, as it is new or
+   * was never filled, one of another space, which is deleted again. Tried once in a placement.
    */
   private async takesKnown(space: Space, from: number[], but: Listed[]): Promise<boolean> {
     const known = this.proven.get(space.id);
@@ -684,9 +687,12 @@ class Placement {
     this.proven.set(space.id, false);
     const { object } = this;
     const { store } = this.run;
-    const isNew = !this.spaces.has(space.id) && !this.opened.has(space.id);
+    const isRead = !!this.spaces.get(space.id)?.readers || this.opened.has(space.id);
+    // Those it was to leave have one most likely; else a few of the same view.
+    const others = [...this.spaces.values()].filter((s) => s.view === space.view && s.records > 0);
+    const near = [...from, ...sample(others).map((s) => s.id)].filter((id) => id !== space.id);
     const skip = but.map((r) => r.id);
-    for (const id of isNew ? from : [space.id]) {
+    for (const id of isRead ? [space.id] : [space.id, ...near]) {
       const some = await store.current(object, id, skip, MAX_TRIES);
       if (!some) continue;
       const view = this.views.get(space.view)!;
@@ -697,9 +703,10 @@ class Placement {
       await this.check([id], [...changed, ...got.unread]);
       const ids = [...own.keys()].filter((x) => !this.checking.has(x));
       if (ids.length === 0) return false;
-      if (isNew) await store.willWrite(object, ids, [space.id]);
+      const isLent = id !== space.id;
+      if (isLent) await store.willWrite(object, ids, [space.id]);
       const works = await this.takes(space, ids.map((x) => own.get(x)!.put));
-      if (isNew) {
+      if (isLent) {
         // Until they have left it, the space is for nobody.
         const was = this.blocked.has(space.id);
         this.blocked.add(space.id);
@@ -893,7 +900,6 @@ class Placement {
     if (this.sick.has(slot)) return;
     this.sick.add(slot);
     this.warnOfFetch();
-    if (this.silent.has(slot)) return;
     this.silent.add(slot);
     await this.run.store.fetchedNothing(slot, this.object);
   }
@@ -1027,13 +1033,16 @@ class Placement {
     await this.setReaders(ready);
   }
 
-  /** The readers of the new spaces that have none yet, but for those with a record to be checked. */
+  /**
+   * The readers of the new spaces that have none yet, but for those with a record to be checked, or
+   * with nothing in them: while nobody reads one, it can be tried with a record of another space.
+   */
   private newReaders(): Change[] {
     const rows: Change[] = [];
     for (const [name, { id }] of this.made) {
       if (this.opened.has(id)) continue;
       if (this.blocked.has(id)) this.unfinished = true;
-      else rows.push({ space: id, readers: name.split(":")[2]! });
+      else if (this.took.has(id)) rows.push({ space: id, readers: name.split(":")[2]! });
     }
     return rows;
   }

@@ -4,7 +4,7 @@
 // to the store and to pear, chance says which of them goes on.
 //
 // After each of those calls, nobody can read, in pear, a version and fields that Salesforce never
-// showed them, and no space that the store says is settled has a reader the store does not name.
+// showed them, but for what `late` says, and no space that the store says is settled has a reader the store does not name.
 // Once a placement is done and its messages too, nobody reads a record that the store says they
 // should not. Whether or not it was done, nobody lost a copy they may keep: some connections fetch
 // nothing for a long time, some spaces take nothing, and some records fail wherever they come.
@@ -31,10 +31,10 @@ const BLOCKS = Number(process.env.BLOCKS ?? 5);
 const SEEDS = Number(process.env.SEEDS ?? 8);
 const FIRST = Number(process.env.FIRST ?? 0);
 /**
- * Seeds that found a leak: a space got readers while a record that had failed was in it. The last
- * one still does when widen does not ask the store; calls were added since the first two did.
+ * Seeds that found something. The first three: a space got readers while a record that had failed
+ * was in it. The others: what `late` excuses, which the last one still needs.
  */
-const FOUND = [50042, 70285, 200160];
+const FOUND = [50042, 70285, 200160, 100161, 600005];
 const STEPS = 25;
 
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
@@ -62,6 +62,12 @@ function random(seed: number) {
 
 const ACCESS = "access" as const;
 
+/** The fields of a copy. */
+const namesOf = ({ $type: _, attributes: __, ...fields }: Record<string, unknown>) =>
+  Object.keys(fields);
+const lateKey = (reader: Did, rkey: string, value: Record<string, unknown>) =>
+  [reader, rkey, value.SystemModstamp, ...namesOf(value).sort()].join(" ");
+
 /** A copy that some members read before a placement. */
 interface Held {
   uri: string;
@@ -88,6 +94,10 @@ class World {
   private readonly shown = new Map<string, Set<string>[]>();
   /** By record and version: what it was. */
   private readonly versions = new Map<string, Record<string, unknown>>();
+  /** By slot: the records last listed for it, and whether its view changed since. */
+  private readonly listings = new Map<number, { ids: Set<string>; changed: boolean }>();
+  /** Copies that were excused, for as long as they are read, or are about to be. */
+  private late = new Set<string>();
   /** By member: the sets of fields the object had for them. */
   private readonly described = new Map<string, Set<string>[]>();
 
@@ -95,12 +105,34 @@ class World {
     this.r = random(seed);
     this.bed = new Bed({ shuffle: true, seed });
     this.bed.pause = () => new Promise((go) => this.waiting.push(go));
+    this.noteListings();
     this.bed.users(...NAMES);
     this.bed.store.setObjects([OPP]);
     this.connected = NAMES.slice(0, 3);
     this.bed.connect(...this.connected);
     for (let i = 0; i < 5; i++) this.addRecord();
     this.remember();
+  }
+
+  private noteListings(): void {
+    const { store } = this.bed;
+    const { page, answered, setView } = store;
+    const viewOf = (slot: number) => store.views(OPP).find((v) => bits.has(v.slots, slot))?.hash;
+    store.page = (slot, object, range, rows) => {
+      this.listings.set(slot, { ids: new Set(rows.map((x) => x.id)), changed: false });
+      return page.call(store, slot, object, range, rows);
+    };
+    store.answered = (slot, object, asked, rows) => {
+      for (const x of rows) this.listings.get(slot)?.ids.add(x.id);
+      answered.call(store, slot, object, asked, rows);
+    };
+    store.setView = (slot, ...rest) => {
+      const had = viewOf(slot);
+      setView.call(store, slot, ...rest);
+      const listing = this.listings.get(slot);
+      const has = viewOf(slot);
+      if (listing && had && has && had !== has) listing.changed = true;
+    };
   }
 
   private fieldsOf(name: string): Set<string> {
@@ -482,10 +514,52 @@ class World {
       const more = h.pear.effectiveReaders(uri).filter((reader) => !named.includes(reader));
       if (more.length) throw new Error(`${at}: ${more} still read a space that is settled`);
     }
+    this.noteLate();
     for (const { readers, rkey, value } of this.bed.copies()) {
       for (const reader of readers) this.checkCopy(reader, rkey, value, at);
     }
     if (h.violations.length) throw new Error(`${at}: ${h.violations}`);
+  }
+
+  /** Whether Salesforce showed the member this version with these fields. */
+  private wasShown(reader: Did, rkey: string, value: Record<string, unknown>): boolean {
+    const names = namesOf(value);
+    const shown = this.shown.get(`${reader} ${rkey} ${value.SystemModstamp}`);
+    return !!shown?.some((all) => names.every((f) => all.has(f)));
+  }
+
+  /**
+   * A member whose view changed keeps the records last listed for them, and until they list again
+   * may read there, in the new view, one that they lost since, or an older version of one that they
+   * may read. Noted once the store gives them the copy, as pear may only do so after they listed.
+   */
+  private noteLate(): void {
+    const { store, sf, h } = this.bed;
+    if (this.late.size === 0 && ![...this.listings.values()].some((l) => l.changed)) return;
+    const still = new Set<string>();
+    const views = store.views(OPP);
+    for (const s of store.spaces()) {
+      const uri = this.bed.uri(s.key);
+      const there = h.pear.spaces.get(uri);
+      if (!there) continue;
+      for (const { slot, member } of store.connections()) {
+        if (!bits.has(s.readers, slot) && !h.pear.effectiveReaders(uri).includes(member)) continue;
+        const listing = this.listings.get(slot);
+        const fields = views.find((v) => bits.has(v.slots, slot))?.fields ?? [];
+        for (const { rkey, value } of there.records.values()) {
+          if (this.wasShown(member, rkey, value)) continue;
+          const key = lateKey(member, rkey, value);
+          if (this.late.has(key)) still.add(key);
+          if (!listing?.changed || !namesOf(value).every((f) => fields.includes(f))) continue;
+          const x = sf.records.get(rkey);
+          const name = member.replace("did:plc:", "");
+          const reads = !!x && !this.noObject.has(name) && x.readers.has(this.bed.user(name));
+          const isOld = reads && String(value.SystemModstamp) < String(x.fields.SystemModstamp);
+          if (isOld || (!reads && listing.ids.has(rkey))) still.add(key);
+        }
+      }
+    }
+    this.late = still;
   }
 
   /** The copies that are read, by those who the store too says read them. */
@@ -577,13 +651,12 @@ class World {
       if (!ok) throw new Error(`${at}: ${reader} reads of fields never shown: ${names}`);
       return;
     }
-    const { $type: _, attributes: __, ...fields } = value;
     const version = `${rkey} ${value.SystemModstamp}`;
-    const names = Object.keys(fields);
-    const ok = this.shown.get(`${reader} ${version}`)?.some((all) => names.every((f) => all.has(f)));
+    const names = namesOf(value);
+    const ok = this.wasShown(reader, rkey, value) || this.late.has(lateKey(reader, rkey, value));
     if (!ok) throw new Error(`${at}: ${reader} reads ${version} with ${names}, never shown`);
     const was = this.versions.get(version)!;
-    const wrong = names.find((name) => String(fields[name]) !== String(was[name]));
+    const wrong = names.find((name) => String(value[name]) !== String(was[name]));
     if (wrong) throw new Error(`${at}: ${version} has another ${wrong}`);
   }
 

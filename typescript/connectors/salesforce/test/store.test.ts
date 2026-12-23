@@ -1197,9 +1197,10 @@ describe("a connection that fetches nothing", () => {
     store.fetchedNothing(0, OBJ);
     store.fetchedNothing(1, OBJ);
     store.setView(0, OBJ, LESS);
+    clock = 7;
     expect(store.silent(OBJ)).toEqual([
-      { slot: 0, ms: 5 },
-      { slot: 1, ms: 0 },
+      { slot: 0, ms: 7, last: 2 },
+      { slot: 1, ms: 2, last: 2 },
     ]);
     expect(store.silent("Contact")).toEqual([]);
     store.fetched(1, OBJ);
