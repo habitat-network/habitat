@@ -97,6 +97,10 @@ export interface GongCall {
     isPrivate?: boolean;
   };
   parties?: { userId?: string; methods?: string[] }[];
+  // What content adds.
+  content?: unknown;
+  interaction?: unknown;
+  collaboration?: unknown;
 }
 
 export interface Transcript {
@@ -114,7 +118,10 @@ export interface AnsweredScorecard {
   [field: string]: unknown;
 }
 
-/** One user's statistics, with the range and time zone Gong gave for the whole answer. */
+/**
+ * One user's statistics, with the range and time zone Gong gave for the whole answer. Gong gives
+ * none with daily ones, where each day has its dates.
+ */
 export interface Stats {
   userId: string;
   fromDateTime?: string;
@@ -203,9 +210,10 @@ interface Listing {
 /** before runs ahead of every request: it paces and counts. */
 export class GongClient {
   private readonly source: SourceFetch;
-  private readonly before: () => Promise<void>;
+  private readonly before: (byCalls: boolean) => Promise<void>;
 
-  constructor(source: SourceFetch, before: () => Promise<void> = async () => {}) {
+  /** before: waited for before each request; byCalls: it names the calls it is about. */
+  constructor(source: SourceFetch, before: (byCalls: boolean) => Promise<void> = async () => {}) {
     this.source = source;
     this.before = before;
   }
@@ -266,7 +274,10 @@ export class GongClient {
     });
   }
 
-  /** Those of the calls Gong has and has finished processing. */
+  /**
+   * Those of the calls Gong has and has finished processing. One whose content is too large to be
+   * returned comes without it, though content was asked for: never put it over a fuller record.
+   */
   async callsById(ids: string[], content: boolean): Promise<GongCall[]> {
     return this.byIds(ids, CALLS_BY_ID, {
       read: (some) =>
@@ -283,31 +294,41 @@ export class GongClient {
     });
   }
 
-  /** The transcripts that are ready, and small enough to be read. */
-  async transcripts(ids: string[]): Promise<Transcript[]> {
-    return this.byIds(ids, TRANSCRIPTS_BY_ID, {
+  /** The transcripts that are ready, and the ids of those too large to be read. */
+  async transcripts(ids: string[]): Promise<{ transcripts: Transcript[]; tooLarge: string[] }> {
+    const tooLarge: string[] = [];
+    const transcripts = await this.byIds<Transcript>(ids, TRANSCRIPTS_BY_ID, {
       read: (some) =>
         this.everyPage<Transcript>({
           path: "/v2/calls/transcript",
           list: "callTranscripts",
           body: { filter: { callIds: some } },
         }),
-      tooLarge: async () => [],
+      tooLarge: async (id) => {
+        tooLarge.push(id);
+        return [];
+      },
     });
+    return { transcripts, tooLarge };
   }
 
   /**
-   * Answered scorecards of the range's calls, by a person or by Gong AI. Gong filters by day in the
-   * company's time zone, which this does not know, so date-times bring the days around them too.
+   * Answered scorecards, by a person or by Gong AI, of the calls that started in the range, or of
+   * the reviews completed in it. Gong filters by day in the company's time zone, which this does
+   * not know, so date-times bring the days around them too.
    */
-  async answeredScorecards(range: Range, cursor?: string): Promise<Page<AnsweredScorecard>> {
+  async answeredScorecards(
+    range: Range,
+    cursor?: string,
+    by: "call" | "review" = "call",
+  ): Promise<Page<AnsweredScorecard>> {
     return this.page<AnsweredScorecard>({
       path: "/v2/stats/activity/scorecards",
       list: "answeredScorecards",
       body: {
         filter: {
-          callFromDate: dayOf(range.from, -1),
-          callToDate: dayOf(range.to, 2),
+          [`${by}FromDate`]: dayOf(range.from, -1),
+          [`${by}ToDate`]: dayOf(range.to, 2),
           reviewMethod: "BOTH",
         },
       },
@@ -316,17 +337,41 @@ export class GongClient {
     });
   }
 
-  /** The range is days, in the company's time zone; Gong refuses a `to` after today. */
-  async stats(kind: keyof typeof STATS, range: Range, cursor?: string): Promise<Page<Stats>> {
-    const { items, cursor: next, answer } = await this.list<{ userId: string }>({
-      ...STATS[kind],
-      body: { filter: { fromDate: range.from, toDate: range.to } },
-      cursor,
-      emptyIs404: true,
-    });
-    const { fromDateTime, toDateTime, timeZone } = answer as Partial<Record<string, string>>;
-    const whole = { fromDateTime, toDateTime, timeZone };
-    return { items: items.map((item) => ({ ...item, ...whole })), cursor: next };
+  /**
+   * The statistics of those of the users who have any. The range is days, in the company's time
+   * zone; Gong refuses a `to` after today. For the whole company at once it can time out: ask for
+   * some 100 users. Undefined for a 404: none of them has any or, as Gong documents it for daily
+   * ones, a user is not found, which says nothing about the others.
+   */
+  async stats(
+    kind: keyof typeof STATS,
+    range: Range,
+    users: string[],
+  ): Promise<Stats[] | undefined> {
+    const out: Stats[] = [];
+    // Asked for no one, Gong would answer for everyone.
+    if (users.length === 0) return out;
+    let cursor: string | undefined;
+    do {
+      let page: Page<{ userId: string }> & { answer: Answer };
+      try {
+        page = await this.list<{ userId: string }>({
+          ...STATS[kind],
+          body: { filter: { fromDate: range.from, toDate: range.to, userIds: users } },
+          cursor,
+        });
+      } catch (err) {
+        // On a later page it comes as CursorExpired.
+        if (isGongs404(err)) return undefined;
+        throw err;
+      }
+      const { fromDateTime, toDateTime, timeZone } = page.answer as Partial<Record<string, string>>;
+      const whole = { fromDateTime, toDateTime, timeZone };
+      const given = Object.fromEntries(Object.entries(whole).filter(([, value]) => value));
+      out.push(...page.items.map((item) => ({ ...item, ...given })));
+      cursor = page.cursor;
+    } while (cursor);
+    return out;
   }
 
   /**
@@ -507,7 +552,8 @@ export class GongClient {
       }
       if (params.size > 0) target += `?${params}`;
     }
-    await this.before();
+    const { callIds } = (body?.filter ?? {}) as { callIds?: string[] };
+    await this.before(callIds !== undefined);
     let res: Response;
     try {
       res = await this.source(target, {

@@ -65,6 +65,7 @@ interface FakeScorecard {
   answeredScorecardId: string;
   callId: string;
   callStartTime: string;
+  reviewTime: string;
   reviewMethod: string;
   [field: string]: unknown;
 }
@@ -149,6 +150,10 @@ export class FakeGong {
   /** Bytes pear's proxy returns at most. */
   responseLimit = 5 << 20;
   timeZone = "UTC";
+  /** The company's day, YYYY-MM-DD. With one, statistics up to a later day are refused. */
+  today?: string;
+  /** Scorecards up to a later day are refused too. Gong does not say whether it does that. */
+  refusesFutureScorecards = false;
 
   private readonly faults: { path: string; status: number; body?: unknown }[] = [];
   private readonly unready = new Set<string>();
@@ -250,8 +255,10 @@ export class FakeGong {
 
   addScorecard(s: Partial<FakeScorecard> & { callId: string }): string {
     const id = s.answeredScorecardId ?? this.newId();
+    const { started } = this.call(s.callId).metaData;
     this.scorecards.push({
-      callStartTime: this.call(s.callId).metaData.started,
+      callStartTime: started,
+      reviewTime: started,
       reviewerUserId: null,
       reviewMethod: "MANUAL",
       visibilityType: "PUBLIC",
@@ -370,7 +377,7 @@ export class FakeGong {
                 .filter((c) => day(c.metaData.started) === fromDate)
                 .map((c) => c.metaData.id),
             })),
-        }));
+        }), false);
       case "GET /v2/coaching":
         return this.coaching(query.get("manager-id"));
       case "GET /v2/settings/trackers": {
@@ -490,41 +497,58 @@ export class FakeGong {
   }
 
   private listScorecards(
-    filter: { callFromDate?: string; callToDate?: string; reviewMethod?: string },
+    filter: Partial<Record<string, string>>,
     cursor?: string,
   ): Response {
     const { callFromDate = "", callToDate = "9999", reviewMethod = "MANUAL" } = filter;
+    const { reviewFromDate = "", reviewToDate = "9999" } = filter;
+    if (callFromDate >= callToDate || reviewFromDate >= reviewToDate) {
+      return refuse(400, "fromDate must be before toDate");
+    }
+    const { today } = this;
+    const last = filter.callToDate ?? filter.reviewToDate;
+    if (this.refusesFutureScorecards && today && last && last > today) {
+      return refuse(400, "toDate must not be after today");
+    }
     const found = this.scorecards
       .filter((s) => reviewMethod === "BOTH" || s.reviewMethod === reviewMethod)
-      .filter((s) => day(s.callStartTime) >= callFromDate && day(s.callStartTime) < callToDate);
+      .filter((s) => day(s.callStartTime) >= callFromDate && day(s.callStartTime) < callToDate)
+      .filter((s) => day(s.reviewTime) >= reviewFromDate && day(s.reviewTime) < reviewToDate);
     if (!found.length) return refuse(404, "No answered scorecards match the filters");
     return this.paged("answeredScorecards", found, cursor);
   }
 
-  /** One item for each user who owns calls that started in the range of days. */
+  /**
+   * One item for each user who owns calls that started in the range of days. ranged: the answer says
+   * which range that was.
+   */
   private statistics(
     list: string,
-    filter: { fromDate?: string; toDate?: string },
+    filter: { fromDate?: string; toDate?: string; userIds?: string[] },
     cursor: string | undefined,
     of: (calls: FakeCall[]) => Fields,
+    ranged = true,
   ): Response {
-    const { fromDate, toDate } = filter;
+    const { fromDate, toDate, userIds } = filter;
     if (!fromDate || !toDate || fromDate >= toDate) {
       return refuse(400, "fromDate must be before toDate");
     }
+    if (this.today && toDate > this.today) return refuse(400, "toDate must not be after today");
     const inRange = this.calls.filter(({ metaData: { started } }) => {
       return day(started) >= fromDate && day(started) < toDate;
     });
-    const items = this.users.flatMap(({ id, emailAddress }) => {
+    const asked = this.users.filter((user) => !userIds?.length || userIds.includes(user.id));
+    const items = asked.flatMap(({ id, emailAddress }) => {
       const calls = inRange.filter((call) => call.metaData.primaryUserId === id);
       return calls.length ? [{ userId: id, userEmailAddress: emailAddress, ...of(calls) }] : [];
     });
     if (!items.length) return refuse(404, "No user had activity in the date range");
-    return this.paged(list, items, cursor, {
+    const range = {
       fromDateTime: `${fromDate}T00:00:00Z`,
       toDateTime: `${toDate}T00:00:00Z`,
       timeZone: this.timeZone,
-    });
+    };
+    return this.paged(list, items, cursor, ranged ? range : {});
   }
 
   /** Each active manager right below the senior one, with everybody under them. */

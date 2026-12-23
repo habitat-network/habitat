@@ -174,7 +174,8 @@ describe("listing calls", () => {
     expect(await client.calls(RANGE, true)).toEqual(none);
     expect(await client.answeredScorecards(RANGE)).toEqual(none);
     for (const kind of ["interaction", "aggregate", "daily"] as const) {
-      expect(await client.stats(kind, DAYS)).toEqual(none);
+      // For daily ones, Gong documents it as a user not found.
+      expect(await client.stats(kind, DAYS, ["1"])).toBeUndefined();
     }
   });
 
@@ -219,7 +220,7 @@ describe("asking by id", () => {
   it("returns the other transcripts when one is still being processed", async () => {
     const { gong, client, ids } = withCalls(50);
     gong.processing("125");
-    const transcripts = await client.transcripts(ids);
+    const { transcripts } = await client.transcripts(ids);
     expect(transcripts.map((t) => t.callId)).toEqual(ids.filter((id) => id !== "125"));
     expect(transcripts[0]!.transcript).toHaveLength(1);
     expect(gong.requests).toHaveLength(2);
@@ -248,7 +249,7 @@ describe("asking by id", () => {
   it("halves transcripts that are too large", async () => {
     const { gong, client, ids } = withCalls(4);
     gong.responseLimit = 500;
-    expect((await client.transcripts(ids)).map((t) => t.callId)).toEqual(ids);
+    expect((await client.transcripts(ids)).transcripts.map((t) => t.callId)).toEqual(ids);
     expect(asked(gong).slice(0, 2)).toEqual([ids, ["101", "102"]]);
   });
 
@@ -257,8 +258,10 @@ describe("asking by id", () => {
     const long = "word ".repeat(1000);
     gong.addCall({ id: "999", started: STARTED, primaryUserId: owner, transcript: long });
     gong.responseLimit = 1000;
-    const transcripts = await client.transcripts(["999", ...ids]);
+    const { transcripts, tooLarge } = await client.transcripts(["999", ...ids]);
     expect(transcripts.map((t) => t.callId)).toEqual(ids);
+    // Named, as one that is not ready is not.
+    expect(tooLarge).toEqual(["999"]);
   });
 
   it("reads a call that is too large alone without its content, never as gone", async () => {
@@ -278,7 +281,7 @@ describe("asking by id", () => {
     expect(await client.callsById(ids, false)).toHaveLength(120);
     expect(asked(gong).map((list) => list.length)).toEqual([100, 20]);
     gong.requests.length = 0;
-    expect(await client.transcripts(ids)).toHaveLength(120);
+    expect((await client.transcripts(ids)).transcripts).toHaveLength(120);
     expect(asked(gong).map((list) => list.length)).toEqual([50, 50, 20]);
     gong.requests.length = 0;
     const flows = Array.from({ length: 21 }, (_, i) => gong.addFlow({ name: `Flow ${i}` }));
@@ -290,7 +293,7 @@ describe("asking by id", () => {
     // Without ids Gong would answer with everything.
     const { gong, client } = withCalls(1);
     expect(await client.callsById([], true)).toEqual([]);
-    expect(await client.transcripts([])).toEqual([]);
+    expect(await client.transcripts([])).toEqual({ transcripts: [], tooLarge: [] });
     expect(await client.flowSteps([])).toEqual([]);
     expect(gong.requests).toEqual([]);
   });
@@ -431,25 +434,66 @@ describe("scorecards, statistics and coaching", () => {
     });
   });
 
+  it("asks for scorecards by the day of the review", async () => {
+    const { gong, client, ids } = withCalls(1);
+    const add = (reviewTime: string) => gong.addScorecard({ callId: ids[0]!, reviewTime });
+    const [first] = ["2026-12-30T23:00:00Z", "2026-12-31T00:00:00Z"].map(add);
+    const { items } = await client.answeredScorecards(DAYS, undefined, "review");
+    expect(items).toMatchObject([{ answeredScorecardId: first }]);
+    expect(gong.requests[0]!.body.filter).toEqual({
+      reviewFromDate: "2026-12-01",
+      reviewToDate: "2026-12-31",
+      reviewMethod: "BOTH",
+    });
+  });
+
+  const range = {
+    fromDateTime: "2026-12-01T00:00:00Z",
+    toDateTime: "2026-12-31T00:00:00Z",
+    timeZone: "UTC",
+  };
   it.each([
-    ["interaction", "/v2/stats/interaction", "personInteractionStats"],
-    ["aggregate", "/v2/stats/activity/aggregate", "userAggregateActivityStats"],
-    ["daily", "/v2/stats/activity/day-by-day", "userDailyActivityStats"],
-  ] as const)("adds the range and time zone to %s statistics", async (kind, path, field) => {
+    ["interaction", "/v2/stats/interaction", "personInteractionStats", range],
+    ["aggregate", "/v2/stats/activity/aggregate", "userAggregateActivityStats", range],
+    // Gong gives none for these: each day in it has its own dates.
+    ["daily", "/v2/stats/activity/day-by-day", "userDailyActivityStats", {}],
+  ] as const)("reads %s statistics, with Gong's range", async (kind, path, field, given) => {
     const { gong, client, owner } = withCalls(2);
-    const { items } = await client.stats(kind, DAYS);
-    expect(items).toEqual([
-      expect.objectContaining({
+    expect(await client.stats(kind, DAYS, [owner])).toStrictEqual([
+      {
         userId: owner,
+        userEmailAddress: expect.any(String),
         [field]: expect.anything(),
-        fromDateTime: "2026-12-01T00:00:00Z",
-        toDateTime: "2026-12-31T00:00:00Z",
-        timeZone: "UTC",
-      }),
+        ...given,
+      },
     ]);
-    expect(gong.requests).toEqual([
-      { path, body: { filter: { fromDate: DAYS.from, toDate: DAYS.to } } },
-    ]);
+    const filter = { fromDate: DAYS.from, toDate: DAYS.to, userIds: [owner] };
+    expect(gong.requests).toEqual([{ path, body: { filter } }]);
+  });
+
+  it("reads statistics of the users asked for alone, on every page", async () => {
+    const { gong, client, owner } = withCalls(1);
+    const ids = ["7", "8", "9"].map((id) => {
+      gong.addUser({ id, emailAddress: `${id}@example.com` });
+      gong.addCall({ started: "2026-12-02T10:00:00Z", primaryUserId: id });
+      return id;
+    });
+    gong.pageSize = 2;
+    const read = await client.stats("aggregate", DAYS, ids);
+    expect(read!.map((item) => item.userId)).toEqual(ids);
+    gong.requests.length = 0;
+    // Asked with no ids, Gong would answer with everyone's.
+    expect(await client.stats("aggregate", DAYS, [])).toEqual([]);
+    expect(gong.requests).toEqual([]);
+    expect(await client.stats("aggregate", DAYS, [owner])).toHaveLength(1);
+  });
+
+  it("are refused for a range that ends after today, as Gong does", async () => {
+    const { gong, client, owner } = withCalls(1);
+    gong.today = "2026-12-30";
+    await expect(client.stats("daily", DAYS, [owner])).rejects.toThrow("HTTP 400");
+    gong.today = "2026-12-31";
+    expect(await client.stats("daily", DAYS, [owner])).toHaveLength(1);
   });
 
   it("adds the range, time zone and workspace to coaching", async () => {

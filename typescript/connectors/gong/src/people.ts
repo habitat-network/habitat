@@ -8,10 +8,8 @@ import { GongRefused, type GongClient, type GongProfile, type GongUser } from ".
 import {
   batches,
   coverageOf,
-  createMissing,
   desiredReaders,
   IS_MEMBERSPACE,
-  runAll,
   type Spec,
 } from "./spaces.ts";
 import type { AsyncGongStore, ReadersRow } from "./store.ts";
@@ -21,10 +19,25 @@ export interface PassRun {
   store: AsyncGongStore;
   client: GongClient;
   now: number;
+  /** Throws if another tick took over. For long work that asks neither Gong nor pear anything. */
+  hold(): Promise<void>;
   /** Where the pass's last step stopped; none for its first. */
   cursor?: unknown;
+  /** The requests it has left today, less what others of its pool are still to make. */
+  left: number;
 }
-export type Step = { done: true } | { cursor: unknown };
+/** next: the cursor the next run begins with. */
+export type Step = { done: true; next?: unknown } | { cursor: unknown };
+
+/** Part of a pass failed and was passed over. It is reported, and the pass goes on from `cursor`. */
+export class WentOn extends Error {
+  readonly cursor: unknown;
+  constructor(message: string, cursor: unknown) {
+    super(message);
+    this.name = "WentOn";
+    this.cursor = cursor;
+  }
+}
 
 /** The id of the profile, not one of Gong's, of users a pass missed. */
 const MISSED = "missed";
@@ -32,18 +45,12 @@ const MISSED = "missed";
 const SPACES_PAGE = 500;
 
 /** Reads the users and profiles, and sets every space's readers by them, all in one step. */
-export async function peoplePass({ ctx, store, client }: PassRun): Promise<Step> {
-  // Left by a crash. First, as reading Gong may fail, and these readers are due already.
-  if (await store.recomputeOwed()) await recompute(store);
+export async function peoplePass({ ctx, store, client, hold }: PassRun): Promise<Step> {
   const read = await readPeople(client);
   const missed = missedProfiles((await store.people())?.profiles ?? [], read.profiles);
-  const people = { ...read, profiles: [...read.profiles, ...missed] };
-  await store.setPeople(people);
-  await recompute(store);
+  await store.setPeople({ ...read, profiles: [...read.profiles, ...missed] });
+  await recompute(store, hold);
   await ctx.enqueue("access", { t: "identities.match" } satisfies IdentityAccessBody);
-  // Here too, as nothing may ever be placed in them again. Last: pear may refuse one.
-  const rules = new Rules(people);
-  await runAll(await store.missingSpaces(), ({ spec }) => createMissing(ctx, store, rules, [spec]));
   return { done: true };
 }
 
@@ -137,13 +144,17 @@ function missedProfiles(last: Profile[], now: Profile[]): Profile[] {
 }
 
 /** Sets who should read each space by the stored people. Done again from the start if cut off. */
-async function recompute(store: AsyncGongStore): Promise<void> {
+export async function recompute(
+  store: AsyncGongStore,
+  hold: PassRun["hold"],
+): Promise<void> {
   const people = await store.people();
   if (!people) return;
   const rules = new Rules(people);
   for (const kind of Object.keys(IS_MEMBERSPACE) as Spec["kind"][]) {
     let after: string | undefined = "";
     while (after !== undefined) {
+      await hold();
       const page = await store.spaces(kind, after, SPACES_PAGE);
       const rows: ReadersRow[] = [];
       for (const { key, spec } of page) {

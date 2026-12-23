@@ -213,7 +213,7 @@ export function batches<T>(
   return out;
 }
 
-const isRateLimit = (err: unknown) =>
+export const isRateLimit = (err: unknown) =>
   err instanceof RetryAfter || (err instanceof PearError && err.status === 429);
 
 /**
@@ -308,9 +308,36 @@ async function deleteEmptySpaces(
   }
 }
 
+/** Pear says it has none of these spaces, by key. The rest of the records were written. */
+export class SpacesMissing extends PearError {
+  readonly keys: string[];
+  constructor(keys: string[]) {
+    super(400, "SpaceNotFound", `${keys.length} of the spaces to write to`);
+    this.name = "SpacesMissing";
+    this.keys = keys;
+  }
+}
+
+/** Of these spaces, by key, those to put nothing new in: see staleSpaces. */
+export async function heldSpaces(
+  store: AsyncGongStore,
+  specs: ReadonlyMap<string, Spec>,
+): Promise<Set<string>> {
+  const through = new Map<string, string[]>();
+  for (const [key, spec] of specs) {
+    through.set(key, [key, ...(await Promise.all(coverageOf(spec).map(spaceKey)))]);
+  }
+  const stale = new Set<string>();
+  for (const part of batches([...new Set([...through.values()].flat())])) {
+    for (const key of await store.staleSpaces(part)) stale.add(key);
+  }
+  return new Set([...through].filter(([, of]) => of.some((k) => stale.has(k))).map(([key]) => key));
+}
+
 /**
  * Makes the spaces not known to exist, those they read through included, with no readers, and
  * records who should read them. For one marked missing that turns out to be there, that is all.
+ * placeAll leaves those out: they are asked for at the start of a tick.
  */
 export async function createMissing(
   ctx: GroupContext<"content">,
@@ -342,7 +369,14 @@ export async function createMissing(
  * Puts each record in the space its spec names, and only there. Everything that moves leaves its
  * old space before anything is written, so a call made private closes first. A record given twice
  * is placed as given last. One too large for pear is not written, and returned: it still leaves a
- * space it no longer belongs in, but an earlier copy in the right space stays.
+ * space it no longer belongs in, but an earlier copy in the right space stays, unless it is not
+ * known what that holds: it could never be written again, and would be read for ever.
+ *
+ * Nothing is written into a space that someone may still read who should not. What was to go there
+ * is returned as `held`: it is neither written nor to be marked as read, so that a later run does
+ * both. It has left any other space all the same.
+ *
+ * Should pear lack a space, the others are written first, then SpacesMissing is thrown.
  * Runs under the tick's lease: two at once could undo each other.
  */
 export async function placeAll(
@@ -350,7 +384,10 @@ export async function placeAll(
   store: AsyncGongStore,
   rules: Rules,
   items: Placed[],
-): Promise<{ tooLarge: { collection: string; id: string }[] }> {
+): Promise<{
+  tooLarge: { collection: string; id: string }[];
+  held: { collection: string; id: string }[];
+}> {
   const nameOf = (r: { collection: string; id: string }) => JSON.stringify([r.collection, r.id]);
   const targets = new Map<string, Placed & { key: string; rkey: string }>();
   for (const item of items) {
@@ -368,8 +405,9 @@ export async function placeAll(
   }
   await deleteCopies(ctx, store, elsewhere);
 
-  const writes: Write[] = [];
+  const planned: Write[] = [];
   const tooLarge: { collection: string; id: string }[] = [];
+  const unsettled: Stored[] = [];
   /** By key, the spaces that hold one of the items, or will. */
   const specs = new Map<string, Spec>();
   for (const { collection, id, rkey, key, spec, parent, value } of wanted) {
@@ -379,45 +417,62 @@ export async function placeAll(
     const bytes = new TextEncoder().encode(json).length;
     const there = inPlace.get(nameOf({ collection, id }));
     if (bytes > MAX_RECORD_BYTES) {
-      console.warn("gong connector: record too large for pear", { collection, id });
+      console.warn("gong connector: record too large for pear", { collection, id, bytes });
       tooLarge.push({ collection, id });
-      if (there) specs.set(key, spec);
+      if (there?.hash === null) unsettled.push(there);
+      else if (there) specs.set(key, spec);
       continue;
     }
     specs.set(key, spec);
     const hash = await sha256(json);
     if (there?.hash === hash) continue;
-    writes.push({
+    planned.push({
       row: { collection, id, rkey, key, parent },
       hash,
       put: { collection, rkey, value: record },
       bytes,
     });
   }
-  await createMissing(ctx, store, rules, [...specs.values()]);
+  await deleteCopies(ctx, store, unsettled);
+  const heldKeys = await heldSpaces(store, specs);
+  const open = [...specs].filter(([key]) => !heldKeys.has(key)).map(([, spec]) => spec);
+  await createMissing(ctx, store, rules, open);
 
-  for (const part of batches(writes.map((w) => w.row))) await store.willWrite(part);
-  for (const [key, inSpace] of groupBy(writes, (w) => w.row.key)) {
+  const held = planned.filter((w) => heldKeys.has(w.row.key)).map((w) => w.row);
+  const writes: Write[] = [];
+  const missing: string[] = [];
+  const toWrite = planned.filter((w) => !heldKeys.has(w.row.key));
+  spaces: for (const [key, inSpace] of groupBy(toWrite, (w) => w.row.key)) {
     for (const part of batches(inSpace, PUT_BATCH, (w) => w.bytes)) {
+      // Asked again for each: a member may have been unlinked since.
+      if (!(await store.willWrite(part.map((w) => w.row)))) {
+        held.push(...part.map((w) => w.row));
+        continue;
+      }
       try {
         await ctx.pear.putRecords(
           spaceOf(ctx.group, key),
           part.map((w) => w.put),
         );
       } catch (err) {
-        // Deleted by someone else, or refused: a retry asks for it again.
-        if (isSpaceNotFound(err)) await store.markMissing(key);
-        throw err;
+        // Deleted by someone else, or refused: the next tick asks for it again.
+        if (!isSpaceNotFound(err)) throw err;
+        await store.markMissing(key);
+        missing.push(key);
+        continue spaces;
       }
+      writes.push(...part);
     }
   }
-  const wrote = writes.map(({ row: { collection, id, key }, hash }) => {
-    return { collection, id, key, hash };
-  });
+  const wrote = writes
+    // An earlier batch of a space that then went missing went with it.
+    .filter((w) => !missing.includes(w.row.key))
+    .map(({ row: { collection, id, key }, hash }) => ({ collection, id, key, hash }));
   for (const part of batches(wrote)) await store.wrote(part);
 
   await deleteEmptySpaces(ctx, store);
-  return { tooLarge };
+  if (missing.length > 0) throw new SpacesMissing(missing);
+  return { tooLarge, held: held.map(({ collection, id }) => ({ collection, id })) };
 }
 
 /** Deletes records from every space they may be in, and the spaces that leaves empty. */

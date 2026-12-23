@@ -124,7 +124,7 @@ describe("fake Gong server", () => {
     expect(await read()).toMatchObject([
       { metaData: { id: call, title: "Renewal", isPrivate: false, primaryUserId: rep } },
     ]);
-    expect(await client.transcripts([call])).toMatchObject([{ callId: call }]);
+    expect((await client.transcripts([call])).transcripts).toMatchObject([{ callId: call }]);
     expect((await client.answeredScorecards(range)).items).toMatchObject([{ callId: call }]);
     expect(await client.profileUsers(profile)).toEqual([manager]);
 
