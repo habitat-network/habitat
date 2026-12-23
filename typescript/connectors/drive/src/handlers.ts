@@ -493,10 +493,11 @@ export function createDriveConnector(): Connector<DriveBody> {
       });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl))
-      await removeDrive(ctx, gone);
+    const gone = await ctx.state.finishCrawl(crawl);
+    for (const id of gone) await removeDrive(ctx, id);
     // Folders before files: a file's place depends on its folder's sharing.
     await ctx.enqueue("content", { t: "crawl.files", kind: "folder" });
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function crawlFiles(
@@ -517,12 +518,14 @@ export function createDriveConnector(): Connector<DriveBody> {
       await ctx.enqueue("content", { ...body, crawl, cursor: page.nextCursor });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl)) {
-      if (body.kind === "folder") await removeFolder(ctx, gone);
-      else await removeFile(ctx, gone);
+    const gone = await ctx.state.finishCrawl(crawl);
+    for (const id of gone) {
+      if (body.kind === "folder") await removeFolder(ctx, id);
+      else await removeFile(ctx, id);
     }
     if (body.kind === "folder")
       await ctx.enqueue("content", { t: "crawl.files", kind: "file" });
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function itemContent(

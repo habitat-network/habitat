@@ -524,3 +524,27 @@ describe("a change of links that reaches many spaces", () => {
     expect(h.sends).toBe(11);
   });
 });
+
+describe("a deletion pear refuses", () => {
+  it("found by a crawl is made by the retry", async () => {
+    const o = seedOrg();
+    const h = await harness(o);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    o.gh.deleteRepo(o.r.secret!);
+    o.gh.deleteTeam(o.t.infra!);
+    o.gh.deleteIssue(o.r.core!, [...o.gh.repos.get(o.r.core!)!.issues.keys()][0]!);
+    o.gh.takeDeliveries();
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures.map((f) => (f.body as GitHubBody).t).sort()).toEqual([
+      "crawl.items",
+      "crawl.repos",
+      "crawl.teams",
+    ]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, o);
+  });
+});

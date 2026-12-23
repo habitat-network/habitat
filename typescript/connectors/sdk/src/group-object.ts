@@ -262,6 +262,9 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   finishCrawl(crawlId: string): string[] {
     return this.state.finishCrawl(crawlId);
   }
+  endCrawl(crawlId: string, deleted: string[]): void {
+    this.state.endCrawl(crawlId, deleted);
+  }
   nextGeneration(key: string): number {
     return this.state.nextGeneration(key);
   }
@@ -318,6 +321,7 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
       beginCrawl: async (scope: string) => s.beginCrawl(scope),
       markSeen: async (crawlId: string, keys: string[]) => s.markSeen(crawlId, keys),
       finishCrawl: async (crawlId: string) => s.finishCrawl(crawlId),
+      endCrawl: async (crawlId: string, deleted: string[]) => s.endCrawl(crawlId, deleted),
       nextGeneration: async (key: string) => s.nextGeneration(key),
       claimGeneration: async (key: string, gen: number) => s.claimGeneration(key, gen),
       acquireLease: async (key: string, holder: string, ttlMs: number) =>

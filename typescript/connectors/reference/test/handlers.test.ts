@@ -505,3 +505,24 @@ describe("a change of links that reaches many spaces", () => {
     expect(h.sends).toBe(11);
   });
 });
+
+describe("a deletion pear refuses", () => {
+  it("found by a crawl is made by the retry", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    await admin("DELETE", `/${ws.id}/channels/${ws.ch.random}`);
+    await admin("DELETE", `/${ws.id}/messages/${ws.msg.g2}`);
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures.map((f) => (f.body as ReferenceBody).t).sort()).toEqual([
+      "crawl.channels",
+      "crawl.messages",
+    ]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, ws.id);
+  });
+});

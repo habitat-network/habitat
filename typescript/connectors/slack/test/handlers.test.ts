@@ -1422,3 +1422,57 @@ describe("a change of links that reaches many spaces", () => {
     expect(h.sends).toBe(11);
   });
 });
+
+describe("a deletion pear refuses", () => {
+  it("found by a crawl is made by the retry", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    // A channel; a message; a thread's parent, and with it the replies.
+    s.deleteChannel(ws.ch.secret!);
+    s.remove(ws.ch.general!, ws.msg.g2!);
+    s.remove(ws.ch.general!, ws.msg.g1!);
+    s.takeEvents();
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures.map((f) => (f.body as SlackBody).t).sort()).toEqual([
+      "crawl.channels",
+      "crawl.messages",
+    ]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, s);
+  });
+});
+
+describe("a deletion pear refuses", () => {
+  it("of a thread's replies, found by a crawl, is made by the retry", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const s = ws.slack;
+    const general = ws.ch.general!;
+    // One reply is gone from a thread; another thread is gone whole.
+    const kept = s.post(general, "U2", "first", { thread_ts: ws.msg.g2! });
+    deliver(h, s);
+    await h.drain();
+    s.remove(general, kept);
+    s.remove(general, ws.msg.g1!);
+    s.takeEvents();
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    for (const thread of [ws.msg.g1!, ws.msg.g2!])
+      h.enqueue("content", { t: "crawl.replies", channel: general, thread });
+    await h.drain();
+    expect(h.failures).toHaveLength(1);
+    expect(h.pear.records(space(general), REPLY_COLLECTION).size).toBe(0);
+    h.enqueue("content", { t: "crawl.messages", channel: general });
+    await h.drain();
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, s);
+  });
+});

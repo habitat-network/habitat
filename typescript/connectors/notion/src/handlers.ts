@@ -562,18 +562,23 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       held((await ctx.state.batch([extend, ["setSetting", homeSetting(id), undefined]]))[0]);
     }
     // Spaces with no page left.
-    for (const skey of await ctx.state.finishCrawl(spacesCrawl)) {
+    const emptied = await ctx.state.finishCrawl(spacesCrawl);
+    for (const skey of emptied) {
       await ctx.pear.deleteSpace(pagesSpace(ctx.group, skey));
       held(await ctx.state.acquireLease(SETTLE_LEASE, holder, SETTLE_LEASE_MS));
     }
 
     // Settled: a settle delivered again does nothing, so the bookkeeping can go.
     await ctx.state.remember(SETTLED_SCOPE, sync);
-    const [started, settled, legacy] = (await ctx.state.batch([
+    // Only now are the gone pages and spaces forgotten: had deleting one
+    // failed above, the retry would find it again.
+    const [, , started, settled, legacy] = (await ctx.state.batch([
+      ["endCrawl", pagesCrawl, gone],
+      ["endCrawl", spacesCrawl, emptied],
       ["keys", SYNCS_SCOPE],
       ["keys", SETTLED_SCOPE],
       ["keys", LEGACY_SYNCS_SCOPE],
-    ])) as [string[], string[], string[]];
+    ])) as [void, void, string[], string[], string[]];
     // A newer sync may have started meanwhile; its bookkeeping stays.
     const older = [...new Set([...started, ...settled])].filter((n) => Number(n) <= Number(sync));
     await clearSyncs(ctx, older);

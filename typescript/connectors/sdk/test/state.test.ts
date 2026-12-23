@@ -99,7 +99,7 @@ describe("known items", () => {
 });
 
 describe("crawls", () => {
-  it("finishCrawl returns known items the crawl did not see, and forgets them", () => {
+  it("finishCrawl returns known items the crawl did not see, and endCrawl forgets them", () => {
     const { state, tick } = setup();
     state.remember("c1", "old");
     state.remember("c1", "kept");
@@ -108,6 +108,7 @@ describe("crawls", () => {
     const crawl = state.beginCrawl("c1");
     state.markSeen(crawl, ["kept", "new"]);
     expect(state.finishCrawl(crawl)).toEqual(["old"]);
+    state.endCrawl(crawl, ["old"]);
     expect(state.isKnown("c1", "old")).toBe(false);
     expect(state.isKnown("c1", "kept")).toBe(true);
     expect(state.isKnown("c1", "new")).toBe(true);
@@ -161,12 +162,54 @@ describe("crawls", () => {
     expect(state.finishCrawl(c2)).toEqual(["b"]);
   });
 
-  it("finishing twice returns [] the second time", () => {
-    const { state } = setup();
+  it("finishCrawl returns the same items until endCrawl, over a restart too", () => {
+    const { sql, state } = setup();
     state.remember("c1", "a");
     const crawl = state.beginCrawl("c1");
     expect(state.finishCrawl(crawl)).toEqual(["a"]);
+    expect(state.isKnown("c1", "a")).toBe(true);
+    // The caller's retry lists its last page again.
+    state.markSeen(crawl, ["b"]);
+    expect(new GroupState(sql).finishCrawl(crawl)).toEqual(["a"]);
+    state.endCrawl(crawl, ["a"]);
     expect(state.finishCrawl(crawl)).toEqual([]);
+    expect(state.keys("c1")).toEqual(["b"]);
+    // Ending twice, or a crawl nobody knows, does nothing.
+    state.remember("c1", "a");
+    state.endCrawl(crawl, ["a"]);
+    state.endCrawl("nope", ["a"]);
+    expect(state.isKnown("c1", "a")).toBe(true);
+  });
+
+  it("a new crawl finds what an unended one's caller did not delete", () => {
+    const { state } = setup();
+    state.remember("c1", "a");
+    expect(state.finishCrawl(state.beginCrawl("c1"))).toEqual(["a"]);
+    expect(state.finishCrawl(state.beginCrawl("c1"))).toEqual(["a"]);
+  });
+
+  it("an item remembered again after finishCrawl is neither returned again nor forgotten", () => {
+    const { state } = setup();
+    state.remember("c1", "a");
+    state.remember("c1", "b");
+    const crawl = state.beginCrawl("c1");
+    expect(state.finishCrawl(crawl)).toEqual(["a", "b"]);
+    state.remember("c1", "a");
+    expect(state.finishCrawl(crawl)).toEqual(["b"]);
+    state.endCrawl(crawl, ["a", "b"]);
+    expect(state.keys("c1")).toEqual(["a"]);
+  });
+
+  it("endCrawl of a crawl superseded since finishCrawl forgets only what was deleted", () => {
+    const { state } = setup();
+    state.remember("c1", "a");
+    state.remember("c1", "b");
+    const first = state.beginCrawl("c1");
+    expect(state.finishCrawl(first)).toEqual(["a", "b"]);
+    const second = state.beginCrawl("c1");
+    expect(state.finishCrawl(first)).toEqual([]);
+    state.endCrawl(first, ["a"]);
+    expect(state.finishCrawl(second)).toEqual(["b"]);
   });
 
   it("markSeen of 1,000 keys works in one call", () => {
@@ -265,6 +308,7 @@ describe("several at once", () => {
     const crawl = state.beginCrawl("found");
     state.rememberAll("found", ["a"]);
     expect(state.finishCrawl(crawl)).toEqual(["b"]);
+    state.endCrawl(crawl, ["b"]);
     expect(sql.exec("SELECT COUNT(*) AS n FROM connector_known")[0]).toEqual({ n: 1 });
   });
 

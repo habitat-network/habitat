@@ -29,6 +29,7 @@ const BATCHABLE = [
   "keys",
   "beginCrawl",
   "markSeen",
+  "endCrawl",
   "acquireLease",
   "releaseLease",
 ] as const;
@@ -61,6 +62,7 @@ export interface AsyncGroupState {
   beginCrawl(scope: string): Promise<string>;
   markSeen(crawlId: string, keys: string[]): Promise<void>;
   finishCrawl(crawlId: string): Promise<string[]>;
+  endCrawl(crawlId: string, deleted: string[]): Promise<void>;
   nextGeneration(key: string): Promise<number>;
   claimGeneration(key: string, gen: number): Promise<boolean>;
   acquireLease(key: string, holder: string, ttlMs: number): Promise<boolean>;
@@ -309,18 +311,17 @@ export class GroupState {
   }
 
   /**
-   * Ends the crawl and returns, after forgetting them, the items of its
-   * scope that it did not see and that were last remembered before it
-   * began. A superseded or unknown crawl returns [] and forgets nothing.
+   * The items of the crawl's scope that it did not see and that were last
+   * remembered before it began: gone from the source. Nothing is forgotten
+   * yet, so a caller whose deletions fail finds them again on its retry, or
+   * a later crawl does. Once they are deleted, and nothing is left to do that
+   * a retry needs the crawl for, call endCrawl. A superseded or unknown crawl
+   * returns [].
    */
   finishCrawl(crawlId: string): string[] {
     const crawl = this.crawl(crawlId);
-    if (!crawl) return [];
-    if (crawl.superseded) {
-      this.sql.exec("DELETE FROM connector_crawls WHERE id = ?", crawlId);
-      return [];
-    }
-    const gone = this.sql
+    if (!crawl || crawl.superseded) return [];
+    return this.sql
       .exec<{ key: string }>(
         `SELECT k.key FROM connector_known k
          WHERE k.scope = ? AND k.seq < ?
@@ -333,20 +334,24 @@ export class GroupState {
         crawlId,
       )
       .map((r) => r.key);
-    if (gone.length) {
-      this.sql.exec(
-        `DELETE FROM connector_known
-         WHERE scope = ? AND key IN (SELECT value FROM json_each(?))`,
-        crawl.scope,
-        JSON.stringify(gone),
-      );
-    }
+  }
+
+  /**
+   * Ends the crawl and forgets the items finishCrawl returned, now deleted;
+   * one remembered again since stays known. An unknown crawl does nothing.
+   */
+  endCrawl(crawlId: string, deleted: string[]): void {
+    const crawl = this.crawl(crawlId);
+    if (!crawl) return;
     this.sql.exec(
-      "DELETE FROM connector_crawl_seen WHERE crawl_id = ?",
-      crawlId,
+      `DELETE FROM connector_known
+       WHERE scope = ? AND seq < ? AND key IN (SELECT value FROM json_each(?))`,
+      crawl.scope,
+      crawl.start_seq,
+      JSON.stringify(deleted),
     );
+    this.sql.exec("DELETE FROM connector_crawl_seen WHERE crawl_id = ?", crawlId);
     this.sql.exec("DELETE FROM connector_crawls WHERE id = ?", crawlId);
-    return gone;
   }
 
   /** Issues the next generation number for key, starting at 1. */
@@ -614,6 +619,7 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     beginCrawl: async (scope) => state.beginCrawl(scope),
     markSeen: async (crawlId, keys) => state.markSeen(crawlId, keys),
     finishCrawl: async (crawlId) => state.finishCrawl(crawlId),
+    endCrawl: async (crawlId, deleted) => state.endCrawl(crawlId, deleted),
     nextGeneration: async (key) => state.nextGeneration(key),
     claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
     acquireLease: async (key, holder, ttlMs) => state.acquireLease(key, holder, ttlMs),

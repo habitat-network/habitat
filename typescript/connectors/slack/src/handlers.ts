@@ -453,8 +453,9 @@ export function createSlackConnector(): Connector<SlackBody> {
       });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl))
-      await removeChannel(ctx, gone);
+    const gone = await ctx.state.finishCrawl(crawl);
+    for (const channel of gone) await removeChannel(ctx, channel);
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function removeChannel(
@@ -512,6 +513,7 @@ export function createSlackConnector(): Connector<SlackBody> {
       );
     }
     for (const ts of gone) await dropThread(ctx, body.channel, ts);
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   /** A deleted message's thread, if it had one: its replies go too. */
@@ -538,15 +540,15 @@ export function createSlackConnector(): Connector<SlackBody> {
     if (page === GONE) {
       // The parent (or the channel) is gone: so is every reply in the
       // thread. A crawl that sees nothing finds them all gone.
-      const gone = await ctx.state.finishCrawl(
-        await ctx.state.beginCrawl(scope),
-      );
+      const crawl = await ctx.state.beginCrawl(scope);
+      const gone = await ctx.state.finishCrawl(crawl);
       if (gone.length) {
         await ctx.pear.deleteRecords(
           channelSpace(ctx.group, body.channel),
           gone.map((rkey) => ({ collection: REPLY_COLLECTION, rkey })),
         );
       }
+      await ctx.state.endCrawl(crawl, gone);
       await ctx.state.forget(repliesScope(body.channel), body.thread);
       return;
     }
@@ -572,6 +574,7 @@ export function createSlackConnector(): Connector<SlackBody> {
         gone.map((rkey) => ({ collection: REPLY_COLLECTION, rkey })),
       );
     }
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function reply(

@@ -440,11 +440,12 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl))
-      await removeRepo(ctx, Number(gone));
+    const gone = await ctx.state.finishCrawl(crawl);
+    for (const repo of gone) await removeRepo(ctx, Number(repo));
     if (isOrg(await ctx.state.getSetting<Account>(ACCOUNT_SETTING))) {
       await ctx.enqueue("content", { t: "crawl.teams" });
     }
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function removeRepo(
@@ -509,6 +510,7 @@ export function createGitHubConnector(): Connector<GitHubBody> {
         gone.map((rkey) => ({ collection: COLLECTIONS[body.kind], rkey })),
       );
     }
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function item(
@@ -574,11 +576,12 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl))
-      await removeTeam(ctx, Number(gone));
+    const gone = await ctx.state.finishCrawl(crawl);
+    for (const team of gone) await removeTeam(ctx, Number(team));
     // A repository's relations name only teams with a space: a new one
     // joins them when the repositories' access is read again.
     if (fresh) await ctx.enqueue("access", { t: "crawl.access" });
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function removeTeam(

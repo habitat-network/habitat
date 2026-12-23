@@ -64,11 +64,27 @@ export class FakePear implements PearApi {
   readonly spaces = new Map<SpaceUri, FakeSpace>();
   readonly violations: string[] = [];
   readonly calls: PearCall[] = [];
+  /**
+   * Whether pear refuses the group's session: every call then fails 403
+   * NotAuthorized and changes nothing. A function decides call by call.
+   */
+  refused: boolean | ((call: PearCall) => boolean) = false;
   private readonly allowedReaders?: () => ReadonlySet<Did> | undefined;
 
   constructor(group: Did, opts: FakePearOptions = {}) {
     this.group = group;
     this.allowedReaders = opts.allowedReaders;
+  }
+
+  /** Refuses the session at the first of each of these methods' calls on each space. */
+  refuseOnce(...methods: (keyof PearApi)[]): void {
+    const seen = new Set<string>();
+    this.refused = ({ method, space }) => {
+      const key = `${method} ${space}`;
+      if (!methods.includes(method) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    };
   }
 
   /** The URI pear gives the group's space of this type and key. */
@@ -170,7 +186,11 @@ export class FakePear implements PearApi {
   // guardedAccessPear (which spread and destructure) can wrap the result.
   private api(lane?: Lane): PearApi {
     const record = (method: keyof PearApi, space?: SpaceUri) => {
-      this.calls.push({ lane, method, space });
+      const call = { lane, method, space };
+      this.calls.push(call);
+      if (typeof this.refused === "function" ? this.refused(call) : this.refused) {
+        throw new PearError(403, "NotAuthorized", "the group session is not allowed this");
+      }
     };
     const create = (
       method: "createClosedSpace" | "createRelationSpace",

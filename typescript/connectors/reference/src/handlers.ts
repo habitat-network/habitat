@@ -181,7 +181,9 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
       await ctx.enqueue("content", { t: "crawl.channels", crawl, cursor: page.nextCursor });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl)) await removeChannel(ctx, gone);
+    const gone = await ctx.state.finishCrawl(crawl);
+    for (const channel of gone) await removeChannel(ctx, channel);
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function removeChannel(ctx: GroupContext<"content">, channel: string): Promise<void> {
@@ -224,6 +226,7 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
         gone.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
       );
     }
+    await ctx.state.endCrawl(crawl, gone);
   }
 
   async function message(

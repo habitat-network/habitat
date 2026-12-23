@@ -1117,3 +1117,23 @@ describe("notion connector", () => {
     expect(normalizeId("59833787 2cf94fdf8782e53db20768a5".replace(" ", ""))).toBe("59833787-2cf9-4fdf-8782-e53db20768a5");
   });
 });
+
+describe("a deletion pear refuses", () => {
+  it("found by a sync is made by the retry", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    // Alice's plan and its child go; bob's notes go, and with them their space.
+    o.n.trash(o.p.b!);
+    o.n.trash(o.p.c!);
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    await h.drain();
+    expect(h.failures.length).toBeGreaterThan(0);
+    expect(h.deadLetters).toEqual([]);
+    expect(h.violations).toEqual([]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expect(view(h)).toEqual({ [`${ALICE},${BOB}`]: ["Handbook"] });
+  });
+});

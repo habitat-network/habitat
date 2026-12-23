@@ -590,3 +590,26 @@ describe("a change of links that reaches many spaces", () => {
     expect(h.sends).toBe(11);
   });
 });
+
+describe("a deletion pear refuses", () => {
+  it("found by a crawl is made by the retry", async () => {
+    const o = seedOrg();
+    const h = await harness(o);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    // A shared drive with its folders and files, a file of its own space,
+    // and a file in a folder that stays.
+    o.d.drives.delete(o.i.team!);
+    o.d.delete(o.i.memo!);
+    o.d.delete(o.i.plan!);
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const failed = h.failures.map((f) => (f.body as DriveBody).t);
+    expect(failed).toContain("crawl.drives");
+    expect(failed).toContain("crawl.files");
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, o);
+  });
+});
