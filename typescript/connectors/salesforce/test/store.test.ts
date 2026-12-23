@@ -62,7 +62,7 @@ function put(store: SalesforceStore, slots: number[], rows: Listed[], view = "fu
   const space = store.addSpace(OBJ, view);
   store.willWrite(OBJ, rows.map((r) => r.id), [space.id]);
   const stamps = Object.fromEntries(rows.map((r) => [r.id, r.stamp]));
-  store.placed(OBJ, rows.map((r) => r.id), [space.id], bits.of(slots), stamps);
+  store.placed(OBJ, rows.map((r) => r.id), space.id, stamps);
   store.setReaders([{ space: space.id, readers: bits.of(slots) }]);
   applyAll(store);
   return space;
@@ -182,13 +182,16 @@ describe("listing", () => {
     const s = put(store, [0, 1], [rec(1), rec(2)]);
     store.page(0, OBJ, {}, [rec(1, 5), rec(2)]);
     store.gains(OBJ);
-    const [lot] = store.lots(OBJ);
-    expect(lot).toMatchObject({ spaces: [s.id], readers: bits.of([0, 1]), records: 2, stale: 1 });
-    expect(store.inLot(OBJ, lot!, 10).map((r) => r.id)).toEqual(ids(2));
+    const [current, waiting] = store.lots(OBJ);
+    const lot = { spaces: [s.id], readers: bits.of([0, 1]), records: 1 };
+    expect(current).toMatchObject(lot);
+    expect(waiting).toMatchObject({ ...lot, old: [s.id], waiting: 1 });
+    expect(store.inLot(OBJ, current!, 10).map((r) => r.id)).toEqual(ids(2));
+    expect(store.inLot(OBJ, waiting!, 10)).toEqual([]);
     expect(store.lots(OBJ, "changed")).toEqual([]);
     for (const slot of [0, 1]) store.answered(slot, OBJ, ids(1), [rec(1, 5)]);
     const [ready] = store.lots(OBJ, "changed");
-    expect(store.inLot(OBJ, ready!, 10)).toEqual([{ ...rec(1, 5), written: false }]);
+    expect(store.inLot(OBJ, ready!, 10)).toEqual([rec(1, 5)]);
   });
 
   it("ignores a page older than what is known", () => {
@@ -317,11 +320,12 @@ describe("an edit that changes who reads", () => {
 
     // Rewritten in place first. A write under way is not a current copy either.
     const [lot] = store.lots(OBJ, "changed");
-    expect(store.inLot(OBJ, lot!, 10, "unwritten")).toEqual([{ ...rec(1, 2), written: false }]);
+    expect(lot).toMatchObject({ old: [s.id] });
+    expect(store.inLot(OBJ, lot!, 10)).toEqual([rec(1, 2)]);
     store.willWrite(OBJ, ids(1), [s.id]);
     expect(planNow(store)).toMatchObject({ widen: [], held });
-    store.placed(OBJ, ids(1), [s.id], bits.of([0, 1]), v2);
-    expect(store.inLot(OBJ, lot!, 10, "unwritten")).toEqual([]);
+    store.placed(OBJ, ids(1), s.id, v2);
+    expect(store.inLot(OBJ, lot!, 10)).toEqual([]);
     // Were there a crash now, the changed lots still show that b is owed it.
     const changed = planObject(store.lots(OBJ, "changed"), store.spaces(OBJ), {
       full: bits.of([0, 1]),
@@ -339,7 +343,7 @@ describe("an edit that changes who reads", () => {
     expect(store.mustLeave(OBJ, 10)).toEqual([]);
     store.page(1, OBJ, {}, [rec(2)]);
     expect(store.mustLeave(OBJ, 10)).toEqual([{ ids: ids(1), from: [s.id] }]);
-    store.willWrite(OBJ, ids(1), []);
+    store.willWrite(OBJ, ids(1), [s.id]);
     expect(store.mustLeave(OBJ, 10)).toEqual([{ ids: ids(1), from: [s.id] }]);
     store.left(OBJ, ids(1), [s.id]);
     expect(store.mustLeave(OBJ, 10)).toEqual([]);
@@ -351,7 +355,7 @@ describe("an edit that changes who reads", () => {
     store.answered(1, OBJ, ids(1), []);
     const [lot] = store.lots(OBJ, "changed");
     expect(plain([lot!])).toEqual([{ spaces: [], readers: [0], records: 1 }]);
-    expect(store.inLot(OBJ, lot!, 10)).toEqual([{ ...rec(1, 2), written: false }]);
+    expect(store.inLot(OBJ, lot!, 10)).toEqual([rec(1, 2)]);
   });
 
   it("leaves a waiting record where a narrowed space already took the reader away", () => {
@@ -378,9 +382,12 @@ describe("placing", () => {
     const [lot] = store.lots(OBJ, "changed");
     expect(plain([lot!])).toEqual([{ spaces: [s.id, next.id], readers: [0], records: 1 }]);
     // Whether the new one has it is not known.
-    expect(store.inLot(OBJ, lot!, 10)).toEqual([{ ...rec(1), written: false }]);
+    expect(store.inLot(OBJ, lot!, 10)).toEqual([rec(1)]);
     expect(store.spaces().map((x) => x.records)).toEqual([1, 1]);
-    store.placed(OBJ, ids(1), [next.id], bits.of([0]), { [id(1)]: at(1) });
+    store.placed(OBJ, ids(1), next.id, { [id(1)]: at(1) }, [s.id]);
+    // It is in the first one until that is known to be done: then what is there is no copy to keep.
+    expect(store.lots(OBJ, "changed")).toMatchObject([{ spaces: [s.id, next.id], old: [s.id] }]);
+    store.left(OBJ, ids(1), [s.id]);
     // It stays changed until its space has its readers.
     expect(store.lots(OBJ, "changed")).toHaveLength(1);
     store.setReaders([{ space: next.id, readers: bits.of([0]) }]);
@@ -389,14 +396,31 @@ describe("placing", () => {
     expect(store.spaces().map((x) => x.records)).toEqual([0, 1]);
   });
 
-  it("does not take a record for written once a deletion may have begun", () => {
+  it("does not take a copy for current once a deletion may have begun", () => {
     const { store } = setup("a");
     listAll(store, [0], [rec(1)]);
-    put(store, [0], [rec(1)]);
-    const [lot] = store.lots(OBJ);
-    expect(store.inLot(OBJ, lot!, 10)[0]!.written).toBe(true);
-    store.willWrite(OBJ, ids(1), []);
-    expect(store.inLot(OBJ, store.lots(OBJ, "changed")[0]!, 10)[0]!.written).toBe(false);
+    const s = put(store, [0], [rec(1)]);
+    expect(store.lots(OBJ)[0]!.old).toBeUndefined();
+    store.willWrite(OBJ, ids(1), [s.id]);
+    expect(store.lots(OBJ, "changed")).toMatchObject([{ spaces: [s.id], old: [s.id] }]);
+  });
+
+  it("knows of each copy by itself whether it is current", () => {
+    const { store } = setup("a", "b");
+    store.setView(1, OBJ, LESS);
+    listAll(store, [0, 1], [rec(1)]);
+    const [full, less] = [put(store, [0], [rec(1)]), put(store, [1], [rec(1)], "less")];
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+    for (const slot of [0, 1]) store.answered(slot, OBJ, ids(1), [rec(1, 2)]);
+    expect(store.lots(OBJ, "changed")).toMatchObject([{ old: [full.id, less.id] }]);
+    store.placed(OBJ, ids(1), full.id, { [id(1)]: at(2) });
+    expect(store.lots(OBJ, "changed")).toMatchObject([{ old: [less.id] }]);
+    // One pear made again is to be written again, and no other.
+    store.placed(OBJ, ids(1), less.id, { [id(1)]: at(2) });
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+    store.missing(full.key);
+    store.found(full.key);
+    expect(store.lots(OBJ, "changed")).toMatchObject([{ old: [full.id] }]);
   });
 
   it("keeps a record changed when its readers or contents are not those placed", () => {
@@ -406,7 +430,8 @@ describe("placing", () => {
     store.willWrite(OBJ, ids(1, 2), [s.id]);
     store.page(1, OBJ, {}, [rec(2)]);
     const stamps = { [id(1)]: at(1), [id(2)]: at(0) };
-    store.placed(OBJ, ids(1, 2), [s.id], bits.of([0, 1]), stamps);
+    store.placed(OBJ, ids(1, 2), s.id, stamps);
+    store.setReaders([{ space: s.id, readers: bits.of([0, 1]) }]);
     expect(store.lots(OBJ, "changed").reduce((n, l) => n + l.records, 0)).toBe(2);
   });
 
@@ -417,10 +442,11 @@ describe("placing", () => {
     store.answered(0, OBJ, ids(2), [rec(2, 2)]);
     const [changed] = store.lots(OBJ, "changed");
     expect(changed!.records).toBe(1);
-    expect(store.inLot(OBJ, changed!, 10)).toEqual([{ ...rec(2, 2), written: false }]);
-    const [whole] = store.lots(OBJ);
-    expect(store.inLot(OBJ, whole!, 10)).toHaveLength(3);
-    expect(store.inLot(OBJ, whole!, 2)).toHaveLength(2);
+    expect(store.inLot(OBJ, changed!, 10)).toEqual([rec(2, 2)]);
+    const [current, old] = store.lots(OBJ);
+    expect(store.inLot(OBJ, old!, 10)).toEqual([rec(2, 2)]);
+    expect(store.inLot(OBJ, current!, 10)).toHaveLength(2);
+    expect(store.inLot(OBJ, current!, 1)).toHaveLength(1);
   });
 
   it("needs no call for each record when a whole space gains a reader", () => {
@@ -430,7 +456,8 @@ describe("placing", () => {
     listAll(store, [1], [rec(1), rec(2)]);
     expect(store.lots(OBJ, "changed")[0]!.records).toBe(2);
     const plan = planNow(store);
-    expect(store.inLot(OBJ, plan.homes[0]!.lot, 10, "unwritten")).toEqual([]);
+    expect(plan.homes).toMatchObject([{ to: plan.homes[0]!.lot.spaces }]);
+    expect(plan.homes[0]!.lot.old).toBeUndefined();
     store.setReaders(plan.widen);
     expect(store.lots(OBJ, "changed")).toEqual([]);
   });
@@ -438,14 +465,14 @@ describe("placing", () => {
   it("does not take up a record that is too large to copy again and again", () => {
     const { store } = setup("a");
     listAll(store, [0], [rec(1)]);
-    store.placed(OBJ, ids(1), [], bits.of([0]), { [id(1)]: at(1) });
+    store.leaveOut(OBJ, ids(1), "full", { [id(1)]: at(1) });
     expect(store.lots(OBJ, "changed")).toEqual([]);
   });
 
   it("has nothing to do for one too large, in no space, whoever comes to read it or stops", () => {
     const { store } = setup("a", "b", "c");
     listAll(store, [0, 1], [rec(1)]);
-    store.placed(OBJ, ids(1), [], bits.of([0, 1]), { [id(1)]: at(1) });
+    store.leaveOut(OBJ, ids(1), "full", { [id(1)]: at(1) });
     const changed = () => store.lots(OBJ, "changed");
     store.page(0, OBJ, {}, []);
     expect(changed()).toEqual([]);
@@ -457,7 +484,7 @@ describe("placing", () => {
     for (const slot of [0, 1, 2]) store.answered(slot, OBJ, ids(1), slot ? [rec(1)] : []);
     expect(changed()).toEqual([]);
     // Someone lost it while it was being placed.
-    store.placed(OBJ, ids(1), [], bits.of([0, 1, 2]), { [id(1)]: at(1) });
+    store.leaveOut(OBJ, ids(1), "full", { [id(1)]: at(1) });
     expect(changed()).toEqual([]);
     store.answered(1, OBJ, ids(1), [rec(1, 2)]);
     for (const slot of [0, 2]) store.answered(slot, OBJ, ids(1), []);
@@ -734,7 +761,7 @@ describe("views", () => {
     expect(store.beginApply(s.key)!.users).toHaveLength(2);
     expect(store.views(OBJ)).toEqual([{ ...more, slots: bits.of([0, 1]) }]);
     const lot = store.lots(OBJ, "changed").find((l) => l.spaces.length)!;
-    expect(store.inLot(OBJ, lot, 10)).toEqual([{ ...rec(1), written: false }]);
+    expect(store.inLot(OBJ, lot, 10)).toEqual([rec(1)]);
   });
 });
 
@@ -863,7 +890,7 @@ describe("spaces and pear", () => {
     // It may be empty.
     const lots = store.lots(OBJ, "changed").filter((l) => !l.spaces.includes(other.id));
     expect(plain(lots)).toEqual([{ spaces: [space.id], readers: [0, 1], records: 1 }]);
-    expect(store.inLot(OBJ, lots[0]!, 10)).toEqual([{ ...rec(1), written: false }]);
+    expect(store.inLot(OBJ, lots[0]!, 10)).toEqual([rec(1)]);
     applyAll(store);
     expect(spaceOf(store, space.id).settled).toBe(true);
   });
@@ -1014,7 +1041,7 @@ describe("settings", () => {
     const plan = planNow(store);
     expect(plan).toMatchObject({ narrow: [], widen: [] });
     expect(plan.homes.map((h) => h.to)).toEqual([[`new:full:${bits.of([1])}`]]);
-    expect(store.inLot(OBJ, plan.homes[0]!.lot, 10)).toEqual([{ ...rec(1, 3), written: false }]);
+    expect(store.inLot(OBJ, plan.homes[0]!.lot, 10)).toEqual([rec(1, 3)]);
     store.setOrg(null);
     expect(store.org()).toBeUndefined();
   });
@@ -1047,12 +1074,12 @@ describe("a record left out for now", () => {
     store.setView(0, OBJ, FULL);
     listAll(store, [0], [rec(1), rec(2)]);
     const hold = (stamp = 1) =>
-      store.hold(OBJ, ids(1), bits.of([0]), { [id(1)]: at(stamp) });
+      store.leaveOut(OBJ, ids(1), "full", { [id(1)]: at(stamp) }, "retry");
     const due = () => {
       store.beginPlacing(OBJ, false);
       return store
         .lots(OBJ, "changed")
-        .some((lot) => store.inLot(OBJ, lot, 10, "unwritten").some((r) => r.id === id(1)));
+        .some((lot) => !lot.without && store.inLot(OBJ, lot, 10).some((r) => r.id === id(1)));
     };
     return { store, hold, due, tick: (ms: number) => (clock += ms) };
   }
@@ -1073,14 +1100,14 @@ describe("a record left out for now", () => {
   it("is forgotten as such once it is placed, or is gone", () => {
     const { store, hold } = failing();
     hold();
-    expect(store.held(OBJ)).toMatchObject([{ id: id(1), tries: 1 }]);
+    expect(store.leftOut(OBJ)).toMatchObject([{ id: id(1), tries: 1 }]);
     const { id: space } = store.addSpace(OBJ, "full");
     store.willWrite(OBJ, ids(1), [space]);
-    store.placed(OBJ, ids(1), [space], bits.of([0]), { [id(1)]: at(1) });
-    expect(store.held(OBJ)).toEqual([]);
+    store.placed(OBJ, ids(1), space, { [id(1)]: at(1) });
+    expect(store.leftOut(OBJ)).toEqual([]);
     hold();
     store.forgetObject(OBJ);
-    expect(store.held(OBJ)).toEqual([]);
+    expect(store.leftOut(OBJ)).toEqual([]);
   });
 
   it("is tried at once when it is edited", () => {
@@ -1101,7 +1128,7 @@ describe("a space deleted whole", () => {
     const dying = store.addSpace(OBJ, "less");
     store.willWrite(OBJ, ids(1, 2, 3, 4, 5), [dying.id]);
     const stamps = Object.fromEntries(rows.map((r) => [r.id, r.stamp]));
-    store.placed(OBJ, ids(1, 2, 3, 4, 5), [kept.id, dying.id], bits.of([0, 1]), stamps);
+    store.placed(OBJ, ids(1, 2, 3, 4, 5), dying.id, stamps);
     store.setReaders([{ space: dying.id, readers: bits.of([1]) }]);
     expect(store.lots(OBJ, "changed")).toEqual([]);
 
@@ -1122,7 +1149,7 @@ describe("a space deleted whole", () => {
     expect(store.lots(OBJ, "changed")).toMatchObject([
       { spaces: [kept.id], readers: bits.of([0, 1]), records: 5 },
     ]);
-    expect(store.lots(OBJ, "changed")[0]!.stale).toBeUndefined();
+    expect(store.lots(OBJ, "changed")[0]!.old).toBeUndefined();
   });
 
   it("takes along the records that nobody reads", () => {

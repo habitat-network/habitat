@@ -6,7 +6,10 @@
 // After each of those calls, nobody can read, in pear, a version and fields that Salesforce never
 // showed them, and no space that the store says is settled has a reader the store does not name.
 // Once a placement is done and its messages too, nobody reads a record that the store says they
-// should not. And once nothing changes any more, everybody reads exactly what Salesforce shows them.
+// should not. Whether or not it was done, nobody lost a copy they may keep: some connections fetch
+// nothing for a long time, some spaces take nothing, and some records fail wherever they come.
+// While that lasts, those it is not about get all they should. And once nothing changes any more,
+// everybody reads exactly what Salesforce shows them.
 
 import { createHash } from "node:crypto";
 
@@ -14,7 +17,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ConnectionUnavailable, PearError, type Did } from "@habitat-network/connector-sdk";
 
-import { bits } from "../src/bits.ts";
+import { bits, type Bits } from "../src/bits.ts";
 import { placeObject, placeSchemas } from "../src/index.ts";
 import { Bed, Crash, did } from "./bed.ts";
 
@@ -52,6 +55,17 @@ function random(seed: number) {
 }
 
 const ACCESS = "access" as const;
+
+/** A copy that some members read before a placement. */
+interface Held {
+  uri: string;
+  space: { id: number; view: string; readers: Bits };
+  rkey: string;
+  stamp: string;
+  readers: Did[];
+  /** All that the store says is, or may be, in the space. */
+  beside: string[];
+}
 
 class World {
   readonly bed: Bed;
@@ -184,9 +198,9 @@ class World {
         new PearError(500, "InternalServerError"),
         new PearError(403, "NotAuthorized"),
       ]);
-      bed.before = (what) => {
+      this.arm((what) => {
         if (what.startsWith("pear.") && --left === 0) throw error;
-      };
+      });
     } else if (kind === 2) {
       // Refused, or so it says: it was done.
       bed.crashAfter = (what) => {
@@ -207,12 +221,84 @@ class World {
       const gone = r.pick(NAMES);
       this.unusable = gone;
     } else if (bed.h.pear.spaces.size > 0) {
-      bed.h.pear.spaces.delete(r.pick([...bed.h.pear.spaces.keys()]));
+      const uri = r.pick([...bed.h.pear.spaces.keys()]);
+      bed.h.pear.spaces.delete(uri);
+      this.gone.add(uri);
     }
   }
 
   /** Whose connection cannot be used during the next step. */
   private unusable?: string;
+  /** Spaces that pear lost during the next step. */
+  private readonly gone = new Set<string>();
+  /** Whose connection fetches nothing, for many steps, and whether it answers a describe. */
+  private sick?: { name: string; silent: boolean; forGood: boolean };
+  /** The space that takes nothing, for as long, and how pear says so. */
+  private refusing?: { uri: string; status: number; forGood: boolean };
+
+  /** The record that fails by itself, for as long: it cannot be fetched, or pear does not take it. */
+  private readonly everBad = new Set<string>();
+  private bad?: { id: string; how: "fetch" | "put"; forGood: boolean };
+
+  /** What lasts longer than a step begins, or ends. */
+  private ail(): void {
+    const { r, bed } = this;
+    const forGood = r.chance(0.5);
+    if (!this.sick && r.chance(0.1)) {
+      this.sick = { name: r.pick(NAMES), silent: r.chance(0.5), forGood };
+    } else if (this.sick && !this.sick.forGood && r.chance(0.2)) {
+      this.sick = undefined;
+    }
+    const spaces = bed.store.spaces();
+    if (!this.refusing && spaces.length && r.chance(0.1)) {
+      this.refusing = { uri: bed.uri(r.pick(spaces).key), status: r.pick([400, 500]), forGood };
+    } else if (this.refusing && !this.refusing.forGood && r.chance(0.2)) {
+      this.refusing = undefined;
+    }
+    const records = this.records();
+    if (!this.bad && records.length && r.chance(0.15)) {
+      this.bad = { id: r.pick(records).id, how: r.pick(["fetch", "put"]), forGood };
+      this.everBad.add(this.bad.id);
+      this.stir();
+    } else if (this.bad && !this.bad.forGood && r.chance(0.2)) {
+      this.bad = undefined;
+    }
+    this.arm();
+  }
+
+  /** Edits what cannot be written now, as nothing fails that has not changed. */
+  private stir(): void {
+    const { bed, r, refusing, bad } = this;
+    if (bad && r.chance(0.5)) {
+      // Someone comes to see all of them, but of this one only the version that fails.
+      const name = r.pick(NAMES);
+      for (const x of this.records()) bed.share(x.id, name);
+    }
+    const space = bed.store.spaces().find((s) => bed.uri(s.key) === refusing?.uri);
+    const there = space && bed.h.pear.spaces.get(bed.uri(space.key));
+    const ids = [bad?.id, ...[...(there?.records.values() ?? [])].map((x) => x.rkey)];
+    for (const id of new Set(ids)) {
+      if (id === undefined || !bed.sf.records.has(id)) continue;
+      const n = ++this.edits;
+      bed.sf.edit(id, { Amount: n, Description: `text ${n}` });
+    }
+    this.remember();
+  }
+
+  /** Sets what pear refuses: `also` is for one step. */
+  private arm(also: (what: string) => void = () => {}): void {
+    const { refusing, bad } = this;
+    this.bed.before = (what, [space, records]) => {
+      if (refusing && what === "pear.putRecords" && space === refusing.uri) {
+        throw new PearError(refusing.status, "InvalidRequest");
+      }
+      const some = what === "pear.putRecords" ? (records as { rkey: string }[]) : [];
+      if (bad?.how === "put" && some.some((x) => x.rkey === bad.id)) {
+        throw new PearError(400, "InvalidRequest");
+      }
+      also(what);
+    };
+  }
 
   /** The connector reads something. */
   private async read(): Promise<void> {
@@ -234,11 +320,7 @@ class World {
     const client = (slot: number) => {
       calls--;
       if (--until === 0) this.change();
-      const c = bed.client(slot);
-      if (this.unusable !== undefined && slot === this.slotOf(this.unusable)) {
-        c.run = async () => Promise.reject(new ConnectionUnavailable("by the test"));
-      }
-      return c;
+      return this.client(slot);
     };
     const run = bed.run({
       client,
@@ -249,6 +331,29 @@ class World {
     });
     await placeObject(run, OPP, r.chance(0.5) ? "changed" : undefined);
     return time > 0;
+  }
+
+  /** As it is while something is wrong with someone, or with a record. */
+  private client(slot: number) {
+    const { bed, bad } = this;
+    const c = bed.client(slot);
+    if (this.unusable !== undefined && slot === this.slotOf(this.unusable)) {
+      c.run = async () => Promise.reject(new ConnectionUnavailable("by the test"));
+    } else if (this.sick && slot === this.slotOf(this.sick.name)) {
+      c.run = async () => Promise.reject(new Error("salesforce: HTTP 500"));
+      if (this.sick.silent) c.describe = c.run as unknown as typeof c.describe;
+    } else if (bad?.how === "fetch") {
+      const run = c.run.bind(c);
+      c.run = async (parts) => {
+        const answers = await run(parts);
+        return answers.map((answer, i) => {
+          const part = parts[i]!;
+          const has = "ids" in part && part.ids.includes(bad.id);
+          return has ? { error: new Error("salesforce: HTTP 500") } : answer;
+        });
+      };
+    }
+    return c;
   }
 
   private slotOf(name: string): number | undefined {
@@ -330,6 +435,7 @@ class World {
       if (!expected && !/RateLimited|SalesforceRefused/.test((err as Error).name)) throw err;
     }
     this.bed.revive();
+    this.arm();
     this.unusable = undefined;
     return !threw;
   }
@@ -342,12 +448,17 @@ class World {
     if (bed.slots().length === 0) return;
     if (kind < 7) await this.read();
     bed.clock += r.below(20) * 60_000;
-    let whole = false;
-    if (kind > 3 && (await this.risk(async () => (whole = await this.place()), at)) && whole) {
+    this.ail();
+    if (kind > 3) {
+      let whole = false;
+      const held = this.held();
+      const ok = await this.risk(async () => (whole = await this.place()), at);
       if (r.chance(0.5)) {
         await this.rest(at);
-        this.checkTargets(at);
+        if (ok && whole) this.checkTargets(at);
+        this.checkKept(held, at);
       }
+      this.gone.clear();
     }
     if (kind > 7) await this.risk(() => placeSchemas(bed.run(), OPP), at);
     if (kind > 7) await this.rest(at);
@@ -369,6 +480,70 @@ class World {
       for (const reader of readers) this.checkCopy(reader, rkey, value, at);
     }
     if (h.violations.length) throw new Error(`${at}: ${h.violations}`);
+  }
+
+  /** The copies that are read, by those who the store too says read them. */
+  private held(): Held[] {
+    const { store, h } = this.bed;
+    const members = store.connections();
+    const rows = this.bed.sql.exec<{ id: string; copies: string }>(
+      "SELECT id, copies FROM sf_records WHERE object = ?",
+      OPP,
+    );
+    return store.spaces().flatMap((space) => {
+      const uri = this.bed.uri(space.key);
+      const there = h.pear.spaces.get(uri);
+      if (!there) return [];
+      const readers = h.pear.effectiveReaders(uri).filter((reader) => {
+        const slot = members.find((c) => c.member === reader)?.slot;
+        return slot !== undefined && bits.has(space.readers, slot);
+      });
+      const isThere = (copies: string) => copies.split(",").some((c) => parseInt(c, 10) === space.id);
+      const beside = rows.filter((row) => isThere(row.copies)).map((row) => row.id);
+      return [...there.records.values()].map(({ rkey, value }) => {
+        return { uri, space, rkey, stamp: String(value.SystemModstamp), readers, beside };
+      });
+    });
+  }
+
+  /**
+   * After a placement, however it went: who had a copy and may still read it has that one or a newer
+   * one. The exceptions are the losses of others, which wait for nothing: someone lost the record,
+   * so that it left the space, or this reader lost another one there, so that they left it. And one
+   * that is left out is no reason to keep new readers from its space: it comes back in the end.
+   */
+  private checkKept(held: Held[], at: string): void {
+    const { bed } = this;
+    const rows = bed.sql.exec<{ id: string; target: string }>(
+      "SELECT id, target FROM sf_records WHERE object = ?",
+      OPP,
+    );
+    const targets = new Map(rows.map((row) => [row.id, row.target]));
+    const views = new Map(bed.store.views(OPP).map((v) => [v.hash, v.slots]));
+    const spaces = new Map(bed.store.spaces().map((s) => [s.id, s]));
+    const leftOut = new Set(bed.store.leftOut(OPP).map((x) => `${x.id} ${x.view}`));
+    const copies = bed.copies();
+    const lost = (rkey: string, readers: Bits) => {
+      const target = targets.get(rkey) ?? "";
+      return bits.and(readers, target) !== readers;
+    };
+    for (const { uri, space, rkey, stamp, readers, beside } of held) {
+      if (this.gone.has(uri) || lost(rkey, space.readers)) continue;
+      const now = spaces.get(space.id)?.readers ?? "";
+      // The placement may have ended before those who were to come did.
+      const all = views.get(space.view) ?? "";
+      const wanted = beside.map((id) => bits.and(targets.get(id) ?? "", all));
+      const grew = [now, ...wanted].some((some) => bits.and(some, space.readers) !== some);
+      if (grew && leftOut.has(`${rkey} ${space.view}`)) continue;
+      for (const reader of readers) {
+        const only = bits.of([this.slotOf(reader.replace("did:plc:", ""))!]);
+        if (!bits.and(views.get(space.view) ?? "", only)) continue;
+        if (beside.some((other) => lost(other, only))) continue;
+        const own = copies.filter((c) => c.rkey === rkey && c.readers.includes(reader));
+        const has = own.some((c) => String(c.value.SystemModstamp) >= stamp);
+        if (!has) throw new Error(`${at}: ${reader} lost ${rkey} at ${stamp}, which they may read`);
+      }
+    }
   }
 
   /** Nobody reads a record that the store says they should not. */
@@ -406,18 +581,110 @@ class World {
     if (wrong) throw new Error(`${at}: ${version} has another ${wrong}`);
   }
 
+  /** Pear lost these spaces: found only when something is put in one, or its readers are given. */
+  private findLost(): void {
+    const { bed } = this;
+    for (const s of [...bed.store.spaces(), ...bed.store.schemaSpaces()]) {
+      if (!bed.h.pear.spaces.has(bed.uri(s.key))) bed.store.missing(s.key);
+    }
+  }
+
+  /**
+   * After a while nothing changes any more, but what is wrong with one connection, space or record
+   * stays wrong. The others get all they should all the same.
+   */
+  async siege(at: string): Promise<void> {
+    const { bed } = this;
+    if (!this.sick && !this.refusing && !this.bad) return;
+    (bed.sf as unknown as { faults: unknown[] }).faults.length = 0;
+    await this.rest(at);
+    this.findLost();
+    for (let i = 0; i < 12; i++) {
+      // At first there is much to do, but then no more.
+      if (i < 4) {
+        this.stir();
+        for (let n = 0; n < 2; n++) this.change();
+      }
+      // It is left out by now, and someone loses it.
+      if (i === 5 && this.bad && bed.sf.records.has(this.bad.id)) {
+        bed.share(this.bad.id, this.r.pick(NAMES), false);
+      }
+      if (i < 7) await bed.listAll(OPP);
+      await bed.ask(OPP);
+      const held = this.held();
+      const run = bed.run({ client: (slot) => this.client(slot) });
+      await this.beside(() => placeObject(run, OPP, "changed").catch(this.expected), at);
+      await this.rest(at);
+      this.check(`${at}, siege ${i}`);
+      this.checkTargets(`${at}, siege ${i}`);
+      this.checkKept(held, `${at}, siege ${i}`);
+      const blamed = bed.store.leftOut(OPP).filter((x) => !this.everBad.has(x.id));
+      if (blamed.length) throw new Error(`${at}, siege ${i}: ${blamed[0]!.id} is blamed`);
+      bed.clock += 20 * 60_000;
+    }
+    this.checkOthers(at);
+  }
+
+  private readonly expected = (err: unknown) => {
+    if (!(err instanceof PearError)) throw err;
+  };
+
+  /**
+   * Everyone reads all they should, in its version, but for what must wait: in each view, what is
+   * only for the one who fetches nothing, or is or belongs in the space that refuses, or the record
+   * that fails; and what is in a space with one of these, as that may get no new readers.
+   */
+  private checkOthers(at: string): void {
+    const { bed, sick, refusing, bad } = this;
+    const spaces = bed.store.spaces();
+    const only = sick && this.slotOf(sick.name);
+    const rows = bed.sql.exec<{ id: string; target: string; copies: string }>(
+      "SELECT id, target, copies FROM sf_records WHERE object = ?",
+      OPP,
+    );
+    const copies = bed.copies();
+    for (const { hash, slots } of bed.store.views(OPP)) {
+      const own = spaces.filter((s) => s.view === hash);
+      const refused = own.find((s) => bed.uri(s.key) === refusing?.uri);
+      const inside = (copies: string) =>
+        own.filter((s) => copies.split(",").some((c) => parseInt(c, 10) === s.id));
+      const waits = rows.filter((row) => {
+        const group = bits.and(row.target, slots);
+        const alone = only !== undefined && group === bits.of([only]);
+        const isRefused =
+          refused && (group === refused.readers || inside(row.copies).includes(refused));
+        return alone || isRefused || row.id === bad?.id;
+      });
+      const held = new Set(waits.flatMap((row) => inside(row.copies)));
+      const free = rows.filter(
+        (row) => !waits.includes(row) && !inside(row.copies).some((s) => held.has(s)),
+      );
+      for (const c of bed.store.connections().filter((x) => bits.has(slots, x.slot))) {
+        const name = c.member.replace("did:plc:", "");
+        for (const x of this.sees(name)) {
+          const [one, ...more] = copies.filter(
+            (o) => o.rkey === x.id && o.readers.includes(c.member),
+          );
+          const right = !more.length && one?.value.SystemModstamp === x.fields.SystemModstamp;
+          if (!right && free.some((row) => row.id === x.id)) {
+            throw new Error(`${at}: ${name} waits for ${x.id}, for another's trouble`);
+          }
+        }
+      }
+    }
+  }
+
   /**
    * Nothing changes or fails any more. Nothing is asked for that the store does not say is owed:
    * neither a full placement, nor readers for a space.
    */
   async quiet(at: string): Promise<void> {
     const { bed } = this;
+    this.sick = this.refusing = this.bad = undefined;
+    this.arm();
     (bed.sf as unknown as { faults: unknown[] }).faults.length = 0;
     await this.rest(at);
-    // One that pear lost is only found when something is put in it, or its readers are given.
-    for (const s of [...bed.store.spaces(), ...bed.store.schemaSpaces()]) {
-      if (!bed.h.pear.spaces.has(bed.uri(s.key))) bed.store.missing(s.key);
-    }
+    this.findLost();
     // Whatever failed by itself is tried again by now.
     bed.clock += 24 * 60 * 60_000;
     let settled = false;
@@ -474,6 +741,7 @@ it.each(Array.from({ length: BLOCKS }, (_, i) => i))(
       for (let i = 0; i < STEPS; i++) {
         await world.step(`seed ${seed}, step ${i}`);
       }
+      await world.siege(`seed ${seed}`);
       await world.quiet(`seed ${seed}`);
       world.checkAll(`seed ${seed}`);
     }

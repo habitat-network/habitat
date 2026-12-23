@@ -11,9 +11,14 @@
 // found again. That is why one failure does not stop the rest: the others go on, their spaces are
 // opened, and the first error is thrown at the end.
 //
-// A batch that fails is tried by halves, down to the record that fails by itself. That one is left
-// out, and tried again later and later; otherwise one bad record would hold up all others for good.
-// But when Salesforce or pear answers nothing at all, no record is to blame.
+// Each view of a record is placed by itself: fetched, put, and only then deleted from the space it
+// moves out of, so that a failure takes nobody's copy away. For that moment who reads both spaces
+// has two. When a connection fetches nothing, or a space takes nothing, it is asked no more in this
+// placement, and only what needs it stays owed.
+//
+// A batch that fails is tried by halves, down to the record that fails by itself. If another one
+// gets through the same way right after, it is that record's fault: its copy in that view is left
+// out, and tried again later and later; otherwise one bad record would hold up others for good.
 
 import {
   ConnectionUnavailable,
@@ -40,17 +45,23 @@ import {
   spaceOf,
   type Run,
 } from "./run.ts";
-import { noAccess, SalesforceRefused, type Listed, type SalesforceClient } from "./source.ts";
+import { noAccess, SalesforceRefused, SessionRefused, type Listed } from "./source.ts";
 import type { ViewRow } from "./store.ts";
 
 /** Records of one step. */
 const BATCH = 500;
 /** Ids in one fetch (source.ts), of which one call holds five. */
 const FETCH = 200;
-/** Connections asked for the same records before they are left for later, or tried by halves. */
+/**
+ * Connections asked for the same records before they are left for later, or tried by halves; and
+ * records tried, one by one, to see whether a connection or a space works at all.
+ */
 const MAX_TRIES = 3;
-/** Records that fail alone, one after the other, before the placement stops. */
-const MAX_ALONE = 8;
+/**
+ * A session refused again after this long is taken for ended. Longer than a tick places, so it is
+ * in a later one: pear may hand on a refusal while it waits to renew the token.
+ */
+const REFUSED_MS = 5 * 60_000;
 /** How often one call plans an object again, as something changed that the plan counted on. */
 const MAX_PASSES = 5;
 
@@ -61,6 +72,27 @@ interface Fetched {
   tooLarge: Set<string>;
   /** The connection asked reads these no more. */
   unread: string[];
+  /** These fail by themselves: others were fetched through the same connection. */
+  bad: Map<string, unknown>;
+  /** Whether nothing is left to ask for. */
+  all: boolean;
+}
+
+/** One view of a lot's records: they go `into` its home, if not there yet, and then leave `from`. */
+interface Step {
+  view?: ViewRow;
+  readers: Bits;
+  into?: number | string;
+  from: number[];
+}
+
+/** A put that failed when nothing else had been put in the space, so whose fault it is, is open. */
+interface Doubt {
+  space: Space;
+  row: Listed;
+  /** It was not in the space before. */
+  isNew: boolean;
+  why: unknown;
 }
 
 /** A record as it goes to pear. */
@@ -69,16 +101,16 @@ interface Copy {
   bytes: number;
 }
 
-type Row = Listed & { written: boolean };
+/** A few of them, from all over. */
+function sample<T>(all: T[], n = MAX_TRIES): T[] {
+  if (all.length <= n) return [...all];
+  return Array.from({ length: n }, (_, i) => all[Math.floor((i * all.length) / n)]!);
+}
 
-/**
- * How it went for some records. "later": they stay as they are, for a later placement. "failed":
- * they could not be fetched, which may be one record's fault.
- */
-type Outcome = "done" | "later" | "failed";
-
-const isRefusal = (err: unknown) =>
-  err instanceof PearError && err.status >= 400 && err.status < 500;
+const halves = <T>(all: T[]) => {
+  const middle = Math.ceil(all.length / 2);
+  return [all.slice(0, middle), all.slice(middle)] as const;
+};
 
 /** What may be logged of an error: its message can hold values. */
 function codeOf(err: unknown): string {
@@ -102,17 +134,31 @@ class Placement {
   private spaces = new Map<number, Space>();
   /** By the name the plan gives them. */
   private readonly made = new Map<string, Space>();
+  /** Those of them that were given their readers. */
+  private readonly opened = new Set<number>();
   /** Spaces that hold a record that should have left, or may not be current: nobody is added. */
   private readonly blocked = new Set<number>();
   /** Records sent to be checked: what was read of them before is of no use. */
   private readonly checking = new Set<string>();
   /** By connection: when a fetch through it failed last. */
-  private failures = new Map<number, number>();
-  /** Lots in a row for which nobody answered. */
-  private silent = 0;
-  /** Records in a row that failed by themselves: could not be fetched, or put. */
-  private alone = 0;
-  private refused = 0;
+  private readonly failures = new Map<number, number>();
+  /** Connections whose session was refused when it was used last. */
+  private readonly refused = new Set<number>();
+  /** Connections that fetch nothing now. */
+  private readonly sick = new Set<number>();
+  /** Those that see fewer fields than their view has. */
+  private readonly blind = new Set<number>();
+  /** By connection: a record that was fetched through it. */
+  private readonly fetched = new Map<number, string>();
+  /** Homes that take nothing now, by id, or by the plan's name for one that could not be made. */
+  private readonly shut = new Set<number | string>();
+  /** By space: what was put in it last, and is there still. */
+  private readonly took = new Map<number, RecordPut>();
+  private readonly doubts: Doubt[] = [];
+  /** Copies that failed before by themselves, as "<record> <view>". */
+  private failedBefore = new Set<string>();
+  /** Records said to be too large. */
+  private readonly large = new Set<string>();
   /** The error of the last fetch that failed. */
   private failure: unknown;
 
@@ -130,7 +176,12 @@ class Placement {
     const lots = await store.lots(this.object, full ? undefined : "changed");
     const views = await store.views(this.object);
     this.views = new Map(views.map((v) => [v.hash, v]));
-    this.failures = new Map((await store.connections()).map((c) => [c.slot, c.failed ?? 0]));
+    for (const { slot, failed, refused } of await store.connections()) {
+      this.failures.set(slot, failed ?? 0);
+      if (refused !== undefined) this.refused.add(slot);
+    }
+    const out = await store.leftOut(this.object);
+    this.failedBefore = new Set(out.map(({ id, view }) => `${id} ${view}`));
     const slots = Object.fromEntries(views.map((v) => [v.hash, v.slots]));
     await this.readSpaces();
     const plan = planObject(lots, [...this.spaces.values()], slots);
@@ -158,11 +209,12 @@ class Placement {
 
     // Narrowing unsettled some, and nothing may be written to those until pear has the readers.
     await this.readSpaces();
-    for (const home of homes) {
-      if (home.held) this.unfinished = true;
-      else await this.place(home);
+    for (const home of homes) await this.place(home);
+    await this.judge();
+    if (this.outdated) {
+      await this.setReaders(this.newReaders());
+      return this.stopped ? false : "again";
     }
-    if (this.outdated) return this.stopped ? false : "again";
 
     await this.widen(plan);
     if (this.ended()) this.unfinished = true;
@@ -205,10 +257,10 @@ class Placement {
     await queueApply(this.run.ctx, [...new Set(rows.map((r) => keys.get(r.space)!))]);
   }
 
-  /** The lot's records stay where they are for now. */
-  private leaveForLater(lot: Lot): void {
+  /** Records that were to leave these spaces, or to be written again in them, stay as they are. */
+  private leaveForLater(spaces: number[]): void {
     this.unfinished = true;
-    for (const id of lot.spaces) this.blocked.add(id);
+    for (const id of spaces) this.blocked.add(id);
   }
 
   private async deleteFrom(ids: string[], spaces: number[]): Promise<void> {
@@ -219,6 +271,8 @@ class Placement {
       // One the store does not know has no records, or is being deleted with all of them.
       const space = this.spaces.get(id) ?? made.get(id);
       if (!space) continue;
+      // Not to be put again, to see whether the space works.
+      if (ids.includes(this.took.get(id)?.rkey ?? "")) this.took.delete(id);
       const keys = ids.map((rkey) => ({ collection, rkey }));
       await ctx.pear.deleteRecords(spaceOf(ctx.group, space.key), keys);
     }
@@ -235,8 +289,8 @@ class Placement {
     const { ctx, store } = this.run;
     const homes = new Set(plan.homes.flatMap((home) => home.to));
     const leaving = new Map<number, number>();
-    for (const { lot, to } of plan.homes) {
-      if (to.length > 0) continue;
+    for (const { lot } of plan.homes) {
+      if (lot.readers !== "") continue;
       for (const id of lot.spaces) leaving.set(id, (leaving.get(id) ?? 0) + lot.records);
     }
     const whole = [...this.spaces.values()].filter((s) => {
@@ -250,7 +304,7 @@ class Placement {
     }
     const deleted: Space[] = [];
     for (const s of await store.dyingSpaces(this.object)) {
-      if (this.stopped) break;
+      if (this.stopped || isOver(this.run)) break;
       const done = await this.attempt(() => ctx.pear.deleteSpace(spaceOf(ctx.group, s.key)));
       if (done) deleted.push(s);
     }
@@ -268,13 +322,23 @@ class Placement {
   }
 
   /** The spaces that a lot's records are to be deleted from, though they are written nowhere. */
-  private leaves({ lot, to, lost }: Home): number[] {
-    return to.length === 0 ? lot.spaces : (lost ?? []);
+  private leaves({ lot, lost }: Home): number[] {
+    return lot.readers === "" ? lot.spaces : (lost ?? []);
   }
 
   /** Whether someone reads the lot who should not, as far as the store says. */
   private isRead(home: Home): boolean {
     return this.leaves(home).some((id) => !!this.spaces.get(id)?.readers);
+  }
+
+  /** Deletes the records from these spaces. */
+  private async leave(ids: string[], from: number[]): Promise<void> {
+    const { store } = this.run;
+    const made = [...this.made.values()].map((s) => s.id);
+    const there = from.filter((id) => this.spaces.has(id) || made.includes(id));
+    await store.willWrite(this.object, ids, there);
+    await this.deleteFrom(ids, from);
+    await store.left(this.object, ids, from);
   }
 
   /** Records that wait to be checked leave the spaces where someone reads them who should not. */
@@ -287,9 +351,7 @@ class Placement {
       let done = true;
       for (const { ids, from } of some) {
         const left = await this.attempt(async () => {
-          await store.willWrite(this.object, ids, []);
-          await this.deleteFrom(ids, from);
-          await store.left(this.object, ids, from);
+          await this.leave(ids, from);
         });
         done &&= left;
       }
@@ -302,232 +364,309 @@ class Placement {
    * Deletes a lot's records where someone still reads them who should not, or everywhere if nobody
    * should. Returns what is left to do for the lot; undefined when that is nothing, or must wait.
    */
-  private async leaveLost(home: Home): Promise<(Home & { left?: true }) | undefined> {
+  private async leaveLost(home: Home): Promise<Home | undefined> {
     const { store } = this.run;
-    const { lot, to } = home;
-    const nobody = to.length === 0;
+    const { lot } = home;
+    const nobody = lot.readers === "";
     const from = this.leaves(home);
     if (from.length === 0) return home;
     for (;;) {
-      if (this.ended()) return void this.leaveForLater(lot);
+      if (this.ended()) return void this.leaveForLater(lot.spaces);
       const ids = (await store.inLot(this.object, lot, this.batch)).map((r) => r.id);
       if (ids.length === 0) break;
       const done = await this.attempt(async () => {
-        await store.willWrite(this.object, ids, []);
-        await this.deleteFrom(ids, from);
+        await this.leave(ids, from);
         if (nobody) await store.forget(this.object, ids);
-        else await store.left(this.object, ids, from);
       });
-      if (!done) return void this.leaveForLater(lot);
+      if (!done) return void this.leaveForLater(lot.spaces);
     }
     if (nobody) return undefined;
-    // The store knows the lot by the spaces it is in.
-    const spaces = lot.spaces.filter((id) => !from.includes(id));
-    return { ...home, lot: { ...lot, spaces }, left: true };
+    // The store knows the lot by the copies it has.
+    const rest = (all: number[] = []) => all.filter((id) => !from.includes(id));
+    return { ...home, lot: { ...lot, spaces: rest(lot.spaces), old: rest(lot.old) } };
   }
 
   // ---- What people gain ----
 
-  /** Puts a lot's records in the spaces they belong in, and only there. */
-  private async place(home: Home & { left?: true }): Promise<void> {
-    const { run, object } = this;
-    const { lot, to } = home;
-    const stays = to.length === lot.spaces.length && to.every((h) => lot.spaces.includes(+h));
-    if (stays && !lot.stale && !home.left) return;
-    // In no space, one that is not flagged is left out. Those that stay do not leave the lot.
-    const only = stays || lot.spaces.length === 0 ? "unwritten" : undefined;
-    for (;;) {
-      if (this.ended()) return this.leaveForLater(lot);
-      const rows = await run.store.inLot(object, lot, this.batch, only);
-      if (rows.length === 0) return;
-      for (const current of [true, false]) {
-        const some = rows.filter((r) => r.written === current);
-        if (some.length === 0) continue;
-        if (!(await this.placeBatch(home, some, current))) return this.leaveForLater(lot);
-      }
-    }
-  }
-
-  /** By halves where it fails. Those that fail by themselves are left out. False: go on later. */
-  private async placeBatch(home: Home, rows: Row[], current: boolean): Promise<boolean> {
-    const bad = new Map<Row, unknown>();
-    let answers = false;
-    const go = async (some: Row[]): Promise<boolean> => {
-      const how = await this.placeSome(home, some, current, some.length < rows.length);
-      if (how === "later") return false;
-      if (how === "done") {
-        answers = true;
-        this.silent = this.alone = 0;
-        return true;
-      }
-      // Halving is of no use when nothing is answered, whatever is asked.
-      answers ||= await this.answers(home.lot.readers);
-      if (!answers) {
-        if (++this.silent === MAX_TRIES) this.stopped = true;
-        return false;
-      }
-      if (some.length > 1) {
-        const middle = Math.ceil(some.length / 2);
-        return (await go(some.slice(0, middle))) && (await go(some.slice(middle)));
-      }
-      bad.set(some[0]!, this.failure);
-      // So many are hardly all bad. Those stay out, so the next call gets further.
-      if (++this.alone < MAX_ALONE) return true;
-      this.stopped = true;
-      return false;
-    };
-    const done = await go(rows);
-    let out = true;
-    for (const [row, why] of bad) {
-      out = (await this.leaveOut(home.lot, [row], home.lot.spaces, why)) && out;
-    }
-    return done && out;
-  }
-
   /**
-   * The records get no copy, and lose those they have, as these are old. With `why`, they are tried
-   * again later; without, once they change.
+   * Writes a lot's records where they belong and are not, or are not current, and deletes them where
+   * they do not belong: one view after the other, by the batch. A view that fails is left for later.
    */
-  private async leaveOut(lot: Lot, rows: Listed[], from: number[], why?: unknown) {
+  private async place(home: Home): Promise<void> {
+    const { lot } = home;
+    let steps = this.stepsOf(home);
+    while (steps.length > 0) {
+      if (this.ended()) return this.leaveForLater(steps.flatMap((s) => this.touched(s)));
+      const rows = await this.run.store.inLot(this.object, lot, this.batch);
+      if (rows.length === 0) return;
+      const failed = new Set<Step>();
+      for (const step of steps) {
+        // Sent to be checked for another view, it is for a later plan.
+        const some = rows.filter((r) => !this.checking.has(r.id));
+        if (some.length === 0) break;
+        let all = false;
+        if (!this.ended()) {
+          await this.attempt(async () => {
+            all = await this.take(step, some, home);
+          });
+        }
+        // Were it tried again, the same records would come: they are in the lot still.
+        if (!all) failed.add(step);
+      }
+      if (failed.size > 0) this.leaveForLater([...failed].flatMap((s) => this.touched(s)));
+      steps = steps.filter((s) => !failed.has(s));
+    }
+  }
+
+  /** The spaces that are not as they should be until the step is done, but for one just made. */
+  private touched({ into, from }: Step): number[] {
+    return typeof into === "number" ? [...from, into] : from;
+  }
+
+  /** What is to be done for a lot, but for what must wait for a space to be settled. */
+  private stepsOf({ lot, to, held = [] }: Home): Step[] {
+    const steps: Step[] = [];
+    const leaving = lot.spaces
+      .filter((id) => !to.includes(id))
+      .flatMap((id) => this.spaces.get(id) ?? []);
+    const views = new Set<string>();
+    for (const h of to) {
+      const view = this.viewOf(h);
+      views.add(view.hash);
+      if (lot.without?.includes(view.hash)) continue;
+      const from = leaving.filter((s) => s.view === view.hash).map((s) => s.id);
+      const isThere = typeof h === "number" && lot.spaces.includes(h) && !lot.old?.includes(h);
+      if (isThere && from.length === 0) continue;
+      const readers = bits.and(lot.readers, view.slots);
+      // It is in its home, but the home is not open to all who read it elsewhere: it stays there too.
+      const waits = isThere ? !this.isOpen(h, from, readers) : held.includes(+h);
+      if (waits) this.leaveForLater(from);
+      else steps.push({ view, readers, from, ...(isThere ? {} : { into: h }) });
+    }
+    const from = leaving.filter((s) => !views.has(s.view)).map((s) => s.id);
+    if (from.length > 0) steps.push({ readers: "", from });
+    return steps;
+  }
+
+  /** Does one step for some of the lot's records. False: it stays owed for some of them. */
+  private async take(step: Step, rows: Listed[], { lot, to }: Home): Promise<boolean> {
     const { object } = this;
     const { store } = this.run;
-    const ids = rows.map((r) => r.id);
-    const stamps = Object.fromEntries(rows.map((r) => [r.id, r.stamp]));
-    return this.attempt(async () => {
-      await store.willWrite(object, ids, []);
-      await this.deleteFrom(ids, from);
-      if (why === undefined) return store.placed(object, ids, [], lot.readers, stamps);
-      await store.hold(object, ids, lot.readers, stamps);
-      const what = { object, id: ids.join(), code: codeOf(why) };
-      console.warn("salesforce connector: a record fails by itself; left out for now", what);
-    });
+    const { view, readers, into, from } = step;
+    if (view === undefined || into === undefined) {
+      await this.leave(rows.map((r) => r.id), from);
+      return true;
+    }
+    if (this.shut.has(into)) return false;
+    // Someone who is about to lose the space could still read what is put in it.
+    if (typeof into === "number" && !this.spaces.get(into)?.settled) return false;
+
+    const got = await this.fetch(view, readers, rows.map((r) => r.id));
+    // Something was lost on the way here: these readers are not whom the plan counted on. Or one of
+    // them, who still reads the view's spaces, may not see what others fetch.
+    if (this.stopped || this.outdated || this.anyBlind(readers)) return false;
+    const stamps = new Map(rows.map((r) => [r.id, r.stamp]));
+    const { own, changed } = await this.copiesOf(view, got, stamps);
+    await this.check([...lot.spaces, ...to], [...changed, ...got.unread]);
+    const mine = lot.spaces.filter((id) => this.spaces.get(id)?.view === view.hash);
+    if (got.tooLarge.size > 0) {
+      const ids = [...got.tooLarge];
+      // Until it is edited it stays so: an old copy would never be made new.
+      if (mine.length > 0) await this.leave(ids, mine);
+      await store.leaveOut(object, ids, view.hash, Object.fromEntries(stamps));
+    }
+    for (const r of rows) if (got.bad.has(r.id)) await this.leaveOut(view.hash, r, got.bad.get(r.id));
+    const some = rows.filter((r) => own.has(r.id));
+    const done = some.length === 0 || (await this.write(step, into, some, own, mine));
+    return done && got.all;
   }
 
-  /** `current`: their copies are, so only what is new needs one. */
-  private async placeSome(
-    { lot, to }: Home,
-    all: Row[],
-    current: boolean,
-    half: boolean,
-  ): Promise<Outcome> {
-    const { store } = this.run;
-    const into = to.filter((h) => !(current && lot.spaces.includes(+h)));
-    // Someone who is about to lose the space could still read what is put in it.
-    if (into.some((h) => typeof h === "number" && !this.spaces.get(h)?.settled)) return "later";
-
-    // Between two halves, or two views, a record may have been sent to be checked.
-    const rows = all.filter((r) => !this.checking.has(r.id));
-    const copies = new Map<string | number, Map<string, Copy>>();
-    const left = new Map(rows.map((r) => [r.id, r.stamp]));
-    const tooLarge = new Set<string>();
-    for (const home of into) {
-      const view = this.viewOf(home);
-      if (left.size === 0) break;
-      const readers = bits.and(lot.readers, view.slots);
-      const got = await this.fetch(view, readers, [...left.keys()], half && rows.length > 1);
-      if (typeof got === "string") return got;
-      const { own, changed } = await this.copiesOf(view, got, left);
-      copies.set(home, own);
-      await this.check(lot, changed, got.unread);
-      for (const id of [...left.keys()]) {
-        if (got.tooLarge.has(id)) tooLarge.add(id);
-        if (!own.has(id)) left.delete(id);
-      }
-    }
-
-    if (tooLarge.size > 0) {
-      const some = rows.filter((r) => tooLarge.has(r.id));
-      if (!(await this.leaveOut(lot, some, lot.spaces))) return "later";
-    }
-    const some = rows.filter((r) => left.has(r.id));
-    if (some.length === 0) return this.stopped ? "later" : "done";
-    return (await this.write({ lot, to }, some, copies)) ? "done" : "later";
+  /** The record's copy in this view waits, and is tried again later. One that is there stays. */
+  private async leaveOut(view: string, row: Listed, why: unknown): Promise<void> {
+    const { object } = this;
+    await this.run.store.leaveOut(object, [row.id], view, { [row.id]: row.stamp }, "retry");
+    const what = { object, id: row.id, code: codeOf(why) };
+    console.warn("salesforce connector: a record fails by itself; left out for now", what);
   }
 
   /**
-   * Every connection is asked about these before they are placed: `changed`, whose version is not
-   * the one that was listed, so that their copies, if any, may be old; and `unread`, which one that
-   * should read them does not. That one stops reading them now. That others may have too is why all
-   * are asked at once.
+   * Every connection is asked about these before they are placed: those whose version is not the one
+   * that was listed, so that their copies, if any, may be old; and those which one that should read
+   * them does not. That one stops reading them now. That others may have too is why all are asked at
+   * once. They may be in these homes, where nobody new is let in until then.
    */
-  private async check(lot: Lot, changed: string[], unread: string[]): Promise<void> {
-    const ids = [...changed, ...unread];
+  private async check(homes: (number | string)[], ids: string[]): Promise<void> {
     if (ids.length === 0) return;
     await this.run.store.check(this.object, ids);
     for (const id of ids) this.checking.add(id);
-    for (const id of lot.spaces) this.blocked.add(id);
-    if (unread.length > 0) await this.leaveWaiting();
+    for (const h of homes) {
+      const id = typeof h === "number" ? h : this.made.get(h)?.id;
+      if (id !== undefined) this.blocked.add(id);
+    }
+    await this.leaveWaiting();
   }
 
-  /** Deletes the records where they do not belong, and puts them where they do. */
+  /** Puts the records in the step's home, and deletes them where they were. */
   private async write(
-    { lot, to }: Home,
-    rows: Row[],
-    copies: Map<string | number, Map<string, Copy>>,
+    { view, readers, from }: Step,
+    into: number | string,
+    rows: Listed[],
+    copies: Map<string, Copy>,
+    mine: number[],
   ): Promise<boolean> {
+    const { object } = this;
     const { store } = this.run;
-    const ids = rows.map((r) => r.id);
-    const stamps = Object.fromEntries(rows.map((r) => [r.id, r.stamp]));
-    const bad = new Map<string, unknown>();
-    let there: number[] = [];
-    const done = await this.attempt(async () => {
-      const spaces = new Map<string | number, Space>();
-      for (const h of to) spaces.set(h, await this.spaceFor(h));
-      there = [...spaces.values()].map((s) => s.id);
-      await store.willWrite(this.object, ids, [...copies.keys()].map((h) => spaces.get(h)!.id));
-      await this.deleteFrom(ids, lot.spaces.filter((id) => !to.includes(id)));
-      for (const [h, own] of copies) {
-        const some = ids.filter((id) => !bad.has(id)).map((id) => own.get(id)!);
-        for (const part of batches(some, PUT_BATCH, (c) => c.bytes)) {
-          await this.putAll(spaces.get(h)!, part, bad);
-        }
-      }
-      const good = ids.filter((id) => !bad.has(id));
-      if (good.length > 0) await store.placed(this.object, good, there, lot.readers, stamps);
-    });
-    // Also when it stopped half way: what pear refuses alone would stop the next one there too.
-    let out = true;
-    for (const r of rows.filter((r) => bad.has(r.id))) {
-      const from = [...new Set([...lot.spaces, ...there])];
-      out = !this.stopped && (await this.leaveOut(lot, [r], from, bad.get(r.id))) && out;
+    let space: Space;
+    try {
+      space = await this.spaceFor(into);
+    } catch (err) {
+      this.shut.add(into);
+      throw err;
     }
-    if (this.refused >= MAX_ALONE) this.stopped = true;
-    return done && out;
+    await store.willWrite(object, rows.map((r) => r.id), [space.id]);
+    const good: string[] = [];
+    const bad = new Map<string, unknown>();
+    const isNew = !mine.includes(space.id);
+    let all = true;
+    for (const part of batches(rows, PUT_BATCH, (r) => copies.get(r.id)!.bytes)) {
+      all = all && (await this.putAll(space, part, copies, isNew, good, bad));
+    }
+    if (good.length > 0) {
+      const stamps = Object.fromEntries(rows.map((r) => [r.id, r.stamp]));
+      const leaves = await this.open(space.id, from, readers);
+      await store.placed(object, good, space.id, stamps, leaves ? from : []);
+      if (leaves && from.length > 0) {
+        await this.deleteFrom(good, from);
+        await store.left(object, good, from);
+      }
+      all &&= leaves;
+    }
+    for (const row of rows.filter((r) => bad.has(r.id))) {
+      await this.refuse({ space, row, isNew, why: bad.get(row.id) }, view!.hash);
+    }
+    return all;
+  }
+
+  /** Whether those of these readers who read the spaces `from` read the home too. */
+  private isOpen(home: number | string, from: number[], readers: Bits): boolean {
+    const now = this.opened.has(+home) ? readers : (this.spaces.get(+home)?.readers ?? "");
+    return from.every((id) => {
+      const have = bits.and(this.spaces.get(id)?.readers ?? "", readers);
+      return bits.and(have, now) === have;
+    });
   }
 
   /**
-   * Puts these, by halves where that fails. What fails alone, and twice, is added to `bad`. Throws
-   * when pear seems to be the trouble: it does not answer, or it refuses one after the other.
+   * Before records are deleted `from` spaces, as they are in their home now: lets the readers in, if
+   * it is new. Were that left to widen, a crash in between would take the records from them. All
+   * that is put in it is for them to read. False when they cannot be let in yet: nothing is to be
+   * deleted then.
    */
-  private async putAll(space: Space, all: Copy[], bad: Map<string, unknown>): Promise<void> {
-    let works = false;
-    const go = async (some: Copy[], again = false): Promise<void> => {
+  private async open(home: number, from: number[], readers: Bits): Promise<boolean> {
+    if (this.isOpen(home, from, readers)) return true;
+    const isNew = [...this.made.values()].some((s) => s.id === home);
+    if (!isNew || this.blocked.has(home)) return false;
+    await this.setReaders([{ space: home, readers }]);
+    this.opened.add(home);
+    return true;
+  }
+
+  /** Pear does not take the record: it is left out of the view, and stays where it was before. */
+  private async refuse({ space, row, isNew, why }: Doubt, view: string): Promise<void> {
+    // It may be there all the same, beside the copy it was to replace.
+    if (isNew) {
+      await this.deleteFrom([row.id], [space.id]);
+      await this.run.store.left(this.object, [row.id], [space.id]);
+    }
+    await this.leaveOut(view, row, why);
+  }
+
+  /**
+   * Puts these, by halves where that fails. What fails alone, and twice, is `bad` if the space takes
+   * another after that. False when some are left, as the space takes nothing, or that is not known.
+   */
+  private async putAll(
+    space: Space,
+    all: Listed[],
+    copies: Map<string, Copy>,
+    isNew: boolean,
+    good: string[],
+    bad: Map<string, unknown>,
+  ): Promise<boolean> {
+    const putOf = (r: Listed) => copies.get(r.id)!.put;
+    const doubt = (rows: Listed[], why: unknown): boolean => {
+      // When the time comes of one that failed before, there may be nothing else to put.
+      const before = rows.filter((r) => this.failedBefore.has(`${r.id} ${space.view}`));
+      for (const r of before) bad.set(r.id, why);
+      if (before.length === rows.length) return true;
+      const others = rows.filter((r) => !before.includes(r));
+      this.doubts.push(...others.map((row) => ({ space, row, isNew, why })));
+      if (this.doubts.filter((d) => d.space.id === space.id).length >= MAX_TRIES) {
+        this.shut.add(space.id);
+      }
+      return false;
+    };
+    const go = async (rows: Listed[], again = false): Promise<boolean> => {
+      if (this.shut.has(space.id) || this.stopped) return false;
       try {
-        await put(this.run, space, some.map((c) => c.put));
-        works = true;
-        this.refused = 0;
+        await put(this.run, space, rows.map(putOf));
+        this.took.set(space.id, putOf(rows[0]!));
+        good.push(...rows.map((r) => r.id));
+        return true;
       } catch (err) {
-        if (halts(err) || isSpaceNotFound(err)) throw err;
-        if (some.length > 1) {
-          const middle = Math.ceil(some.length / 2);
-          await go(some.slice(0, middle));
-          return go(some.slice(middle));
+        if (halts(err) || isSpaceNotFound(err)) return this.close(space, err);
+        if (rows.length > 1) {
+          const some = sample(rows);
+          if (!this.took.has(space.id) && !(await this.takes(space, some.map(putOf)))) {
+            return some.length < MAX_TRIES ? doubt(some, err) : this.close(space, err);
+          }
+          const [first, second] = halves(rows);
+          return (await go(first)) && (await go(second));
         }
-        if (!again) return go(some, true);
-        // A refusal is about what was sent. Another failure may be about anything.
-        if (!works && !isRefusal(err)) {
-          const pear = this.run.ctx.pear;
-          works = await pear.listMembers(spaceOf(this.run.ctx.group, space.key)).then(
-            () => true,
-            () => false,
-          );
-          if (!works) throw err;
-        }
-        bad.set(some[0]!.put.rkey, err);
-        if (++this.refused >= MAX_ALONE) throw err;
+        if (!again) return go(rows, true);
+        const last = this.took.get(space.id);
+        if (!last) return doubt(rows, err);
+        if (!(await this.takes(space, [last]))) return this.close(space, err);
+        bad.set(rows[0]!.id, err);
+        return true;
       }
     };
-    await go(all);
+    return go(all);
+  }
+
+  /** Nothing more is put in the space in this placement. */
+  private close(space: Space, err: unknown): false {
+    this.shut.add(space.id);
+    // Pear's limit was told already, by the put that was to show whether the space works.
+    if (!this.stopped) this.fail(err);
+    return false;
+  }
+
+  /** Whether the space takes one of these, each by itself. */
+  private async takes(space: Space, puts: RecordPut[]): Promise<boolean> {
+    for (const one of puts) {
+      if (this.stopped) return false;
+      try {
+        await put(this.run, space, [one]);
+        this.took.set(space.id, one);
+        return true;
+      } catch (err) {
+        if (halts(err)) this.fail(err);
+      }
+    }
+    return false;
+  }
+
+  /** What failed before anything else was put in its space is that record's fault if others were. */
+  private async judge(): Promise<void> {
+    for (const doubt of this.doubts) {
+      const { space, row, why } = doubt;
+      if (this.took.has(space.id) && !this.checking.has(row.id) && !this.ended()) {
+        await this.attempt(() => this.refuse(doubt, space.view));
+      } else if (!this.stopped) {
+        this.fail(why);
+      }
+    }
   }
 
   /** The view of a home, by its space's id or its name in the plan. */
@@ -551,57 +690,176 @@ class Placement {
 
   /**
    * The records as the view's readers see them, through one of them: first those through whom no
-   * fetch failed yet, then those for whom that is longest ago. `once`: only one is asked.
+   * fetch failed yet, then those for whom that is longest ago. By halves where that fails.
    */
-  private async fetch(
-    view: ViewRow,
-    readers: Bits,
-    ids: string[],
-    once: boolean,
-  ): Promise<Fetched | Exclude<Outcome, "done">> {
-    const { store, client, more } = this.run;
-    const failed = (slot: number) => this.failures.get(slot) ?? 0;
-    const order = bits.slots(readers).sort((a, b) => failed(a) - failed(b) || a - b);
-    // One record is not left out for a single failure.
-    if (ids.length === 1 && order.length === 1) order.push(order[0]!);
-    let tries = once ? 1 : MAX_TRIES;
-    let how: "later" | "failed" = "later";
-    for (const slot of order) {
-      if (tries === 0) break;
-      if (!more()) return "later";
-      try {
-        const got = await this.fetchAs(client(slot), view, ids);
-        // Something was lost on the way here: these readers are not whom the plan counted on.
-        if (this.outdated) return "later";
-        if (got.unread.length > 0) await store.answered(slot, this.object, got.unread, []);
-        return got;
-      } catch (err) {
-        if (halts(err)) {
-          this.fail(err);
-          return "later";
+  private async fetch(view: ViewRow, readers: Bits, ids: string[]): Promise<Fetched> {
+    const got: Fetched = {
+      records: new Map(),
+      tooLarge: new Set(),
+      unread: [],
+      bad: new Map(),
+      all: false,
+    };
+    const slots = bits.slots(readers);
+    const todo = [ids];
+    let silent = 0;
+    for (let some = todo.shift(); some; some = todo.shift()) {
+      // One record is not left out for a single failure.
+      let tries = some === ids ? MAX_TRIES : some.length === 1 ? 2 : 1;
+      let left = some;
+      const asked = new Set<number>();
+      while (left.length > 0 && tries > 0) {
+        // Not when a connection is lost: who else is, is better learned now than one a placement.
+        if (this.stopped || isOver(this.run) || !this.run.more() || this.anyBlind(readers)) return got;
+        const slot = this.nextOf(slots, asked, left.length === 1);
+        if (slot === undefined) break;
+        left = await this.fetchAs(slot, view, left, got);
+        if (left.length === 0) break;
+        if (await this.works(slot, view, left)) {
+          asked.add(slot);
+          tries--;
+        } else if (++silent === MAX_TRIES) {
+          return got;
         }
-        if (err instanceof ConnectionUnavailable) {
-          await this.loseConnection(slot);
-          continue;
-        }
-        if (noAccess(err) && (await this.seesNothing(slot))) {
-          await this.loseObject(slot);
-          return "later";
-        }
-        if (this.ended()) return "later";
-        this.failure = err;
-        // They see fewer fields than the view has. Until that is known (describe), they still read
-        // its spaces, so nothing that others fetch may go in there.
-        if (err instanceof SalesforceRefused && err.code === "INVALID_FIELD") {
-          this.warnOfFetch();
-          return "later";
-        }
-        this.failures.set(slot, await store.failed(slot));
-        how = "failed";
-        tries--;
       }
+      if (left.length === 0) continue;
+      if (this.ended() || slots.every((s) => this.sick.has(s))) return got;
+      if (left.length > 1) todo.unshift(...halves(left));
+      else got.bad.set(left[0]!, this.failure);
     }
-    return this.outdated ? "later" : how;
+    got.all = true;
+    return got;
+  }
+
+  /** Who is to be asked next; the same again only if there is nobody else, and `again`. */
+  private nextOf(slots: number[], asked: Set<number>, again: boolean): number | undefined {
+    const failed = (slot: number) => this.failures.get(slot) ?? 0;
+    const well = slots
+      .filter((s) => !this.sick.has(s))
+      .sort((a, b) => failed(a) - failed(b) || a - b);
+    return well.find((s) => !asked.has(s)) ?? (again ? well[0] : undefined);
+  }
+
+  private anyBlind(readers: Bits): boolean {
+    return bits.slots(readers).some((s) => this.blind.has(s));
+  }
+
+  /** Fetches through this connection. Returns the ids for which that failed. */
+  private async fetchAs(
+    slot: number,
+    view: ViewRow,
+    ids: string[],
+    got: Fetched,
+  ): Promise<string[]> {
+    const lists = batches(ids, FETCH);
+    const answers = await this.ask(slot, view, lists);
+    const failed: string[] = [];
+    const unread: string[] = [];
+    lists.forEach((list, i) => {
+      const answer = answers[i];
+      if (!answer) return void failed.push(...list);
+      const found = new Set(answer.tooLarge);
+      for (const id of answer.tooLarge) got.tooLarge.add(id);
+      for (const r of answer.records) {
+        found.add(String(r.Id));
+        got.records.set(String(r.Id), r);
+      }
+      unread.push(...list.filter((id) => !found.has(id)));
+    });
+    if (unread.length > 0) {
+      got.unread.push(...unread);
+      await this.run.store.answered(slot, this.object, unread, []);
+      // It may be the connection, if listings do show them: someone else is asked next time.
+      await this.failed(slot);
+    }
+    return failed;
+  }
+
+  /** One fetch for each list of ids; undefined for those that failed. */
+  private async ask(slot: number, view: ViewRow, lists: string[][]) {
+    const { object } = this;
+    const { fields } = view;
+    let failure: { err: unknown } | undefined;
+    const got: ({ records: Record<string, unknown>[]; tooLarge: string[] } | undefined)[] = [];
+    try {
+      const parts = lists.map((ids) => ({ kind: "fetch" as const, object, fields, ids }));
+      for (const answer of await this.run.client(slot).run(parts)) {
+        const isFetch = "records" in answer;
+        got.push(isFetch ? answer : undefined);
+        if (isFetch) continue;
+        const err = "error" in answer ? answer.error : new Error("salesforce: not a fetch's answer");
+        failure ??= { err };
+      }
+    } catch (err) {
+      failure = { err };
+    }
+    const first = got.findIndex((answer) => answer);
+    if (first >= 0) {
+      this.fetched.set(slot, lists[first]![0]!);
+      if (this.refused.delete(slot)) await this.run.store.worked(slot);
+    }
+    if (failure) await this.fetchFailed(slot, failure.err);
+    return got;
+  }
+
+  private async fetchFailed(slot: number, err: unknown): Promise<void> {
+    if (halts(err)) return this.fail(err);
+    this.failure = err;
+    if (err instanceof SessionRefused) {
+      if ((await this.run.store.refused(slot)) >= REFUSED_MS) return this.loseConnection(slot);
+      this.refused.add(slot);
+      this.giveUp(slot);
+    } else if (err instanceof ConnectionUnavailable) {
+      return this.loseConnection(slot);
+    } else if (noAccess(err) && (await this.seesNothing(slot))) {
+      return this.loseObject(slot);
+    } else if (err instanceof SalesforceRefused && err.code === "INVALID_FIELD") {
+      // They see fewer fields than the view has. Until that is known (describe), they still read
+      // its spaces, so nothing that others fetch may go in there.
+      this.blind.add(slot);
+      this.warnOfFetch();
+    }
+    if (!this.stopped) await this.failed(slot);
+  }
+
+  /** Whoever failed last is asked last. */
+  private async failed(slot: number): Promise<void> {
+    this.failures.set(slot, await this.run.store.failed(slot));
+  }
+
+  /** Nothing more is fetched through the connection in this placement. */
+  private giveUp(slot: number): void {
+    if (this.sick.has(slot)) return;
+    this.sick.add(slot);
+    this.warnOfFetch();
+  }
+
+  /**
+   * After a fetch of these failed: whether the connection fetches anything else, one record at a
+   * time. If not, or if there is nothing else, no record is to blame, and it is asked no more.
+   */
+  private async works(slot: number, view: ViewRow, ids: string[]): Promise<boolean> {
+    if (this.sick.has(slot) || this.blind.has(slot)) return false;
+    const last = this.fetched.get(slot);
+    if (last !== undefined && ids.length > 1) return true;
+    const others =
+      last !== undefined && !ids.includes(last)
+        ? [last]
+        : [
+            ...(await this.run.store.others(this.object, slot, ids, MAX_TRIES - 1)),
+            ...(ids.length > 1 ? sample(ids) : []),
+          ].slice(0, MAX_TRIES);
+    const why = this.failure;
+    for (const id of others) {
+      if (!this.run.more() || this.ended()) return false;
+      if ((await this.ask(slot, view, [[id]]))[0]) {
+        this.failure = why;
+        return true;
+      }
+      if (this.sick.has(slot) || this.blind.has(slot)) return false;
+    }
+    if (!this.ended()) this.giveUp(slot);
+    return false;
   }
 
   private warnOfFetch(): void {
@@ -609,57 +867,23 @@ class Placement {
     console.warn("salesforce connector: could not fetch", what);
   }
 
-  private async fetchAs(client: SalesforceClient, view: ViewRow, ids: string[]): Promise<Fetched> {
-    const { object } = this;
-    const { fields } = view;
-    const parts = batches(ids, FETCH).map((some) => ({
-      kind: "fetch" as const,
-      object,
-      fields,
-      ids: some,
-    }));
-    const got: Fetched = { records: new Map(), tooLarge: new Set(), unread: [] };
-    for (const answer of await client.run(parts)) {
-      if ("error" in answer) throw answer.error;
-      if (!("records" in answer)) throw new Error("salesforce: not the answer to a fetch");
-      for (const r of answer.records) got.records.set(String(r.Id), r);
-      for (const id of answer.tooLarge) got.tooLarge.add(id);
-    }
-    got.unread = ids.filter((id) => !got.records.has(id) && !got.tooLarge.has(id));
-    return got;
-  }
-
-  /** What the connection answers when asked to describe the object; undefined when it is not. */
-  private async ask(slot: number): Promise<Describe | Error | undefined> {
-    if (!this.run.more()) return undefined;
-    try {
-      return (await this.run.client(slot).describe([this.object]))[this.object];
-    } catch (err) {
-      if (halts(err)) this.fail(err);
-      return err as Error;
-    }
-  }
-
-  /** After a fetch failed: whether Salesforce answers one who was to fetch, so records may be bad. */
-  private async answers(readers: Bits): Promise<boolean> {
-    const failed = (slot: number) => this.failures.get(slot) ?? 0;
-    const [last] = bits.slots(readers).sort((a, b) => failed(b) - failed(a));
-    const answer = await this.ask(last!);
-    if (answer && !(answer instanceof Error)) return true;
-    this.warnOfFetch();
-    return false;
-  }
-
   /** Whether a describe says too that the member cannot use the object. */
   private async seesNothing(slot: number): Promise<boolean> {
-    return noAccess(await this.ask(slot));
+    if (!this.run.more()) return false;
+    try {
+      const answer = (await this.run.client(slot).describe([this.object]))[this.object];
+      return noAccess(answer);
+    } catch (err) {
+      if (halts(err)) this.fail(err);
+      return noAccess(err);
+    }
   }
 
-  /** The member sees the object no more. The plan counted on them, so the rest is for later. */
+  /** The member sees the object no more. The plan counted on them, so the rest is planned anew. */
   private async loseObject(slot: number): Promise<void> {
     const { ctx, store } = this.run;
-    this.stopped = true;
-    this.unfinished = true;
+    this.outdated = true;
+    this.sick.add(slot);
     await store.setView(slot, this.object, null);
     await queueApply(ctx, await store.toApply(Number.MAX_SAFE_INTEGER));
   }
@@ -668,6 +892,7 @@ class Placement {
   private async loseConnection(slot: number): Promise<void> {
     const { ctx, store } = this.run;
     this.outdated = true;
+    this.sick.add(slot);
     await store.loseConnection(slot);
     await queueApply(ctx, await store.toApply(Number.MAX_SAFE_INTEGER));
   }
@@ -695,7 +920,11 @@ class Placement {
       const bytes = bytesOf(value);
       if (bytes > MAX_RECORD_BYTES) {
         const what = { object: this.object, id: rkey, bytes };
-        console.warn("salesforce connector: record too large for pear; left out", what);
+        // Once, though it is too large in more than one view.
+        if (!this.large.has(rkey)) {
+          console.warn("salesforce connector: record too large for pear; left out", what);
+        }
+        this.large.add(rkey);
         got.tooLarge.add(rkey);
       } else {
         own.set(rkey, { put: { collection, rkey, value }, bytes });
@@ -717,15 +946,24 @@ class Placement {
   private async widen(plan: Plan): Promise<void> {
     const rows = plan.widen.filter((c) => !this.blocked.has(c.space));
     if (rows.length < plan.widen.length || plan.held.length > 0) this.unfinished = true;
-    for (const [name, space] of this.made) {
-      rows.push({ space: space.id, readers: name.split(":")[2]! });
+    await this.setReaders([...rows, ...this.newReaders()]);
+  }
+
+  /** The readers of the new spaces that have none yet, but for those with a record to be checked. */
+  private newReaders(): Change[] {
+    const rows: Change[] = [];
+    for (const [name, { id }] of this.made) {
+      if (this.opened.has(id)) continue;
+      if (this.blocked.has(id)) this.unfinished = true;
+      else rows.push({ space: id, readers: name.split(":")[2]! });
     }
-    await this.setReaders(rows);
+    return rows;
   }
 
   /** Those of other objects too, as an earlier crash may have left some. */
   private async deleteEmpty(): Promise<void> {
-    await deleteSpaces(this.run, await this.run.store.emptySpaces(Number.MAX_SAFE_INTEGER));
+    const empty = await this.run.store.emptySpaces(Number.MAX_SAFE_INTEGER);
+    if (!(await deleteSpaces(this.run, empty))) this.unfinished = true;
   }
 }
 

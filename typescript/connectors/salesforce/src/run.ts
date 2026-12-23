@@ -91,28 +91,42 @@ export const halts = (err: unknown) =>
 
 /**
  * Runs each, though others fail, then throws the first failure: one space pear refuses must not
- * keep the rest as they are. After an error that halts, no more are run.
+ * keep the rest as they are. After an error that halts, no more are run. Nor once the run's time is
+ * over, as each is a call and there may be thousands: false then.
  */
-export async function runAll<T>(items: readonly T[], run: (item: T) => Promise<void>) {
+export async function runAll<T>(
+  items: readonly T[],
+  each: (item: T) => Promise<void>,
+  run?: Run,
+): Promise<boolean> {
   const errors: unknown[] = [];
+  let done = true;
   for (const item of items) {
+    if (run && isOver(run)) {
+      done = false;
+      break;
+    }
     try {
-      await run(item);
+      await each(item);
     } catch (err) {
       if (halts(err)) throw err;
       errors.push(err);
     }
   }
   if (errors.length > 0) throw errors[0];
+  return done;
 }
 
 /** Asks pear again for every space it said it does not have, of any object. */
-export async function resolveMissing({ ctx, store }: Run): Promise<void> {
+export async function resolveMissing(run: Run): Promise<void> {
+  const { ctx, store } = run;
   // One call takes them all: those that fail stay, and would be listed again and again.
-  await runAll(await store.missingSpaces(Number.MAX_SAFE_INTEGER), async ({ key }) => {
+  const missing = await store.missingSpaces(Number.MAX_SAFE_INTEGER);
+  const make = async ({ key }: Space) => {
     await ctx.pear.createClosedSpace(RECORDS_SPACE_TYPE, key);
     await store.found(key);
-  });
+  };
+  await runAll(missing, make, run);
 }
 
 export async function put(run: Run, space: Space, records: RecordPut[]): Promise<void> {
@@ -125,9 +139,11 @@ export async function put(run: Run, space: Space, records: RecordPut[]): Promise
   }
 }
 
-export async function deleteSpaces(run: Run, spaces: Space[]): Promise<void> {
-  await runAll(spaces, async (s) => {
+/** False when the time was over before all were deleted. */
+export async function deleteSpaces(run: Run, spaces: Space[]): Promise<boolean> {
+  const remove = async (s: Space) => {
     await run.ctx.pear.deleteSpace(spaceOf(run.ctx.group, s.key));
     await run.store.dropSpaces([s.id]);
-  });
+  };
+  return runAll(spaces, remove, run);
 }

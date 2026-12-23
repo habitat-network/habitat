@@ -8,9 +8,9 @@
 // has listed the new version yet, so it waits until every connection has answered for the new one.
 // Meanwhile `target` gains nobody, as its copies are of the old version; losses still count at once.
 //
-// CHANGED stays on a record until its copies are current and its spaces have exactly its readers,
-// so what a crash left undone is found among the changed ones. No record that is in a space and
-// not current is without it. Records that must move only because a connection's view changed, or a
+// CHANGED stays on a record until, for each view its readers have, it has one current copy in a space
+// of exactly those readers, or is left out in that view; so what a crash left undone is found among
+// the changed ones. Records that must move only because a connection's view changed, or a
 // connection went, are not flagged, as that would rewrite them all: only the full lots show those,
 // so then the object is owed a full placement.
 //
@@ -38,15 +38,17 @@ const CHECK = 2;
 /** Every value of flags but 0: listed, SQLite seeks past the many records in no space. */
 const FLAGGED = `${CHANGED}, ${CHECK}, ${CHANGED | CHECK}`;
 
-/** It gets no copy, whoever reads it, until it changes: it is too large, or failed (hold). */
-const NO_COPY = "(spaces = '' AND written <> '' AND written = stamp)";
+/** By copies: spaces come first in it, and the mark of a view sorts before any space's id. */
+const IN_A_SPACE = "copies > '0'";
+const IN_NO_SPACE = "copies < '0'";
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sf_counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
   )`,
-  // The live connections. failed: when a fetch through it failed last, on a counter.
+  // The live connections. failed: when a fetch through it failed last, on a counter. refused: when
+  // Salesforce first refused its session, by the clock, if it has not answered it since.
   `CREATE TABLE IF NOT EXISTS sf_connections (
     slot INTEGER PRIMARY KEY,
     id TEXT NOT NULL,
@@ -56,7 +58,8 @@ const SCHEMA = [
     email TEXT,
     name TEXT,
     error TEXT,
-    failed INTEGER
+    failed INTEGER,
+    refused INTEGER
   )`,
   // Which view a connection has of an object. hash null: none now, but its bits may still be in the
   // records, from when it had one.
@@ -82,8 +85,16 @@ const SCHEMA = [
     json TEXT NOT NULL,
     PRIMARY KEY (object, hash, part)
   )`,
-  // spaces: every space it may be in, as ids in order, joined by commas. written: the stamp its
-  // copies in all of them hold, or '' when that is not known. asked: while it waits, who answered.
+  // asked: while it waits, who answered. copies: how the record is in each space and view, joined by
+  // commas. Every space belongs to one view; a view that is not named has no copy. The states:
+  //   12    space 12 holds the version `stamp`.
+  //   12*   Space 12 may hold an older version, or nothing: a write or a deletion may have begun. It
+  //         is to be written again, or deleted. Until then those still allowed may read what is there,
+  //         but the space gets no more readers.
+  //   !v    View v gets no new copy of this version for now: that failed, and sf_left_out says when
+  //         to try again; or it is too large, and not in sf_left_out. An old copy may stay beside it.
+  // An edit makes every "12" a "12*", and takes the marks away. One text, as records with the same
+  // one are placed alike: it is what the lots are counted by.
   `CREATE TABLE IF NOT EXISTS sf_records (
     object TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -91,14 +102,13 @@ const SCHEMA = [
     listed TEXT NOT NULL,
     target TEXT NOT NULL,
     asked TEXT NOT NULL,
-    spaces TEXT NOT NULL,
-    written TEXT NOT NULL,
+    copies TEXT NOT NULL,
     flags INTEGER NOT NULL,
     PRIMARY KEY (object, id)
   ) WITHOUT ROWID`,
   // The lots: they are counted without sorting the object, and one's records found at once.
-  `CREATE INDEX IF NOT EXISTS sf_records_lots ON sf_records (object, spaces, target, flags)`,
-  `CREATE INDEX IF NOT EXISTS sf_records_todo ON sf_records (object, flags, spaces, target)
+  `CREATE INDEX IF NOT EXISTS sf_records_lots ON sf_records (object, copies, target, flags)`,
+  `CREATE INDEX IF NOT EXISTS sf_records_todo ON sf_records (object, flags, copies, target)
      WHERE flags <> 0`,
   // version: when its readers last changed; applied: the version pear is known to have; given: the
   // last one pear may have, null if it was never about to be given any. missing: 1 when pear said it
@@ -121,22 +131,24 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS sf_spaces_object ON sf_spaces (object)`,
   // Objects of which a full placement began and did not finish.
   `CREATE TABLE IF NOT EXISTS sf_owed_placings (object TEXT PRIMARY KEY)`,
-  // Records left out because they fail by themselves: how often they did, and when to try again.
-  `CREATE TABLE IF NOT EXISTS sf_held (
+  // Copies that failed by themselves: how often they did, and when to try again. A row stays until
+  // the view has a current copy, so that one that fails after an edit too is tried less often.
+  `CREATE TABLE IF NOT EXISTS sf_left_out (
     object TEXT NOT NULL,
     id TEXT NOT NULL,
+    view TEXT NOT NULL,
     tries INTEGER NOT NULL,
     until INTEGER NOT NULL,
-    PRIMARY KEY (object, id)
+    PRIMARY KEY (object, id, view)
   ) WITHOUT ROWID`,
 ];
 
 const ORG = "salesforceOrg";
 const OBJECTS = "salesforceObjects";
 
-/** A record that fails waits this long, and twice as long each time, up to HOLD_MOST_MS. */
-const HOLD_MS = 15 * 60_000;
-const HOLD_MOST_MS = 24 * 60 * 60_000;
+/** A copy that fails waits this long, and twice as long each time, up to MOST_WAIT_MS. */
+const WAIT_MS = 15 * 60_000;
+const MOST_WAIT_MS = 24 * 60 * 60_000;
 
 /** sf_spaces.missing. */
 const GONE = 1;
@@ -158,6 +170,8 @@ export interface ConnectionRow {
   error?: string;
   /** When a fetch through it failed last, as failed() counts. */
   failed?: number;
+  /** When Salesforce first refused its session, if it has not answered it since. */
+  refused?: number;
   /** It is read: it belongs to the chosen org, and is its member's oldest that does. */
   counts: boolean;
 }
@@ -173,10 +187,12 @@ interface RecordRow {
   listed: Bits;
   target: Bits;
   asked: Bits;
-  spaces: string;
-  written: string;
+  copies: string;
   flags: number;
 }
+
+/** sf_records.copies, read: `old` are those of the spaces with a "*", `without` the views left out. */
+type Copies = Required<Pick<Lot, "spaces" | "old" | "without">>;
 
 interface SpaceRow {
   id: number;
@@ -198,8 +214,31 @@ const spaceIn = ({ schema, holds, settled, ...r }: SpaceRow): Space => ({
   ...(schema ? { schema: true as const, holds } : {}),
 });
 
-const idsIn = (spaces: string) => (spaces === "" ? [] : spaces.split(",").map(Number));
-const spacesOf = (ids: Iterable<number>) => [...new Set(ids)].sort((a, b) => a - b).join(",");
+function copiesIn(text: string): Copies {
+  const parts = text === "" ? [] : text.split(",");
+  const ids = parts.filter((p) => !p.startsWith("!"));
+  return {
+    spaces: ids.map((p) => parseInt(p, 10)),
+    old: ids.filter((p) => p.endsWith("*")).map((p) => parseInt(p, 10)),
+    without: parts.filter((p) => p.startsWith("!")).map((p) => p.slice(1)),
+  };
+}
+
+/** One text for the same copies, however they are given. */
+function textOf({ spaces, old = [], without = [] }: Pick<Lot, "spaces" | "old" | "without">) {
+  return [
+    ...[...new Set(spaces)].sort((a, b) => a - b).map((s) => (old.includes(s) ? `${s}*` : `${s}`)),
+    ...[...new Set(without)].sort().map((v) => `!${v}`),
+  ].join();
+}
+
+/** The copies once the record is another version. */
+function aged(text: string): string {
+  const { spaces } = copiesIn(text);
+  return textOf({ spaces, old: spaces });
+}
+
+const less = <T>(all: T[], some: T[]) => all.filter((x) => !some.includes(x));
 
 export class SalesforceStore {
   private readonly sql: Sql;
@@ -224,12 +263,16 @@ export class SalesforceStore {
   setOrg(id: string | null): void {
     if ((id ?? undefined) === this.org()) return;
     this.state.setSetting(ORG, id ?? undefined);
-    this.sql.exec("DELETE FROM sf_records WHERE spaces = ''");
-    this.sql.exec("DELETE FROM sf_held");
+    this.sql.exec(`DELETE FROM sf_records WHERE ${IN_NO_SPACE}`);
+    this.sql.exec("DELETE FROM sf_left_out");
     this.sql.exec(
-      `UPDATE sf_records SET stamp = '', listed = '', target = '', asked = '', written = '',
-         flags = ${CHANGED}`,
+      `UPDATE sf_records SET stamp = '', listed = '', target = '', asked = '', flags = ${CHANGED}`,
     );
+    for (const { object } of this.sql.exec<{ object: string }>(
+      "SELECT DISTINCT object FROM sf_spaces",
+    )) {
+      this.changeCopies(object, (c) => ({ spaces: c.spaces, old: c.spaces, without: [] }));
+    }
     for (const s of this.allSpaces()) this.setSpaceReaders(s, "");
     // In no view, no space takes records of the new org.
     this.sql.exec("UPDATE sf_spaces SET view = ''");
@@ -248,7 +291,7 @@ export class SalesforceStore {
     this.state.setSetting(OBJECTS, chosen);
     for (const object of dropped) {
       for (const slot of bits.slots(this.viewers(object))) this.leaveView(object, slot);
-      this.sql.exec("DELETE FROM sf_records WHERE object = ? AND spaces = ''", object);
+      this.sql.exec(`DELETE FROM sf_records WHERE object = ? AND ${IN_NO_SPACE}`, object);
     }
   }
 
@@ -316,6 +359,29 @@ export class SalesforceStore {
   }
 
   /**
+   * Salesforce refused its session, which may pass: pear hands on such an answer also while it waits
+   * to renew the token. Returns for how long that has been so,
+   * in ms: since the first refusal after Salesforce answered it last.
+   */
+  refused(slot: number): number {
+    this.sql.exec(
+      "UPDATE sf_connections SET refused = ? WHERE slot = ? AND refused IS NULL",
+      this.now(),
+      slot,
+    );
+    const [c] = this.sql.exec<{ refused: number }>(
+      "SELECT refused FROM sf_connections WHERE slot = ?",
+      slot,
+    );
+    return c ? this.now() - c.refused : 0;
+  }
+
+  /** Salesforce answered it: its session is good. */
+  worked(slot: number): void {
+    this.sql.exec("UPDATE sf_connections SET refused = NULL WHERE slot = ?", slot);
+  }
+
+  /**
    * It cannot be used: signed out, say, or shared no more. It reads nothing from now on, and moves no
    * record. Its row is left to syncConnections; if it is shared still, setView lets it list anew.
    */
@@ -329,7 +395,7 @@ export class SalesforceStore {
     const counted = new Set<Did>();
     return this.sql
       .exec<Record<string, unknown>>(
-        `SELECT slot, id, member, org, user, email, name, error, failed
+        `SELECT slot, id, member, org, user, email, name, error, failed, refused
          FROM sf_connections ORDER BY slot`,
       )
       .map((row) => {
@@ -438,7 +504,7 @@ export class SalesforceStore {
       this.sql.exec(
         `UPDATE sf_records SET listed = ${withoutSlot("listed", slot)},
            target = ${withoutSlot("target", slot)},
-           flags = CASE WHEN ${hasSlot("target", slot)} AND NOT ${NO_COPY}
+           flags = CASE WHEN ${hasSlot("target", slot)} AND ${IN_A_SPACE}
              THEN flags | ${CHANGED} ELSE flags END
          WHERE ${missing}`,
         ...params,
@@ -463,7 +529,8 @@ export class SalesforceStore {
         // '' is a record of an org chosen before: nobody listed an older version.
         const wait = r.stamp === "" ? 0 : CHANGED | CHECK;
         const listed = bits.of([slot]);
-        this.save(object, { ...r, stamp, listed, asked: "", flags: r.flags | wait });
+        const copies = aged(r.copies);
+        this.save(object, { ...r, stamp, listed, asked: "", copies, flags: r.flags | wait });
       }
     }
     return lost;
@@ -481,7 +548,7 @@ export class SalesforceStore {
     const ids = [...new Set([...asked, ...answers.keys()])];
     const known = this.records(object, ids);
     const only = bits.of([slot]);
-    let right: ReturnType<typeof this.rightReaders> | undefined;
+    let settled: ReturnType<typeof this.settledBy> | undefined;
     for (const id of ids) {
       const had = known.get(id);
       const stamp = answers.get(id);
@@ -492,7 +559,8 @@ export class SalesforceStore {
         r.target = bits.drop(r.target, slot);
       } else if (stamp > r.stamp) {
         // Those who answered before did so for an older version.
-        Object.assign(r, { stamp, listed: only, asked: "", flags: CHANGED | CHECK });
+        const copies = aged(r.copies);
+        Object.assign(r, { stamp, listed: only, asked: "", copies, flags: CHANGED | CHECK });
       } else if (stamp === r.stamp) {
         r.listed = bits.add(r.listed, slot);
         if (!(r.flags & CHECK)) r.target = bits.add(r.target, slot);
@@ -505,20 +573,19 @@ export class SalesforceStore {
         if (bits.and(viewers, r.asked) === viewers) {
           if (r.target !== r.listed) r.flags |= CHANGED;
           Object.assign(r, { target: r.listed, asked: "", flags: r.flags & ~CHECK });
-          if (r.written === r.stamp && r.spaces) {
-            // It had not changed after all: there may be nothing to do.
-            right ??= this.rightReaders(object);
-            if (right(this.named(idsIn(r.spaces)), r.target)) r.flags = 0;
-          }
         }
       }
-      const noCopy = r.spaces === "" && r.written !== "" && r.written === r.stamp;
-      if (noCopy && !(r.flags & CHECK)) r.flags = 0;
+      // It had not changed after all, or what changed is about views it is left out in.
+      if (r.flags === CHANGED && r.copies) {
+        settled ??= this.settledBy(object);
+        if (settled(copiesIn(r.copies), r.target)) r.flags = 0;
+      }
       const changed =
         !had || (Object.keys(had) as (keyof RecordRow)[]).some((k) => had[k] !== r[k]);
       if (!changed) continue;
       const waits = (r.flags & CHECK) !== 0;
-      if (waits || r.spaces || bits.and(viewers, bits.or(r.listed, r.target))) this.save(object, r);
+      const isRead = bits.and(viewers, bits.or(r.listed, r.target)) !== "";
+      if (waits || r.copies > "0" || isRead) this.save(object, r);
       else this.drop(object, [id]);
     }
   }
@@ -529,8 +596,7 @@ export class SalesforceStore {
    */
   gains(object: string): void {
     this.sql.exec(
-      `UPDATE sf_records SET target = listed,
-         flags = CASE WHEN ${NO_COPY} THEN flags ELSE flags | ${CHANGED} END
+      `UPDATE sf_records SET target = listed, flags = flags | ${CHANGED}
        WHERE object = ? AND target <> listed AND flags < ${CHECK}`,
       object,
     );
@@ -539,13 +605,13 @@ export class SalesforceStore {
     const viewers = this.viewers(object);
     const dead = this.sql
       .exec<{ target: Bits }>(
-        "SELECT DISTINCT target FROM sf_records WHERE object = ? AND spaces = ''",
+        `SELECT DISTINCT copies, target FROM sf_records WHERE object = ? AND ${IN_NO_SPACE}`,
         object,
       )
       .filter(({ target }) => bits.and(target, viewers) === "");
     if (dead.length === 0) return;
     this.sql.exec(
-      `DELETE FROM sf_records WHERE object = ? AND spaces = ''
+      `DELETE FROM sf_records WHERE object = ? AND ${IN_NO_SPACE}
          AND target IN (SELECT value FROM json_each(?)) ${viewers ? `AND flags < ${CHECK}` : ""}`,
       object,
       JSON.stringify(dead.map((d) => d.target)),
@@ -579,10 +645,10 @@ export class SalesforceStore {
    * Before a placement: whether it must be a full one, as asked, or because an earlier full one did
    * not finish, or a view changed since. What moves for that alone is not flagged, so were it
    * forgotten, only the next round would find it. A full one is owed until endPlacing. Records
-   * that failed, and whose time has come, are changed again.
+   * with copies that failed, whose time has come, are changed again.
    */
   beginPlacing(object: string, full: boolean): boolean {
-    this.retryHeld(object);
+    this.retryLeftOut(object);
     if (full) this.sql.exec("INSERT OR IGNORE INTO sf_owed_placings (object) VALUES (?)", object);
     return full || this.owedPlacings().includes(object);
   }
@@ -604,103 +670,130 @@ export class SalesforceStore {
    * known to need placing, without those that wait to be checked. That does not find what changed
    * for all because a connection or its view did, so after such a change, and at the end of a
    * round, use the full lots. They read the whole object: call them once a placement, not once a
-   * batch. Records in no space that nobody reads yet are left out.
+   * batch. Records in no space that nobody reads yet are not in it. Those with a copy that is left
+   * out are in it always, if they are in a space: were they not named, a space would keep its
+   * readers for them, and all others would have to move out of it.
    */
   lots(object: string, only?: "changed"): Lot[] {
     const viewers = this.viewers(object);
     const changed = only === "changed";
-    type Counted = { spaces: string; target: Bits; n: number };
+    type Counted = { copies: string; target: Bits; flags: number; n: number };
     const rows = this.sql.exec<Counted>(
-      `SELECT spaces, target, COUNT(*) AS n
-       FROM sf_records INDEXED BY ${changed ? "sf_records_todo" : "sf_records_lots"}
-       WHERE object = ? ${changed ? `AND flags <> 0 AND flags = ${CHANGED}` : ""}
-       GROUP BY spaces, target`,
+      changed
+        ? `SELECT copies, target, flags, COUNT(*) AS n FROM sf_records INDEXED BY sf_records_todo
+           WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} GROUP BY copies, target`
+        : `SELECT copies, target, flags, COUNT(*) AS n FROM sf_records INDEXED BY sf_records_lots
+           WHERE object = ? GROUP BY copies, target, flags`,
       object,
     );
-    const stale = this.sql.exec<Counted>(
-      `SELECT spaces, target, COUNT(*) AS n FROM sf_records INDEXED BY sf_records_todo
-       WHERE object = ? AND flags <> 0 AND flags IN (${changed ? CHANGED : FLAGGED})
-         AND spaces > '' AND (flags >= ${CHECK} OR written <> stamp)
-       GROUP BY flags, spaces, target`,
-      object,
-    );
+    const some = changed ? this.copyLists(object).filter((c) => /^\d.*!/.test(c)) : [];
+    for (const copies of some) {
+      rows.push(
+        ...this.sql.exec<Counted>(
+          `SELECT copies, target, flags, COUNT(*) AS n FROM sf_records INDEXED BY sf_records_lots
+           WHERE object = ? AND copies = ? AND flags = 0 GROUP BY target`,
+          object,
+          copies,
+        ),
+      );
+    }
     const lots = new Map<string, Lot>();
-    const name = (r: Counted) => `${r.spaces}/${bits.and(r.target, viewers)}`;
     for (const r of rows) {
       const readers = bits.and(r.target, viewers);
-      if (r.spaces === "" && readers === "") continue;
-      const lot = lots.get(name(r)) ?? {
-        spaces: idsIn(r.spaces),
+      const { spaces, old, without } = copiesIn(r.copies);
+      if (spaces.length === 0 && readers === "") continue;
+      const name = `${r.copies}/${readers}`;
+      const lot: Lot = lots.get(name) ?? {
+        spaces,
+        ...(old.length ? { old } : {}),
+        ...(without.length ? { without } : {}),
         readers,
         records: 0,
         targets: [],
         ...(changed ? { changed } : {}),
       };
       lot.records += r.n;
-      lot.targets!.push(r.target);
-      lots.set(name(r), lot);
-    }
-    for (const r of stale) {
-      const lot = lots.get(name(r));
-      if (lot) lot.stale = (lot.stale ?? 0) + r.n;
+      if (!lot.targets!.includes(r.target)) lot.targets!.push(r.target);
+      if (r.flags >= CHECK) lot.waiting = (lot.waiting ?? 0) + r.n;
+      if (r.flags === 0) delete lot.changed;
+      lots.set(name, lot);
     }
     return [...lots.values()];
   }
 
   /**
    * Some of a lot's records, without those that wait to be checked, unless nobody reads the lot:
-   * those can be deleted without asking anyone. `written`: every copy holds this version already.
-   *
-   * For a lot that moves, call it until it is empty: records leave the lot as they are placed. For
-   * one that stays, ask for the "unwritten" ones; there are none if lot.stale is not set. Those are
-   * written in place, for which the space must be settled just as for a move: read `settled` again
-   * after storing narrow.
+   * those can be deleted without asking anyone. Records leave the lot as their copies change, so
+   * call it until it is empty.
    */
-  inLot(
-    object: string,
-    lot: Lot,
-    limit: number,
-    only?: "unwritten",
-  ): (Listed & { written: boolean })[] {
-    const flagged = lot.changed || only === "unwritten";
-    const flags =
-      lot.changed || (flagged && lot.readers)
-        ? `flags = ${CHANGED}`
-        : lot.readers === ""
-          ? "flags >= 0"
-          : `flags < ${CHECK}`;
-    return this.sql
-      .exec<Listed & { written: string }>(
-        `SELECT id, stamp, written
-         FROM sf_records INDEXED BY ${flagged ? "sf_records_todo" : "sf_records_lots"}
-         WHERE object = ? AND spaces = ? AND target IN (SELECT value FROM json_each(?))
-           AND ${flags} ${flagged ? "AND flags <> 0" : ""}
-           ${only ? "AND (written = '' OR written <> stamp)" : ""} LIMIT ?`,
+  inLot(object: string, lot: Lot, limit: number): Listed[] {
+    const flags = lot.changed
+      ? `flags <> 0 AND flags = ${CHANGED}`
+      : lot.readers === ""
+        ? "flags >= 0"
+        : `flags < ${CHECK}`;
+    return this.sql.exec<Listed>(
+      `SELECT id, stamp FROM sf_records
+         INDEXED BY ${lot.changed ? "sf_records_todo" : "sf_records_lots"}
+       WHERE object = ? AND copies = ? AND target IN (SELECT value FROM json_each(?))
+         AND ${flags} LIMIT ?`,
+      object,
+      textOf(lot),
+      JSON.stringify(lot.targets ?? [lot.readers]),
+      limit,
+    );
+  }
+
+  /**
+   * At most `limit` records that the connection should read, other than these, each from another
+   * lot: to find out whether a fetch through it works at all.
+   */
+  others(object: string, slot: number, but: string[], limit: number): string[] {
+    const found: string[] = [];
+    let [copies, target] = ["", ""];
+    for (let at = ">="; found.length < limit; at = ">") {
+      const [next] = this.sql.exec<{ copies: string; target: Bits }>(
+        `SELECT copies, target FROM sf_records INDEXED BY sf_records_lots
+         WHERE object = ? AND (copies, target) ${at} (?, ?) ORDER BY copies, target LIMIT 1`,
         object,
-        spacesOf(lot.spaces),
-        JSON.stringify(lot.targets ?? [lot.readers]),
-        limit,
-      )
-      .map((r) => ({ ...r, written: r.written !== "" && r.written === r.stamp }));
+        copies,
+        target,
+      );
+      if (!next) break;
+      ({ copies, target } = next);
+      if (!bits.has(target, slot)) continue;
+      const [other] = this.sql.exec<{ id: string }>(
+        `SELECT id FROM sf_records INDEXED BY sf_records_lots
+         WHERE object = ? AND copies = ? AND target = ?
+           AND id NOT IN (SELECT value FROM json_each(?)) LIMIT 1`,
+        object,
+        copies,
+        target,
+        JSON.stringify(but),
+      );
+      if (other) found.push(other.id);
+    }
+    return found;
   }
 
   /**
    * Records that wait to be checked, in spaces where someone reads them who no longer should. They
    * cannot be written again yet, but the loss is not to wait for the others' answers: willWrite
-   * with no spaces, delete them `from` these spaces in pear, then `left`. Call it after storing
+   * for these spaces, delete them `from` these spaces in pear, then `left`. Call it after storing
    * narrow, which may take the reader away without that. At most `limit` records.
    */
   mustLeave(object: string, limit: number): { ids: string[]; from: number[] }[] {
-    const lots = this.sql.exec<{ spaces: string; target: Bits }>(
-      `SELECT DISTINCT spaces, target FROM sf_records INDEXED BY sf_records_todo
-       WHERE object = ? AND flags <> 0 AND flags IN (${CHECK}, ${CHANGED | CHECK}) AND spaces > ''`,
+    const lots = this.sql.exec<{ copies: string; target: Bits }>(
+      `SELECT DISTINCT copies, target FROM sf_records INDEXED BY sf_records_todo
+       WHERE object = ? AND flags <> 0 AND flags IN (${CHECK}, ${CHANGED | CHECK})
+         AND ${IN_A_SPACE}`,
       object,
     );
     if (lots.length === 0) return [];
     const readers = new Map(this.spaces(object).map((s) => [s.id, s.readers]));
     const out: { ids: string[]; from: number[] }[] = [];
-    for (const { spaces, target } of lots) {
-      const from = idsIn(spaces).filter((id) => {
+    for (const { copies, target } of lots) {
+      const from = copiesIn(copies).spaces.filter((id) => {
         const now = readers.get(id) ?? "";
         return bits.and(now, target) !== now;
       });
@@ -708,9 +801,9 @@ export class SalesforceStore {
       const ids = this.sql
         .exec<{ id: string }>(
           `SELECT id FROM sf_records INDEXED BY sf_records_lots
-           WHERE object = ? AND spaces = ? AND target = ? AND flags >= ${CHECK} LIMIT ?`,
+           WHERE object = ? AND copies = ? AND target = ? AND flags >= ${CHECK} LIMIT ?`,
           object,
-          spaces,
+          copies,
           target,
           limit,
         )
@@ -721,19 +814,11 @@ export class SalesforceStore {
     return out;
   }
 
-  /** The records are deleted from these spaces. They still wait, or are changed, as before. */
-  left(object: string, ids: string[], from: number[]): void {
-    for (const r of this.records(object, ids).values()) {
-      const spaces = idsIn(r.spaces).filter((id) => !from.includes(id));
-      this.move(object, r, spaces, { written: "", flags: r.flags | CHANGED });
-    }
-  }
-
   /**
-   * Before anything is written to these spaces or deleted from others: the records may be in them
-   * from now on, and what their copies hold is not known. With no spaces, before only deleting.
-   * Each space must be settled at that time, also one the records are in already: read `settled`
-   * again after storing narrow, as that unsettles spaces.
+   * Before anything is written to these spaces, or deleted from them: the records may be in them
+   * from now on, and what their copies there hold is not known. For a write, each space must be
+   * settled at that time, also one the records are in already: read `settled` again after storing
+   * narrow, as that unsettles spaces.
    */
   willWrite(object: string, ids: string[], spaces: number[]): void {
     const known = this.named(spaces);
@@ -742,72 +827,100 @@ export class SalesforceStore {
     const rows = this.records(object, ids);
     for (const id of new Set(ids)) {
       const r = rows.get(id) ?? blank(id);
-      this.move(object, r, [...idsIn(r.spaces), ...spaces], {
-        written: "",
-        flags: r.flags | CHANGED,
-      });
+      const had = copiesIn(r.copies);
+      const copies = {
+        ...had,
+        spaces: [...had.spaces, ...spaces],
+        old: [...had.old, ...spaces],
+      };
+      this.move(object, r, copies, r.flags | CHANGED);
     }
   }
 
   /**
-   * The records are in exactly these spaces, which hold the versions `stamps`. One that should by
-   * now have other readers than those it was placed for, or is a newer version, stays changed. So
-   * does one whose spaces do not have those readers yet, until setReaders. With no spaces, a record
-   * that has a stamp is one that gets no copy (it is too large): it is left alone until it changes.
+   * The space holds these versions of the records, whose copies in the spaces they are `leaving` are
+   * about to be deleted. A copy of what is no longer the record's version is still an old one.
    */
   placed(
     object: string,
     ids: string[],
-    spaces: number[],
-    readers: Bits,
+    space: number,
     stamps: Record<string, string>,
+    leaving: number[] = [],
   ): void {
-    const viewers = this.viewers(object);
-    const found = this.named(spaces);
-    const there = found.map((s) => s.id);
-    const right = this.rightReaders(object);
+    const [there] = this.named([space]);
+    if (!there) return;
+    const settled = this.settledBy(object);
     for (const r of this.records(object, ids).values()) {
-      const written = stamps[r.id] ?? (spacesOf(there) === r.spaces ? r.written : "");
-      const target = bits.and(r.target, viewers);
-      const none = spaces.length === 0;
-      const done = none
-        ? written === r.stamp || target === ""
-        : there.length === new Set(spaces).size &&
-          target === bits.and(readers, viewers) &&
-          right(found, target) &&
-          written === r.stamp;
-      this.move(object, r, there, { written, flags: done ? r.flags & ~CHANGED : r.flags });
+      const had = copiesIn(r.copies);
+      const current = stamps[r.id] === r.stamp;
+      const old = less(had.old, [space]).concat(leaving, current ? [] : [space]);
+      const copies = {
+        spaces: [...had.spaces, space],
+        old,
+        without: current ? less(had.without, [there.view]) : had.without,
+      };
+      this.settle(object, r, copies, settled);
     }
     this.sql.exec(
-      "DELETE FROM sf_held WHERE object = ? AND id IN (SELECT value FROM json_each(?))",
+      `DELETE FROM sf_left_out WHERE object = ? AND view = ?
+         AND id IN (SELECT value FROM json_each(?))`,
       object,
+      there.view,
       JSON.stringify(ids),
     );
   }
 
+  /** The records are deleted from these spaces. */
+  left(object: string, ids: string[], from: number[]): void {
+    const settled = this.settledBy(object);
+    for (const r of this.records(object, ids).values()) {
+      const had = copiesIn(r.copies);
+      this.settle(object, r, { ...had, spaces: less(had.spaces, from) }, settled);
+    }
+  }
+
   /**
-   * As placed in no space, for records that fail by themselves: they are left out until they
-   * change, or until beginPlacing tries them again, after a time that grows.
+   * The view gets no copy of these versions, and keeps those it has, until the record changes. With
+   * "retry", as they failed by themselves, also until beginPlacing tries them again, after a time
+   * that grows.
    */
-  hold(object: string, ids: string[], readers: Bits, stamps: Record<string, string>): void {
-    const had = new Map(this.held(object).map((h) => [h.id, h.tries]));
-    this.placed(object, ids, [], readers, stamps);
-    for (const id of ids) {
-      const tries = (had.get(id) ?? 0) + 1;
-      const wait = Math.min(HOLD_MS * 2 ** (tries - 1), HOLD_MOST_MS);
-      this.sql.exec(
-        "INSERT INTO sf_held (object, id, tries, until) VALUES (?, ?, ?, ?)",
+  leaveOut(
+    object: string,
+    ids: string[],
+    view: string,
+    stamps: Record<string, string>,
+    how?: "retry",
+  ): void {
+    const settled = this.settledBy(object);
+    for (const r of this.records(object, ids).values()) {
+      if (stamps[r.id] !== r.stamp) continue;
+      const had = copiesIn(r.copies);
+      this.settle(object, r, { ...had, without: [...had.without, view] }, settled);
+      if (how !== "retry") continue;
+      const [last] = this.sql.exec<{ tries: number }>(
+        "SELECT tries FROM sf_left_out WHERE object = ? AND id = ? AND view = ?",
         object,
-        id,
+        r.id,
+        view,
+      );
+      const tries = (last?.tries ?? 0) + 1;
+      const wait = Math.min(WAIT_MS * 2 ** (tries - 1), MOST_WAIT_MS);
+      this.sql.exec(
+        `INSERT INTO sf_left_out (object, id, view, tries, until) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (object, id, view) DO UPDATE SET tries = excluded.tries, until = excluded.until`,
+        object,
+        r.id,
+        view,
         tries,
         this.now() + wait,
       );
     }
   }
 
-  /** The records that hold left out, how often they failed, and when they are tried again. */
-  held(object: string): { id: string; tries: number; until: number }[] {
-    return this.sql.exec("SELECT id, tries, until FROM sf_held WHERE object = ?", object);
+  /** The copies that failed, how often they did, and when they are tried again. */
+  leftOut(object: string): { id: string; view: string; tries: number; until: number }[] {
+    return this.sql.exec("SELECT id, view, tries, until FROM sf_left_out WHERE object = ?", object);
   }
 
   /**
@@ -820,7 +933,7 @@ export class SalesforceStore {
     for (const r of this.records(object, ids).values()) {
       const waits = viewers !== "" && (r.flags & CHECK) !== 0;
       const keep = waits || bits.and(viewers, bits.or(r.listed, r.target)) !== "";
-      if (r.spaces || keep) this.move(object, r, [], { written: "", flags: r.flags | CHANGED });
+      if (r.copies || keep) this.move(object, r, { spaces: [] }, r.flags | CHANGED);
       if (!keep) gone.push(r.id);
     }
     this.drop(object, gone);
@@ -919,7 +1032,9 @@ export class SalesforceStore {
       }
     }
     this.dropUnusedViews(object);
-    this.rewrite(object, this.spacesOfView(object, to));
+    this.sql.exec("DELETE FROM sf_left_out WHERE object = ? AND view = ?", object, from);
+    this.rewriteView(object, from);
+    this.rewriteView(object, to);
   }
 
   /**
@@ -1046,25 +1161,25 @@ export class SalesforceStore {
   dropSpace(id: number, limit: number): boolean {
     const s = this.dyingSpaces().find((d) => d.id === id);
     if (!s) return true;
-    for (const list of this.spaceLists(s.object)) {
-      const there = idsIn(list);
-      if (!there.includes(id)) continue;
-      const rest = there.filter((other) => other !== id);
+    for (const list of this.copyLists(s.object)) {
+      const there = copiesIn(list);
+      if (!there.spaces.includes(id)) continue;
+      const rest = { ...there, spaces: less(there.spaces, [id]) };
       const ids = this.sql
         .exec<{ id: string }>(
           `SELECT id FROM sf_records INDEXED BY sf_records_lots
-           WHERE object = ? AND spaces = ? LIMIT ?`,
+           WHERE object = ? AND copies = ? LIMIT ?`,
           s.object,
           list,
           limit,
         )
         .map((r) => r.id);
       limit -= ids.length;
-      if (rest.length === 0) {
+      if (rest.spaces.length === 0) {
         this.forget(s.object, ids);
       } else {
         for (const r of this.records(s.object, ids).values()) {
-          this.move(s.object, r, rest, { written: r.written, flags: r.flags | CHANGED });
+          this.move(s.object, r, rest, r.flags | CHANGED);
         }
       }
       // There may be more of this list.
@@ -1080,7 +1195,7 @@ export class SalesforceStore {
    * its records any more, nor of what was listed.
    */
   forgetObject(object: string): void {
-    for (const table of ["sf_records", "sf_spaces", "sf_owed_placings", "sf_held"]) {
+    for (const table of ["sf_records", "sf_spaces", "sf_owed_placings", "sf_left_out"]) {
       this.sql.exec(`DELETE FROM ${table} WHERE object = ?`, object);
     }
   }
@@ -1167,22 +1282,27 @@ export class SalesforceStore {
     );
   }
 
-  private retryHeld(object: string): void {
+  private retryLeftOut(object: string): void {
     const now = this.now();
     this.sql.exec(
-      `UPDATE sf_records SET written = '', flags = flags | ${CHANGED}
-       WHERE object = ? AND ${NO_COPY}
-         AND id IN (SELECT id FROM sf_held WHERE object = ? AND until <= ?)`,
-      object,
+      `DELETE FROM sf_left_out WHERE object = ? AND until <= ? AND NOT EXISTS
+         (SELECT 1 FROM sf_records r WHERE r.object = sf_left_out.object AND r.id = sf_left_out.id)`,
       object,
       now,
     );
-    this.sql.exec(
-      `DELETE FROM sf_held WHERE object = ? AND until <= ? AND NOT EXISTS
-         (SELECT 1 FROM sf_records r WHERE r.object = sf_held.object AND r.id = sf_held.id)`,
+    const due = this.sql.exec<{ id: string; view: string }>(
+      "SELECT id, view FROM sf_left_out WHERE object = ? AND until <= ?",
       object,
       now,
     );
+    // One view at a time: a record may be left out in more than one.
+    for (const { id, view } of due) {
+      for (const r of this.records(object, [id]).values()) {
+        const had = copiesIn(r.copies);
+        if (!had.without.includes(view)) continue;
+        this.move(object, r, { ...had, without: less(had.without, [view]) }, r.flags | CHANGED);
+      }
+    }
   }
 
   private setSpaceReaders(s: Space, readers: Bits): void {
@@ -1226,7 +1346,7 @@ export class SalesforceStore {
         fields,
       );
       // The view was renamed, and something may have been placed with the old fields since.
-      if (had) this.rewrite(object, this.spacesOfView(object, view.hash));
+      if (had) this.rewriteView(object, view.hash);
     }
     if (!d) return;
     const describer = had?.describer ?? undefined;
@@ -1282,42 +1402,50 @@ export class SalesforceStore {
     }
   }
 
-  private spacesOfView(object: string, view: string): number[] {
-    return this.spaces(object)
-      .filter((s) => s.view === view)
-      .map((s) => s.id);
+  /** The view's fields are others: all its copies are to be written again, those left out too. */
+  private rewriteView(object: string, view: string): void {
+    const own = this.spaces(object).filter((s) => s.view === view);
+    this.rewrite(object, own.map((s) => s.id), view);
   }
 
-  /** The records in these spaces are to be written again. */
-  private rewrite(object: string, spaces: number[]): void {
-    const among = this.sql
-      .exec<{ spaces: string }>(
-        "SELECT DISTINCT spaces FROM sf_records WHERE object = ? AND spaces <> ''",
-        object,
-      )
-      .map((r) => r.spaces)
-      .filter((list) => idsIn(list).some((id) => spaces.includes(id)));
-    if (among.length === 0) return;
+  /** The copies in these spaces are to be written again. */
+  private rewrite(object: string, spaces: number[], view?: string): void {
+    this.changeCopies(object, (c) => ({
+      ...c,
+      old: [...c.old, ...c.spaces.filter((id) => spaces.includes(id))],
+      without: c.without.filter((v) => v !== view),
+    }));
+  }
+
+  /** Changes the copies of all of the object's records alike; a record whose copies do is flagged. */
+  private changeCopies(object: string, change: (copies: Copies) => Copies): void {
+    // Read first, as the new ones are among them.
+    const lists = this.copyLists(object).map((had) => ({ had, now: textOf(change(copiesIn(had))) }));
+    const rows = JSON.stringify(lists.filter(({ had, now }) => had !== now));
+    if (rows === "[]") return;
+    // One statement: one after another, a row changed by the first could be changed by the next.
     this.sql.exec(
-      `UPDATE sf_records SET written = '', flags = flags | ${CHANGED}
-       WHERE object = ? AND spaces IN (SELECT value FROM json_each(?))`,
+      `UPDATE sf_records SET flags = flags | ${CHANGED}, copies =
+         (SELECT value ->> 'now' FROM json_each(?) WHERE value ->> 'had' = sf_records.copies)
+       WHERE object = ? AND copies IN (SELECT value ->> 'had' FROM json_each(?))`,
+      rows,
       object,
-      JSON.stringify(among),
+      rows,
     );
   }
 
-  /** Every list of spaces that records of the object are in. Each is sought: no row is scanned. */
-  private spaceLists(object: string): string[] {
+  /** Every text of copies that records of the object have. Each is sought: no row is scanned. */
+  private copyLists(object: string): string[] {
     const lists: string[] = [];
     for (let last = ""; ; ) {
-      const [next] = this.sql.exec<{ spaces: string }>(
-        `SELECT spaces FROM sf_records INDEXED BY sf_records_lots
-         WHERE object = ? AND spaces > ? ORDER BY spaces LIMIT 1`,
+      const [next] = this.sql.exec<{ copies: string }>(
+        `SELECT copies FROM sf_records INDEXED BY sf_records_lots
+         WHERE object = ? AND copies > ? ORDER BY copies LIMIT 1`,
         object,
         last,
       );
       if (!next) return lists;
-      lists.push((last = next.spaces));
+      lists.push((last = next.copies));
     }
   }
 
@@ -1344,8 +1472,12 @@ export class SalesforceStore {
       .map(spaceIn);
   }
 
-  /** Whether spaces are one for each view the readers have, of exactly those readers. */
-  private rightReaders(object: string): (spaces: Space[], readers: Bits) => boolean {
+  /**
+   * Whether nothing is to be done for records with these copies and readers: each view the readers
+   * have is either left out, and nobody else reads what is there of it, or has one copy, current,
+   * in a space of exactly those readers. As things are now: ask again once anything else changed.
+   */
+  private settledBy(object: string): (copies: Copies, readers: Bits) => boolean {
     const views = new Map<string, Bits>();
     for (const v of this.sql.exec<{ slot: number; hash: string }>(
       "SELECT slot, hash FROM sf_slot_views WHERE object = ? AND hash IS NOT NULL",
@@ -1353,41 +1485,51 @@ export class SalesforceStore {
     )) {
       views.set(v.hash, bits.add(views.get(v.hash) ?? "", v.slot));
     }
-    return (spaces, readers) => {
-      const wanted = [...views].flatMap(([view, slots]) => {
-        const group = bits.and(readers, slots);
-        return group ? [`${view}:${group}`] : [];
-      });
-      const had = new Set(spaces.map((s) => `${s.view}:${s.readers}`));
-      return spaces.length === wanted.length && wanted.every((w) => had.has(w));
+    const spaces = new Map(this.spaces(object).map((s) => [s.id, s]));
+    return (copies, readers) => {
+      const wanted = new Map(
+        [...views].flatMap(([view, slots]) => {
+          const group = bits.and(readers, slots);
+          return group ? [[view, group] as const] : [];
+        }),
+      );
+      const found = new Set<string>();
+      for (const id of copies.spaces) {
+        const s = spaces.get(id);
+        const group = s && wanted.get(s.view);
+        if (!group) return false;
+        if (copies.without.includes(s.view)) {
+          if (bits.and(s.readers, group) !== s.readers) return false;
+        } else {
+          if (s.readers !== group || copies.old.includes(id) || found.has(s.view)) return false;
+          found.add(s.view);
+        }
+      }
+      return [...wanted.keys()].every((v) => found.has(v) || copies.without.includes(v));
     };
   }
 
   /**
-   * Records that are current, and whose spaces have the right readers, are changed no more. By lots:
-   * a space of many thousands may just have gained a reader. `among`: only those in these spaces.
+   * Records for which nothing is to be done are changed no more. By lots: a space of many thousands
+   * may just have gained a reader. `among`: only those in these spaces.
    */
   private settleRecords(object: string, among?: Set<number>): void {
     const lots = this.sql
-      .exec<{ spaces: string; target: Bits }>(
-        `SELECT DISTINCT spaces, target FROM sf_records INDEXED BY sf_records_todo
-         WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} AND spaces > ''`,
+      .exec<{ copies: string; target: Bits }>(
+        `SELECT DISTINCT copies, target FROM sf_records INDEXED BY sf_records_todo
+         WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} AND copies > ''`,
         object,
       )
-      .filter((l) => !among || idsIn(l.spaces).some((id) => among.has(id)));
+      .filter((l) => !among || copiesIn(l.copies).spaces.some((id) => among.has(id)));
     if (lots.length === 0) return;
-    const spaces = new Map(this.spaces(object).map((s) => [s.id, s]));
-    const right = this.rightReaders(object);
-    for (const { spaces: list, target } of lots) {
-      const ids = idsIn(list);
-      const there = ids.flatMap((id) => spaces.get(id) ?? []);
-      if (there.length !== ids.length || !right(there, target)) continue;
+    const settled = this.settledBy(object);
+    for (const { copies, target } of lots) {
+      if (!settled(copiesIn(copies), target)) continue;
       this.sql.exec(
         `UPDATE sf_records INDEXED BY sf_records_todo SET flags = 0
-         WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} AND spaces = ? AND target = ?
-           AND written <> '' AND written = stamp`,
+         WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} AND copies = ? AND target = ?`,
         object,
-        list,
+        copies,
         target,
       );
     }
@@ -1395,7 +1537,7 @@ export class SalesforceStore {
 
   private records(object: string, ids: string[]): Map<string, RecordRow> {
     const rows = this.sql.exec<RecordRow>(
-      `SELECT id, stamp, listed, target, asked, spaces, written, flags FROM sf_records
+      `SELECT id, stamp, listed, target, asked, copies, flags FROM sf_records
        WHERE object = ? AND id IN (SELECT value FROM json_each(?))`,
       object,
       JSON.stringify(ids),
@@ -1405,36 +1547,46 @@ export class SalesforceStore {
 
   private save(object: string, r: RecordRow): void {
     this.sql.exec(
-      `INSERT INTO sf_records (object, id, stamp, listed, target, asked, spaces, written, flags)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO sf_records (object, id, stamp, listed, target, asked, copies, flags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (object, id) DO UPDATE SET stamp = excluded.stamp, listed = excluded.listed,
-         target = excluded.target, asked = excluded.asked, spaces = excluded.spaces,
-         written = excluded.written, flags = excluded.flags`,
+         target = excluded.target, asked = excluded.asked, copies = excluded.copies,
+         flags = excluded.flags`,
       object,
       r.id,
       r.stamp,
       r.listed,
       r.target,
       r.asked,
-      r.spaces,
-      r.written,
+      r.copies,
       r.flags,
     );
   }
 
-  /** Saves a record as being in these spaces, and keeps the spaces' counts. */
+  /** Saves a record with these copies, as changed unless nothing is to be done for it. */
+  private settle(
+    object: string,
+    r: RecordRow,
+    copies: Copies,
+    settled: (copies: Copies, readers: Bits) => boolean,
+  ): void {
+    // As it will be read: a space is named once.
+    const done = !(r.flags & CHECK) && settled(copiesIn(textOf(copies)), r.target);
+    this.move(object, r, copies, done ? 0 : r.flags | CHANGED);
+  }
+
+  /** Saves a record with these copies, and keeps the spaces' counts. */
   private move(
     object: string,
     r: RecordRow,
-    to: number[],
-    how: Pick<RecordRow, "written" | "flags">,
+    copies: Pick<Lot, "spaces" | "old" | "without">,
+    flags: number,
   ): void {
-    const spaces = spacesOf(to);
-    const [before, after] = [idsIn(r.spaces), idsIn(spaces)];
+    const [before, after] = [copiesIn(r.copies).spaces, [...new Set(copies.spaces)]];
     const count = "UPDATE sf_spaces SET records = records + ? WHERE id = ?";
-    for (const id of before) if (!after.includes(id)) this.sql.exec(count, -1, id);
-    for (const id of after) if (!before.includes(id)) this.sql.exec(count, 1, id);
-    this.save(object, { ...r, ...how, spaces });
+    for (const id of less(before, after)) this.sql.exec(count, -1, id);
+    for (const id of less(after, before)) this.sql.exec(count, 1, id);
+    this.save(object, { ...r, copies: textOf(copies), flags });
   }
 
   /** Deletes the rows of records that are in no space. */
@@ -1455,7 +1607,6 @@ const blank = (id: string): RecordRow => ({
   listed: "",
   target: "",
   asked: "",
-  spaces: "",
-  written: "",
+  copies: "",
   flags: 0,
 });

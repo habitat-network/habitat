@@ -138,7 +138,8 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
     async handleAccess(ctx, body) {
       if (body.t === "apply") {
         const store = o.store(ctx);
-        return runAll(body.keys, (key) => applyReaders(ctx, store, key));
+        await runAll(body.keys, (key) => applyReaders(ctx, store, key));
+        return;
       }
       if (await identities.handleAccess(ctx, body)) return;
       throw new Error(`salesforce connector: no access handler for ${body.t}`);

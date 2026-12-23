@@ -21,7 +21,7 @@ const email = (name: string) => `${name}@example.com`;
 const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["org", "objects", "connections", "views", "describe", "toCheck", "lots", "inLot"] as const),
   ...(["mustLeave", "spaces", "schemaSpaces", "unusedSchemaSpaces", "toApply"] as const),
-  ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "held"] as const),
+  ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "leftOut", "others"] as const),
 ]);
 
 export class Crash extends Error {}

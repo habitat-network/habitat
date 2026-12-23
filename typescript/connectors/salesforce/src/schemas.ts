@@ -2,7 +2,7 @@
 // longer chosen. Runs under the tick's lease, as placing records does.
 
 import { NS, objectRecord } from "./objects.ts";
-import type { Change } from "./plan.ts";
+import type { Change, Space } from "./plan.ts";
 import {
   bytesOf,
   deleteSpaces,
@@ -44,6 +44,7 @@ export async function placeSchemas(run: Run, object: string): Promise<void> {
   const open: Change[] = [];
   const keys: string[] = [];
   for (const view of await store.views(object)) {
+    if (isOver(run)) break;
     await attempt(async () => {
       const describe = await store.describe(object, view.hash);
       if (!describe) return;
@@ -79,9 +80,9 @@ export async function placeSchemas(run: Run, object: string): Promise<void> {
     await store.setReaders(open);
     await queueApply(ctx, keys);
   }
-  await attempt(async () =>
-    deleteSpaces(run, await store.unusedSchemaSpaces(Number.MAX_SAFE_INTEGER)),
-  );
+  await attempt(async () => {
+    await deleteSpaces(run, await store.unusedSchemaSpaces(Number.MAX_SAFE_INTEGER));
+  });
   if (errors.length > 0) throw errors[0];
 }
 
@@ -93,11 +94,8 @@ export async function removeObject(run: Run, object: string): Promise<boolean> {
   const { ctx, store } = run;
   const lists = [store.spaces(object), store.dyingSpaces(object), store.schemaSpaces(object)];
   const spaces = (await Promise.all(lists)).flat();
-  let done = true;
-  await runAll(spaces, async (s) => {
-    done &&= !isOver(run);
-    if (done) await ctx.pear.deleteSpace(spaceOf(ctx.group, s.key));
-  });
+  const remove = (s: Space) => ctx.pear.deleteSpace(spaceOf(ctx.group, s.key));
+  const done = await runAll(spaces, remove, run);
   if (!done) return false;
   // At once, and last: until then the store names every space there may be.
   await store.forgetObject(object);
