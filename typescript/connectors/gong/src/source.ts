@@ -9,6 +9,7 @@
 // - An answer over the 5 MB pear's proxy returns → TooLarge: ask for less.
 // - 404 on a listing is Gong's way to say "none", but only in Gong's own words and on the first
 //   page. Anywhere else, reading it as the end would make the rest look deleted.
+// - An answer that is not JSON, or lacks its list → BadAnswer: it says nothing of what there is.
 // - Any other status → GongError. What pear throws is passed on.
 
 import { PearError, RateLimited, type SourceFetch } from "@habitat-network/connector-sdk";
@@ -31,6 +32,14 @@ export class TooLarge extends Error {
   constructor(message: string) {
     super(message);
     this.name = "TooLarge";
+  }
+}
+
+/** The answer is not of the shape Gong documents. */
+export class BadAnswer extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BadAnswer";
   }
 }
 
@@ -430,7 +439,7 @@ export class GongClient {
     }
   }
 
-  /** The flows this user sees; GongRefused (403) for one without a Gong Engage license. */
+  /** The flows this user sees; Gong's own 403 for one without a Gong Engage license. */
   async flows(ownerEmail: string, workspace: string, cursor?: string): Promise<Page<Flow>> {
     return this.page<Flow>({
       path: "/v2/flows",
@@ -440,19 +449,22 @@ export class GongClient {
     });
   }
 
-  /** The flows with their steps, less any that Gong no longer has. */
-  async flowSteps(ids: string[]): Promise<Flow[]> {
-    return this.byIds(ids, FLOWS_BY_ID, {
+  /** The flows with their steps that Gong still has, and the ids of those too large to be read. */
+  async flowSteps(ids: string[]): Promise<{ flows: Flow[]; tooLarge: string[] }> {
+    const tooLarge: string[] = [];
+    const flows = await this.byIds(ids, FLOWS_BY_ID, {
       read: (some) =>
         this.everyPage<Flow>({ path: "/v2/flows/steps", list: "flows", body: { flowIds: some } }),
-      tooLarge: (_, err) => {
-        throw err;
+      tooLarge: async (id) => {
+        tooLarge.push(id);
+        return [];
       },
     });
+    return { flows, tooLarge };
   }
 
-  /** The user's tasks, whatever their status; none for a user without Gong Engage. */
-  async tasks(user: string, workspace: string): Promise<Task[]> {
+  /** All the user's tasks there, whatever their status; undefined without Gong Engage (403). */
+  async tasks(user: string, workspace: string): Promise<Task[] | undefined> {
     try {
       const { items } = await this.page<Task>({
         path: "/v2/tasks",
@@ -469,7 +481,7 @@ export class GongClient {
       });
       return items;
     } catch (err) {
-      if (err instanceof GongRefused && err.status === 403) return [];
+      if (isGongs403(err)) return undefined;
       throw err;
     }
   }
@@ -579,7 +591,7 @@ export class GongClient {
       return parseGong(text) as Answer;
     } catch {
       // A SyntaxError would quote the answer, which may be from a call.
-      throw new Error(`gong ${path}: the answer is not JSON`);
+      throw new BadAnswer(`gong ${path}: the answer is not JSON`);
     }
   }
 }
@@ -594,6 +606,10 @@ const isOverLimit = (err: unknown) =>
 /** A 404 in Gong's own words, not one from something in between or a wrong host. */
 const isGongs404 = (err: unknown): err is GongError & { errors: string[] } =>
   err instanceof GongError && err.status === 404 && err.errors !== undefined;
+
+/** Likewise a 403. That of a firewall says nothing about who has Gong Engage. */
+export const isGongs403 = (err: unknown): err is GongRefused =>
+  err instanceof GongRefused && err.status === 403 && err.errors !== undefined;
 
 const isAboutCursor = (err: unknown): err is GongError =>
   err instanceof GongError && err.status === 400 && /cursor/i.test(err.errors?.join() ?? "");
@@ -610,7 +626,7 @@ function errorsIn(text: string): string[] | undefined {
 /** The items; an answer without them is a failure, since "none" would have things removed. */
 function listIn<T>(answer: Answer, list: string, path: string): T[] {
   const items = answer?.[list];
-  if (!Array.isArray(items)) throw new Error(`gong ${path}: the answer has no ${list}`);
+  if (!Array.isArray(items)) throw new BadAnswer(`gong ${path}: the answer has no ${list}`);
   return items as T[];
 }
 

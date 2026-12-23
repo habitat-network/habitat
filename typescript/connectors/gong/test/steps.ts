@@ -6,6 +6,7 @@ import { Harness, memorySql } from "@habitat-network/connector-testkit";
 import { Rules } from "../src/access.ts";
 import { createGongConnector, type GongBody } from "../src/handlers.ts";
 import { peoplePass, WentOn, type PassRun, type Step } from "../src/people.ts";
+import type { PassName } from "../src/schedule.ts";
 import { GongClient } from "../src/source.ts";
 import { createMissing, NS } from "../src/spaces.ts";
 import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
@@ -74,7 +75,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
   /** Runs before and after each request, store call and pear call of a pass. */
   let onPoint: (when: "before" | "after", what: string) => void = () => {};
   /** May answer a request in Gong's place. */
-  let onRequest: (path: string, body: any) => Response | void = () => {};
+  let onRequest: (path: string, body: any, query: URLSearchParams) => Response | void = () => {};
   const point = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
     onPoint("before", what);
     const out = await run();
@@ -94,7 +95,12 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
       left--;
       return point(
         name,
-        async () => onRequest(name, JSON.parse(init?.body ?? "null")) ?? base(path, init),
+        async () =>
+          onRequest(
+            name,
+            JSON.parse(init?.body ?? "null"),
+            new URLSearchParams(path.split("?")[1]),
+          ) ?? base(path, init),
       );
     },
   });
@@ -114,6 +120,8 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     ]),
   );
   const ctx = { ...content, pear } as unknown as GroupContext<"content">;
+  /** What passes said, as they ended, that they could not read. */
+  const unread: string[] = [];
   /** Where each pass's last step stopped, as the schedule keeps it. */
   const cursors = new Map<Pass, unknown>();
   const goOn = (pass: Pass, cursor: unknown) =>
@@ -143,6 +151,15 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
       await createMissing(content, plain(), new Rules(store.people()!), specs);
       await t.apply();
     },
+    /** Every pass of the first sync has ended, or only these. */
+    endFirstSync(names: PassName[] = ["firstTasks", "backfill"]) {
+      sql.exec("DELETE FROM gong_counters WHERE name = 'firstSyncOver'");
+      const tick = store.beginTick()!;
+      for (const name of ["firstTasks", "backfill"] satisfies PassName[]) {
+        store.savePass(tick, name, names.includes(name) ? { startedAt: 1, finishedAt: 1 } : {});
+      }
+      store.endTick(tick);
+    },
     /** One step; true when the pass is done. */
     async step(pass: Pass): Promise<boolean> {
       const client = new GongClient(ctx.source);
@@ -156,6 +173,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
         throw err;
       }
       const done = "done" in step;
+      if ("done" in step && step.error) unread.push(step.error);
       goOn(pass, "done" in step ? step.next : step.cursor);
       await t.apply();
       return done;
@@ -165,6 +183,17 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
         let steps = 0;
         while (!(await t.step(pass))) expect(++steps, "steps").toBeLessThan(500);
       }
+    },
+    /** Runs passes until they end, on past what they report. Gives what that was. */
+    async runOn(...passes: Pass[]): Promise<string[]> {
+      const errors: string[] = [];
+      for (const pass of passes) {
+        while (!(await t.run(pass).then(() => true, (e: Error) => void errors.push(e.message)))) {
+          expect(errors.length).toBeLessThan(20);
+        }
+        errors.push(...unread.splice(0));
+      }
+      return errors;
     },
     /** Every record of the collection, by its key. */
     records(collection: string): Record<string, any> {
@@ -192,5 +221,6 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
   };
   await t.run(peoplePass);
   gong.requests.length = 0;
+  t.endFirstSync();
   return t;
 }

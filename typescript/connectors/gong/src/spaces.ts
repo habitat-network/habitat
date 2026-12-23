@@ -6,6 +6,7 @@
 // not know of until something is placed there.
 
 import {
+  ConnectionUnavailable,
   isSpaceNotFound,
   PearError,
   PUT_BATCH,
@@ -77,6 +78,15 @@ const distinct = (ids: string[]) => [...new Set(ids)].sort();
  */
 const keyPart = (id: string) =>
   id.replace(/[^A-Za-z0-9_-]/g, (c) => `~${c.charCodeAt(0).toString(16)}~`) || "~~";
+
+/** The most characters of a record key. */
+const MAX_RKEY = 512;
+
+/** A record key for any id, a name included. Where recordKey gives none, a hash: "~", then hex. */
+async function rkeyOf(id: string): Promise<string> {
+  const key = recordKey(id);
+  return /^\.{0,2}$/.test(key) || key.length > MAX_RKEY ? `~${await sha256(id)}` : key;
+}
 
 function spaceSkey(spec: Spec): string | Promise<string> {
   switch (spec.kind) {
@@ -216,6 +226,11 @@ export function batches<T>(
 export const isRateLimit = (err: unknown) =>
   err instanceof RetryAfter || (err instanceof PearError && err.status === 429);
 
+/** Pear does not let the group use the connection, or itself. */
+export const isRefusal = (err: unknown) =>
+  err instanceof ConnectionUnavailable ||
+  (err instanceof PearError && (err.status === 401 || err.error === "NotAuthorized"));
+
 /**
  * Runs each, though others fail, then throws the first failure: one space pear refuses must not
  * keep the rest open. A rate limit is thrown at once, as pear should be asked for nothing more.
@@ -248,7 +263,7 @@ export interface Placed {
   collection: string;
   /** Gong's id. */
   id: string;
-  /** Default: the id, escaped where a record key can't hold it. */
+  /** Default: the id, escaped or hashed where a record key can't hold it. */
   rkey?: string;
   spec: Spec;
   value: unknown;
@@ -391,7 +406,7 @@ export async function placeAll(
   const nameOf = (r: { collection: string; id: string }) => JSON.stringify([r.collection, r.id]);
   const targets = new Map<string, Placed & { key: string; rkey: string }>();
   for (const item of items) {
-    const rkey = item.rkey ?? recordKey(item.id);
+    const rkey = item.rkey ?? (await rkeyOf(item.id));
     targets.set(nameOf(item), { ...item, rkey, key: await spaceKey(item.spec) });
   }
   const wanted = [...targets.values()];
@@ -425,7 +440,8 @@ export async function placeAll(
     }
     specs.set(key, spec);
     const hash = await sha256(json);
-    if (there?.hash === hash) continue;
+    // With another parent, it is written again: the store must find it by the new one.
+    if (there?.hash === hash && there.parent === (parent ?? null)) continue;
     planned.push({
       row: { collection, id, rkey, key, parent },
       hash,

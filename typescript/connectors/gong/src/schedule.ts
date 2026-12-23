@@ -7,20 +7,16 @@
 // tick closed. So it renews the lease as it goes, and once it lost it, it neither writes to pear
 // nor saves where a pass stands.
 
-import {
-  ConnectionUnavailable,
-  PearError,
-  RetryAfter,
-  type GroupContext,
-} from "@habitat-network/connector-sdk";
+import { RetryAfter, type GroupContext } from "@habitat-network/connector-sdk";
 
 import { Rules } from "./access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
+import { catalogPass, firstTasksPass, tasksPass } from "./catalog.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
 import { GongClient } from "./source.ts";
-import { batches, createMissing, isRateLimit, SpacesMissing } from "./spaces.ts";
+import { batches, createMissing, isRateLimit, isRefusal, SpacesMissing } from "./spaces.ts";
 import { coachingPass, statsPass } from "./stats.ts";
 import type { AsyncGongStore, PassRow } from "./store.ts";
 
@@ -34,6 +30,7 @@ export type PassName =
   | "coaching"
   | "tasks"
   | "all"
+  | "firstTasks"
   | "backfill";
 
 export interface ScheduledPass {
@@ -49,6 +46,11 @@ export interface ScheduledPass {
    * nothing would be seen until midnight.
    */
   spread?: boolean;
+  /**
+   * Part of the first sync: it takes turns with the others that are, a step each. One that repeats
+   * does so until the first sync is over, as their share is not for every day.
+   */
+  firstSync?: boolean;
   run(r: PassRun): Promise<Step>;
 }
 
@@ -57,6 +59,11 @@ export interface GongStatus {
   since: string;
   backfilledTo?: string;
   firstSyncDone: boolean;
+  /**
+   * When the list of tasks that waits the longest was last asked for, in ms, if any is due again:
+   * how far behind tasks can be. A run of the pass ends whenever nothing is due, and tells nothing.
+   */
+  oldestTasksAt?: number;
   requestsToday: number;
   /** Whoever limits the connector's requests, and until when. */
   pause?: { by: "gong" | "pear"; until: number };
@@ -79,20 +86,29 @@ const DAY = 24 * HOUR;
 /** Room to read two months of 2,000 users' statistics and coaching in a day. */
 const REPORTS = { pool: "reports", share: 350 };
 
+/** For what is read for the first time. */
+const FIRST_SYNC = { pool: "firstSync", share: 2000, firstSync: true };
+
 /**
- * In priority order. Without backfill, which ends, the shares are at most 3,000 a day, 30% of what
- * Gong allows the whole company. A pool's counts once.
+ * In priority order. Without the first sync, which ends, the shares are at most 3,000 a day, 30% of
+ * what Gong allows the whole company. A pool's counts once.
  */
 export const PASSES: readonly ScheduledPass[] = [
   { name: "people", everyMs: HOUR, share: 400, spread: true, run: peoplePass },
   { name: "recent", everyMs: 15 * MINUTE, share: 800, spread: true, run: recentPass },
   { name: "month", everyMs: 4 * HOUR, share: 500, spread: true, run: monthPass },
+  { name: "catalog", everyMs: DAY, share: 50, run: catalogPass },
   { name: "stats", everyMs: DAY, ...REPORTS, run: statsPass },
   { name: "coaching", everyMs: DAY, ...REPORTS, run: coachingPass },
   // Often, for calls that moved. Its sweep takes what is left.
   { name: "scorecards", everyMs: 15 * MINUTE, ...REPORTS, run: scorecardsPass },
+  // A request for each linked user and workspace, once a day at most, whenever it is due. With more
+  // of them, a round takes several days.
+  { name: "tasks", everyMs: HOUR, share: 300, run: tasksPass },
   { name: "all", everyMs: DAY, share: 600, run: allPass },
-  { name: "backfill", everyMs: Infinity, share: 2000, run: backfillPass },
+  // Again for whoever is linked while backfill goes on.
+  { name: "firstTasks", everyMs: HOUR, ...FIRST_SYNC, run: firstTasksPass },
+  { name: "backfill", everyMs: Infinity, ...FIRST_SYNC, run: backfillPass },
 ];
 
 /** The least time between two requests. */
@@ -107,6 +123,8 @@ const MAX_TICK_MS = 5 * MINUTE;
 const EARLY_MS = 4 * MINUTE;
 /** How long a pass that failed is left. */
 const RETRY_MS = HOUR;
+/** Characters of an error kept for status. */
+const MAX_ERROR = 300;
 /** The pause when pear limits requests, as it names none: over by the cron's next tick. */
 const PEAR_PAUSE_MS = 4 * MINUTE;
 /** The lease is renewed once this old; it lasts 10 minutes. */
@@ -245,13 +263,22 @@ async function runDue(
   while (requests < MAX_REQUESTS && clock() - began < MAX_TICK_MS) {
     const marks = await store.due();
     const hasPeople = rows.get("people")?.finishedAt !== undefined;
-    const pass = passes.find(
-      (p) =>
-        (hasPeople || p.name === "people") &&
-        !outOfShare.has(p.name) &&
-        isDue(p, rows.get(p.name)!, marks[p.name], clock(), spent[p.name] ?? 0),
-    );
-    if (!pass) return;
+    const firstSync = passes.filter((p) => p.firstSync);
+    const isOpen = await store.firstSyncOpen();
+    const canRun = (p: ScheduledPass) => {
+      const row = rows.get(p.name)!;
+      if (!hasPeople && p.name !== "people") return false;
+      if (outOfShare.has(p.name)) return false;
+      if (repeats(p) && !isOpen) return false;
+      return isDue(p, row, marks[p.name], clock(), spent[p.name] ?? 0);
+    };
+    const first = passes.find(canRun);
+    if (!first) return;
+    const steppedAt = (p: ScheduledPass) => rows.get(p.name)!.steppedAt ?? 0;
+    // The one whose last step is the longest ago; also across ticks, as some have room for one.
+    const pass = first.firstSync
+      ? firstSync.filter(canRun).reduce((a, b) => (steppedAt(b) < steppedAt(a) ? b : a))
+      : first;
     const { name } = pass;
     // The users pass failed in the middle of it: the next tick finishes that first.
     if (name !== "people" && (await store.recomputeOwed())) return;
@@ -277,7 +304,7 @@ async function runDue(
         return;
       }
       if (isRateLimit(err)) return store.pauseUntil(clock() + PEAR_PAUSE_MS, "pear");
-      const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+      const error = (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR);
       const refused = isRefusal(err);
       const at = clock();
       const made = requests - before.requests;
@@ -301,23 +328,34 @@ async function runDue(
       continue;
     }
     const { lost } = row;
+    const turn = pass.firstSync && { steppedAt: now };
     const used = run.requests + repeated - before.repeated;
     const made = run.made + requests - before.requests;
     if ("done" in step) {
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;
       const today = withRun(row.today, Math.floor(finishedAt / DAY), made);
-      const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next: step.next };
-      await save(name, ended, run.mark);
+      const { next } = step;
+      const unread = step.error?.slice(0, MAX_ERROR);
+      const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next, unread };
+      await save(name, { ...ended, ...turn }, run.mark);
+      // Now, not in an hour: the first sync is over once they found nothing left.
+      if (pass.firstSync && !repeats(pass)) {
+        for (const other of firstSync.filter(repeats)) await store.makeDue(other.name);
+      }
     } else {
-      const { finishedAt, tookMs, requests: last, today } = row;
+      const { finishedAt, tookMs, today, unread } = row;
+      const kept = { finishedAt, tookMs, requests: row.requests, today, unread, lost };
       const going = { mark: run.mark, cursor: step.cursor, requests: used, made };
-      await save(name, { startedAt, finishedAt, tookMs, requests: last, today, lost, run: going });
+      await save(name, { ...kept, ...turn, startedAt, run: going });
     }
     // Now, not as the tick ends: until pear has them, some records are held back.
     if (name === "people") await queueApply(outer, store);
   }
 }
+
+/** A pass of the first sync that runs again and again until that is over. */
+const repeats = (pass: ScheduledPass) => pass.firstSync === true && pass.everyMs < Infinity;
 
 /** mark: when it was last made due, if it was; a number that only grows. */
 function isDue(
@@ -422,8 +460,3 @@ async function askForMissing(
   }
   return true;
 }
-
-/** Pear does not let the group use the connection, or itself. */
-const isRefusal = (err: unknown) =>
-  err instanceof ConnectionUnavailable ||
-  (err instanceof PearError && (err.status === 401 || err.error === "NotAuthorized"));
