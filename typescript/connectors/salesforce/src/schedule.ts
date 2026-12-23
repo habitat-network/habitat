@@ -22,10 +22,11 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import type { CallKind } from "./allowance.ts";
+import { bits } from "./bits.ts";
 import { askEach, hasEnded, refreshConnections } from "./connections.ts";
 import type { SalesforceBody, SalesforceOptions } from "./handlers.ts";
 import { allUsedUp, Meter, orgIsBusy, POLLS, roundsUsedUp, type Most } from "./meter.ts";
-import { DEFAULT_OBJECTS, offered, type ObjectSummary } from "./objects.ts";
+import { DEFAULT_OBJECTS, offered, SHOWS_TOO_LITTLE, type ObjectSummary } from "./objects.ts";
 import { placeObject } from "./place.ts";
 import { checkStep, pollStep } from "./poll.ts";
 import { place, roundStep } from "./rounds.ts";
@@ -268,7 +269,7 @@ class Tick {
       until: this.began + this.ms,
       client: (slot) => {
         const fetch = sources.fetch(this.ids.get(slot)!);
-        return new SalesforceClient(fetch, undefined, (n) => meter.hasRead(n));
+        return new SalesforceClient(fetch, undefined, (n) => meter.hasRead(kind, n));
       },
       more: () => meter.more(kind),
       batch: this.batch,
@@ -416,22 +417,27 @@ class Tick {
   /** Polls first, then checks, then the round. False when the time was over before they were done. */
   private async steps(): Promise<boolean> {
     const { meter } = this;
-    const polls = this.of("poll");
+    let isIdle = false;
+    /** However many edits there are, the round has half of the tick. */
+    const havePolls = () => {
+      if (isIdle || !meter.needsRound) return true;
+      const { calls, read } = meter.polls;
+      const isHalf = calls >= this.most.calls / 2 || read >= this.most.read / 2;
+      return !isHalf && this.now() < this.began + this.ms / 2;
+    };
+    const all = this.of("poll");
+    // Asked before each call, as one step can fetch the edited records of a whole object.
+    const polls = { ...all, more: () => havePolls() && all.more() };
     const rounds = this.of("round");
     const fetches = this.of("fetch");
     const step = (work: () => Promise<boolean>) => this.attempt(work);
-    /** However many edits there are, the round has half of the tick. */
-    const havePolls = () =>
-      !meter.needsRound ||
-      (meter.polls < this.most.calls / 2 && this.now() < this.began + this.ms / 2);
 
     await this.begin();
-    let isIdle = false;
     while (!isOver(rounds)) {
-      if (isIdle || havePolls()) {
+      if (havePolls()) {
         meter.isShort = false;
         const isDone = (await step(() => pollStep(polls))) && (await step(() => checkStep(polls)));
-        if (isDone && !meter.isStopped) await this.store.setPollsShort(meter.isShort);
+        if (isDone && !meter.isStopped && havePolls()) await this.store.setPollsShort(meter.isShort);
         if (this.failure || this.isRefused) return true;
         if (!isDone) {
           isIdle = false;
@@ -626,6 +632,12 @@ export interface SalesforceStatus {
     user?: string;
     state: "reading" | "waiting" | "otherOrg" | "failed";
     error?: string;
+    /**
+     * The chosen objects that cannot be read with this one. Left out when there are none. known:
+     * Salesforce showed it the object. Its member is not to be told of any other, not even the name:
+     * Salesforce may hide it from them.
+     */
+    failing?: { label: string; error: string; known: boolean }[];
   }[];
   /** Many records are still to be loaded: of the org, of an object added since, or of a new member. */
   isLoading: boolean;
@@ -663,7 +675,7 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
     store.objects(),
     store.list(),
   ]);
-  const [placing, polling, listing, polledAt, calls, paused] = await Promise.all([
+  const [placing, polling, listingErrors, polledAt, calls, paused] = await Promise.all([
     store.placingErrors(),
     store.pollErrors(),
     store.listingErrors(),
@@ -683,9 +695,23 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
   }
   const nameOf = new Map(names.map((o) => [o.id, o]));
 
+  const stateOf = new Map(states.map((s) => [s.slot, s]));
+  type State = SalesforceStatus["connections"][number]["state"];
+  const stateFor = (c: (typeof connections)[number]): State => {
+    const { waits = false, listed = false } = stateOf.get(c.slot) ?? {};
+    if (org !== undefined && c.org !== undefined && c.org !== org) return "otherOrg";
+    if (c.error !== undefined && !waits) return "failed";
+    return c.counts && listed && !waits ? "reading" : "waiting";
+  };
+  // What failed for a connection that lists no more, as another took over, is old.
+  const able = connections.filter((c) => c.counts && stateFor(c) !== "failed").map((c) => c.slot);
+  const listing = listingErrors.filter((e) => able.includes(e.slot));
+
   const errors = new Map<string, string>();
   // The first of these counts: what is not placed is seen by nobody.
-  for (const { object, error } of [...placing, ...polling, ...listing]) {
+  // An object that shows one of them too little fails for that one alone.
+  const failed = listing.filter((e) => e.error !== SHOWS_TOO_LITTLE);
+  for (const { object, error } of [...placing, ...polling, ...failed]) {
     if (!errors.has(object)) errors.set(object, shown(error));
   }
   const objects = new Map(
@@ -696,18 +722,29 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
     if (!objects.has(name)) objects.set(name, { name, label: name, custom: /__c$/.test(name) });
   }
 
-  const stateOf = new Map(states.map((s) => [s.slot, s]));
+  const seenBy = new Map<string, Set<number>>();
+  await Promise.all(
+    [...new Set(listing.map((e) => e.object))].map(async (object) => {
+      const views = await store.views(object);
+      seenBy.set(object, new Set(views.flatMap((v) => bits.slots(v.slots))));
+    }),
+  );
+  type Failing = NonNullable<SalesforceStatus["connections"][number]["failing"]>;
+  const failing = new Map<number, Failing>();
+  for (const { slot, object, error } of listing) {
+    const label = objects.get(object)?.label ?? object;
+    const known = error === SHOWS_TOO_LITTLE || seenBy.get(object)!.has(slot);
+    failing.set(slot, [...(failing.get(slot) ?? []), { label, error: shown(error), known }]);
+  }
+
   const connection = (c: (typeof connections)[number]) => {
-    const { waits = false, listed = false } = stateOf.get(c.slot) ?? {};
-    let state: SalesforceStatus["connections"][number]["state"] = "waiting";
-    if (org !== undefined && c.org !== undefined && c.org !== org) state = "otherOrg";
-    else if (c.error !== undefined && !waits) state = "failed";
-    else if (c.counts && listed && !waits) state = "reading";
+    const { waits = false } = stateOf.get(c.slot) ?? {};
     return {
       member: c.member,
       ...(c.name === undefined ? {} : { user: c.name }),
-      state,
+      state: stateFor(c),
       ...(c.error === undefined || waits ? {} : { error: shown(c.error) }),
+      ...(failing.has(c.slot) ? { failing: failing.get(c.slot)! } : {}),
     };
   };
 

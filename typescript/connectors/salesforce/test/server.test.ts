@@ -122,6 +122,32 @@ describe("fake Salesforce server", () => {
     expect(await see("bob@example.com")).toMatchObject([{ Name: "Y2" }]);
   });
 
+  it("holds several orgs, whose users and records have the same ids", async () => {
+    const s = await start();
+    const { id: org } = await post(s, "/admin/orgs", { name: "Other" });
+    const mine = await post(s, "/admin/users", { name: "Alice", email: "alice@example.com" });
+    const other = await post(s, "/admin/users", { org, name: "Bob", email: "bob@example.com" });
+    expect(other.id).toBe(mine.id);
+    const readers = ["bob@example.com"];
+    const fields = { Name: "Theirs" };
+    const { id } = await post(s, "/admin/records", { org, object: "Account", fields, readers });
+    const bobs = await signIn(s, "bob@example.com");
+    expect(bobs.id).toContain(`/id/${org}/`);
+    const refreshed = await token(s, {
+      grant_type: "refresh_token",
+      refresh_token: bobs.refresh_token!,
+    });
+    const { access_token } = (await refreshed.json()) as Record<string, string>;
+    expect(access_token).toBe(bobs.access_token);
+    const read = async (access: string) => {
+      const part = { kind: "fetch" as const, object: "Account", fields: ["Name"], ids: [id] };
+      const [r] = await new SalesforceClient(source(s, access)).run([part]);
+      return (r as { records: Record<string, unknown>[] }).records;
+    };
+    expect(await read(bobs.access_token!)).toMatchObject([{ Name: "Theirs" }]);
+    expect(await read((await signIn(s, "alice@example.com")).access_token!)).toEqual([]);
+  });
+
   it("answers as pear's provider needs it to", async () => {
     const s = await start();
     const { id } = await post(s, "/admin/users", { name: "Alice", email: "alice@example.com" });

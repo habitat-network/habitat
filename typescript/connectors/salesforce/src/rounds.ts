@@ -185,7 +185,7 @@ async function takeDescribe(
     return;
   }
   const view = await viewOf(d);
-  await store.described(slot, object, view ?? null, view && d, asked);
+  await store.described(slot, object, view ?? null, d, asked);
 }
 
 // ---- Placing -------------------------------------------------------------------

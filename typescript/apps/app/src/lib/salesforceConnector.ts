@@ -85,14 +85,18 @@ function stateOf(status: SalesforceStatus, now: number): string[] {
   return lines;
 }
 
+// someOf names a few, as there can be hundreds.
+function someOf(names: string[]): string {
+  const some = names.slice(0, 5).join(", ");
+  const more = names.length - 5;
+  return more > 0 ? `${some} and ${more} more` : some;
+}
+
 function errorsOf({ objects }: SalesforceStatus): string[] {
   const failed = objects.filter((o) => o.error);
   if (failed.length === 0) return [];
-  const named = failed.slice(0, 5).map((o) => `${o.label} (${o.error})`);
-  const more = failed.length - named.length;
-  return [
-    `Some objects had errors and are tried again: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`,
-  ];
+  const named = failed.map((o) => `${o.label} (${o.error})`);
+  return [`Some objects had errors and are tried again: ${someOf(named)}.`];
 }
 
 function callsOf({ calls }: SalesforceStatus): string[] {
@@ -110,6 +114,15 @@ function callsOf({ calls }: SalesforceStatus): string[] {
 type Connection = SalesforceStatus["connections"][number];
 export type ConnectionState = Pick<Connection, "state" | "error">;
 
+// What a member is sent of their own connection.
+export interface OwnConnection extends ConnectionState {
+  // Labels of objects that can't be read with it.
+  failing?: string[];
+  // There are others, which Salesforce may hide from the member. So neither
+  // their names nor their errors are sent.
+  failsOthers?: true;
+}
+
 // A newer connection of the member takes over from one that failed, so it
 // says more; that one is to another org says the least.
 const BEST_FIRST = ["reading", "waiting", "failed", "otherOrg"] as const;
@@ -119,11 +132,20 @@ const BEST_FIRST = ["reading", "waiting", "failed", "otherOrg"] as const;
 export function ownConnection(
   connections: Connection[],
   member: string,
-): ConnectionState | null {
+): OwnConnection | null {
   const mine = connections.filter((c) => c.member === member);
   for (const state of BEST_FIRST) {
     const found = mine.find((c) => c.state === state);
-    if (found) return { state, ...(found.error && { error: found.error }) };
+    if (found) {
+      const { error, failing = [] } = found;
+      const known = failing.filter((o) => o.known).map((o) => o.label);
+      return {
+        state,
+        ...(error && { error }),
+        ...(known.length > 0 && { failing: known }),
+        ...(known.length < failing.length && { failsOthers: true }),
+      };
+    }
   }
   return null;
 }
@@ -136,19 +158,39 @@ const lacksApi = ({ state, error }: ConnectionState) =>
 const codeOf = ({ error }: ConnectionState) =>
   error && error !== "Unknown" ? ` (${error})` : "";
 
+// failsLine tells a member what can't be read with their connection.
+function failsLine({ failing, failsOthers }: OwnConnection) {
+  if (failing) {
+    const others = failsOthers ? ", and some other objects" : "";
+    return `Habitat can't read these with your Salesforce now: ${someOf(failing)}${others}.`;
+  }
+  return (
+    failsOthers && "Habitat can't read some objects with your Salesforce now."
+  );
+}
+
 // ownLine tells a member how their own connection does, and what to do.
 // isLoading: many of the records are still to come.
-export function ownLine(own: ConnectionState, isLoading = false): string {
+export function ownLine(own: OwnConnection, isLoading = false): string {
   if (lacksApi(own)) {
     return "Your Salesforce profile does not allow API access. Ask your Salesforce admin for the “API Enabled” permission.";
   }
+  const fails = failsLine(own);
   switch (own.state) {
     case "reading":
+      if (fails) {
+        const others = isLoading
+          ? "Records of the others are still arriving: once they are here, you see those that Salesforce shows you."
+          : "Of the others, you see the records and fields that Salesforce shows you.";
+        return `Habitat reads with your Salesforce. ${fails} ${others}`;
+      }
       return isLoading
         ? "Habitat reads with your Salesforce. Records are still arriving: once they are here, you see those that Salesforce shows you."
         : "Habitat reads with your Salesforce. You see the records and fields that Salesforce shows you.";
     case "waiting":
-      return "Habitat is waiting to read with your Salesforce.";
+      return ["Habitat is waiting to read with your Salesforce.", fails]
+        .filter(Boolean)
+        .join(" ");
     case "otherOrg":
       return "Your Salesforce is a different organization from the one mirrored here, so it is not read.";
     case "failed":
@@ -169,6 +211,21 @@ export function memberLabel(connection: ConnectionState): string {
     case "failed":
       return `Not working${codeOf(connection)}`;
   }
+}
+
+// The connector's own code (SHOWS_TOO_LITTLE in its objects.ts), where the
+// others are Salesforce's. Named here too, as this file goes to the browser.
+const WORDS: Record<string, string> = {
+  SHOWS_TOO_LITTLE:
+    "Salesforce does not show the fields that Habitat needs, such as SystemModstamp",
+};
+
+// failingLine tells an admin which objects can't be read with a member's
+// connection, and why.
+export function failingLine(failing: Connection["failing"]): string | null {
+  if (!failing) return null;
+  const named = failing.map((o) => `${o.label} (${WORDS[o.error] ?? o.error})`);
+  return `Can't be read with it now: ${someOf(named)}.`;
 }
 
 // ---- The choice of org and objects ----
@@ -256,9 +313,15 @@ export function objectsChange(
   };
 }
 
-// takesLine says how long a round takes with the chosen objects. hours is
-// null while that is not known.
-export function takesLine(hours: number | null): string | undefined {
+// takesLine says how long a round takes with the objects that were saved,
+// while the page shows the Salesforce org they were saved for. hours is null
+// while that is not known.
+export function takesLine(
+  saved: { org: string; hours: number | null } | undefined,
+  shown: string,
+): string | undefined {
+  if (saved?.org !== shown) return undefined;
+  const { hours } = saved;
   if (hours === null || hours === 0) return undefined;
   const whole = Math.round(hours);
   const time =
@@ -291,3 +354,15 @@ export function refusalLine(
 // defaultsLine says why nothing is mirrored though an org was picked.
 export const defaultsLine = (why: string) =>
   `The usual objects were not chosen for you, so nothing is mirrored yet. ${why}`;
+
+// defaultsRefused is that line for the org it was said of, for as long as
+// it shows on the page with no object chosen.
+export function defaultsRefused(
+  picked: { org: string; refused: string | null } | undefined,
+  view: { org: string | null; objects: { chosen: boolean }[] },
+): string | undefined {
+  if (picked?.org !== view.org || view.objects.some((o) => o.chosen)) {
+    return undefined;
+  }
+  return picked.refused ?? undefined;
+}

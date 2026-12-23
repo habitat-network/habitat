@@ -1378,7 +1378,8 @@ describe("in a Durable Object", () => {
   it("runs only listed methods by name", async () => {
     const { store } = setup("a");
     expect(callStore(store, "org", [])).toBe(ORG);
-    for (const name of ["constructor", "nextNumber", "toString", "nope"]) {
+    const own = ["nextNumber", "page", "gains", "toCheck", "learn", "renameView", "owedPlacings"];
+    for (const name of ["constructor", "toString", "nope", "syncConnections", ...own]) {
       expect(() => callStore(store, name, [])).toThrow(TypeError);
     }
     const remote = asyncSalesforceStore(store);

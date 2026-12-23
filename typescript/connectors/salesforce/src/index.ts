@@ -1,15 +1,20 @@
-export * from "./bits.ts";
-export { refreshConnections } from "./connections.ts";
-export * from "./handlers.ts";
-export * from "./objects.ts";
-export { placeObject } from "./place.ts";
-export * from "./plan.ts";
-export { checkStep, pollStep } from "./poll.ts";
-export type { Pause } from "./progress.ts";
-export { roundStep } from "./rounds.ts";
-export { RECORDS_SPACE_TYPE, type Run } from "./run.ts";
-export * from "./schedule.ts";
-export { OBJECT_COLLECTION, placeSchemas, removeObject } from "./schemas.ts";
-export * from "./source.ts";
-export * from "./store-rpc.ts";
-export * from "./store.ts";
+// What a host needs. The connector's own files, and its tests, import from each other.
+
+export {
+  crawlStart,
+  createSalesforceConnector,
+  poll,
+  syncNow,
+  type SalesforceBody,
+  type SalesforceOptions,
+} from "./handlers.ts";
+export { DEFAULT_OBJECTS } from "./objects.ts";
+export {
+  chooseObjects,
+  ChoiceRefused,
+  runFor,
+  status,
+  type SalesforceStatus,
+} from "./schedule.ts";
+export { SALESFORCE_PROVIDER } from "./source.ts";
+export type { AsyncSalesforceStore } from "./store-rpc.ts";

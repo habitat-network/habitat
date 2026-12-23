@@ -36,6 +36,7 @@ import {
 } from "internal/oauthClient";
 import {
   defaultsLine,
+  failingLine,
   memberLabel,
   NOT_READ,
   ownConnection,
@@ -44,7 +45,7 @@ import {
   salesforceProgress,
   sortObjects,
   syncWaits,
-  type ConnectionState,
+  type OwnConnection,
   type SalesforceObjectView,
 } from "@/lib/salesforceConnector";
 import { BadRequest } from "@/server/effect/errors";
@@ -122,7 +123,13 @@ export interface SalesforceAdminView {
   orgs: SalesforceStatus["orgs"];
   objects: SalesforceObjectView[];
   // One for each connection.
-  members: { did: string; user: string | null; label: string }[];
+  members: {
+    did: string;
+    user: string | null;
+    label: string;
+    // Which objects can't be read with it.
+    failing: string | null;
+  }[];
   progress: string[];
 }
 
@@ -141,7 +148,7 @@ export interface SalesforceConnectorView {
   myConnections: MemberConnectionView[];
   myConnectionsError: string | null;
   // How the caller's shared connection does in the connector.
-  own: ConnectionState | null;
+  own: OwnConnection | null;
   // Whether many records are still to be loaded.
   isLoading: boolean;
   // Pear's connection page, to connect the caller's Salesforce and share it.
@@ -184,6 +191,7 @@ const adminView = (status: SalesforceStatus): SalesforceAdminView => ({
     did: c.member,
     user: c.user ?? null,
     label: memberLabel(c),
+    failing: failingLine(c.failing),
   })),
   progress: salesforceProgress(status, Date.now()),
 });

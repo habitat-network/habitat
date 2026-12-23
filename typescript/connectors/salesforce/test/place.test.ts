@@ -4,7 +4,9 @@ import { ConnectionUnavailable, PearError } from "@habitat-network/connector-sdk
 
 import { bits } from "../src/bits.ts";
 import { identitiesSet } from "../src/handlers.ts";
-import { placeObject, placeSchemas, removeObject, type Run } from "../src/index.ts";
+import { placeObject } from "../src/place.ts";
+import type { Run } from "../src/run.ts";
+import { placeSchemas, removeObject } from "../src/schemas.ts";
 import { SessionRefused } from "../src/source.ts";
 import { Bed, Crash, did, GROUP } from "./bed.ts";
 

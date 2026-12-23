@@ -26,18 +26,14 @@ import { expect, it } from "vitest";
 import { ConnectionUnavailable, PearError } from "@habitat-network/connector-sdk";
 
 import { bits } from "../src/bits.ts";
+import { refreshConnections } from "../src/connections.ts";
 import type { SalesforceBody } from "../src/handlers.ts";
-import {
-  checkStep,
-  pollStep,
-  refreshConnections,
-  roundStep,
-  type Listed,
-  type Run,
-} from "../src/index.ts";
+import { checkStep, pollStep } from "../src/poll.ts";
+import { roundStep } from "../src/rounds.ts";
+import type { Run } from "../src/run.ts";
 import "./quiet.ts";
 import { did } from "./bed.ts";
-import { SalesforceClient } from "../src/source.ts";
+import { SalesforceClient, type Listed } from "../src/source.ts";
 import { FakeSalesforce } from "../src/testing/fake-salesforce.ts";
 import { HIDEABLE, lateKey, NAMES, namesOf, OPP, random, versionOf, World } from "./world.ts";
 

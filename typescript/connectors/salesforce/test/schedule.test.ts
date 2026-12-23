@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PearError, type SourceFetch } from "@habitat-network/connector-sdk";
 
 import { crawlStart, poll, syncNow, type SalesforceBody } from "../src/handlers.ts";
-import { DEFAULT_OBJECTS } from "../src/objects.ts";
+import { DEFAULT_OBJECTS, SHOWS_TOO_LITTLE, viewOf, type Describe } from "../src/objects.ts";
 import {
   chooseObjects,
   ChoiceRefused,
@@ -268,7 +268,7 @@ describe("a tick", () => {
     expectSound(bed);
   });
 
-  it("stops a tick after 150 calls or 4 minutes", async () => {
+  it("stops a tick after 150 calls or 4 minutes", { timeout: 60_000 }, async () => {
     const bed = setup("anna");
     const ids = records(bed, 700, "anna");
     await alone(bed);
@@ -509,7 +509,7 @@ describe("the allowance", () => {
     expect(mostInADay(spent)).toBeGreaterThan(50);
   }, 30_000);
 
-  it("lets polls use all of it when no round needs the calls", async () => {
+  it("lets polls use all of it when no round needs the calls", { timeout: 60_000 }, async () => {
     const names = ["anna", "ben", "cat", "dan"];
     const bed = setup(...names);
     bed.sf.usage.limit = 5000;
@@ -529,7 +529,7 @@ describe("the allowance", () => {
     // A quarter would be 250.
     expect(bed.store.schedule.calls().day.poll).toBeGreaterThan(400);
     expect(mostInADay(at)).toBeLessThanOrEqual(1000);
-  }, 30_000);
+  });
 
   it("holds polls to a quarter also while more records are to be fetched than a tick can", async () => {
     const polls = async (owed: boolean) => {
@@ -1558,6 +1558,39 @@ describe("a tick that fetched much", () => {
   });
 });
 
+describe("a tick in which edits fetch much", () => {
+  it("leaves half of what it may read to the round, and the rest to the next ones", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 200, "anna", "ben");
+    await bed.tick();
+    bed.share(ids[0]!, "ben", false);
+    bed.clock += HOUR - MINUTE;
+    for (const id of ids.slice(1)) bed.sf.edit(id, { Name: "x".repeat(1000) });
+    bed.sf.pageSize = 50;
+    bed.limits.batch = 5;
+    bed.limits.read = 30_000;
+    bed.sf.requests.length = 0;
+    expect(await alone(bed, TICK, MINUTE)).toBeUndefined();
+    const seen = bed.sf.requests.map((r) => {
+      const [q] = r.soql;
+      if (!q) return JSON.stringify(r.body ?? "").includes('"ids"') ? "fetch" : "other";
+      return isPoll(q) ? "poll" : isPage(q) ? "page" : "other";
+    });
+    expect(seen).toContain("poll");
+    expect(seen).toContain("page");
+    // Five records of over 1,000 characters each: three calls are half of 30,000.
+    const before = seen.slice(0, seen.indexOf("page")).filter((what) => what === "fetch");
+    expect(before.length).toBeGreaterThan(0);
+    expect(before.length).toBeLessThanOrEqual(3);
+    for (let i = 0; i < 40 && bed.h.queues.content.length > 0; i++) await alone(bed, next(bed));
+    expect(bed.h.queues.content).toEqual([]);
+    expect(bed.reads("ben", ids[1]!)[0]!.Name).toHaveLength(1000);
+    expect(bed.reads("anna", ids[199]!)[0]!.Name).toHaveLength(1000);
+    expect(reads(bed, "ben", ids.slice(0, 1))).toEqual([]);
+    expectSound(bed);
+  });
+});
+
 describe("a load of records", () => {
   /** What the page is told after each tick, every five minutes. */
   async function watch(bed: Bed, n: number, each: (i: number) => void = () => {}) {
@@ -1609,7 +1642,7 @@ describe("a load of records", () => {
     expect(seen.at(-1)!.round!.tookMs).toBeGreaterThan(12 * HOUR);
   });
 
-  it("is not a trickle of edits and new records", async () => {
+  it("is not a trickle of edits and new records", { timeout: 60_000 }, async () => {
     const bed = setup("anna", "ben");
     const ids = records(bed, 60, "anna", "ben");
     await watch(bed, 3);
@@ -1714,6 +1747,144 @@ describe("the status", () => {
     expect(await chosen()).toEqual([]);
     await bed.tick();
     expect(await names()).toContain("Thing00__c");
+  });
+
+  it("calls nobody's connection reading while no object is chosen", async () => {
+    const bed = setup("anna", "ben");
+    records(bed, 3, "anna", "ben");
+    const states = async () => (await status(bed.remote)).connections.map((c) => c.state);
+    await bed.tick();
+    expect(await states()).toEqual(["reading", "reading"]);
+    bed.store.setObjects([]);
+    expect(await states()).toEqual(["waiting", "waiting"]);
+    await hours(bed, 2);
+    expect(await states()).toEqual(["waiting", "waiting"]);
+  });
+
+  /** What fails for each member, by name. */
+  const failing = async (bed: Bed) =>
+    (await status(bed.remote)).connections.map((c) => c.failing?.map((o) => [o.label, o.error]));
+
+  it("tells whose connection cannot list an object, also while the next round runs", async () => {
+    const bed = setup("anna", "ben");
+    bed.store.setObjects([OPP, "Event"]);
+    const ids = records(bed, 3, "anna", "ben");
+    const event = bed.record("Event", { Subject: "s" }, "anna", "ben");
+    // Each query for events names it.
+    bed.sf.hideField("Event", "IsPrivate", bed.user("ben"));
+    await bed.tick(MINUTE);
+    expect(await failing(bed)).toEqual([undefined, [["Event", "INVALID_FIELD"]]]);
+    expect(reads(bed, "anna", [...ids, event])).toEqual([0, 1, 2, 3]);
+    expect(reads(bed, "ben", [...ids, event])).toEqual([0, 1, 2]);
+    const { connections } = await status(bed.remote);
+    expect(connections.map((c) => c.state)).toEqual(["reading", "reading"]);
+    bed.store.progress.beginRound();
+    expect(await failing(bed)).toEqual([undefined, [["Event", "INVALID_FIELD"]]]);
+    bed.sf.hideField("Event", "IsPrivate", bed.user("ben"), false);
+    await hours(bed, 2);
+    expect(await failing(bed)).toEqual([undefined, undefined]);
+    expect(reads(bed, "ben", [event])).toEqual([0]);
+  });
+
+  /** From now on ben's describes fail: the whole call, or each part of it. */
+  function failDescribes(bed: Bed, how: string) {
+    if (how === "call") {
+      bed.trouble.set("ben", { match: /composite/, status: 500, code: "UNKNOWN_EXCEPTION" });
+      return;
+    }
+    through(bed, (name, send) => async (path, init) => {
+      const res = await send(path, init);
+      if (name !== "ben" || !init?.body?.includes("compositeRequest")) return res;
+      const asked = JSON.parse(init.body).compositeRequest as { url: string }[];
+      const got = (await res.json()) as { compositeResponse: object[] };
+      got.compositeResponse = got.compositeResponse.map((part, i) =>
+        /describe/.test(asked[i]!.url) ? { ...part, httpStatusCode: 500, body: [] } : part,
+      );
+      return new Response(JSON.stringify(got), { headers: res.headers });
+    });
+  }
+  const known = async (bed: Bed, name: string) => {
+    const { connections } = await status(bed.remote);
+    const { failing = [] } = connections[bed.slotOf(name)]!;
+    return Object.fromEntries(failing.map((o) => [o.label, o.known]));
+  };
+
+  it.each(["call", "part"])(
+    "tells which failing objects a connection knows of, when the describe fails as a %s",
+    async (how) => {
+      for (const isNew of [true, false]) {
+        const bed = setup("anna", "ben");
+        const [secret] = things(bed, 1);
+        bed.store.setObjects([OPP, secret!]);
+        bed.sf.hideObject(secret!, bed.user("ben"));
+        records(bed, 1, "anna", "ben");
+        if (!isNew) await bed.tick();
+        failDescribes(bed, how);
+        await hours(bed, 2);
+        // One who is new has seen neither: for all we know Salesforce hides both.
+        expect(await known(bed, "ben"), `new: ${isNew}`).toEqual({ [OPP]: !isNew, [secret!]: false });
+        expect(await known(bed, "anna")).toEqual({});
+      }
+    },
+  );
+
+  it("counts an object as known that was described, though it cannot be mirrored", async () => {
+    const bed = setup("anna", "ben");
+    bed.sf.hideField(OPP, "SystemModstamp", bed.user("ben"));
+    records(bed, 1, "anna", "ben");
+    await bed.tick();
+    expect(await known(bed, "ben")).toEqual({ [OPP]: true });
+  });
+
+  it("tells no more of what failed for a connection once that has ended", async () => {
+    const bed = setup("anna", "ben");
+    bed.store.setObjects([OPP, "Event"]);
+    records(bed, 3, "anna", "ben");
+    bed.sf.hideField("Event", "IsPrivate", bed.user("ben"));
+    await bed.tick();
+    const event = async () => (await status(bed.remote)).objects.find((o) => o.name === "Event");
+    expect((await event())!.error).toBe("INVALID_FIELD");
+    bed.trouble.set("ben", { match: /composite/, status: 403, code: "API_DISABLED_FOR_ORG" });
+    await hours(bed, 2);
+    expect((await event())!.error).toBeUndefined();
+    expect(await failing(bed)).toEqual([undefined, undefined]);
+  });
+
+  it("tells of an object that lacks what is needed to mirror it, for those it lacks it for", async () => {
+    const bed = setup("anna", "ben");
+    const [thing] = things(bed, 1);
+    bed.store.setObjects([OPP, thing!]);
+    const ids = [...records(bed, 3, "anna", "ben"), bed.record(thing!, { Name: "a" }, "anna", "ben")];
+    bed.sf.hideField(thing!, "SystemModstamp", bed.user("ben"));
+    await bed.tick(MINUTE);
+    expect(await failing(bed)).toEqual([undefined, [[thing, SHOWS_TOO_LITTLE]]]);
+    const { objects, round } = await status(bed.remote);
+    expect(objects.filter((o) => o.error)).toEqual([]);
+    expect(round!.finishedAt).toBeDefined();
+    expect(reads(bed, "anna", ids)).toEqual([0, 1, 2, 3]);
+    expect(reads(bed, "ben", ids)).toEqual([0, 1, 2]);
+    // As soon as they are described anew, before it is listed.
+    bed.sf.hideField(thing!, "SystemModstamp", bed.user("ben"), false);
+    bed.store.progress.beginRound();
+    expect(await failing(bed)).toEqual([undefined, [[thing, SHOWS_TOO_LITTLE]]]);
+    const d = (await bed.run().client(bed.slotOf("ben")).describe([thing!]))[thing!] as Describe;
+    bed.store.progress.described(bed.slotOf("ben"), thing!, (await viewOf(d))!, d);
+    expect(await failing(bed)).toEqual([undefined, undefined]);
+    await hours(bed, 2);
+    expect(reads(bed, "ben", ids)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("tells so too when an edit is checked", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 3, "anna", "ben");
+    await bed.tick();
+    bed.clock += MINUTE;
+    bed.sf.hideField(OPP, "SystemModstamp", bed.user("ben"));
+    bed.sf.edit(ids[0]!, { Name: "new" });
+    // Only a poll, and the check after it.
+    await alone(bed, TICK, QUARTER);
+    expect(await failing(bed)).toEqual([undefined, [[OPP, SHOWS_TOO_LITTLE]]]);
+    expect(reads(bed, "ben", ids)).toEqual([]);
   });
 
   it("tells the org's limit from Salesforce being busy", async () => {

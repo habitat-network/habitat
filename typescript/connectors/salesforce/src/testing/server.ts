@@ -9,7 +9,9 @@
 //   that user's token. It names the instance by the host the request was sent
 //   to, over https: pear takes no other, so a bed puts TLS in front;
 // - userinfo and the API (FakeSalesforce), for each user's token;
-// - an admin API that changes the org. GET /admin/app returns what an admin
+// - an admin API that changes the org, or another one that POST /admin/orgs
+//   made, when a body names it as `org`. Users and records of two orgs have
+//   the same ids, as those of an org and its sandbox. GET /admin/app returns what an admin
 //   copies from the external client app: the client's ID and secret.
 //
 // It imports nothing at runtime but node: and FakeSalesforce, so
@@ -27,6 +29,7 @@ export interface SalesforceOAuthClient {
 
 export interface FakeSalesforceServer {
   url: string;
+  /** The first org. */
   salesforce: FakeSalesforce;
   close(): Promise<void>;
 }
@@ -42,22 +45,42 @@ function json(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-const refreshTokenFor = (u: FakeUser) => `5Aep${u.id}`;
+/** Someone who signs in, and where. */
+interface Person {
+  sf: FakeSalesforce;
+  user: FakeUser;
+}
+
+const refreshTokenFor = ({ sf, user }: Person) => `5Aep${sf.org.id}${user.id}`;
 
 export async function startFakeSalesforce(opts: {
   port?: number;
   host?: string;
   client: SalesforceOAuthClient;
 }): Promise<FakeSalesforceServer> {
-  const salesforce = new FakeSalesforce({ now: Date.now });
+  const first = new FakeSalesforce({ now: Date.now });
+  /** By id. */
+  const orgs = new Map([[first.org.id, first]]);
+  const people = (): Person[] =>
+    [...orgs.values()].flatMap((sf) => [...sf.users.values()].map((user) => ({ sf, user })));
+  const personOf = (email: string) => people().find((p) => p.user.email === email.toLowerCase());
   /** Codes handed out at authorize, and what trading them takes. */
-  const codes = new Map<string, { redirect: string; challenge: string; user: FakeUser }>();
+  const codes = new Map<string, { redirect: string; challenge: string; person: Person }>();
   /** Who signs in at the next authorize, by email. */
   let nextUser: string | undefined;
 
   function admin(path: string, b: Record<string, any>): unknown {
+    const salesforce = orgs.get(b.org ?? first.org.id);
+    if (!salesforce) throw new Error(`no org ${b.org}`);
     switch (path) {
+      case "/admin/orgs": {
+        const id = `00D${String(orgs.size + 1).padStart(12, "0")}AAA`;
+        const { name, sandbox = false } = b;
+        orgs.set(id, new FakeSalesforce({ now: Date.now, org: { id, name, sandbox } }));
+        return { id };
+      }
       case "/admin/users": {
+        if (personOf(b.email)) throw new Error(`user ${b.email} exists`);
         const id = salesforce.addUser({ name: b.name ?? b.email, email: b.email });
         const hidden = (b.hiddenFields ?? {}) as Record<string, string[]>;
         for (const [object, fields] of Object.entries(hidden)) {
@@ -77,7 +100,7 @@ export async function startFakeSalesforce(opts: {
         salesforce.edit(b.id, b.fields);
         return {};
       case "/admin/next-user":
-        if (!salesforce.userByEmail(b.email)) throw new Error(`no user ${b.email}`);
+        if (!personOf(b.email)) throw new Error(`no user ${b.email}`);
         nextUser = b.email;
         return {};
       default:
@@ -86,9 +109,9 @@ export async function startFakeSalesforce(opts: {
   }
 
   /** Who signs in now: the next user an admin set, else the only user. */
-  function signingIn(): FakeUser | undefined {
-    if (nextUser) return salesforce.userByEmail(nextUser);
-    const all = [...salesforce.users.values()];
+  function signingIn(): Person | undefined {
+    if (nextUser) return personOf(nextUser);
+    const all = people();
     return all.length === 1 ? all[0] : undefined;
   }
 
@@ -103,12 +126,12 @@ export async function startFakeSalesforce(opts: {
       return refuse("invalid_client", "invalid client credentials");
     }
     const host = `https://${req.headers.host}`;
-    const answer = (u: FakeUser) => ({
-      access_token: salesforce.tokenFor(u.id),
+    const answer = ({ sf, user }: Person) => ({
+      access_token: sf.tokenFor(user.id),
       signature: "fake",
       scope: "refresh_token openid api",
       instance_url: host,
-      id: `${host}/id/${salesforce.org.id}/${u.id}`,
+      id: `${host}/id/${sf.org.id}/${user.id}`,
       token_type: "Bearer",
       issued_at: String(Date.now()),
     });
@@ -128,16 +151,15 @@ export async function startFakeSalesforce(opts: {
           return refuse("invalid_grant", "invalid authorization code");
         }
         return json(res, 200, {
-          ...answer(issued.user),
-          refresh_token: refreshTokenFor(issued.user),
+          ...answer(issued.person),
+          refresh_token: refreshTokenFor(issued.person),
         });
       }
       case "refresh_token": {
-        const all = [...salesforce.users.values()];
-        const u = all.find((x) => refreshTokenFor(x) === form.get("refresh_token"));
+        const person = people().find((p) => refreshTokenFor(p) === form.get("refresh_token"));
         // As Salesforce does, without another refresh token.
-        if (!u) return refuse("invalid_grant", "expired access/refresh token");
-        return json(res, 200, answer(u));
+        if (!person) return refuse("invalid_grant", "expired access/refresh token");
+        return json(res, 200, answer(person));
       }
       default:
         return refuse("unsupported_grant_type", "grant type not supported");
@@ -156,12 +178,12 @@ export async function startFakeSalesforce(opts: {
     ) {
       return json(res, 400, { error: "invalid_request" });
     }
-    const user = signingIn();
-    if (!user) {
+    const person = signingIn();
+    if (!person) {
       return json(res, 400, { error: "no_user", error_description: "No next user is set." });
     }
     const code = randomUUID();
-    codes.set(code, { redirect, challenge, user });
+    codes.set(code, { redirect, challenge, person });
     const back = new URL(redirect);
     back.searchParams.set("code", code);
     back.searchParams.set("state", q.get("state") ?? "");
@@ -183,7 +205,9 @@ export async function startFakeSalesforce(opts: {
         return out === undefined ? json(res, 404, { error: "not found" }) : json(res, 200, out);
       }
       const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
-      const out = await salesforce.handle(
+      // A token names its org; the first one refuses what is none.
+      const [, org] = /^Bearer (\w+)!/.exec(req.headers.authorization ?? "") ?? [];
+      const out = await (orgs.get(org ?? "") ?? first).handle(
         new Request(`https://fake.my.salesforce.com${path}${url.search}`, {
           method: req.method,
           headers: req.headers as Record<string, string>,
@@ -203,7 +227,7 @@ export async function startFakeSalesforce(opts: {
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   return {
     url: `http://${opts.host ?? "127.0.0.1"}:${port}`,
-    salesforce,
+    salesforce: first,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }

@@ -17,12 +17,13 @@ it("makes no more calls once it read so much, and says that the next one could",
   const usage = { used: 0, limit: 5000, at: 0 };
   const calls: Calls = { day: { ...NONE }, recent: { ...NONE }, allowed: 1000, usage };
   const meter = new Meter(undefined as never, () => 0, calls, { calls: 150, read: 1000 });
-  meter.hasRead(999);
+  meter.hasRead("fetch", 999);
   expect(meter.more("fetch")).toBe(true);
   expect(meter.isCut).toBe(false);
-  meter.hasRead(1);
+  meter.hasRead("poll", 1);
   expect(["fetch", "round", "poll"].map((kind) => meter.more(kind as "poll"))).not.toContain(true);
   expect(meter.isCut).toBe(true);
+  expect(meter.polls).toEqual({ calls: 0, read: 1 });
 });
 
 it("fetches have a third of the rounds' part while something is to be listed, else all", () => {

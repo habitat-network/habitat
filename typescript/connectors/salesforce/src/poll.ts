@@ -172,7 +172,7 @@ async function takeCheck(run: Run, turn: Check, got: Got): Promise<void> {
     }
     const rows = lists.flatMap((answer) => ("rows" in answer ? answer.rows : []));
     const view = await viewOf(first.describe);
-    await store.checked(slot, object, asked, ids, rows, view ?? null, view && first.describe);
+    await store.checked(slot, object, asked, ids, rows, view ?? null, first.describe);
   }
 }
 

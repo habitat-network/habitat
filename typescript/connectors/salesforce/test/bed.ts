@@ -40,13 +40,13 @@ const email = (name: string) => `${name}@example.com`;
 
 /** Store calls that only read. */
 const READS = new Set<keyof AsyncSalesforceStore>([
-  ...(["org", "objects", "connections", "views", "describe", "toCheck", "lots", "inLot"] as const),
+  ...(["org", "objects", "connections", "views", "describe", "lots", "inLot"] as const),
   ...(["mustLeave", "spaces", "schemaSpaces", "unusedSchemaSpaces", "toApply"] as const),
-  ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "leftOut", "others"] as const),
+  ...(["missingSpaces", "emptySpaces", "dyingSpaces", "leftOut", "others"] as const),
   ...(["silent", "current", "ready", "paused", "round", "orgNames", "held", "aside", "resting"] as const),
   ...(["nextPlacing", "lossesToPlace", "listingErrors", "placingErrors"] as const),
   ...(["usersToRead", "people", "nextEdited"] as const),
-  ...(["lastPoll", "polledTo", "pollErrors", "bestSlot"] as const),
+  ...(["pollErrors"] as const),
   ...(["polledAt", "roundTook", "isLoading", "states", "widest", "calls", "pollTime", "wanted"] as const),
   ...(["inTurn", "listIsOld", "list", "needs", "sizes", "counts"] as const),
   ...(["passed", "beginPass", "endPass", "placedObjects"] as const),
