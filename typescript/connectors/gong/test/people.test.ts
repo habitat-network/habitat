@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   MEMBER_EMAIL_COLLECTION,
@@ -408,6 +408,39 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
       await t.expectApplied();
       await t.place(...EVERY_KIND);
       expect([...t.h.pear.spaces.get(uri)!.records.keys()]).toEqual(held);
+    }
+  });
+});
+
+describe("a change of links that reaches many spaces", () => {
+  it("restages 1,000 spaces in one send, 25 to a message", async () => {
+    const t = setup();
+    const users = Array.from({ length: 1000 }, (_, i) => `u${1000 + i}`);
+    t.store.addSpaces(
+      users.map((u) => ({ key: `stats/${u}`, spec: stats(u), users: ["new"], through: [] })),
+    );
+    const [work] = identitiesSet({ ...t.h.state.identities(), new: did("new") });
+    await t.connector.handleAccess(t.h.context("access"), work!.body);
+    expect(t.h.queues.access).toHaveLength(40);
+    const keys = t.h.queues.access.flatMap((m) => (m.body as { keys: string[] }).keys);
+    expect(keys.sort()).toEqual(users.map((u) => `stats/${u}`));
+    // And one for publishing the links.
+    expect(t.h.sends).toBe(2);
+  });
+
+  it("is not undone by an older one that comes later", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1000 });
+    try {
+      const t = setup();
+      const { m1: _, ...rest } = t.h.state.identities();
+      const [older] = identitiesSet({ ...rest, m1: did("m1") });
+      vi.setSystemTime(2000);
+      const [newer] = identitiesSet(rest);
+      for (const work of [newer!, older!]) t.h.enqueue(work.lane, work.body);
+      await t.h.drain();
+      expect(t.h.state.identities()).toEqual(rest);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

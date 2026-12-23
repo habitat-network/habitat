@@ -56,13 +56,12 @@ const APPLY_BATCH = 25;
 
 /** Replaces the mapping of Gong user ids to member DIDs; readers follow, without asking Gong. */
 export function identitiesSet(map: Record<string, Did>): Work[] {
-  return [{ lane: "access", body: { t: "identities.set", map } }];
+  return [{ lane: "access", body: { t: "identities.set", map, at: Date.now() } }];
 }
 
 async function queueApply(ctx: GroupContext, keys: string[]): Promise<void> {
-  for (const part of batches(keys, APPLY_BATCH)) {
-    await ctx.enqueue("access", { t: "apply", keys: part } satisfies GongBody);
-  }
+  const bodies = batches(keys, APPLY_BATCH).map((part): GongBody => ({ t: "apply", keys: part }));
+  await ctx.enqueueAll("access", bodies);
 }
 
 /** Gives pear one space's stored readers. */
