@@ -49,10 +49,15 @@ export const monthOf = (iso: string) =>
     timeZone: "UTC",
   });
 
-// spanOf is a time in words, rounded up.
-function spanOf(ms: number): string {
+// spanOf is a time in words, rounded up. daysFrom is from how long on it is
+// in days.
+function spanOf(ms: number, daysFrom = DAY): string {
   const [unit, name] =
-    ms > DAY ? [DAY, "day"] : ms > HOUR ? [HOUR, "hour"] : [MINUTE, "minute"];
+    ms > daysFrom
+      ? [DAY, "day"]
+      : ms > HOUR
+        ? [HOUR, "hour"]
+        : [MINUTE, "minute"];
   const count = Math.max(1, Math.ceil(ms / unit));
   return `${count} ${name}${count === 1 ? "" : "s"}`;
 }
@@ -65,7 +70,7 @@ export function gongProgress(status: GongStatus, now: number): string[] {
 }
 
 function stateOf(status: GongStatus, now: number, fine: boolean): string[] {
-  const { since, backfilledTo, firstSyncDone, passes } = status;
+  const { since, backfilledTo, firstSyncDone, olderCalls, passes } = status;
   if (!firstSyncDone) {
     const goal = monthOf(since);
     if (!backfilledTo) {
@@ -80,35 +85,59 @@ function stateOf(status: GongStatus, now: number, fine: boolean): string[] {
       `First sync: calls back to ${goal} are here, some tasks may still be missing`,
     ];
   }
-  // The check of every call.
+  if (
+    olderCalls &&
+    backfilledTo &&
+    Date.parse(backfilledTo) > Date.parse(since)
+  ) {
+    return [
+      `Fetching older calls: back to ${monthOf(backfilledTo)} so far, going back to ${monthOf(since)}`,
+    ];
+  }
+  // The check of every call. It begins once a day, or once the last one
+  // ended, so its end is never a day longer ago than that unless it fails.
   const { finishedAt, tookMs = 0 } = passes.find((p) => p.name === "all") ?? {};
+  const ago = finishedAt === undefined ? 0 : now - finishedAt;
+  if (ago > Math.max(DAY, tookMs) + DAY) {
+    return [`Every call was last checked ${spanOf(ago)} ago`];
+  }
   if (tookMs > DAY) {
     return [`Checking every call again takes ${spanOf(tookMs)}`];
   }
-  // It begins once a day, so its end is never two days ago unless it fails.
-  if (finishedAt !== undefined && now - finishedAt > 2 * DAY) {
-    return [`Every call was last checked ${spanOf(now - finishedAt)} ago`];
-  }
   if (!fine) return [];
-  return finishedAt === undefined
-    ? ["Up to date"]
+  if (finishedAt === undefined) return ["Up to date"];
+  // It does not take the same time every day.
+  return ago > DAY + HOUR
+    ? [`Up to date. Every call was last checked ${spanOf(ago, 2 * DAY)} ago`]
     : ["Up to date. Every call is checked again once a day"];
 }
 
+const USED_UP =
+  "Today's requests to Gong are used up for some of the data. It goes on after midnight UTC";
+
+function pauseOf({ pause }: GongStatus, now: number): string[] {
+  if (!pause || pause.until <= now) return [];
+  const who = pause.by === "gong" ? "Gong" : "Habitat";
+  return [
+    `${who} asked for a pause. The sync goes on in ${spanOf(pause.until - now)}`,
+  ];
+}
+
+// syncWaits says why a sync asked for now reads nothing yet, if so.
+export function syncWaits(status: GongStatus, now: number): string | undefined {
+  const [pause] = pauseOf(status, now);
+  if (pause) return pause;
+  // What syncNow of the connector asks for.
+  const used = status.passes.some(
+    (p) => p.noRequestsLeft && (p.name === "people" || p.name === "recent"),
+  );
+  return used ? USED_UP : undefined;
+}
+
 function problemsOf(status: GongStatus, now: number): string[] {
-  const { pause, passes, oldestTasksAt, held } = status;
-  const lines: string[] = [];
-  if (pause && pause.until > now) {
-    const who = pause.by === "gong" ? "Gong" : "Habitat";
-    lines.push(
-      `${who} asked for a pause. The sync goes on in ${spanOf(pause.until - now)}`,
-    );
-  }
-  if (passes.some((p) => p.noRequestsLeft)) {
-    lines.push(
-      "Today's requests to Gong are used up for some of the data. It goes on after midnight UTC",
-    );
-  }
+  const { passes, oldestTasksAt, held } = status;
+  const lines = pauseOf(status, now);
+  if (passes.some((p) => p.noRequestsLeft)) lines.push(USED_UP);
   // They are due after a day, and with few of them read within hours.
   if (oldestTasksAt !== undefined && now - oldestTasksAt > 2 * DAY) {
     lines.push(
@@ -122,16 +151,28 @@ function problemsOf(status: GongStatus, now: number): string[] {
         `Habitat has not yet changed who can read ${one ? "it" : "them"}`,
     );
   }
-  // The same failure often stops several kinds of data.
-  const errors = new Set(passes.flatMap((p) => p.error ?? []));
-  for (const error of errors) {
-    // Errors about Gong's answers name the path asked for; others are
-    // Habitat's.
+  if (passes.some((p) => p.refused)) {
     lines.push(
-      error.startsWith("gong /")
-        ? `Gong refused a request: ${error}`
-        : `Something went wrong and is tried again: ${error}`,
+      "Habitat can no longer use the Gong connection. Authorize the connectors above again.",
     );
   }
+  // The same failure often stops several kinds of data, and one kind can
+  // have several.
+  const errors = new Set(
+    passes.flatMap((p) =>
+      p.refused || !p.error ? [] : p.error.split(/; (?=gong \/)/),
+    ),
+  );
+  for (const error of errors) lines.push(`${blameOf(error)}: ${error}`);
   return lines;
+}
+
+// Errors about Gong's answers name the path asked for; others are Habitat's.
+function blameOf(error: string): string {
+  if (!error.startsWith("gong /")) {
+    return "Something went wrong and is tried again";
+  }
+  return /^gong \S+: HTTP 4\d\d/.test(error)
+    ? "Gong refused a request"
+    : "Gong did not answer as expected";
 }

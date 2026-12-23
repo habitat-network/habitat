@@ -9,6 +9,7 @@ import { gong } from "@/server/connectors/gong";
 import {
   hostConnector,
   HOSTED,
+  runCron,
   type HostDef,
   type Work,
 } from "@/server/connectors/host";
@@ -491,6 +492,76 @@ describe("crons", () => {
       def({ poll: () => [{ lane: "content", body: { step: "poll" } }] }),
     ).pollGroups(env);
     expect(calls).toEqual(["enqueue content poll"]);
+  });
+
+  // Two connectors of which the first can queue nothing for ORG.
+  const broken = () => {
+    registered.add(ORG).add(OTHER);
+    const sendBatch = async (msgs: { body: { group: string } }[]) => {
+      if (msgs[0]!.body.group === ORG) throw new Error("queue down");
+      calls.push(`enqueue broken ${msgs[0]!.body.group}`);
+    };
+    const queues = () =>
+      ({ access: { sendBatch }, content: { sendBatch } }) as never;
+    const poll = () => [{ lane: "content" as const, body: { step: "poll" } }];
+    return [
+      hostConnector(def({ id: "gong", queues, poll })),
+      hostConnector(def({ poll })),
+    ];
+  };
+
+  it("goes on to the other groups and connectors when one fails, and then fails", async () => {
+    await expect(runCron(broken(), env, { crawl: false })).rejects.toThrow(
+      "gong: polling failed for 1 of 2 groups",
+    );
+    expect(calls).toEqual([
+      `enqueue broken ${OTHER}`,
+      "enqueue content poll",
+      "enqueue content poll",
+    ]);
+    expect(errors).toHaveBeenCalledWith("gong: polling a group failed", {
+      org: ORG,
+      error: "queue down",
+    });
+  });
+
+  it("crawls though polling failed, past a group that fails", async () => {
+    await expect(runCron(broken(), env, { crawl: true })).rejects.toThrow(
+      "gong: crawling failed for 1 of 2 groups",
+    );
+    expect(calls.filter((c) => c.startsWith("enqueue"))).toEqual([
+      `enqueue broken ${OTHER}`,
+      "enqueue content poll",
+      "enqueue content poll",
+      `enqueue broken ${OTHER}`,
+      "enqueue access crawl",
+      "enqueue access crawl",
+    ]);
+  });
+
+  it("goes on past a connector whose groups can't be listed", async () => {
+    registered.add(ORG);
+    const poll = () => [{ lane: "content" as const, body: { step: "poll" } }];
+    const down = () =>
+      namespace(() => ({
+        listGroups: async () => {
+          throw new Error("registry down");
+        },
+      }));
+    const hosted = [
+      hostConnector(def({ poll, registry: down })),
+      hostConnector(def({ poll })),
+    ];
+    await expect(runCron(hosted, env, { crawl: false })).rejects.toThrow(
+      "registry down",
+    );
+    expect(calls).toEqual(["enqueue content poll"]);
+  });
+
+  it("fails for nothing when all is well", async () => {
+    registered.add(ORG);
+    await runCron([hostConnector(def())], env, { crawl: true });
+    expect(calls).toContain("enqueue access crawl");
   });
 });
 

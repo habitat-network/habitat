@@ -2,8 +2,6 @@ import { createServerFn } from "@tanstack/react-start";
 import type { DidString } from "@atproto/syntax";
 import { Effect, Schema } from "effect";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
-import { requireCan } from "@/server/group/access";
-import { linkIdentities } from "@/server/fns/connectorShared";
 
 // The Gong connector's setup (src/server/connectors/gong.ts, which also has
 // the bodies of these functions): an admin authorizes the group with the
@@ -28,16 +26,9 @@ export const linkGongIdentities = createServerFn({ method: "POST" })
   .validator(orgInput({ identities: Schema.Record(Schema.String, Did) }))
   .handler(
     orgFn("connectors.gong.link", function* ({ did, org }, data) {
-      yield* requireCan(did, org, "configureConnectors");
       const mod = yield* gongModule();
       const map: Record<string, DidString> = { ...data.identities };
-      return yield* linkIdentities(
-        mod.gong,
-        org,
-        map,
-        mod.gongIdentitiesSet,
-        "Gong",
-      );
+      return yield* mod.linkGong(did, org, map);
     }),
   );
 

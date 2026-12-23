@@ -9,7 +9,7 @@ import startEntry from "@tanstack/react-start/server-entry";
 import { isRunRequest } from "@/lib/apps";
 
 export { DocRoom } from "./docs/rooms/docRoom";
-import { HOSTED } from "./connectors/host";
+import { HOSTED, runCron } from "./connectors/host";
 
 export {
   ReferenceConnectorGroup,
@@ -68,8 +68,6 @@ export default {
     // The short cron only reads Drive's changes feed and syncs Notion and
     // Gong: none of them sends the app webhooks.
     const hosted = await Promise.all(Object.values(HOSTED).map((l) => l()));
-    for (const h of hosted) await h.pollGroups(env);
-    if (controller.cron === POLL_CRON) return;
-    for (const h of hosted) await h.crawlGroups(env);
+    await runCron(hosted, env, { crawl: controller.cron !== POLL_CRON });
   },
 } satisfies ExportedHandler<Env>;

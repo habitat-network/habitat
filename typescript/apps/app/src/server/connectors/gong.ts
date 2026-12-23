@@ -10,6 +10,7 @@ import type {
 import {
   crawlStart,
   createGongConnector,
+  identitiesSet,
   poll,
   syncNow,
   type AsyncGongStore,
@@ -24,12 +25,14 @@ import {
   choiceOf,
   EARLIEST_SINCE,
   gongProgress,
+  syncWaits,
   type SinceChoice,
 } from "@/lib/gongConnector";
 import { BadRequest } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
 import {
   connectorView,
+  linkIdentities,
   reach,
   requireRunning,
   type SourceConnectorView,
@@ -38,8 +41,6 @@ import type { SourceUserView } from "@/server/fns/connectors";
 import { orgCanConnect } from "@/server/fns/orgClient";
 import { requireCan } from "@/server/group/access";
 import { groupPearFetch, hostConnector } from "./host";
-
-export { identitiesSet as gongIdentitiesSet } from "@habitat-network/connector-gong";
 
 // The Gong connector (typescript/connectors/gong), hosted in this Worker
 // (./host.ts): the company's Gong token, which a tech admin approved, stays
@@ -68,8 +69,9 @@ export const gong = hostConnector<GongBody>({
     }) as LaneQueues<GongBody>,
   queueNames: ["connector-gong-access", "connector-gong-content"],
   crawlStart,
-  // The first crawl, but with a sync that also runs at once what failed
-  // while the connection didn't work, rather than up to an hour later.
+  // The first crawl, but with a sync that also runs at once what stopped as
+  // the connection was refused, rather than up to an hour later. A list that
+  // Gong refused while the others went on waits for its next day.
   onStart: () => [
     ...crawlStart().filter(({ body }) => body.t !== "tick"),
     ...syncNow(),
@@ -154,8 +156,18 @@ export const chooseGongSince = Effect.fn("chooseGongSince")(function* (
   return {};
 });
 
+// linkGong queues the map of Gong users to members.
+export const linkGong = Effect.fn("linkGong")(function* (
+  did: DidString,
+  org: DidString,
+  identities: Record<string, DidString>,
+) {
+  yield* requireCan(did, org, "configureConnectors");
+  return yield* linkIdentities(gong, org, identities, identitiesSet, "Gong");
+});
+
 // syncGong looks for new calls and changes of who may see them now, rather
-// than when they are next due.
+// than when they are next due. waits is why that does not happen yet.
 export const syncGong = Effect.fn("syncGong")(function* (
   did: DidString,
   org: DidString,
@@ -167,6 +179,9 @@ export const syncGong = Effect.fn("syncGong")(function* (
     org,
     "Start the Gong connector before syncing it.",
   );
+  const status = yield* reach("reading the connector", () =>
+    gongStore(env, org).status(),
+  );
   yield* reach("syncing", () => gong.enqueue(env, org, syncNow()));
-  return {};
+  return { waits: syncWaits(status, Date.now()) ?? null };
 });

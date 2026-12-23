@@ -8,12 +8,14 @@ import {
   gongProgress,
   sinceOf,
   SINCE_CHOICES,
+  syncWaits,
 } from "@/lib/gongConnector";
 import {
   gong,
   gongStore,
   gongView,
   chooseGongSince,
+  linkGong,
   syncGong,
 } from "@/server/connectors/gong";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
@@ -58,6 +60,18 @@ describe("gongProgress", () => {
     ]);
   });
 
+  it("says that older calls are being fetched, not that it is the first sync", () => {
+    const older = {
+      olderCalls: true,
+      since: "2024-12-20T12:00:00.000Z",
+    } as const;
+    expect(progress(older)).toEqual([
+      "Fetching older calls: back to December 2025 so far, going back to December 2024",
+    ]);
+    // Set back again before it began: there is nothing to fetch.
+    expect(progress({ olderCalls: true })).toEqual([UP_TO_DATE]);
+  });
+
   it("says that all is up to date, and how often every call is checked", () => {
     expect(progress()).toEqual([UP_TO_DATE]);
     expect(
@@ -88,6 +102,26 @@ describe("gongProgress", () => {
     expect(progress({ passes })).toEqual([
       "Every call was last checked 5 days ago",
     ]);
+    // Also when checking them takes more than a day.
+    const slow = (days: number): GongStatus["passes"] => [
+      { name: "all", finishedAt: NOW - days * DAY, tookMs: 1.5 * DAY },
+    ];
+    expect(progress({ passes: slow(1.4) })).toEqual([
+      "Checking every call again takes 2 days",
+    ]);
+    expect(progress({ passes: slow(9) })).toEqual([
+      "Every call was last checked 9 days ago",
+    ]);
+  });
+
+  it("says when every call was last checked if that is more than a day ago", () => {
+    const passes = (ms: number): GongStatus["passes"] => [
+      { name: "all", finishedAt: NOW - ms, tookMs: HOUR },
+    ];
+    expect(progress({ passes: passes(DAY + HOUR) })).toEqual([UP_TO_DATE]);
+    expect(progress({ passes: passes(29.5 * HOUR) })).toEqual([
+      "Up to date. Every call was last checked 30 hours ago",
+    ]);
   });
 
   it("gives what Gong refused, once, and not as up to date", () => {
@@ -100,12 +134,42 @@ describe("gongProgress", () => {
     expect(progress({ passes })).toEqual([`Gong refused a request: ${error}`]);
   });
 
-  it("does not blame Gong for what Habitat refused", () => {
+  it("does not say Gong refused what it failed to answer", () => {
     const passes: GongStatus["passes"] = [
-      { name: "recent", error: "NotAuthorized: not granted" },
+      { name: "recent", error: "gong /v2/calls: HTTP 503" },
+      { name: "month", error: "gong /v2/users: the answer has no users" },
+      { name: "all", error: "PearError: HTTP503" },
     ];
     expect(progress({ passes })).toEqual([
-      "Something went wrong and is tried again: NotAuthorized: not granted",
+      "Gong did not answer as expected: gong /v2/calls: HTTP 503",
+      "Gong did not answer as expected: gong /v2/users: the answer has no users",
+      "Something went wrong and is tried again: PearError: HTTP503",
+    ]);
+  });
+
+  it("tells apart the failures that one kind of data had", () => {
+    const [bad, denied] = [
+      "gong /v2/flows: HTTP 500",
+      "gong /v2/tasks: HTTP 403 (no; never)",
+    ];
+    const passes: GongStatus["passes"] = [
+      { name: "catalog", error: `${bad}; ${denied}` },
+      { name: "tasks", error: denied },
+    ];
+    expect(progress({ passes })).toEqual([
+      `Gong did not answer as expected: ${bad}`,
+      `Gong refused a request: ${denied}`,
+    ]);
+  });
+
+  it("says what to do, once, when Habitat lost the connection", () => {
+    const error = "credentials: reauthorization required";
+    const passes: GongStatus["passes"] = [
+      { name: "recent", error, refused: true },
+      { name: "month", error: "NotAuthorized", refused: true },
+    ];
+    expect(progress({ passes })).toEqual([
+      "Habitat can no longer use the Gong connection. Authorize the connectors above again.",
     ]);
   });
 
@@ -139,6 +203,22 @@ describe("gongProgress", () => {
       "First sync: calls back to December 2025 are here, some tasks may still be missing",
       used,
     ]);
+  });
+
+  it("says why a sync asked for now has to wait", () => {
+    const waits = (over: Partial<GongStatus>) => syncWaits(status(over), NOW);
+    expect(waits({})).toBeUndefined();
+    const pause = { by: "gong", until: NOW + HOUR } as const;
+    expect(waits({ pause })).toBe(
+      "Gong asked for a pause. The sync goes on in 60 minutes",
+    );
+    const used = (name: "recent" | "people" | "stats") =>
+      waits({ passes: [{ name, noRequestsLeft: true }] });
+    for (const name of ["recent", "people"] as const) {
+      expect(used(name)).toContain("used up");
+    }
+    // Not part of such a sync.
+    expect(used("stats")).toBeUndefined();
   });
 
   it("says how old tasks may be once it is more than two days", () => {
@@ -229,10 +309,20 @@ describe("the Gong connector's server functions", () => {
         ],
       }),
     );
+    const sent: unknown[] = [];
+    // Nothing consumes the work here: a tick would ask Gong.
+    const queue = {
+      sendBatch: async (messages: { body: { body: unknown } }[]) =>
+        void sent.push(...messages.map((m) => m.body.body)),
+    };
     const layer = Layer.mergeAll(
       access,
       pear,
-      Layer.succeed(AppEnv, env as Env),
+      Layer.succeed(AppEnv, {
+        ...env,
+        GONG_CONNECTOR_ACCESS: queue,
+        GONG_CONNECTOR_CONTENT: queue,
+      } as unknown as Env),
     );
     const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.runPromiseExit(
@@ -247,7 +337,7 @@ describe("the Gong connector's server functions", () => {
       if (Exit.isFailure(exit)) throw Cause.squash(exit.cause);
       return exit.value;
     };
-    return { org, store: gongStore(env as Env, org), failure, value };
+    return { org, store: gongStore(env as Env, org), sent, failure, value };
   }
 
   it("list users from the store, without a request to Gong", async () => {
@@ -300,16 +390,35 @@ describe("the Gong connector's server functions", () => {
   });
 
   it("refuse who may not configure connectors", async () => {
-    const { org, store, failure } = await setup();
+    const { org, store, sent, failure } = await setup();
     const before = await store.since();
     for (const effect of [
       gongView(MEMBER, org),
       chooseGongSince(MEMBER, org, "2024-01-01T00:00:00Z"),
       syncGong(MEMBER, org),
+      linkGong(MEMBER, org, { "1": MEMBER }),
     ]) {
       expect(await failure(effect)).toBeInstanceOf(Forbidden);
     }
     expect(await store.since()).toBe(before);
+    expect(sent).toEqual([]);
+  });
+
+  it("link users to members", async () => {
+    const { org, sent, value } = await setup();
+    const map = { "1": MEMBER };
+    expect(await value(linkGong(ADMIN, org, map))).toEqual({ linked: 1 });
+    expect(sent).toEqual([expect.objectContaining({ map })]);
+  });
+
+  it("sync, and say so if that has to wait", async () => {
+    const { org, store, sent, value } = await setup();
+    expect(await value(syncGong(ADMIN, org))).toEqual({ waits: null });
+    await store.pauseUntil(Date.now() + HOUR);
+    const { waits } = await value(syncGong(ADMIN, org));
+    expect(waits).toContain("Gong asked for a pause");
+    // Queued all the same: the first tick after the pause runs it.
+    expect(sent).toHaveLength(2);
   });
 
   it("need a running connector to sync or to go further back", async () => {
@@ -317,6 +426,7 @@ describe("the Gong connector's server functions", () => {
     for (const effect of [
       chooseGongSince(ADMIN, org, "2024-01-01T00:00:00Z"),
       syncGong(ADMIN, org),
+      linkGong(ADMIN, org, { "1": MEMBER }),
     ]) {
       expect(await failure(effect)).toBeInstanceOf(BadRequest);
     }

@@ -98,9 +98,12 @@ export interface Hosted<B> {
   enqueue(env: Env, org: DidString, work: Work<B>[]): Promise<void>;
   /** Runs a batch from either of the connector's queues; false for another queue's. */
   handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<boolean>;
-  /** The long cron: every group's periodic crawl. */
+  /**
+   * The long cron: every group's periodic crawl. Fails after the last group
+   * if any failed.
+   */
   crawlGroups(env: Env): Promise<void>;
-  /** The short cron: every group's poll. */
+  /** The short cron: every group's poll. Fails as crawlGroups does. */
   pollGroups(env: Env): Promise<void>;
   /** The connection the group's connector reads with, if it has one. */
   connection(env: Env, org: DidString): Promise<string | undefined>;
@@ -143,6 +146,33 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
     registryStubIn(def.registry(env)) as RegistryStub;
   const enqueue = (env: Env, org: DidString, work: Work<B>[]) =>
     sendEnvelopes(def.queues(env), org, work);
+
+  // eachGroup does something for every group, past those it fails for: they
+  // must not keep the others from it, tick after tick.
+  const eachGroup = async (
+    env: Env,
+    what: string,
+    run: (org: DidString) => Promise<void>,
+  ) => {
+    const orgs = await registryOf(env).listGroups();
+    let failed = 0;
+    for (const org of orgs) {
+      try {
+        await run(org as DidString);
+      } catch (err) {
+        failed++;
+        console.error(`${id}: ${what} a group failed`, {
+          org,
+          error: errorOf(err),
+        });
+      }
+    }
+    if (failed > 0) {
+      throw new Error(
+        `${id}: ${what} failed for ${failed} of ${orgs.length} groups`,
+      );
+    }
+  };
 
   // refreshWebhookAccount records the account by which webhooks of
   // Habitat's shared app reach the group, or records that none does (the
@@ -188,17 +218,16 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
       if (def.periodicCrawl === false) return;
       // Also refreshes how the shared app's webhooks reach each group: an
       // admin may have reconnected it to another account, or another app.
-      for (const org of await registryOf(env).listGroups()) {
-        await refreshWebhookAccount(env, org as DidString);
-        await enqueue(env, org as DidString, def.crawlStart());
-      }
+      await eachGroup(env, "crawling", async (org) => {
+        await refreshWebhookAccount(env, org);
+        await enqueue(env, org, def.crawlStart());
+      });
     },
 
     async pollGroups(env) {
-      if (!def.poll) return;
-      for (const org of await registryOf(env).listGroups()) {
-        await enqueue(env, org as DidString, def.poll());
-      }
+      const { poll } = def;
+      if (!poll) return;
+      await eachGroup(env, "polling", (org) => enqueue(env, org, poll()));
     },
 
     async connection(env, org) {
@@ -318,6 +347,22 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
       });
     },
   };
+}
+
+/**
+ * One firing of a cron: every connector's polls and, with crawl, crawls. One
+ * that fails does not keep the others from theirs; the cron fails after them.
+ */
+export async function runCron(
+  hosted: Hosted<unknown>[],
+  env: Env,
+  { crawl }: { crawl: boolean },
+): Promise<void> {
+  const errors: string[] = [];
+  const failed = (err: unknown) => void errors.push(errorOf(err));
+  for (const h of hosted) await h.pollGroups(env).catch(failed);
+  if (crawl) for (const h of hosted) await h.crawlGroups(env).catch(failed);
+  if (errors.length > 0) throw new Error(errors.join("; "));
 }
 
 /**

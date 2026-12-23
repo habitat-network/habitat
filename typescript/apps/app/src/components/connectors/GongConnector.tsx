@@ -76,12 +76,16 @@ export function GongConnector({ org }: { org: string }) {
 function SyncNow({ org }: { org: string }) {
   const sync = useMutation({
     mutationFn: () => syncGongConnector({ data: { org } }),
-    onSuccess: () =>
-      toast.add({
-        type: "success",
-        title: "Syncing",
-        description: "New calls in Gong show up shortly.",
-      }),
+    onSuccess: ({ waits }) =>
+      toast.add(
+        waits
+          ? { type: "info", title: "The sync has to wait", description: waits }
+          : {
+              type: "success",
+              title: "Syncing",
+              description: "New calls in Gong show up shortly.",
+            },
+      ),
     onError: (e) =>
       toast.add({
         type: "error",
