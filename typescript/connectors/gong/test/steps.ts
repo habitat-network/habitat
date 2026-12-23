@@ -153,6 +153,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     },
     /** Every pass of the first sync has ended, or only these. */
     endFirstSync(names: PassName[] = ["firstTasks", "backfill"]) {
+      sql.exec("DELETE FROM gong_counters WHERE name = 'firstSyncOver'");
       const tick = store.beginTick()!;
       for (const name of ["firstTasks", "backfill"] satisfies PassName[]) {
         store.savePass(tick, name, names.includes(name) ? { startedAt: 1, finishedAt: 1 } : {});

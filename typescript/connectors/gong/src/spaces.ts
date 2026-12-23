@@ -6,6 +6,7 @@
 // not know of until something is placed there.
 
 import {
+  ConnectionUnavailable,
   isSpaceNotFound,
   PearError,
   PUT_BATCH,
@@ -224,6 +225,11 @@ export function batches<T>(
 
 export const isRateLimit = (err: unknown) =>
   err instanceof RetryAfter || (err instanceof PearError && err.status === 429);
+
+/** Pear does not let the group use the connection, or itself. */
+export const isRefusal = (err: unknown) =>
+  err instanceof ConnectionUnavailable ||
+  (err instanceof PearError && (err.status === 401 || err.error === "NotAuthorized"));
 
 /**
  * Runs each, though others fail, then throws the first failure: one space pear refuses must not

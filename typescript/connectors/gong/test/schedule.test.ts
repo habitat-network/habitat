@@ -18,7 +18,7 @@ import {
   type Work,
 } from "../src/handlers.ts";
 import { Rules } from "../src/access.ts";
-import { tasksPass } from "../src/catalog.ts";
+import { firstTasksPass, tasksPass } from "../src/catalog.ts";
 import { peoplePass, WentOn, type PassRun, type Step } from "../src/people.ts";
 import { PASSES, type PassName, type ScheduledPass } from "../src/schedule.ts";
 import { GongRefused } from "../src/source.ts";
@@ -1079,10 +1079,71 @@ describe("the passes of the first sync", () => {
     expect(steps).not.toContain("firstTasks");
   });
 
-  it("end a run begun before the other ended, so that its error does not stay", async () => {
+  it("stay open for a run under way when the other ends, and never open again", async () => {
+    const firstTasks = { ...POOL, share: 1000, everyMs: HOUR, requests: 1, steps: 60 };
+    const backfill = { ...POOL, share: 1000, everyMs: Infinity, requests: 1, steps: 70 };
+    const t = setup({ firstTasks, backfill });
+    const state = () => {
+      const row = (name: PassName) => t.store.pass(name);
+      return [row("backfill").finishedAt !== undefined, row("firstTasks").run !== undefined];
+    };
+    // Its second run is on its way when backfill ends.
+    while (!state()[0]) {
+      await t.tick();
+      if (t.store.pass("firstTasks").finishedAt) t.wait(HOUR);
+    }
+    expect(state()).toEqual([true, true]);
+    expect(t.store.status().firstSyncDone).toBe(false);
+    t.steps();
+    while (state()[1]) await t.tick();
+    expect(t.steps()).toContain("firstTasks 60");
+    expect(t.store.status().firstSyncDone).toBe(true);
+
+    // Nor by a backfill under way again.
+    t.store.setSince("2020-01-01T00:00:00Z");
+    t.wait(DAY);
+    await t.tick();
+    expect(state()).toEqual([true, false]);
+    expect(t.store.pass("backfill").run).toBeDefined();
+    expect(t.store.firstSyncOpen()).toBe(false);
+    await t.tick();
+    expect(t.steps().filter((step) => step.startsWith("firstTasks"))).toEqual([]);
+  });
+
+  it("reads all linked after its first run from the first sync's share", async () => {
+    const gong = company();
+    for (let i = 10; i < 50; i++) {
+      gong.addUser({ id: `u${i}`, emailAddress: `u${i}@example.com` });
+      gong.profiles[1]!.userIds.push(`u${i}`);
+    }
+    const of = { ...POOL, share: 20 };
+    const t = setup(
+      {
+        people: { run: peoplePass },
+        tasks: { share: 3, everyMs: HOUR, run: tasksPass },
+        firstTasks: { ...of, everyMs: HOUR, run: firstTasksPass },
+        backfill: { ...of, everyMs: Infinity, requests: 1, steps: 30 },
+      },
+      gong,
+    );
+    t.h.state.setIdentities({ all: did("all") });
+    await t.send(poll());
+    t.h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
+    // 43 lists and 30 steps of backfill, at 20 a day.
+    for (let day = 0; day < 5; day++) {
+      t.wait(HOUR);
+      await t.send(poll());
+      t.wait(DAY - HOUR);
+      await t.send(poll());
+    }
+    expect(t.store.taskLists()).toHaveLength(43);
+    expect(t.store.status().firstSyncDone).toBe(true);
+  });
+
+  it("take back an error left by the last run", async () => {
     let runs = 0;
     const run = async (): Promise<Step> => {
-      if (++runs === 2) throw new WentOn("a list failed", 1);
+      if (++runs === 2) throw new Error("pear failed");
       return { done: true };
     };
     const firstTasks = { ...POOL, everyMs: HOUR, run };
@@ -1091,8 +1152,7 @@ describe("the passes of the first sync", () => {
     await t.tick();
     t.wait(HOUR);
     await t.tick();
-    expect(t.store.status().firstSyncDone).toBe(true);
-    expect(t.pass("firstTasks")!.error).toBe("a list failed");
+    expect(t.pass("firstTasks")!.error).toBe("pear failed");
     t.wait(HOUR);
     await t.tick();
     expect(t.pass("firstTasks")!.error).toBeUndefined();

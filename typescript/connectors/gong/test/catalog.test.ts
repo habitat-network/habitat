@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { RateLimited } from "@habitat-network/connector-sdk";
+import { ConnectionUnavailable, PearError, RateLimited } from "@habitat-network/connector-sdk";
 
 import { catalogPass, firstTasksPass, tasksPass } from "../src/catalog.ts";
 import { peoplePass } from "../src/people.ts";
-import { NS } from "../src/spaces.ts";
+import { NS, SpacesMissing } from "../src/spaces.ts";
 import type { FakeGong } from "../src/testing/fake-gong.ts";
 import { addProfile, company, DAY, did, dids, setup as start, warnings } from "./steps.ts";
 
@@ -1302,6 +1302,71 @@ describe("the first sync of tasks", () => {
     expect(t.taskLists()).toEqual([]);
     await t.run(tasksPass);
     expect(t.taskLists()).toEqual(["r2 W1", "r2 W2"]);
+  });
+
+  it("goes on after backfill ended, with those linked meanwhile, each list once", async () => {
+    const t = await setup(company());
+    const all = ["m1", "r1", "r2", "vp", ...(await t.addWithout(20))];
+    t.engage(...all);
+    t.endFirstSync([]);
+    t.link(all[0]!);
+    const tick = t.store.beginTick()!;
+    const save = (row: object) => t.store.savePass(tick, "firstTasks", row);
+    save({ finishedAt: 1, run: {} });
+    t.store.savePass(tick, "backfill", { finishedAt: 1 });
+    let steps = 0;
+    // One more is linked at each step. It ends all the same: there are only so many lists.
+    while (!(await t.step(firstTasksPass))) t.link(...all.slice(0, ++steps + 1));
+    expect(steps).toBe(all.length);
+    expect(t.taskLists().sort()).toEqual(all.map((user) => `${user} W1`).sort());
+    save({ finishedAt: 2 });
+    expect(t.store.status().firstSyncDone).toBe(true);
+  });
+
+  it.each([["the first tasks", firstTasksPass], ["tasks", tasksPass]])(
+    "goes on past a list whose records pear refuses, and says so: %s",
+    async (_, pass) => {
+      const t = await setup(company());
+      for (const userId of ["m1", "r1", "r2", "vp"]) t.gong.addTask({ userId });
+      if (pass === firstTasksPass) t.endFirstSync([]);
+      let user = "";
+      let failure: Error | undefined = new PearError(400, "InvalidRequest", "bad record");
+      t.onRequest((_, body) => void (user = body.filter.userId));
+      t.onPoint((when, what) => {
+        if (failure && user === "m1" && when === "before" && what === "putRecords") throw failure;
+      });
+      await t.runOn(pass);
+      expect(t.taskLists()).toEqual(["m1 W1", "r1 W1", "r2 W1", "vp W1"]);
+      expect(t.held("task")).toHaveLength(3);
+      const said = [expect.stringContaining("bad record")];
+      expect(await t.runOn(tasksPass)).toEqual(said);
+      failure = undefined;
+      expect(await t.nextDay(tasksPass)).toEqual([]);
+      expect(t.held("task")).toHaveLength(4);
+    },
+  );
+
+  it.each([
+    ["a rate limit", new PearError(429, "RateLimitExceeded")],
+    ["a refused connection", new ConnectionUnavailable("no")],
+    ["a refused group", new PearError(401, "AuthRequired")],
+    ["a missing space", new SpacesMissing(["tasks/m1"])],
+    ["a lost tick", new Error("lost")],
+  ])("stops at %s, and asks for the same list again", async (_, failure) => {
+    const t = await setup(company());
+    t.gong.addTask({ userId: "m1" });
+    t.endFirstSync([]);
+    let on = true;
+    t.onPoint((when, what) => {
+      if (on && when === "before" && what === "putRecords") throw failure;
+    });
+    await expect(t.run(firstTasksPass)).rejects.toThrow(failure.message);
+    on = false;
+    await t.make();
+    t.taskLists();
+    await t.run(firstTasksPass);
+    expect(t.taskLists()[0]).toBe("m1 W1");
+    expect(t.held("task")).toHaveLength(1);
   });
 
   it("still reads those again a day later while it is open", async () => {

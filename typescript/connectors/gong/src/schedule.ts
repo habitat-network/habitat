@@ -7,12 +7,7 @@
 // tick closed. So it renews the lease as it goes, and once it lost it, it neither writes to pear
 // nor saves where a pass stands.
 
-import {
-  ConnectionUnavailable,
-  PearError,
-  RetryAfter,
-  type GroupContext,
-} from "@habitat-network/connector-sdk";
+import { RetryAfter, type GroupContext } from "@habitat-network/connector-sdk";
 
 import { Rules } from "./access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
@@ -21,7 +16,7 @@ import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
 import { GongClient } from "./source.ts";
-import { batches, createMissing, isRateLimit, SpacesMissing } from "./spaces.ts";
+import { batches, createMissing, isRateLimit, isRefusal, SpacesMissing } from "./spaces.ts";
 import { coachingPass, statsPass } from "./stats.ts";
 import type { AsyncGongStore, PassRow } from "./store.ts";
 
@@ -53,7 +48,7 @@ export interface ScheduledPass {
   spread?: boolean;
   /**
    * Part of the first sync: it takes turns with the others that are, a step each. One that repeats
-   * does so until each of them ended once, as their share is not for every day.
+   * does so until the first sync is over, as their share is not for every day.
    */
   firstSync?: boolean;
   run(r: PassRun): Promise<Step>;
@@ -269,13 +264,13 @@ async function runDue(
     const marks = await store.due();
     const hasPeople = rows.get("people")?.finishedAt !== undefined;
     const firstSync = passes.filter((p) => p.firstSync);
-    const isOpen = firstSync.some((p) => rows.get(p.name)!.finishedAt === undefined);
+    const isOpen = await store.firstSyncOpen();
     const canRun = (p: ScheduledPass) => {
       const row = rows.get(p.name)!;
       if (!hasPeople && p.name !== "people") return false;
       if (outOfShare.has(p.name)) return false;
-      // A run begun is ended, or its error would stay in status.
-      if (p.firstSync && p.everyMs < Infinity && !isOpen && !row.run && !row.error) return false;
+      // After an error once more, though there is nothing to do: it would stay in status.
+      if (p.firstSync && p.everyMs < Infinity && !isOpen && !row.error) return false;
       return isDue(p, row, marks[p.name], clock(), spent[p.name] ?? 0);
     };
     const first = passes.find(canRun);
@@ -459,8 +454,3 @@ async function askForMissing(
   }
   return true;
 }
-
-/** Pear does not let the group use the connection, or itself. */
-const isRefusal = (err: unknown) =>
-  err instanceof ConnectionUnavailable ||
-  (err instanceof PearError && (err.status === 401 || err.error === "NotAuthorized"));

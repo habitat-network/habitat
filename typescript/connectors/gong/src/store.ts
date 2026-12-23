@@ -173,8 +173,9 @@ const DAY = 24 * 60 * MINUTE;
 /** The counter with the day Gong first said that the company has no Gong Engage. */
 const COMPANY_REFUSED = "companyRefusedOn";
 
-/** The passes that make up the first sync. */
+/** The passes that make up the first sync, and the counter set once it is over. */
 const FIRST_SYNC: PassName[] = ["firstTasks", "backfill"];
+const FIRST_SYNC_OVER = "firstSyncOver";
 
 /** The group's lease a tick runs under, and how long it lasts unless renewed. */
 const TICK_LEASE = "tick";
@@ -1345,6 +1346,8 @@ export class GongStore {
       name,
       JSON.stringify(row),
     );
+    const isOver = ({ finishedAt, run }: PassRow) => finishedAt !== undefined && !run;
+    if (FIRST_SYNC.every((pass) => isOver(this.pass(pass)))) this.setCounter(FIRST_SYNC_OVER, 1);
     if (settled !== undefined) {
       this.sql.exec("DELETE FROM gong_due WHERE pass = ? AND seq <= ?", name, settled);
     }
@@ -1414,9 +1417,12 @@ export class GongStore {
     return until > this.now() ? until : undefined;
   }
 
-  /** Whether some pass of the first sync has not ended once. */
+  /**
+   * Whether some pass of the first sync has not ended once, or has gone on since then without a
+   * break. Once over it stays so, also when backfill runs again for an earlier date.
+   */
   firstSyncOpen(): boolean {
-    return FIRST_SYNC.some((name) => this.pass(name).finishedAt === undefined);
+    return this.counter(FIRST_SYNC_OVER) === undefined;
   }
 
   /** For the connectors page. */

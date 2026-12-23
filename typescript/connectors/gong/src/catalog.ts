@@ -16,6 +16,8 @@
 // Flows and tasks hold prospects' personal data. Once Gong Engage ended, nothing would correct them
 // any more, so they go.
 
+import { PearError } from "@habitat-network/connector-sdk";
+
 import { Rules, type People } from "./access.ts";
 import { isBadRequest, mayRestart } from "./calls.ts";
 import { WentOn, type PassRun, type Step } from "./people.ts";
@@ -27,9 +29,16 @@ import {
   isGongs403,
   TooLarge,
   type Flow,
-  type Task,
 } from "./source.ts";
-import { NS, placeAll, removeAll, type Placed } from "./spaces.ts";
+import {
+  isRateLimit,
+  isRefusal,
+  NS,
+  placeAll,
+  removeAll,
+  SpacesMissing,
+  type Placed,
+} from "./spaces.ts";
 import { warnTooLarge } from "./stats.ts";
 import type { Engage, TaskList } from "./store.ts";
 
@@ -522,31 +531,43 @@ async function listsOf({ ctx, store }: PassRun) {
   return { rules, lists };
 }
 
-/** Asks for one list, and keeps when, whatever comes of it. Gives how it failed, if it did. */
+/**
+ * Asks for one list, and keeps when, also when Gong or pear refuses it: asked first again, it would
+ * hold up all those after it. Gives how it failed, if it did.
+ */
 async function readList(
+  run: PassRun,
+  rules: Rules,
+  list: [string, List],
+): Promise<string | undefined> {
+  const [name, { user, workspace }] = list;
+  let error: string | undefined;
+  let held = false;
+  try {
+    held = await placeList(run, rules, list);
+  } catch (err) {
+    if (!isGongs(err) && !isAboutRecords(err)) throw err;
+    if (!isGongs(err) || !isWarnedOf(err, `tasks of ${name}`)) error = err.message;
+  }
+  await run.store.askedTasks(user, workspace, { held, error });
+  return error;
+}
+
+/** Pear refuses what it was sent, and not the group, the connection or so many requests. */
+const isAboutRecords = (err: unknown): err is PearError =>
+  err instanceof PearError &&
+  !isRateLimit(err) && !isRefusal(err) && !(err instanceof SpacesMissing);
+
+/** Mirrors a list of tasks as it is now. True: some are held back. */
+async function placeList(
   { ctx, store, client }: PassRun,
   rules: Rules,
   [name, { user, workspace }]: [string, List],
-): Promise<string | undefined> {
-  const failedBy = async (error: string) => {
-    await store.askedTasks(user, workspace, { error });
-    return error;
-  };
-  let tasks: Task[] | undefined;
-  try {
-    tasks = await client.tasks(user, workspace);
-  } catch (err) {
-    if (!isGongs(err)) throw err;
-    if (!isWarnedOf(err, `tasks of ${name}`)) return failedBy(err.message);
-    await store.askedTasks(user, workspace);
-    return undefined;
-  }
+): Promise<boolean> {
+  const tasks = await client.tasks(user, workspace);
   await store.setEngage(user, tasks !== undefined);
-  if (!tasks) {
-    // What they had stays for now: it may be a license moved about.
-    await store.askedTasks(user, workspace);
-    return undefined;
-  }
+  // What they had stays for now: it may be a license moved about.
+  if (!tasks) return false;
 
   const whole = tasks.every((task) => isId(task?.id) && isId(task.userId));
   const theirs = tasks.filter((task) => isId(task?.id) && task.userId === user);
@@ -555,12 +576,11 @@ async function readList(
     return { collection: TASK, id: task.id, spec, value: task, parent: name };
   });
   const { held } = await placeAll(ctx, store, rules, placed);
-  if (!whole) return failedBy("gong /v2/tasks: a task has no id, or no user");
+  if (!whole) throw new BadAnswer("gong /v2/tasks: a task has no id, or no user");
   const has = new Set(theirs.map((task) => task.id));
   const gone = (await store.childrenOf(TASK, [name])).filter((id) => !has.has(id));
   await removeAll(ctx, store, TASK, gone);
-  await store.askedTasks(user, workspace, { held: held.length > 0 });
-  return undefined;
+  return held.length > 0;
 }
 
 type List = Pick<TaskList, "user" | "workspace">;
