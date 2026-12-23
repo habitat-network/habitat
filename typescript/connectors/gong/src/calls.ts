@@ -123,7 +123,7 @@ function rangeOf(from: number, to: number): Range | undefined {
 }
 
 /** The part of a UTC calendar month that ends at `to`, back to `floor` at most. */
-export function monthBefore(to: number, floor: number): Range | undefined {
+function monthBefore(to: number, floor: number): Range | undefined {
   // `to` is exclusive: the first instant of a month ends the one before.
   const end = new Date(to - 1);
   return rangeOf(Math.max(floor, Date.UTC(end.getUTCFullYear(), end.getUTCMonth())), to);
@@ -170,8 +170,8 @@ async function listPage(pass: Pass, run: PassRun, at: Window): Promise<Step> {
       if (pass.refresh) await run.store.pageTooLarge();
       return { cursor: { range, withoutContent: true } satisfies Window };
     }
-    if (!page) throw err;
-    await restartWindow(run.store, pass.name, pages, err);
+    if (!page || !isBadRequest(err)) throw err;
+    if (!(await mayRestart(run.store, pass.name, pages))) throw err;
     return { cursor: { range, withoutContent: at.withoutContent } satisfies Window };
   }
   await mirror(pass, run, range, listed.items, content);
@@ -187,25 +187,25 @@ async function listPage(pass: Pass, run: PassRun, at: Window): Promise<Step> {
 }
 
 /**
- * After an error on a later page: whether to list the window again from its start, as Gong refused
- * the cursor. Throws the error if it is another one, or if that happened too often.
+ * Whether to list again from its start a listing whose cursor Gong refused after so many pages:
+ * not if that happened too often.
  */
-export async function restartWindow(
+export async function mayRestart(
   store: PassRun["store"],
-  pass: PassName,
+  listing: string,
   pages: number,
-  err: unknown,
-): Promise<void> {
-  if (!isBadRequest(err)) throw err;
-  if ((await store.restarted(pass, pages)) > MAX_RESTARTS) {
-    // The saved cursor is still the refused one: later, the window must be able to start again.
-    await store.clearRestarts(pass);
-    throw err;
-  }
+): Promise<boolean> {
+  if ((await store.restarted(listing, pages)) <= MAX_RESTARTS) return true;
+  // The saved cursor may still be the refused one: later, it must be able to start again.
+  await store.clearRestarts(listing);
+  return false;
 }
 
-/** Whatever it says, the cursor is all that the first page's request did not have. */
-const isBadRequest = (err: unknown) =>
+/**
+ * That Gong refused the cursor, if on a later page. Whatever it says, the cursor is all that the
+ * first page's request did not have.
+ */
+export const isBadRequest = (err: unknown) =>
   err instanceof CursorExpired || (err instanceof GongError && err.status === 400);
 
 /**
@@ -427,8 +427,7 @@ async function leaveOldSpaces(run: PassRun, calls: GongCall[]): Promise<void> {
   const away = copies.filter((at) => at.key !== target.get(at.id));
   if (away.length === 0) return;
   const moved = [...new Set(away.map((at) => at.id))];
-  // First, as after a crash nothing would say that their scorecards went.
-  await store.makeDue("scorecards" satisfies PassName);
+  // That also owes their scorecards, as after a crash nothing would say that they went.
   await store.leavingSpace(moved);
   await takeOut(run, moved);
 }

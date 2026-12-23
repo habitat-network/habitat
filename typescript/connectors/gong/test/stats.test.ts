@@ -26,12 +26,14 @@ type T = Awaited<ReturnType<typeof setup>>;
 
 /** Wants what is since then. Gong's today is the earliest it can be in any time zone. */
 async function setup({ gong = company(), at = NOW, since = "2026-11-10T00:00:00Z" } = {}) {
-  const t = await start(gong, at);
+  const t = await start(gong, { at });
   t.store.setSince(since);
   const today = () => (gong.today = new Date(t.now() - 12 * HOUR).toISOString().slice(0, 10));
   today();
   return {
     ...t,
+    records: (kind: string) => t.records(`${NS}.${kind}`),
+    readers: (rkey: string, kind: string) => t.readers(rkey, `${NS}.${kind}`),
     wait(ms: number) {
       t.wait(ms);
       today();
@@ -39,10 +41,10 @@ async function setup({ gong = company(), at = NOW, since = "2026-11-10T00:00:00Z
     /** A call of r1's on that day. */
     call: (day: string, primaryUserId = "r1") =>
       gong.addCall({ started: `${day}T10:00:00Z`, primaryUserId }),
-    keys: (kind = "aggregateActivity") => Object.keys(t.records(kind)),
+    keys: (kind = "aggregateActivity") => Object.keys(t.records(`${NS}.${kind}`)),
     /** How many calls the record says the user had. */
     hosted: (rkey: string) =>
-      t.records("aggregateActivity")[rkey]?.userAggregateActivityStats.callsAsHost,
+      t.records(`${NS}.aggregateActivity`)[rkey]?.userAggregateActivityStats.callsAsHost,
     /** The ranges asked for since last asked, once each. */
     ranges: (path = AGGREGATE) => [
       ...new Set(
@@ -460,8 +462,8 @@ describe("coaching", () => {
     expect(t.keys("coaching")).toEqual(["b2:W1:2026-12", "m1:W1:2026-12"]);
     t.gong.users.find((user) => user.id === "m1")!.managerId = "b1";
     await t.run(peoplePass);
-    t.onPoint((what) => {
-      if (what === "putRecords") expect(t.keys("coaching")).toContain("m1:W1:2026-12");
+    t.onPoint((when, what) => {
+      if (when === "after" && what === "putRecords") expect(t.keys("coaching")).toContain("m1:W1:2026-12");
     });
     await t.run(coachingPass);
     expect(t.keys("coaching")).toEqual(["b2:W1:2026-12", "m1:W1:2026-12"]);
@@ -499,6 +501,26 @@ describe("coaching", () => {
     expect(t.keys("coaching")).toHaveLength(4);
     expect(t.records("coaching")["m1:W1:2026-12"].toDateTime).toContain("2026-12-21");
     expect(warnings).toHaveLength(1);
+  });
+
+  it("asks for a month no more after refusals on 5 days, but for the current one", async () => {
+    const t = await two("2026-12-05T00:00:00Z");
+    t.store.setSince("2026-11-10T00:00:00Z");
+    let n = 0;
+    t.onRequest((path) => {
+      // b1's, the first of the two.
+      if (path === COACHING && n++ % 2 === 0) return Response.json({}, { status: 400 });
+    });
+    const asked: number[] = [];
+    for (let day = 0; day < 7; day++) {
+      // More than once a day counts once.
+      for (let i = 0; i < 2; i++) await t.run(coachingPass);
+      asked.push(t.ranges(COACHING).length);
+      t.wait(DAY);
+    }
+    expect(asked).toEqual([2, 2, 2, 2, 2, 1, 1]);
+    // The answers there were are here.
+    expect(t.keys("coaching")).toEqual(["b2:W1:2026-12", "m1:W1:2026-11", "m1:W1:2026-12"]);
   });
 
   it("fixes a month only when reading it took nothing out", async () => {
@@ -562,8 +584,8 @@ describe("a crash at any point", () => {
       const t = await changed();
       let at = 0;
       let failed = "";
-      t.onPoint((what) => {
-        if (++at !== failAt) return;
+      t.onPoint((when, what) => {
+        if (when === "before" || what.startsWith("/") || ++at !== failAt) return;
         failed = what;
         throw new Error("crash");
       });

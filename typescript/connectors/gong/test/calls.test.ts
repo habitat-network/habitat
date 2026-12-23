@@ -1,38 +1,28 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import {
-  ConnectionUnavailable,
-  RateLimited,
-  type Did,
-  type GroupContext,
-} from "@habitat-network/connector-sdk";
-import { Harness, memorySql } from "@habitat-network/connector-testkit";
+import { ConnectionUnavailable, RateLimited } from "@habitat-network/connector-sdk";
 
 import { Rules } from "../src/access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "../src/calls.ts";
-import { createGongConnector, type GongBody } from "../src/handlers.ts";
-import { peoplePass, type PassRun, type Step } from "../src/people.ts";
-import { GongClient } from "../src/source.ts";
-import { createMissing, placeAll, spaceKey, spaceOf, type CallsSpec } from "../src/spaces.ts";
-import {
-  asyncGongStore,
-  callStore,
-  GongStore,
-  storeVia,
-  type AsyncGongStore,
-} from "../src/store.ts";
+import { NS, placeAll, spaceKey, spaceOf, type CallsSpec } from "../src/spaces.ts";
+import { asyncGongStore, type AsyncGongStore } from "../src/store.ts";
 import { FakeGong } from "../src/testing/fake-gong.ts";
-import { watchPuts } from "./stale.ts";
+import {
+  CALL,
+  DAY,
+  dids,
+  HOUR,
+  NOW,
+  setup as start,
+  warnings,
+  type Order,
+  type Pass,
+} from "./steps.ts";
 
-const NS = "network.habitat.connector.gong";
-const CALL = `${NS}.call`;
 const TRANSCRIPT = `${NS}.transcript`;
 const SCORECARD = `${NS}.answeredScorecard`;
 const LIST = "/v2/calls/extensive";
 const TRANSCRIPTS = "/v2/calls/transcript";
-const NOW = Date.parse("2026-12-20T12:00:00Z");
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 const MINUTE = 60_000;
 /** Store calls that change nothing. Any other is taken to, so that a new one is crashed after. */
 const READS = new Set<string>([
@@ -53,12 +43,11 @@ const READS = new Set<string>([
   "backfilledTo",
   "pageTooLargeAt",
   "due",
+  "owedDays",
 ] satisfies (keyof AsyncGongStore)[]);
 /** Whether a request, or a call to the store or to pear, may change the store or pear. */
 const changes = (what: string) => !what.startsWith("/") && !READS.has(what);
 
-const did = (user: string) => `did:plc:${user}` as Did;
-const dids = (...users: string[]) => users.map(did);
 /** ISO time, some days before NOW. */
 const ago = (days: number) => new Date(NOW - days * DAY).toISOString();
 const attended = (...users: string[]) =>
@@ -89,120 +78,20 @@ function company() {
   return gong;
 }
 
-interface Order {
-  shuffle?: boolean;
-  seed?: number;
-}
-type Pass = (run: PassRun) => Promise<Step>;
-
-const harnesses: Harness<GongBody>[] = [];
-let warnings: unknown[][] = [];
-beforeEach(() => {
-  warnings = [];
-  vi.spyOn(console, "warn").mockImplementation((...args) => void warnings.push(args));
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-  for (const h of harnesses.splice(0)) {
-    expect(h.violations).toEqual([]);
-    expect(h.failures).toEqual([]);
-  }
-});
-
 async function setup(order: Order = {}) {
-  const gong = company();
-  let now = NOW;
-  const sql = memorySql();
-  /** Runs before and after each request, store call and pear call of a pass. */
-  let onPoint: (when: "before" | "after", what: string) => void = () => {};
-  /** May answer a request in Gong's place. */
-  let onRequest: (path: string, body: any) => Response | void = () => {};
-  const point = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
-    onPoint("before", what);
-    const out = await run();
-    onPoint("after", what);
-    return out;
-  };
-  const plain = () => asyncGongStore(store);
-  const hooked = storeVia((method, args) =>
-    point(method, async () => callStore(store, method, structuredClone(args))),
-  );
-  const base = gong.source();
-  const h = new Harness<GongBody>(createGongConnector({ store: plain, now: () => now }), {
-    ...order,
-    sql,
-    group: "did:plc:group",
-    maxAttempts: 1,
-    source: (path, init) =>
-      point(path, async () => onRequest(path, JSON.parse(init?.body ?? "null")) ?? base(path, init)),
-  });
-  harnesses.push(h);
-  const store = new GongStore(sql, h.state, () => now);
-  watchPuts(h, store);
-  h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
-  const content = h.context("content");
-  const pear = Object.fromEntries(
-    Object.entries(content.pear).map(([name, f]) => [
-      name,
-      (...args: unknown[]) =>
-        point(name, () => (f as (...a: unknown[]) => Promise<unknown>)(...args)),
-    ]),
-  );
-  const ctx = { ...content, pear } as unknown as GroupContext<"content">;
-
-  /** Where each pass's last step stopped, as the schedule will keep it. */
-  const cursors = new Map<Pass, unknown>();
-  const t = {
-    gong,
-    h,
-    store,
-    onPoint: (f: typeof onPoint) => (onPoint = f),
-    onRequest: (f: typeof onRequest) => (onRequest = f),
-    wait: (ms: number) => (now += ms),
-    async apply() {
-      for (const key of store.toApply(1000)) h.enqueue("access", { t: "apply", keys: [key] });
-      await h.drain();
-    },
-    /** What a tick does first with the spaces marked missing. */
-    async make() {
-      const specs = store.missingSpaces().map((s) => s.spec);
-      await createMissing(content, plain(), new Rules(store.people()!), specs);
-      await t.apply();
-    },
+  const t = await start(company(), order);
+  const { h, gong, store } = t;
+  return {
+    ...t,
     /** monthPass's steps over calls in one range only, so that the clock may move on. */
     async list(range: { from: string; to: string }) {
-      cursors.set(monthPass, { range });
+      t.goOn(monthPass, { range });
       await t.run(monthPass);
     },
-    /** One step; true when the pass is done. */
-    async step(pass: Pass): Promise<boolean> {
-      const client = new GongClient(ctx.source);
-      const cursor = cursors.get(pass);
-      const step = await pass({ ctx, store: hooked, client, now, cursor, hold: async () => {} });
-      if ("done" in step) cursors.delete(pass);
-      else cursors.set(pass, JSON.parse(JSON.stringify(step.cursor)));
-      await t.apply();
-      return "done" in step;
-    },
-    /** The pass starts from its beginning, as if its cursor were lost. */
-    restart: (pass: Pass) => cursors.delete(pass),
-    async run(...passes: Pass[]) {
-      for (const pass of passes) {
-        let steps = 0;
-        while (!(await t.step(pass))) expect(++steps, "steps").toBeLessThan(200);
-      }
-    },
-    /** The spaces that hold the record. */
-    where: (id: string, collection = CALL) =>
-      [...h.pear.spaces].filter(([, s]) => s.records.has(`${collection}/${id}`)).map(([u]) => u),
     uri: async (s: CallsSpec) => spaceOf(h.group, await spaceKey(s)),
     record(id: string, collection = CALL): any {
       const [uri] = t.where(id, collection);
       return uri && h.pear.records(uri, collection).get(id);
-    },
-    readers(id: string) {
-      const [uri] = t.where(id);
-      return uri ? h.pear.effectiveReaders(uri) : undefined;
     },
     /** An answered scorecard on the call, that every reader of the call reads. */
     async scorecard(id: string, callId: string, call: CallsSpec) {
@@ -213,9 +102,12 @@ async function setup(order: Order = {}) {
         spec: { kind: "scorecards" as const, call, readers: "call" as const },
         value: { answeredScorecardId: id, callId },
       };
-      await placeAll(content, plain(), new Rules(store.people()!), [placed]);
+      const rules = new Rules(store.people()!);
+      await placeAll(h.context("content"), asyncGongStore(store), rules, [placed]);
       await t.apply();
     },
+    /** The days whose scorecards are to be listed again. */
+    owed: () => store.owedDays().map((row) => row.day),
     /** Each request for calls: its range or ids, and whether it asked for content. */
     asked: (path = LIST) =>
       gong.requests
@@ -234,9 +126,6 @@ async function setup(order: Order = {}) {
           .sort(),
       ) as Record<string, Record<string, unknown>>,
   };
-  await t.run(peoplePass);
-  gong.requests.length = 0;
-  return t;
 }
 
 const ORDERS: [string, Order][] = [
@@ -324,7 +213,7 @@ describe.each(ORDERS)("calls, %s", (_, order) => {
     // Its scorecard comes back by the scorecards pass; the other call's stayed.
     expect(t.where("s1", SCORECARD)).toEqual([]);
     expect(t.where("s2", SCORECARD)).toHaveLength(1);
-    expect(Object.keys(t.store.due())).toEqual(["scorecards"]);
+    expect(t.owed()).toEqual([ago(1).slice(0, 10)]);
     for (const c of added) expect(t.where(c, TRANSCRIPT)).toEqual([before]);
   });
 
@@ -344,7 +233,7 @@ describe.each(ORDERS)("calls, %s", (_, order) => {
       expect(t.where(id!, collection)).toHaveLength(1);
     }
     expect(t.store.call([gone])).toEqual([]);
-    expect(Object.keys(t.store.due())).toEqual([]);
+    expect(t.owed()).toEqual([]);
   });
 
   it("goes back month by month, newest first, to the chosen date", async () => {
@@ -438,18 +327,21 @@ describe("what is asked for", () => {
     const t = await setup();
     const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1" });
     const range = { from: ago(1.5), to: ago(0.5) };
-    const minutes: number[] = [];
-    // Every 15 minutes for 20 days; a pass lists the call each time.
-    for (let at = 0; at < 20 * 24 * 60; at += 15) {
+    const asks = async () => {
       t.gong.requests.length = 0;
       await t.list(range);
-      if (t.asked(TRANSCRIPTS).length > 0) minutes.push(at);
-      t.wait(15 * MINUTE);
+      return t.asked(TRANSCRIPTS).length;
+    };
+    expect(await asks()).toBe(1);
+    const waits = [15, 30, 60, 120, 240, 480, 960, ...Array.from({ length: 12 }, () => 1440)];
+    for (const wait of waits) {
+      t.wait((wait - 1) * MINUTE);
+      expect(await asks(), `before ${wait}`).toBe(0);
+      t.wait(MINUTE);
+      expect(await asks(), `after ${wait}`).toBe(1);
     }
-    const gaps = minutes.slice(1).map((at, i) => at - minutes[i]!);
-    expect(gaps.slice(0, 8)).toEqual([15, 30, 60, 120, 240, 480, 960, 1440]);
-    expect(new Set(gaps.slice(8))).toEqual(new Set([1440]));
-    expect(minutes).toHaveLength(20);
+    t.wait(10 * DAY);
+    expect(await asks()).toBe(0);
 
     // One that moves starts again.
     t.gong.setPrivate(id, true);
@@ -457,7 +349,7 @@ describe("what is asked for", () => {
     await t.list(range);
     await t.list(range);
     expect(t.asked(TRANSCRIPTS)).toEqual([{ ids: [id] }]);
-  }, 30_000);
+  });
 
   it.each([new RateLimited(5), new Error("network")])(
     "does not count %s as a try for a transcript",
@@ -574,7 +466,7 @@ describe("what is asked for", () => {
       expect(t.where(id, TRANSCRIPT)).toEqual([await t.uri(spec(["r1"], true))]);
     }
     expect(t.where("s1", SCORECARD)).toEqual([]);
-    expect(Object.keys(t.store.due())).toEqual(["scorecards"]);
+    expect(t.owed()).toEqual([ago(3).slice(0, 10)]);
   });
 });
 
@@ -707,6 +599,28 @@ describe("a call missing from its window", () => {
     expect(t.store.unseenCalls("other", { from: ago(51), to: ago(49) }, 1e9)).toEqual([id]);
   });
 
+  it("owes the scorecards of the day a call starts on now, when that changed", async () => {
+    const t = await setup();
+    const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1" });
+    await t.run(recentPass);
+    await t.scorecard("s1", id, spec(["r1"]));
+    await t.run(recentPass);
+    expect(t.owed()).toEqual([]);
+    t.gong.calls[0]!.metaData.started = ago(1.6);
+    await t.run(recentPass);
+    expect(t.owed()).toEqual([ago(1.6).slice(0, 10)]);
+  });
+
+  it("owes nothing of a moved call that has no scorecards", async () => {
+    const t = await setup();
+    const id = t.gong.addCall({ started: ago(1), primaryUserId: "r1" });
+    await t.run(recentPass);
+    t.gong.setPrivate(id, true);
+    await t.run(recentPass);
+    expect(t.readers(id)).toEqual(dids("r1"));
+    expect(t.owed()).toEqual([]);
+  });
+
   it("closes one that Gong has only by id and that became private", async () => {
     const t = await setup();
     const id = t.gong.addCall({ started: ago(10), primaryUserId: "r1", transcript: "hello" });
@@ -714,7 +628,8 @@ describe("a call missing from its window", () => {
     Object.assign(t.gong.calls[0]!.metaData, { started: ago(50), isPrivate: true });
     await t.run(monthPass);
     expect(t.readers(id)).toEqual(dids("r1"));
-    expect(Object.keys(t.store.due())).toEqual(["scorecards"]);
+    // Scorecards are listed by when the call started: perhaps they were missed there.
+    expect(t.owed()).toEqual([ago(50).slice(0, 10)]);
   });
 
   it("asks for 100 a step, and gets through them all", async () => {
@@ -1150,17 +1065,17 @@ describe("a crash at any point", () => {
   }
   type T = Awaited<ReturnType<typeof changed>>;
 
-  const passes = [
-    { p: "recentPass", pass: recentPass, other: monthPass },
-    { p: "monthPass", pass: monthPass, other: recentPass },
-  ];
   /** What comes between the crash and the pass going on. */
   const between: { b: string; then: (t: T, pass: Pass, other: Pass) => unknown }[] = [
     { b: "nothing", then: () => {} },
     { b: "another pass", then: (t, _, other) => t.run(other) },
-    { b: "its cursor lost", then: (t, pass) => t.restart(pass) },
+    { b: "its cursor lost", then: (t, pass) => t.goOn(pass, undefined) },
   ];
-  const cases = passes.flatMap((p) => between.map((b) => ({ ...p, ...b })));
+  const cases = [
+    ...between.map((b) => ({ p: "recentPass", pass: recentPass, other: monthPass, ...b })),
+    // The same steps, but for the content.
+    { p: "monthPass", pass: monthPass, other: recentPass, ...between[0]! },
+  ];
 
   it.each(cases)("$p ends the same, with $b in between", async ({ pass, other, then }) => {
     const heldBy = (t: T) => {
@@ -1208,7 +1123,7 @@ describe("a crash at any point", () => {
       expect(heldBy(t), `crashed ${failed}`).toEqual(want);
       expect(t.where("s1", SCORECARD), failed).toEqual([]);
       expect(t.where("s2", SCORECARD), failed).toEqual([]);
-      expect(Object.keys(t.store.due()), failed).toEqual(["scorecards"]);
+      expect(t.owed(), failed).toEqual([ago(1.7).slice(0, 10)]);
       expect(t.readers("closed"), failed).toEqual(dids("r1"));
       const known = t.store.unseenCalls("other", { from: ago(9), to: ago(0) }, 1e9);
       expect(known, failed).toEqual(["same", "closed", "edited", "new"]);

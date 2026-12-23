@@ -434,6 +434,19 @@ describe("scorecards, statistics and coaching", () => {
     });
   });
 
+  it("asks for scorecards by the day of the review", async () => {
+    const { gong, client, ids } = withCalls(1);
+    const add = (reviewTime: string) => gong.addScorecard({ callId: ids[0]!, reviewTime });
+    const [first] = ["2026-12-30T23:00:00Z", "2026-12-31T00:00:00Z"].map(add);
+    const { items } = await client.answeredScorecards(DAYS, undefined, "review");
+    expect(items).toMatchObject([{ answeredScorecardId: first }]);
+    expect(gong.requests[0]!.body.filter).toEqual({
+      reviewFromDate: "2026-12-01",
+      reviewToDate: "2026-12-31",
+      reviewMethod: "BOTH",
+    });
+  });
+
   const range = {
     fromDateTime: "2026-12-01T00:00:00Z",
     toDateTime: "2026-12-31T00:00:00Z",

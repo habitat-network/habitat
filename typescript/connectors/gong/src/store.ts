@@ -114,16 +114,34 @@ const SCHEMA = [
     pass TEXT PRIMARY KEY,
     json TEXT NOT NULL
   )`,
-  // The requests each pass made on the UTC day in the counter spentDay, and how many it may.
+  // The requests each pass made on the UTC day in the counter spentDay, and how many all passes of
+  // its pool may.
   `CREATE TABLE IF NOT EXISTS gong_spent (
     pass TEXT PRIMARY KEY,
     requests INTEGER NOT NULL,
-    share INTEGER NOT NULL
+    share INTEGER NOT NULL,
+    pool TEXT NOT NULL
+  )`,
+  // The UTC days, YYYY-MM-DD, whose calls' scorecards are to be listed again, not before ask_at,
+  // in ms. seq grows with each time a day is owed.
+  `CREATE TABLE IF NOT EXISTS gong_owed_days (
+    day TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    ask_at INTEGER NOT NULL
+  )`,
+  // On how many days Gong refused part of a pass's month, and the last of them, counted from 1970.
+  `CREATE TABLE IF NOT EXISTS gong_refusals (
+    pass TEXT NOT NULL,
+    month TEXT NOT NULL,
+    days INTEGER NOT NULL,
+    last_day INTEGER NOT NULL,
+    PRIMARY KEY (pass, month)
   )`,
 ];
 
 const CALL = `${NS}.call`;
 const TRANSCRIPT = `${NS}.transcript`;
+const SCORECARD = `${NS}.answeredScorecard`;
 
 /** Characters of the people's JSON in one row: under 2 MB, as the JSON is made ASCII first. */
 const PEOPLE_PART = 1_000_000;
@@ -171,6 +189,8 @@ export interface PassRow {
   /** Of its last run that ended, with how long that took. */
   finishedAt?: number;
   tookMs?: number;
+  /** Where its next run begins. */
+  next?: unknown;
   /** How many of its requests the next run makes again; `run` counts its own likewise. */
   requests?: number;
   /**
@@ -244,6 +264,10 @@ function msOf(iso: string): number {
   if (Number.isNaN(ms)) throw new RangeError("not a date-time");
   return ms;
 }
+
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+/** The UTC day the call c started on: SQL. */
+const CALL_DAY = "date(c.started / 1000, 'unixepoch')";
 
 /** The same ids give the same text, whatever their order. */
 const idList = (ids: string[]) => JSON.stringify([...new Set(ids)].sort());
@@ -708,18 +732,18 @@ export class GongStore {
       .map((r) => r.id);
   }
 
-  /**
-   * Records of a collection the pass did not list since beginWindow. Only for collections that no
-   * other pass writes to.
-   */
-  unseenRecords(pass: string, collection: string, limit: number): string[] {
+  /** Scorecards of the calls that started in the range, less those the pass saw. */
+  unseenScorecards(pass: string, range: Range, limit: number): string[] {
     return this.sql
       .exec<{ id: string }>(
         `SELECT DISTINCT id FROM gong_locations l
          WHERE collection = ?
+           AND parent IN (SELECT id FROM gong_calls WHERE started >= ? AND started < ?)
            AND NOT EXISTS (SELECT 1 FROM gong_seen s WHERE s.pass = ? AND s.id = l.id)
          ORDER BY id LIMIT ?`,
-        collection,
+        SCORECARD,
+        msOf(range.from),
+        msOf(range.to),
         pass,
         limit,
       )
@@ -738,8 +762,20 @@ export class GongStore {
 
   // ---- Calls --------------------------------------------------------------
 
-  /** Before a call is placed: whatever is in a space must be found again once Gong lacks it. */
+  /**
+   * Before a call is placed: whatever is in a space must be found again once Gong lacks it. If it
+   * starts on another day now, its scorecards may be lost, not listed where it was: they are owed.
+   */
   noteCalls(rows: { id: string; started: string; workspace: string }[]): void {
+    const days = rows.map(({ id, started }) => [id, utcDay(msOf(started))]);
+    this.sql.exec(
+      `INSERT INTO gong_owed_days (day, seq, ask_at)
+       SELECT DISTINCT j.value ->> 1, ${this.count("marks")}, 0
+       FROM json_each(?) j JOIN gong_calls c ON c.id = j.value ->> 0
+       WHERE ${CALL_DAY} <> j.value ->> 1
+       ON CONFLICT (day) DO UPDATE SET seq = excluded.seq, ask_at = excluded.ask_at`,
+      JSON.stringify(days),
+    );
     const windows = this.counter("windows") ?? 0;
     for (const { id, started, workspace } of rows) {
       this.sql.exec(
@@ -839,12 +875,65 @@ export class GongStore {
     );
   }
 
-  /** Before the calls are taken out of a space: their content and transcripts are to be read again. */
+  /**
+   * Before the calls are taken out of a space: their content and transcripts are to be read again,
+   * and their scorecards, if they have any, listed again.
+   */
   leavingSpace(ids: string[]): void {
+    this.oweDays(this.withScorecards(ids), 0);
     this.sql.exec(
       `UPDATE gong_calls SET transcript = 0, tries = 0, asked_at = 0, content_at = 0
        WHERE id IN (SELECT value FROM json_each(?))`,
       JSON.stringify(ids),
+    );
+  }
+
+  private withScorecards(ids: string[]): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT parent AS id FROM gong_locations
+         WHERE collection = ? AND parent IN (SELECT value FROM json_each(?))`,
+        SCORECARD,
+        JSON.stringify(ids),
+      )
+      .map((r) => r.id);
+  }
+
+  /** The scorecards of the days these calls started on are to be listed, not before `askAt`. */
+  oweDays(calls: string[], askAt: number): void {
+    if (calls.length === 0) return;
+    this.sql.exec(
+      `INSERT INTO gong_owed_days (day, seq, ask_at)
+       SELECT DISTINCT ${CALL_DAY}, ${this.count("marks")}, ? FROM gong_calls c
+       WHERE id IN (SELECT value FROM json_each(?))
+       ON CONFLICT (day) DO UPDATE SET seq = excluded.seq, ask_at = excluded.ask_at`,
+      askAt,
+      JSON.stringify(calls),
+    );
+  }
+
+  /** The days to list now, newest first; seq is for settleDays. */
+  owedDays(): { day: string; seq: number }[] {
+    return this.sql.exec<{ day: string; seq: number }>(
+      "SELECT day, seq FROM gong_owed_days WHERE ask_at <= ? ORDER BY day DESC",
+      this.now(),
+    );
+  }
+
+  /** The days of the range were listed, and all was written. One owed since, after seq, stays. */
+  settleDays({ from, to }: Range, seq: number): void {
+    const range = "day >= ? AND day < ? AND seq <= ?";
+    this.sql.exec(`DELETE FROM gong_owed_days WHERE ${range}`, from, to, seq);
+  }
+
+  /** The days of the range could not be listed. */
+  putOffDays({ from, to }: Range, seq: number, askAt: number): void {
+    this.sql.exec(
+      "UPDATE gong_owed_days SET ask_at = ? WHERE day >= ? AND day < ? AND seq <= ?",
+      askAt,
+      from,
+      to,
+      seq,
     );
   }
 
@@ -975,6 +1064,19 @@ export class GongStore {
       .map((r) => r.month);
   }
 
+  /** Gong refused part of the month on this day, counted from 1970. Gives on how many it did. */
+  refusedMonth(pass: string, month: string, day: number): number {
+    return this.sql.exec<{ days: number }>(
+      `INSERT INTO gong_refusals (pass, month, days, last_day) VALUES (?, ?, 1, ?)
+       ON CONFLICT (pass, month) DO UPDATE SET
+         days = days + (last_day <> excluded.last_day), last_day = excluded.last_day
+       RETURNING days`,
+      pass,
+      month,
+      day,
+    )[0]!.days;
+  }
+
   // ---- Passes -------------------------------------------------------------
 
   /** The pass is to run before its time. */
@@ -1056,23 +1158,31 @@ export class GongStore {
   }
 
   /**
-   * Counts one request of the pass, or gives false if it made `share` of them this UTC day. begun:
-   * the pass is not to be stopped by that.
+   * Counts one request of the pass, or gives false if it, or its pool, made `share` of them this
+   * UTC day. begun: the pass is not to be stopped by that.
    */
-  spend(name: string, share: number, begun = false): boolean {
+  spend(name: string, share: number, begun = false, pool = name): boolean {
     const day = this.spendingDay();
     if (day !== this.counter("spentDay")) {
       this.sql.exec("DELETE FROM gong_spent");
       this.setCounter("spentDay", day);
     }
-    if (!begun && (this.spent()[name] ?? 0) >= share) return false;
-    this.sql.exec(
-      `INSERT INTO gong_spent (pass, requests, share) VALUES (?, 1, ?)
-       ON CONFLICT (pass) DO UPDATE SET requests = requests + 1, share = excluded.share`,
-      name,
-      share,
+    const [made] = this.sql.exec<{ requests: number | null }>(
+      "SELECT sum(requests) AS requests FROM gong_spent WHERE pool = ?",
+      pool,
     );
-    return true;
+    const may = begun || (made?.requests ?? 0) < share;
+    // Also one that made none, for status.
+    this.sql.exec(
+      `INSERT INTO gong_spent (pass, requests, share, pool) VALUES (?, ?, ?, ?)
+       ON CONFLICT (pass) DO UPDATE SET
+         requests = requests + excluded.requests, share = excluded.share`,
+      name,
+      may ? 1 : 0,
+      share,
+      pool,
+    );
+    return may;
   }
 
   /** The requests each pass made this UTC day. */
@@ -1080,9 +1190,13 @@ export class GongStore {
     return Object.fromEntries(this.spending().map((r) => [r.pass, r.requests]));
   }
 
-  private spending(): { pass: PassName; requests: number; share: number }[] {
+  /** left: of the pass's pool. */
+  private spending(): { pass: PassName; requests: number; left: number }[] {
     if (this.spendingDay() !== this.counter("spentDay")) return [];
-    return this.sql.exec("SELECT pass, requests, share FROM gong_spent ORDER BY rowid");
+    return this.sql.exec(
+      `SELECT pass, requests, share - sum(requests) OVER (PARTITION BY pool) AS left
+       FROM gong_spent ORDER BY rowid`,
+    );
   }
 
   /**
@@ -1110,7 +1224,7 @@ export class GongStore {
   status(): GongStatus {
     const backfilledTo = this.backfilledTo();
     const spending = this.spending();
-    const without = new Set(spending.filter((r) => r.requests >= r.share).map((r) => r.pass));
+    const without = new Set(spending.filter((r) => r.left <= 0).map((r) => r.pass));
     const names = new Set([...this.passNames(), ...without]);
     const passes = [...names].map((name): GongStatus["passes"][number] => {
       const { finishedAt, tookMs, error } = this.pass(name);
@@ -1237,7 +1351,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   willDelete: true,
   deleted: true,
   childrenOf: true,
-  unseenRecords: true,
+  unseenScorecards: true,
   idsIn: true,
   noteCalls: true,
   call: true,
@@ -1247,6 +1361,10 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   gotContent: true,
   owesContent: true,
   leavingSpace: true,
+  oweDays: true,
+  owedDays: true,
+  settleDays: true,
+  putOffDays: true,
   forgetCalls: true,
   beginWindow: true,
   saw: true,
@@ -1261,6 +1379,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   setBackfilledTo: true,
   fixMonth: true,
   fixedMonths: true,
+  refusedMonth: true,
   makeDue: true,
   due: true,
   beginTick: true,

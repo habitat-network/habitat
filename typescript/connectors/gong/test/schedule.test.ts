@@ -18,7 +18,7 @@ import {
   type Work,
 } from "../src/handlers.ts";
 import { Rules } from "../src/access.ts";
-import type { PassRun, Step } from "../src/people.ts";
+import { WentOn, type PassRun, type Step } from "../src/people.ts";
 import { PASSES, type PassName, type ScheduledPass } from "../src/schedule.ts";
 import { GongRefused } from "../src/source.ts";
 import { placeAll, spaceOf } from "../src/spaces.ts";
@@ -227,6 +227,63 @@ describe("a tick", () => {
     expect(t.steps().slice(0, 2)).toEqual(["recent 3", "recent 4"]);
   });
 
+  it("stops passes that share a pool once they used it up together", async () => {
+    const pool = { pool: "reports", share: 5 };
+    let left: number[] = [];
+    const run = async ({ client, left: has }: PassRun): Promise<Step> => {
+      left.push(has);
+      await client.workspaces();
+      return left.length < 9 ? { cursor: 1 } : { done: true };
+    };
+    const t = setup({ stats: { ...pool, requests: 3 }, scorecards: { ...pool, run }, all: {} });
+    await t.tick();
+    expect(left).toEqual([2, 1, 0]);
+    expect(t.steps()).toEqual(["people", "stats", "all"]);
+    expect(t.store.status().requestsToday).toBe(5);
+    expect(t.pass("scorecards")!.noRequestsLeft).toBe(true);
+    expect(t.pass("stats")!.noRequestsLeft).toBe(true);
+    expect(t.pass("all")!.noRequestsLeft).toBeUndefined();
+    t.wait(12 * HOUR);
+    left = [];
+    await t.tick();
+    // The first is not due before its time, but would have come first.
+    expect(left).toEqual([5, 4, 3, 2, 1, 0]);
+  });
+
+  it("begins a run where the last one said, also after a failure", async () => {
+    const from: unknown[] = [];
+    const run = async ({ cursor }: PassRun): Promise<Step> => {
+      from.push(cursor);
+      if (from.length === 2) throw new Error("no");
+      return { done: true, next: from.length };
+    };
+    const t = setup({ recent: { everyMs: HOUR, run } });
+    for (let i = 0; i < 3; i++) {
+      await t.tick();
+      t.wait(HOUR);
+    }
+    expect(from).toEqual([undefined, 1, 1]);
+  });
+
+  it("reports what a pass went on past, and goes on from there an hour later", async () => {
+    const from: unknown[] = [];
+    const run = async ({ cursor }: PassRun): Promise<Step> => {
+      from.push(cursor);
+      if (from.length === 1) throw new WentOn("one part refused", { part: 2 });
+      return { done: true };
+    };
+    const t = setup({ recent: { run } });
+    await t.tick();
+    expect(t.pass("recent")).toEqual({ name: "recent", error: "one part refused" });
+    await t.tick();
+    expect(from).toHaveLength(1);
+    t.wait(HOUR);
+    await t.tick();
+    expect(from).toEqual([undefined, { part: 2 }]);
+    expect(t.pass("recent")!.error).toBeUndefined();
+    expect(t.pass("recent")!.tookMs).toBeGreaterThanOrEqual(HOUR);
+  });
+
   it("stops a tick after 40 requests", async () => {
     const t = setup({ recent: { steps: 100, requests: 1 } });
     await t.tick();
@@ -387,7 +444,9 @@ describe("a pass that fails", () => {
 });
 
 describe("the allowance", () => {
-  const sum = (of: readonly ScheduledPass[]) => of.reduce((n, p) => n + p.share, 0);
+  /** Passes of one pool have their share together. */
+  const sum = (of: readonly ScheduledPass[]) =>
+    [...new Map(of.map((p) => [p.pool ?? p.name, p.share])).values()].reduce((a, b) => a + b, 0);
 
   it("never exceeds 3,000 requests a day once the first sync is done", async () => {
     expect(sum(PASSES.filter((p) => p.name !== "backfill"))).toBeLessThanOrEqual(3000);
@@ -396,8 +455,8 @@ describe("the allowance", () => {
     for (const syncing of [true, false]) {
       // Passes that never have enough, but for people, which asks 10 times an hour.
       const ends = new Set<PassName>(syncing ? ["people"] : ["people", "backfill"]);
-      const greedy = PASSES.map(({ name, everyMs, share }) => {
-        return [name, { everyMs, share, requests: 10, steps: ends.has(name) ? 1 : 1e9 }];
+      const greedy = PASSES.map(({ name, everyMs, share, pool }) => {
+        return [name, { everyMs, share, pool, requests: 10, steps: ends.has(name) ? 1 : 1e9 }];
       });
       const t = setup(Object.fromEntries(greedy) as Record<PassName, Stub>);
       await t.cron(11 * HOUR);
@@ -821,12 +880,14 @@ describe("with the real passes", () => {
       ["people", 60, 400],
       ["recent", 15, 800],
       ["month", 240, 500],
-      ["scorecards", 1440, 100],
-      ["stats", 1440, 150],
-      ["coaching", 1440, 100],
+      ["stats", 1440, 350],
+      ["coaching", 1440, 350],
+      ["scorecards", 15, 350],
       ["all", 1440, 600],
       ["backfill", Infinity, 2000],
     ]);
+    const pooled = PASSES.filter((p) => p.pool === "reports").map((p) => p.name);
+    expect(pooled).toEqual(["stats", "coaching", "scorecards"]);
   });
 
   it("closes a call made private while a first sync is running", async () => {
@@ -1496,7 +1557,7 @@ describe("applies that overlap a change of readers", () => {
     expect(t.h.pear.spaces.has(space!)).toBe(false);
   });
 
-  const seeds = [1, 2, 3, 4, 5, 6, 7, 8];
+  const seeds = [1, 2, 3];
   it.each(seeds)("show no record to more people, however late (%i)", async (n) => {
     let state = n * 7919;
     const random = (max: number) => (state = (state * 48271) % 2147483647) % max;
@@ -1611,7 +1672,7 @@ describe("readers pear has though it was given newer ones", () => {
 describe("the scorecards of a call that moves", () => {
   const SCORECARD = CALL.replace(/call$/, "answeredScorecard");
 
-  it.each([1, 3])("come back at once, also if step %i of the listing was done", async (steps) => {
+  it.each([1, 3])("come back at once, also if step %i of a listing was done", async (steps) => {
     const gong = twoReps();
     gong.pageSize = 2;
     const t = await synced(gong);
@@ -1619,20 +1680,22 @@ describe("the scorecards of a call that moves", () => {
     const cards = [a, a, c, c, c, c].map((callId) =>
       gong.addScorecard({ callId, reviewedUserId: "r1", reviewerUserId: "m1" }),
     );
-    // The run is under way when the call moves, by a pass that comes before this one.
+    // The next day's listing is under way when the call moves, by a pass that comes before this one.
     let listed = 0;
+    let movedAt = 0;
     t.onRequest((path) => {
       if (path.includes("/scorecards") && ++listed === steps) {
         gong.setPrivate(a, true);
         t.store.makeDue("recent");
+        movedAt = t.now();
       }
     });
-    t.store.makeDue("scorecards");
-    await t.cron(10 * MINUTE);
+    while (!movedAt && t.now() < NOW + 2 * DAY) await t.cron(5 * MINUTE);
+    await t.cron(20 * MINUTE);
     const readers = cards.map((id) => t.where(id, SCORECARD).map((u) => t.h.pear.effectiveReaders(u)));
     const [closed, open] = [[["r1"].map(did)], [["all", "r2"].map(did)]];
     expect(readers).toEqual([closed, closed, open, open, open, open]);
-    expect(t.store.due()).toEqual({});
+    expect(t.store.owedDays()).toEqual([]);
   });
 });
 

@@ -5,7 +5,7 @@ import { Harness, memorySql } from "@habitat-network/connector-testkit";
 
 import { Rules } from "../src/access.ts";
 import { createGongConnector, type GongBody } from "../src/handlers.ts";
-import { peoplePass, type PassRun, type Step } from "../src/people.ts";
+import { peoplePass, WentOn, type PassRun, type Step } from "../src/people.ts";
 import { GongClient } from "../src/source.ts";
 import { createMissing, NS } from "../src/spaces.ts";
 import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
@@ -42,6 +42,14 @@ export function addProfile(gong: FakeGong, level: string, userIds: string[], wor
   return gong.addProfile({ ...all, userIds, workspaceId });
 }
 
+export const CALL = `${NS}.call`;
+
+/** In which order the harness runs what is queued. */
+export interface Order {
+  shuffle?: boolean;
+  seed?: number;
+}
+
 const harnesses: Harness<GongBody>[] = [];
 /** What was warned of in this test. */
 export const warnings: unknown[][] = [];
@@ -58,54 +66,73 @@ afterEach(() => {
 });
 
 /** Runs passes a step at a time, users and profiles once to begin with. */
-export async function setup(gong = company(), start = NOW) {
-  let now = start;
+export async function setup(gong = company(), { at = NOW, ...order }: Order & { at?: number } = {}) {
+  let now = at;
+  /** The requests the pass has left today. */
+  let left = Infinity;
   const sql = memorySql();
-  let onPoint: (what: string) => void = () => {};
+  /** Runs before and after each request, store call and pear call of a pass. */
+  let onPoint: (when: "before" | "after", what: string) => void = () => {};
   /** May answer a request in Gong's place. */
   let onRequest: (path: string, body: any) => Response | void = () => {};
-  const after = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
+  const point = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
+    onPoint("before", what);
     const out = await run();
-    onPoint(what);
+    onPoint("after", what);
     return out;
   };
   const base = gong.source();
   const plain = () => asyncGongStore(store);
   const h = new Harness<GongBody>(createGongConnector({ store: plain, now: () => now }), {
+    ...order,
     sql,
     now: () => now,
     group: "did:plc:group",
     maxAttempts: 1,
-    source: async (path, init) =>
-      onRequest(path.split("?")[0]!, JSON.parse(init?.body ?? "null")) ?? base(path, init),
+    source: (path, init) => {
+      const name = path.split("?")[0]!;
+      left--;
+      return point(
+        name,
+        async () => onRequest(name, JSON.parse(init?.body ?? "null")) ?? base(path, init),
+      );
+    },
   });
   harnesses.push(h);
   const store = new GongStore(sql, h.state, () => now);
   watchPuts(h, store);
   h.state.setIdentities(Object.fromEntries(gong.users.map(({ id }) => [id, did(id)])));
   const hooked = storeVia((method, args) =>
-    after(method, async () => callStore(store, method, structuredClone(args))),
+    point(method, async () => callStore(store, method, structuredClone(args))),
   );
   const content = h.context("content");
   const pear = Object.fromEntries(
     Object.entries(content.pear).map(([name, f]) => [
       name,
       (...args: unknown[]) =>
-        after(name, () => (f as (...a: unknown[]) => Promise<unknown>)(...args)),
+        point(name, () => (f as (...a: unknown[]) => Promise<unknown>)(...args)),
     ]),
   );
   const ctx = { ...content, pear } as unknown as GroupContext<"content">;
+  /** Where each pass's last step stopped, as the schedule keeps it. */
   const cursors = new Map<Pass, unknown>();
+  const goOn = (pass: Pass, cursor: unknown) =>
+    cursor === undefined
+      ? cursors.delete(pass)
+      : cursors.set(pass, JSON.parse(JSON.stringify(cursor)));
 
   const t = {
     gong,
     h,
     store,
-    /** f runs after each store and pear call of a pass. */
     onPoint: (f: typeof onPoint) => (onPoint = f),
     onRequest: (f: typeof onRequest) => (onRequest = f),
     now: () => now,
     wait: (ms: number) => (now += ms),
+    /** From now on the pass has so many requests left. */
+    allow: (requests: number) => (left = requests),
+    /** The pass goes on from there; without a cursor, from its beginning. */
+    goOn,
     async apply() {
       for (const key of store.toApply(1000)) h.enqueue("access", { t: "apply", keys: [key] });
       await h.drain();
@@ -120,11 +147,18 @@ export async function setup(gong = company(), start = NOW) {
     async step(pass: Pass): Promise<boolean> {
       const client = new GongClient(ctx.source);
       const cursor = cursors.get(pass);
-      const step = await pass({ ctx, store: hooked, client, now, cursor, hold: async () => {} });
-      if ("done" in step) cursors.delete(pass);
-      else cursors.set(pass, JSON.parse(JSON.stringify(step.cursor)));
+      const run = { ctx, store: hooked, client, now, left, cursor, hold: async () => {} };
+      let step: Step;
+      try {
+        step = await pass(run);
+      } catch (err) {
+        if (err instanceof WentOn) goOn(pass, err.cursor);
+        throw err;
+      }
+      const done = "done" in step;
+      goOn(pass, "done" in step ? step.next : step.cursor);
       await t.apply();
-      return "done" in step;
+      return done;
     },
     async run(...passes: Pass[]) {
       for (const pass of passes) {
@@ -134,18 +168,17 @@ export async function setup(gong = company(), start = NOW) {
     },
     /** Every record of the collection, by its key. */
     records(collection: string): Record<string, any> {
-      const all = [...h.pear.spaces.keys()].flatMap((uri) => [
-        ...h.pear.records(uri, `${NS}.${collection}`),
-      ]);
+      const all = [...h.pear.spaces.keys()].flatMap((uri) => [...h.pear.records(uri, collection)]);
       // In two spaces at once, it would be here twice.
       expect(new Set(all.map(([rkey]) => rkey)).size).toBe(all.length);
       return Object.fromEntries(all.sort(([a], [b]) => (a < b ? -1 : 1)));
     },
+    /** The spaces that hold the record. */
+    where: (rkey: string, collection = CALL) =>
+      [...h.pear.spaces].filter(([, s]) => s.records.has(`${collection}/${rkey}`)).map(([u]) => u),
     /** Who reads the record; undefined when there is none. */
-    readers(rkey: string, collection: string): Did[] | undefined {
-      const uri = [...h.pear.spaces].find(([, s]) =>
-        s.records.has(`${NS}.${collection}/${rkey}`),
-      )?.[0];
+    readers(rkey: string, collection = CALL): Did[] | undefined {
+      const [uri] = t.where(rkey, collection);
       return uri ? h.pear.effectiveReaders(uri) : undefined;
     },
     /** The bodies, or queries, of the requests to this path since last asked. */

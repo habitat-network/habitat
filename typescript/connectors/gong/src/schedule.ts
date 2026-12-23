@@ -17,7 +17,7 @@ import {
 import { Rules } from "./access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
-import { peoplePass, recompute, type PassRun, type Step } from "./people.ts";
+import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
 import { GongClient } from "./source.ts";
 import { batches, createMissing, isRateLimit, SpacesMissing } from "./spaces.ts";
@@ -42,6 +42,8 @@ export interface ScheduledPass {
   everyMs: number;
   /** Requests a UTC day. */
   share: number;
+  /** Those of the same pool have one share together; the first in PASSES takes from it first. */
+  pool?: string;
   /**
    * Runs less often when a run costs so much that its share would be gone early in the day, and
    * nothing would be seen until midnight.
@@ -74,18 +76,21 @@ const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** Room to read two months of 2,000 users' statistics and coaching in a day. */
+const REPORTS = { pool: "reports", share: 350 };
+
 /**
  * In priority order. Without backfill, which ends, the shares are at most 3,000 a day, 30% of what
- * Gong allows the whole company.
+ * Gong allows the whole company. A pool's counts once.
  */
 export const PASSES: readonly ScheduledPass[] = [
   { name: "people", everyMs: HOUR, share: 400, spread: true, run: peoplePass },
   { name: "recent", everyMs: 15 * MINUTE, share: 800, spread: true, run: recentPass },
   { name: "month", everyMs: 4 * HOUR, share: 500, spread: true, run: monthPass },
-  { name: "scorecards", everyMs: DAY, share: 100, run: scorecardsPass },
-  // Room to read two months of 2,000 users.
-  { name: "stats", everyMs: DAY, share: 150, run: statsPass },
-  { name: "coaching", everyMs: DAY, share: 100, run: coachingPass },
+  { name: "stats", everyMs: DAY, ...REPORTS, run: statsPass },
+  { name: "coaching", everyMs: DAY, ...REPORTS, run: coachingPass },
+  // Often, for calls that moved. Its sweep takes what is left.
+  { name: "scorecards", everyMs: 15 * MINUTE, ...REPORTS, run: scorecardsPass },
   { name: "all", everyMs: DAY, share: 600, run: allPass },
   { name: "backfill", everyMs: Infinity, share: 2000, run: backfillPass },
 ];
@@ -196,13 +201,13 @@ async function runDue(
   let repeated = 0;
   // As if one was just sent: the last tick may have ended only now.
   let lastRequest = began;
-  const clientFor = ({ name, share }: ScheduledPass) => {
+  const clientFor = ({ name, share, pool }: ScheduledPass) => {
     let first = true;
     return new GongClient(ctx.source, async (byCalls) => {
       await hold();
       // A users pass starts over when cut off: stopped by its share, it might never end.
       const begun = name === "people" && !first;
-      if (!(await store.spend(name, share, begun))) throw new OutOfShare();
+      if (!(await store.spend(name, share, begun, pool))) throw new OutOfShare();
       spent[name] = (spent[name] ?? 0) + 1;
       first = false;
       const wait = Math.min(lastRequest + PACE_MS - clock(), PACE_MS);
@@ -211,6 +216,11 @@ async function runDue(
       requests++;
       if (!byCalls) repeated++;
     });
+  };
+
+  const leftOf = ({ name, share, pool }: ScheduledPass) => {
+    const all = passes.filter((p) => p.name === name || (pool && p.pool === pool));
+    return Math.max(0, all.reduce((left, one) => left - (spent[one.name] ?? 0), share));
   };
 
   const rows = new Map<PassName, PassRow>();
@@ -250,7 +260,8 @@ async function runDue(
     let step: Step;
     try {
       const client = clientFor(pass);
-      step = await pass.run({ ctx, store, client, now, hold, cursor: row.run?.cursor });
+      const cursor = row.run ? row.run.cursor : row.next;
+      step = await pass.run({ ctx, store, client, now, hold, cursor, left: leftOf(pass) });
     } catch (err) {
       if (err instanceof TickLost) throw err;
       if (err instanceof OutOfShare) {
@@ -269,6 +280,10 @@ async function runDue(
       const wait = Math.max(RETRY_MS, pass.spread ? evenly(made, pass.share) : 0);
       const failed: PassRow = { ...row, error, retryAt: at + wait, failedMark: mark, refused };
       failed.untilMade = false;
+      if (err instanceof WentOn) {
+        const used = { requests: run.requests + repeated - before.repeated, made: run.made + made };
+        Object.assign(failed, { startedAt, run: { mark: run.mark, cursor: err.cursor, ...used } });
+      }
       if (err instanceof SpacesMissing) {
         const { keys } = err;
         const recent = row.lost && at - row.lost.at < RETRY_MS ? row.lost.keys : [];
@@ -288,7 +303,8 @@ async function runDue(
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;
       const today = withRun(row.today, Math.floor(finishedAt / DAY), made);
-      await save(name, { startedAt, finishedAt, tookMs, requests: used, today, lost }, run.mark);
+      const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next: step.next };
+      await save(name, ended, run.mark);
     } else {
       const { finishedAt, tookMs, requests: last, today } = row;
       const going = { mark: run.mark, cursor: step.cursor, requests: used, made };

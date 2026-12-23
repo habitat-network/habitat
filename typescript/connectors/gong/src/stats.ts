@@ -22,6 +22,9 @@ const USERS = 100;
 /** Days after which a month's figures are taken to be final. */
 const SETTLING_DAYS = 2;
 
+/** On so many days Gong is asked again for a month it refuses some of. */
+const REFUSALS = 5;
+
 /** A month being read, as saved between steps. Its range and its questions stay as they began. */
 interface Reading<Ask> {
   /** YYYY-MM. */
@@ -38,6 +41,8 @@ interface Reading<Ask> {
   partial?: boolean;
   /** Something of it is to be read again: it is not to be fixed. */
   again?: boolean;
+  /** Gong refused an answer. That may pass, but not after many days. */
+  refused?: boolean;
 }
 
 /** Where a run stands. */
@@ -49,7 +54,7 @@ interface At<Ask> {
   later?: Reading<Ask>;
 }
 
-interface Answer<Ask> extends Pick<Reading<Ask>, "partial" | "again"> {
+interface Answer<Ask> extends Pick<Reading<Ask>, "partial" | "again" | "refused"> {
   items: Placed[];
   /** Records it says are gone. */
   gone?: { collection: string; ids: string[] }[];
@@ -158,7 +163,7 @@ const COACHING: Monthly<{ workspace: string; senior: string }> = {
       }
       if (err instanceof GongError && err.status === 400) {
         console.warn("gong connector: coaching refused", { senior, workspace, month });
-        return { items: [], partial: true, again: true };
+        return { items: [], partial: true, refused: true };
       }
       throw err;
     }
@@ -175,7 +180,7 @@ const COACHING: Monthly<{ workspace: string; senior: string }> = {
   },
 };
 
-const warnTooLarge = (collection: string, id: string) =>
+export const warnTooLarge = (collection: string, id: string) =>
   console.warn("gong connector: answer too large for pear's proxy", { collection, id });
 
 /** One question about one month. Safe to repeat. */
@@ -191,7 +196,8 @@ async function step<Ask>(pass: Monthly<Ask>, run: PassRun): Promise<Step> {
   if (!at) return { done: true };
 
   const [ask, ...rest] = at.reading.left as [Ask, ...Ask[]];
-  const { items, gone = [], instead = [], partial, again } = await pass.ask(run, ask, at.reading);
+  const answer = await pass.ask(run, ask, at.reading);
+  const { items, gone = [], instead = [], partial, again, refused } = answer;
   for (const { collection, ids } of gone) await removeAll(ctx, store, collection, ids);
   const { held } = await placeAll(ctx, store, new Rules(people), items);
   const { reading } = at;
@@ -201,6 +207,7 @@ async function step<Ask>(pass: Monthly<Ask>, run: PassRun): Promise<Step> {
     given: pass.byMonth ? [...reading.given, ...items.map((item) => item.id)] : [],
     partial: reading.partial || partial,
     again: reading.again || again || held.length > 0,
+    refused: reading.refused || refused,
   };
   if (after.left.length > 0) return { cursor: { ...at, reading: after } satisfies At<Ask> };
 
@@ -212,8 +219,8 @@ async function step<Ask>(pass: Monthly<Ask>, run: PassRun): Promise<Step> {
 /** Every question about the month was asked. */
 async function finish<Ask>(
   pass: Monthly<Ask>,
-  { ctx, store }: PassRun,
-  { month, final, given, partial, again }: Reading<Ask>,
+  { ctx, store, now }: PassRun,
+  { month, final, given, partial, again, refused }: Reading<Ask>,
 ): Promise<void> {
   let took = false;
   if (pass.byMonth && !partial) {
@@ -226,6 +233,8 @@ async function finish<Ask>(
   }
   // Someone who moved while the month was read may have been missed: it is read once more.
   if (!final || again || took) return;
+  // As with a senior manager Gong does not know any more: it would be asked for every day for ever.
+  if (refused && (await store.refusedMonth(pass.name, month, dayOf(now))) < REFUSALS) return;
   for (const collection of pass.collections) {
     // Of a user not asked about, say. What is there is not known, nor will it be written again: the
     // month would be read for ever.
@@ -288,7 +297,7 @@ function monthsOf(since: string, today: string): Month[] {
   return out;
 }
 
-const addDays = (day: string, days: number) =>
+export const addDays = (day: string, days: number) =>
   new Date(Date.parse(day) + days * DAY).toISOString().slice(0, 10);
 
 /** The UTC day, counted from 1970. */

@@ -65,6 +65,7 @@ interface FakeScorecard {
   answeredScorecardId: string;
   callId: string;
   callStartTime: string;
+  reviewTime: string;
   reviewMethod: string;
   [field: string]: unknown;
 }
@@ -252,8 +253,10 @@ export class FakeGong {
 
   addScorecard(s: Partial<FakeScorecard> & { callId: string }): string {
     const id = s.answeredScorecardId ?? this.newId();
+    const { started } = this.call(s.callId).metaData;
     this.scorecards.push({
-      callStartTime: this.call(s.callId).metaData.started,
+      callStartTime: started,
+      reviewTime: started,
       reviewerUserId: null,
       reviewMethod: "MANUAL",
       visibilityType: "PUBLIC",
@@ -492,13 +495,15 @@ export class FakeGong {
   }
 
   private listScorecards(
-    filter: { callFromDate?: string; callToDate?: string; reviewMethod?: string },
+    filter: Partial<Record<string, string>>,
     cursor?: string,
   ): Response {
     const { callFromDate = "", callToDate = "9999", reviewMethod = "MANUAL" } = filter;
+    const { reviewFromDate = "", reviewToDate = "9999" } = filter;
     const found = this.scorecards
       .filter((s) => reviewMethod === "BOTH" || s.reviewMethod === reviewMethod)
-      .filter((s) => day(s.callStartTime) >= callFromDate && day(s.callStartTime) < callToDate);
+      .filter((s) => day(s.callStartTime) >= callFromDate && day(s.callStartTime) < callToDate)
+      .filter((s) => day(s.reviewTime) >= reviewFromDate && day(s.reviewTime) < reviewToDate);
     if (!found.length) return refuse(404, "No answered scorecards match the filters");
     return this.paged("answeredScorecards", found, cursor);
   }

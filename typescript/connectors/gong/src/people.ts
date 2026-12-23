@@ -23,8 +23,21 @@ export interface PassRun {
   hold(): Promise<void>;
   /** Where the pass's last step stopped; none for its first. */
   cursor?: unknown;
+  /** The requests it, or its pool, has left today. */
+  left: number;
 }
-export type Step = { done: true } | { cursor: unknown };
+/** next: the cursor the next run begins with. */
+export type Step = { done: true; next?: unknown } | { cursor: unknown };
+
+/** Part of a pass failed and was passed over. It is reported, and the pass goes on from `cursor`. */
+export class WentOn extends Error {
+  readonly cursor: unknown;
+  constructor(message: string, cursor: unknown) {
+    super(message);
+    this.name = "WentOn";
+    this.cursor = cursor;
+  }
+}
 
 /** The id of the profile, not one of Gong's, of users a pass missed. */
 const MISSED = "missed";

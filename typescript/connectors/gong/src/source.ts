@@ -313,17 +313,22 @@ export class GongClient {
   }
 
   /**
-   * Answered scorecards of the range's calls, by a person or by Gong AI. Gong filters by day in the
-   * company's time zone, which this does not know, so date-times bring the days around them too.
+   * Answered scorecards, by a person or by Gong AI, of the calls that started in the range, or of
+   * the reviews completed in it. Gong filters by day in the company's time zone, which this does
+   * not know, so date-times bring the days around them too.
    */
-  async answeredScorecards(range: Range, cursor?: string): Promise<Page<AnsweredScorecard>> {
+  async answeredScorecards(
+    range: Range,
+    cursor?: string,
+    by: "call" | "review" = "call",
+  ): Promise<Page<AnsweredScorecard>> {
     return this.page<AnsweredScorecard>({
       path: "/v2/stats/activity/scorecards",
       list: "answeredScorecards",
       body: {
         filter: {
-          callFromDate: dayOf(range.from, -1),
-          callToDate: dayOf(range.to, 2),
+          [`${by}FromDate`]: dayOf(range.from, -1),
+          [`${by}ToDate`]: dayOf(range.to, 2),
           reviewMethod: "BOTH",
         },
       },
