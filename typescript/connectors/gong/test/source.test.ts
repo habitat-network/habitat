@@ -174,7 +174,8 @@ describe("listing calls", () => {
     expect(await client.calls(RANGE, true)).toEqual(none);
     expect(await client.answeredScorecards(RANGE)).toEqual(none);
     for (const kind of ["interaction", "aggregate", "daily"] as const) {
-      expect(await client.stats(kind, DAYS)).toEqual(none);
+      // For daily ones, Gong documents it as a user not found.
+      expect(await client.stats(kind, DAYS, ["1"])).toBeUndefined();
     }
   });
 
@@ -433,25 +434,53 @@ describe("scorecards, statistics and coaching", () => {
     });
   });
 
+  const range = {
+    fromDateTime: "2026-12-01T00:00:00Z",
+    toDateTime: "2026-12-31T00:00:00Z",
+    timeZone: "UTC",
+  };
   it.each([
-    ["interaction", "/v2/stats/interaction", "personInteractionStats"],
-    ["aggregate", "/v2/stats/activity/aggregate", "userAggregateActivityStats"],
-    ["daily", "/v2/stats/activity/day-by-day", "userDailyActivityStats"],
-  ] as const)("adds the range and time zone to %s statistics", async (kind, path, field) => {
+    ["interaction", "/v2/stats/interaction", "personInteractionStats", range],
+    ["aggregate", "/v2/stats/activity/aggregate", "userAggregateActivityStats", range],
+    // Gong gives none for these: each day in it has its own dates.
+    ["daily", "/v2/stats/activity/day-by-day", "userDailyActivityStats", {}],
+  ] as const)("reads %s statistics, with Gong's range", async (kind, path, field, given) => {
     const { gong, client, owner } = withCalls(2);
-    const { items } = await client.stats(kind, DAYS);
-    expect(items).toEqual([
-      expect.objectContaining({
+    expect(await client.stats(kind, DAYS, [owner])).toStrictEqual([
+      {
         userId: owner,
+        userEmailAddress: expect.any(String),
         [field]: expect.anything(),
-        fromDateTime: "2026-12-01T00:00:00Z",
-        toDateTime: "2026-12-31T00:00:00Z",
-        timeZone: "UTC",
-      }),
+        ...given,
+      },
     ]);
-    expect(gong.requests).toEqual([
-      { path, body: { filter: { fromDate: DAYS.from, toDate: DAYS.to } } },
-    ]);
+    const filter = { fromDate: DAYS.from, toDate: DAYS.to, userIds: [owner] };
+    expect(gong.requests).toEqual([{ path, body: { filter } }]);
+  });
+
+  it("reads statistics of the users asked for alone, on every page", async () => {
+    const { gong, client, owner } = withCalls(1);
+    const ids = ["7", "8", "9"].map((id) => {
+      gong.addUser({ id, emailAddress: `${id}@example.com` });
+      gong.addCall({ started: "2026-12-02T10:00:00Z", primaryUserId: id });
+      return id;
+    });
+    gong.pageSize = 2;
+    const read = await client.stats("aggregate", DAYS, ids);
+    expect(read!.map((item) => item.userId)).toEqual(ids);
+    gong.requests.length = 0;
+    // Asked with no ids, Gong would answer with everyone's.
+    expect(await client.stats("aggregate", DAYS, [])).toEqual([]);
+    expect(gong.requests).toEqual([]);
+    expect(await client.stats("aggregate", DAYS, [owner])).toHaveLength(1);
+  });
+
+  it("are refused for a range that ends after today, as Gong does", async () => {
+    const { gong, client, owner } = withCalls(1);
+    gong.today = "2026-12-30";
+    await expect(client.stats("daily", DAYS, [owner])).rejects.toThrow("HTTP 400");
+    gong.today = "2026-12-31";
+    expect(await client.stats("daily", DAYS, [owner])).toHaveLength(1);
   });
 
   it("adds the range, time zone and workspace to coaching", async () => {

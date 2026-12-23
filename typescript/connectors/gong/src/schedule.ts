@@ -18,8 +18,10 @@ import { Rules } from "./access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, type PassRun, type Step } from "./people.ts";
+import { scorecardsPass } from "./scorecards.ts";
 import { GongClient } from "./source.ts";
 import { batches, createMissing, isRateLimit, SpacesMissing } from "./spaces.ts";
+import { coachingPass, statsPass } from "./stats.ts";
 import type { AsyncGongStore, PassRow } from "./store.ts";
 
 export type PassName =
@@ -80,7 +82,11 @@ export const PASSES: readonly ScheduledPass[] = [
   { name: "people", everyMs: HOUR, share: 400, spread: true, run: peoplePass },
   { name: "recent", everyMs: 15 * MINUTE, share: 800, spread: true, run: recentPass },
   { name: "month", everyMs: 4 * HOUR, share: 500, spread: true, run: monthPass },
-  { name: "all", everyMs: DAY, share: 700, run: allPass },
+  { name: "scorecards", everyMs: DAY, share: 100, run: scorecardsPass },
+  // Room to read two months of 2,000 users.
+  { name: "stats", everyMs: DAY, share: 150, run: statsPass },
+  { name: "coaching", everyMs: DAY, share: 100, run: coachingPass },
+  { name: "all", everyMs: DAY, share: 600, run: allPass },
   { name: "backfill", everyMs: Infinity, share: 2000, run: backfillPass },
 ];
 

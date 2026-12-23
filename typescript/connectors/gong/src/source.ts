@@ -118,7 +118,10 @@ export interface AnsweredScorecard {
   [field: string]: unknown;
 }
 
-/** One user's statistics, with the range and time zone Gong gave for the whole answer. */
+/**
+ * One user's statistics, with the range and time zone Gong gave for the whole answer. Gong gives
+ * none with daily ones, where each day has its dates.
+ */
 export interface Stats {
   userId: string;
   fromDateTime?: string;
@@ -329,17 +332,41 @@ export class GongClient {
     });
   }
 
-  /** The range is days, in the company's time zone; Gong refuses a `to` after today. */
-  async stats(kind: keyof typeof STATS, range: Range, cursor?: string): Promise<Page<Stats>> {
-    const { items, cursor: next, answer } = await this.list<{ userId: string }>({
-      ...STATS[kind],
-      body: { filter: { fromDate: range.from, toDate: range.to } },
-      cursor,
-      emptyIs404: true,
-    });
-    const { fromDateTime, toDateTime, timeZone } = answer as Partial<Record<string, string>>;
-    const whole = { fromDateTime, toDateTime, timeZone };
-    return { items: items.map((item) => ({ ...item, ...whole })), cursor: next };
+  /**
+   * The statistics of those of the users who have any. The range is days, in the company's time
+   * zone; Gong refuses a `to` after today. For the whole company at once it can time out: ask for
+   * some 100 users. Undefined for a 404: none of them has any or, as Gong documents it for daily
+   * ones, a user is not found, which says nothing about the others.
+   */
+  async stats(
+    kind: keyof typeof STATS,
+    range: Range,
+    users: string[],
+  ): Promise<Stats[] | undefined> {
+    const out: Stats[] = [];
+    // Asked for no one, Gong would answer for everyone.
+    if (users.length === 0) return out;
+    let cursor: string | undefined;
+    do {
+      let page: Page<{ userId: string }> & { answer: Answer };
+      try {
+        page = await this.list<{ userId: string }>({
+          ...STATS[kind],
+          body: { filter: { fromDate: range.from, toDate: range.to, userIds: users } },
+          cursor,
+        });
+      } catch (err) {
+        // On a later page it comes as CursorExpired.
+        if (isGongs404(err)) return undefined;
+        throw err;
+      }
+      const { fromDateTime, toDateTime, timeZone } = page.answer as Partial<Record<string, string>>;
+      const whole = { fromDateTime, toDateTime, timeZone };
+      const given = Object.fromEntries(Object.entries(whole).filter(([, value]) => value));
+      out.push(...page.items.map((item) => ({ ...item, ...given })));
+      cursor = page.cursor;
+    } while (cursor);
+    return out;
   }
 
   /**

@@ -123,7 +123,7 @@ function rangeOf(from: number, to: number): Range | undefined {
 }
 
 /** The part of a UTC calendar month that ends at `to`, back to `floor` at most. */
-function monthBefore(to: number, floor: number): Range | undefined {
+export function monthBefore(to: number, floor: number): Range | undefined {
   // `to` is exclusive: the first instant of a month ends the one before.
   const end = new Date(to - 1);
   return rangeOf(Math.max(floor, Date.UTC(end.getUTCFullYear(), end.getUTCMonth())), to);
@@ -170,18 +170,12 @@ async function listPage(pass: Pass, run: PassRun, at: Window): Promise<Step> {
       if (pass.refresh) await run.store.pageTooLarge();
       return { cursor: { range, withoutContent: true } satisfies Window };
     }
-    if (page && isBadRequest(err)) {
-      if ((await run.store.restarted(pass.name, pages)) > MAX_RESTARTS) {
-        // The saved cursor is still the refused one: later, the window must be able to start again.
-        await run.store.clearRestarts(pass.name);
-        throw err;
-      }
-      return { cursor: { range, withoutContent: at.withoutContent } satisfies Window };
-    }
-    throw err;
+    if (!page) throw err;
+    await restartWindow(run.store, pass.name, pages, err);
+    return { cursor: { range, withoutContent: at.withoutContent } satisfies Window };
   }
   await mirror(pass, run, range, listed.items, content);
-  await run.store.sawCalls(pass.name, idsOf(listed.items));
+  await run.store.saw(pass.name, idsOf(listed.items));
   const next: Window = {
     ...at,
     begun,
@@ -190,6 +184,24 @@ async function listPage(pass: Pass, run: PassRun, at: Window): Promise<Step> {
     listed: !listed.cursor,
   };
   return { cursor: next };
+}
+
+/**
+ * After an error on a later page: whether to list the window again from its start, as Gong refused
+ * the cursor. Throws the error if it is another one, or if that happened too often.
+ */
+export async function restartWindow(
+  store: PassRun["store"],
+  pass: PassName,
+  pages: number,
+  err: unknown,
+): Promise<void> {
+  if (!isBadRequest(err)) throw err;
+  if ((await store.restarted(pass, pages)) > MAX_RESTARTS) {
+    // The saved cursor is still the refused one: later, the window must be able to start again.
+    await store.clearRestarts(pass);
+    throw err;
+  }
 }
 
 /** Whatever it says, the cursor is all that the first page's request did not have. */
@@ -211,7 +223,7 @@ async function settleUnseen(pass: Pass, run: PassRun, at: Window): Promise<Step>
     await takeOut(run, gone);
     await store.forgetCalls(gone);
     await mirror(pass, run, range, found, false);
-    await store.sawCalls(pass.name, idsOf(found));
+    await store.saw(pass.name, idsOf(found));
     // Perhaps there are more.
     return { cursor: at };
   }

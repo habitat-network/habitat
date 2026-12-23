@@ -352,8 +352,8 @@ describe("a pass that fails", () => {
     const readers = () =>
       [...t.h.pear.spaces.keys()].map((uri) => [uri, t.h.pear.effectiveReaders(uri)]);
     const before = readers();
-    // The identities, the call, and who sees r1's calls.
-    expect(before).toHaveLength(3);
+    // The identities, the call, who sees r1's calls, and r1's statistics.
+    expect(before).toHaveLength(4);
 
     t.requestedAt.length = 0;
     t.onRequest(() => {
@@ -805,8 +805,10 @@ function company() {
     const managerId = id === "r1" ? "m1" : undefined;
     gong.addUser({ id, emailAddress: `${id}@example.com`, managerId });
   }
-  const profile = (permissionLevel: string, userId: string) =>
-    gong.addProfile({ callsAccess: { permissionLevel, teamLeadIds: [] }, userIds: [userId] });
+  const profile = (permissionLevel: string, userId: string) => {
+    const access = { permissionLevel, teamLeadIds: [] };
+    gong.addProfile({ callsAccess: access, insightsAccess: access, userIds: [userId] });
+  };
   profile("report-to-them", "m1");
   profile("own", "r1");
   profile("all", "all");
@@ -819,7 +821,10 @@ describe("with the real passes", () => {
       ["people", 60, 400],
       ["recent", 15, 800],
       ["month", 240, 500],
-      ["all", 1440, 700],
+      ["scorecards", 1440, 100],
+      ["stats", 1440, 150],
+      ["coaching", 1440, 100],
+      ["all", 1440, 600],
       ["backfill", Infinity, 2000],
     ]);
   });
@@ -1311,6 +1316,8 @@ describe("any order of changes, and of what pear refuses", () => {
       };
     }
     const all = t.gong.profiles[2]!;
+    const kinds = ["PUBLIC", "MANAGERS", "MANAGERS_AND_REVIEWEE", "PRIVATE"];
+    const anyKind = () => ({ visibilityType: kinds[random(kinds.length)]! });
     const change = [
       () => t.add(random(2) ? "r1" : "r2", random(20) / 10),
       () => (all.userIds = all.userIds.length > 0 ? [] : ["all"]),
@@ -1318,10 +1325,28 @@ describe("any order of changes, and of what pear refuses", () => {
         const call = t.gong.calls[random(t.gong.calls.length)]!;
         t.gong.setPrivate(call.metaData.id, random(2) === 0);
       },
-      () => (t.gong.calls[random(t.gong.calls.length)]!.content = { brief: `v${random(1e6)}` }),
+      () => {
+        const call = t.gong.calls[random(t.gong.calls.length)]!;
+        // Of older calls, a change of content is not looked for.
+        if (t.now() - Date.parse(call.metaData.started) > 1.9 * DAY) return;
+        call.content = { brief: `v${random(1e6)}` };
+      },
+      () => {
+        const { id, primaryUserId } = t.gong.calls[random(t.gong.calls.length)]!.metaData;
+        const names = { reviewedUserId: primaryUserId, reviewerUserId: "m1" };
+        t.gong.addScorecard({ callId: id, ...names, ...anyKind() });
+        t.store.makeDue("scorecards");
+      },
+      () => {
+        const cards = t.gong.scorecards;
+        if (cards.length > 0) Object.assign(cards[random(cards.length)]!, anyKind());
+        t.store.makeDue("scorecards");
+      },
       () => {
         // Deleted by someone, and found so: else nothing makes it again until it is written to.
-        const spaces = t.store.spaces("calls");
+        const kind = (["calls", "stats", "scorecards"] as const)[random(3)]!;
+        const spaces = t.store.spaces(kind);
+        if (spaces.length === 0) return;
         const { key } = spaces[random(spaces.length)]!;
         t.h.pear.spaces.delete(spaceOf(t.h.group, key));
         t.store.markMissing(key);
@@ -1334,6 +1359,8 @@ describe("any order of changes, and of what pear refuses", () => {
     }
     refuse = false;
     await t.failing(12 * HOUR);
+    for (const name of ["scorecards", "stats"]) t.store.makeDue(name);
+    await t.failing(HOUR);
     expect(waiting(t.store)).toBe(false);
     for (const { metaData, content } of t.gong.calls) {
       const { id, isPrivate, primaryUserId } = metaData as Record<string, any>;
@@ -1343,6 +1370,26 @@ describe("any order of changes, and of what pear refuses", () => {
       );
       const others = isPrivate ? [] : [...(primaryUserId === "r1" ? ["m1"] : []), ...all.userIds];
       expect(t.readers(id), id).toEqual([primaryUserId, ...others].map(did).sort());
+    }
+    expect(t.gong.scorecards.length).toBeGreaterThan(0);
+    for (const card of t.gong.scorecards) {
+      const { answeredScorecardId: id, visibilityType, callId } = card;
+      const [uri, ...more] = t.where(id, CALL.replace(/call$/, "answeredScorecard"));
+      expect(more).toEqual([]);
+      const named: Record<string, string[]> = {
+        PUBLIC: ["all", "m1", "r1", "r2"],
+        MANAGERS: ["m1"],
+        MANAGERS_AND_REVIEWEE: ["m1", card.reviewedUserId as string],
+        PRIVATE: ["m1"],
+      };
+      const who = named[visibilityType as string]!.map(did);
+      const want = t.readers(callId).filter((reader) => who.includes(reader));
+      expect(t.h.pear.effectiveReaders(uri!), id).toEqual(want);
+    }
+    for (const { key, spec } of t.store.spaces("stats")) {
+      const { user } = spec as { user: string };
+      const want = [user, ...(user === "r1" ? ["m1"] : []), ...all.userIds].map(did).sort();
+      expect(t.h.pear.effectiveReaders(spaceOf(t.h.group, key)), key).toEqual(want);
     }
   }, 60_000);
 });
@@ -1558,6 +1605,34 @@ describe("readers pear has though it was given newer ones", () => {
     });
     expect(ticks).toBeGreaterThan(0);
     expect(t.h.pear.effectiveReaders(uri)).toEqual(right);
+  });
+});
+
+describe("the scorecards of a call that moves", () => {
+  const SCORECARD = CALL.replace(/call$/, "answeredScorecard");
+
+  it.each([1, 3])("come back at once, also if step %i of the listing was done", async (steps) => {
+    const gong = twoReps();
+    gong.pageSize = 2;
+    const t = await synced(gong);
+    const { a, c } = t.calls;
+    const cards = [a, a, c, c, c, c].map((callId) =>
+      gong.addScorecard({ callId, reviewedUserId: "r1", reviewerUserId: "m1" }),
+    );
+    // The run is under way when the call moves, by a pass that comes before this one.
+    let listed = 0;
+    t.onRequest((path) => {
+      if (path.includes("/scorecards") && ++listed === steps) {
+        gong.setPrivate(a, true);
+        t.store.makeDue("recent");
+      }
+    });
+    t.store.makeDue("scorecards");
+    await t.cron(10 * MINUTE);
+    const readers = cards.map((id) => t.where(id, SCORECARD).map((u) => t.h.pear.effectiveReaders(u)));
+    const [closed, open] = [[["r1"].map(did)], [["all", "r2"].map(did)]];
+    expect(readers).toEqual([closed, closed, open, open, open, open]);
+    expect(t.store.due()).toEqual({});
   });
 });
 

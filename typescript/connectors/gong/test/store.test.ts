@@ -579,8 +579,8 @@ describe("calls", () => {
     ]);
     const begun = store.beginWindow("month");
     store.noteCalls([call("later"), call("listed")]);
-    store.sawCalls("month", ["listed"]);
-    store.sawCalls("all", ["missed"]);
+    store.saw("month", ["listed"]);
+    store.saw("all", ["missed"]);
     expect(store.unseenCalls("month", DEC, begun)).toEqual(["first", "missed"]);
     // Begun again, nothing was listed yet.
     const again = store.beginWindow("month");

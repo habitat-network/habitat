@@ -86,7 +86,7 @@ const SCHEMA = [
     content_at INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE INDEX IF NOT EXISTS gong_calls_started ON gong_calls (started)`,
-  // The calls listed so far in each pass's window.
+  // What was listed so far in each pass's window: calls, or for some passes records.
   `CREATE TABLE IF NOT EXISTS gong_seen (
     pass TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -97,6 +97,12 @@ const SCHEMA = [
     pass TEXT PRIMARY KEY,
     pages INTEGER NOT NULL,
     restarts INTEGER NOT NULL
+  )`,
+  // The months whose records a pass read for good, YYYY-MM.
+  `CREATE TABLE IF NOT EXISTS gong_fixed (
+    pass TEXT NOT NULL,
+    month TEXT NOT NULL,
+    PRIMARY KEY (pass, month)
   )`,
   // Passes to run before their time; seq grows with each time one is made due.
   `CREATE TABLE IF NOT EXISTS gong_due (
@@ -366,6 +372,17 @@ export class GongStore {
         kind,
         after,
         limit,
+      )
+      .map((r) => ({ key: r.key, spec: JSON.parse(r.spec) as Spec }));
+  }
+
+  /** What those of the spaces that are known are for. */
+  specsOf(keys: string[]): { key: string; spec: Spec }[] {
+    return this.sql
+      .exec<{ key: string; spec: string }>(
+        `SELECT key, spec FROM gong_spaces
+         WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key`,
+        JSON.stringify(keys),
       )
       .map((r) => ({ key: r.key, spec: JSON.parse(r.spec) as Spec }));
   }
@@ -691,6 +708,24 @@ export class GongStore {
       .map((r) => r.id);
   }
 
+  /**
+   * Records of a collection the pass did not list since beginWindow. Only for collections that no
+   * other pass writes to.
+   */
+  unseenRecords(pass: string, collection: string, limit: number): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT id FROM gong_locations l
+         WHERE collection = ?
+           AND NOT EXISTS (SELECT 1 FROM gong_seen s WHERE s.pass = ? AND s.id = l.id)
+         ORDER BY id LIMIT ?`,
+        collection,
+        pass,
+        limit,
+      )
+      .map((r) => r.id);
+  }
+
   idsIn(key: string, collection: string): string[] {
     return this.sql
       .exec<{ id: string }>(
@@ -779,6 +814,14 @@ export class GongStore {
     );
   }
 
+  /** When the oldest of the calls started. */
+  oldestCall(): string | undefined {
+    const [row] = this.sql.exec<{ started: number | null }>(
+      "SELECT min(started) AS started FROM gong_calls",
+    );
+    return typeof row?.started === "number" ? new Date(row.started).toISOString() : undefined;
+  }
+
   /** The calls' content was read, and placed or found too large. */
   gotContent(ids: string[]): void {
     this.sql.exec(
@@ -819,7 +862,8 @@ export class GongStore {
     return this.count("windows");
   }
 
-  sawCalls(pass: string, ids: string[]): void {
+  /** The pass's listing has these, of calls or of records. */
+  saw(pass: string, ids: string[]): void {
     this.sql.exec(
       `INSERT INTO gong_seen (pass, id) SELECT ?, value FROM json_each(?) WHERE true
        ON CONFLICT DO NOTHING`,
@@ -902,6 +946,33 @@ export class GongStore {
 
   setBackfilledTo(iso: string): void {
     this.setCounter("backfilledTo", msOf(iso));
+  }
+
+  /** The pass wrote every record of the month, and it will not change. */
+  fixMonth(pass: string, month: string): void {
+    this.sql.exec(
+      "INSERT INTO gong_fixed (pass, month) VALUES (?, ?) ON CONFLICT DO NOTHING",
+      pass,
+      month,
+    );
+  }
+
+  /**
+   * The months that are fixed, less those with a record, whose parent the month is, that may have
+   * been lost since: its space went missing, say.
+   */
+  fixedMonths(pass: string, collections: string[]): string[] {
+    return this.sql
+      .exec<{ month: string }>(
+        `SELECT month FROM gong_fixed f WHERE pass = ? AND NOT EXISTS (
+           SELECT 1 FROM gong_locations l
+           WHERE l.collection IN (SELECT value FROM json_each(?)) AND l.parent = f.month
+             AND l.hash IS NULL
+         ) ORDER BY month`,
+        pass,
+        JSON.stringify(collections),
+      )
+      .map((r) => r.month);
   }
 
   // ---- Passes -------------------------------------------------------------
@@ -1144,6 +1215,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   addSpaces: true,
   setReaders: true,
   spaces: true,
+  specsOf: true,
   knownSpaces: true,
   readers: true,
   beginApply: true,
@@ -1165,17 +1237,19 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   willDelete: true,
   deleted: true,
   childrenOf: true,
+  unseenRecords: true,
   idsIn: true,
   noteCalls: true,
   call: true,
   gotTranscript: true,
   noTranscript: true,
+  oldestCall: true,
   gotContent: true,
   owesContent: true,
   leavingSpace: true,
   forgetCalls: true,
   beginWindow: true,
-  sawCalls: true,
+  saw: true,
   unseenCalls: true,
   restarted: true,
   clearRestarts: true,
@@ -1185,6 +1259,8 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   setSince: true,
   backfilledTo: true,
   setBackfilledTo: true,
+  fixMonth: true,
+  fixedMonths: true,
   makeDue: true,
   due: true,
   beginTick: true,
