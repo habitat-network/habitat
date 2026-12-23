@@ -55,7 +55,10 @@ interface Window {
   page?: string;
   /** Pages listed since it began. */
   pages?: number;
-  /** Every page was listed: the calls not seen are to be asked for. */
+  /**
+   * Every page was listed: the calls not seen are to be asked for. A window that starts so is never
+   * listed: only the calls already known in it are asked for.
+   */
   listed?: boolean;
 }
 
@@ -69,7 +72,7 @@ interface Pass {
    */
   refresh?: boolean;
   /** The window after `last`, or the first; none when the pass is done. */
-  next(run: PassRun, last?: Range): Promise<Range | undefined>;
+  next(run: PassRun, last?: Range): Promise<Window | undefined>;
   /** The window was listed, and its unseen calls were settled. */
   finished?(run: PassRun, range: Range): Promise<void>;
 }
@@ -78,7 +81,7 @@ interface Pass {
 export const recentPass = (run: PassRun): Promise<Step> => step(RECENT, run);
 /** The calls of the last 30 days, checked for privacy, people and deletion. */
 export const monthPass = (run: PassRun): Promise<Step> => step(MONTH, run);
-/** Every call mirrored so far, checked the same way, newest month first. */
+/** Every call mirrored so far, checked the same way, newest month first, the oldest by id. */
 export const allPass = (run: PassRun): Promise<Step> => step(ALL, run);
 /** The calls not read yet, back to the chosen date, newest month first. */
 export const backfillPass = (run: PassRun): Promise<Step> => step(BACKFILL, run);
@@ -87,13 +90,13 @@ const RECENT: Pass = {
   name: "recent",
   content: true,
   refresh: true,
-  next: async (run, last) => (last ? undefined : lastDays(run, 2)),
+  next: async (run, last) => (last ? undefined : windowOf(await lastDays(run, 2))),
 };
 
 const MONTH: Pass = {
   name: "month",
   content: false,
-  next: async (run, last) => (last ? undefined : lastDays(run, 30)),
+  next: async (run, last) => (last ? undefined : windowOf(await lastDays(run, 30))),
 };
 
 const ALL: Pass = {
@@ -102,10 +105,14 @@ const ALL: Pass = {
   next: async ({ store, now }, last) => {
     const to = await store.backfilledTo();
     if (!to) return undefined;
-    // Calls from before that are of another Gong company, connected until lately: they are to go.
+    const floor = Date.parse(to);
+    const end = last ? Date.parse(last.from) : now;
+    if (end > floor) return windowOf(monthBefore(end, floor));
+    // Known calls from before that are of another Gong company, connected until lately, or changed
+    // their date. Listed, that time would bring in calls from before the date the admin chose.
     const oldest = (await store.firstSyncOpen()) ? undefined : await store.oldestCall();
-    const floor = Math.min(Date.parse(to), Date.parse(oldest ?? to));
-    return monthBefore(last ? Date.parse(last.from) : now, floor);
+    const known = windowOf(oldest ? rangeOf(Date.parse(oldest), end) : undefined);
+    return known && { ...known, listed: true };
   },
 };
 
@@ -115,10 +122,13 @@ const BACKFILL: Pass = {
   // From the store, not from the last window: the chosen date may have changed since.
   next: async ({ store, now }) => {
     const to = await store.backfilledTo();
-    return monthBefore(to ? Date.parse(to) : now, Date.parse(await store.since()));
+    const since = Date.parse(await store.since());
+    return windowOf(monthBefore(to ? Date.parse(to) : now, since));
   },
   finished: ({ store }, range) => store.setBackfilledTo(range.from),
 };
+
+const windowOf = (range?: Range): Window | undefined => range && { range };
 
 /** The time from `from` to `to`; none if it is empty. */
 function rangeOf(from: number, to: number): Range | undefined {
@@ -148,9 +158,9 @@ async function lastDays({ store, now }: PassRun, days: number): Promise<Range | 
 async function step(pass: Pass, run: PassRun): Promise<Step> {
   let at = run.cursor as Window | undefined;
   if (!at) {
-    const range = await pass.next(run);
-    if (!range) return { done: true };
-    at = { range, withoutContent: await startsWithoutContent(pass, run) };
+    const first = await pass.next(run);
+    if (!first) return { done: true };
+    at = { ...first, withoutContent: await startsWithoutContent(pass, run) };
   }
   return at.listed ? settleUnseen(pass, run, at) : listPage(pass, run, at);
 }
@@ -219,7 +229,8 @@ export const isBadRequest = (err: unknown) =>
 async function settleUnseen(pass: Pass, run: PassRun, at: Window): Promise<Step> {
   const { store, client } = run;
   const { range } = at;
-  const unseen = (await store.unseenCalls(pass.name, range, at.begun!)).slice(0, UNSEEN);
+  const begun = at.begun ?? (await store.beginWindow(pass.name));
+  const unseen = (await store.unseenCalls(pass.name, range, begun)).slice(0, UNSEEN);
   if (unseen.length > 0) {
     const found = await client.callsById(unseen, false);
     const has = new Set(idsOf(found));
@@ -229,12 +240,12 @@ async function settleUnseen(pass: Pass, run: PassRun, at: Window): Promise<Step>
     await mirror(pass, run, range, found, false);
     await store.saw(pass.name, idsOf(found));
     // Perhaps there are more.
-    return { cursor: at };
+    return { cursor: { ...at, begun } satisfies Window };
   }
   await store.clearRestarts(pass.name);
   await pass.finished?.(run, range);
   const next = await pass.next(run, range);
-  return next ? { cursor: { range: next } satisfies Window } : { done: true };
+  return next ? { cursor: next } : { done: true };
 }
 
 /**

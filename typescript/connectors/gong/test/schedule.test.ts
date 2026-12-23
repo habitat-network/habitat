@@ -1266,6 +1266,17 @@ describe("a connection to another Gong company", () => {
     expect(t.ids("call").filter((id) => id.startsWith("a"))).toEqual([]);
   }, 60_000);
 
+  it("brings none of its own calls from before the date now chosen", async () => {
+    const t = connected();
+    await t.cron(6 * HOUR);
+    t.store.setSince(iso(-30 * DAY));
+    t.switchTo("b");
+    t.wait(HOUR);
+    await t.cron(2 * DAY);
+    expect(t.store.status().firstSyncDone).toBe(true);
+    expect(t.ids("call").sort()).toEqual(["b1", "b11", "b21"]);
+  }, 60_000);
+
   it.each(["fails", "has no users"])("is not seen in an answer that %s", async (how) => {
     const t = connected();
     await t.cron(6 * HOUR);

@@ -227,7 +227,9 @@ that is more than 6 hours ago. Beyond them:
 connection is another company's. The connector then forgets what it learned of
 the first one, and its first sync begins anew, back to the same date. The first
 company's readers go with that pass over users, its calls once the passes find
-them gone. Statistics of its users stay, read by nobody, as those of a
+them gone. For those from before the chosen date, the pass over every call asks
+by id, 100 a request: it lists nothing from before that date, so no call from
+then is brought in. Statistics of its users stay, read by nobody, as those of a
 deactivated user do. An answer without users or workspaces changes nothing of
 this. Links of its users to members stay too, and give nothing: the new
 company's users have other ids.
