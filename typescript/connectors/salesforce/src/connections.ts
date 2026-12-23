@@ -10,7 +10,7 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import { REFUSED_MS } from "./progress.ts";
-import { halts, isOver, pauseFor, queueApply, reasonOf, type Run } from "./run.ts";
+import { halts, isOver, pauseFor, queueApply, reasonOf, toldToWait, type Run } from "./run.ts";
 import { SALESFORCE_PROVIDER, SalesforceClient, SessionRefused } from "./source.ts";
 
 /** Those that members shared and that work. */
@@ -57,9 +57,19 @@ export async function hasEnded(run: Run, slot: number, err: unknown): Promise<bo
  */
 export async function refreshConnections(run: Run, sources: SharedSources): Promise<void> {
   const { store } = run;
+  let all: UsableConnection[];
   try {
-    const live = memberConnections(await sources.connections());
-    await store.resume("notAuthorized");
+    all = await sources.connections();
+  } catch (err) {
+    // Without them nobody is listed, and that is no fault of any connection.
+    await pauseFor(run, err);
+    if (!(await store.paused()).includes("notAuthorized")) await store.pause("pear");
+    throw err;
+  }
+  await store.resume("notAuthorized");
+  await store.resume("pear");
+  try {
+    const live = memberConnections(all);
     const links = live.map(({ id, member, account }) => ({ id, member, account }));
     const due = await store.syncLinks(links);
     await applyOwed(run);
@@ -71,8 +81,11 @@ export async function refreshConnections(run: Run, sources: SharedSources): Prom
         const about = await client(id).me();
         await store.learned(slot, about);
         tried.add(about.org);
-        await nameOrg(run, client(id), about.org);
+        // Its slot can be another now.
+        const now = (await store.connections()).find((c) => c.id === id)!.slot;
+        await nameOrg(run, now, client(id), about.org);
       } catch (err) {
+        if (await toldToWait(run, slot, err)) continue;
         if (halts(err)) throw err;
         if (await hasEnded(run, slot, err)) continue;
         // Asked again as one that ended is: later and later.
@@ -82,11 +95,12 @@ export async function refreshConnections(run: Run, sources: SharedSources): Prom
     }
     // One of the org's connections is enough to learn a name that could not be read before.
     const named = new Set((await store.orgNames()).map((o) => o.id));
-    for (const { id, org } of await store.connections()) {
-      if (org === undefined || named.has(org) || tried.has(org)) continue;
+    const aside = await store.aside();
+    for (const { slot, id, org } of await store.connections()) {
+      if (org === undefined || named.has(org) || tried.has(org) || aside.includes(slot)) continue;
       if (!run.more() || isOver(run)) break;
       tried.add(org);
-      await nameOrg(run, client(id), org);
+      await nameOrg(run, slot, client(id), org);
     }
   } catch (err) {
     await pauseFor(run, err);
@@ -97,10 +111,17 @@ export async function refreshConnections(run: Run, sources: SharedSources): Prom
 }
 
 /** Only the page shows it, so that it cannot be read holds nothing up. */
-async function nameOrg(run: Run, client: SalesforceClient, org: string): Promise<void> {
+async function nameOrg(
+  run: Run,
+  slot: number,
+  client: SalesforceClient,
+  org: string,
+): Promise<void> {
   try {
     await run.store.setOrgName(org, await client.orgName());
+    await run.store.unlimited(slot);
   } catch (err) {
+    if (await toldToWait(run, slot, err)) return;
     if (halts(err)) throw err;
     console.warn("salesforce connector: could not read the org's name", { code: reasonOf(err) });
   }

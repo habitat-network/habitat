@@ -120,9 +120,10 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
    */
   async function tick(ctx: GroupContext<"content">): Promise<void> {
     let limited: RetryAfter | undefined;
-    const { run, refresh } = newRun(ctx, () => !limited);
+    let resting = false;
+    const { run, refresh } = newRun(ctx, () => !limited && !resting);
     const { store } = run;
-    /** At Salesforce's limit, the other objects still take away what people lost. */
+    /** While the whole org waits, the other objects still take away what people lost. */
     const step = async (work: () => Promise<unknown>) => {
       try {
         await work();
@@ -134,6 +135,7 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
     };
     try {
       await step(refresh);
+      resting = await store.resting();
       const last = await store.round();
       const isOld = !last || (last.finishedAt !== undefined && now() - last.startedAt >= ROUND_MS);
       if (isOld && (await store.org()) !== undefined) await store.beginRound();

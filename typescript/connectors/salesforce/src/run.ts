@@ -14,7 +14,7 @@ import {
 
 import { NS } from "./objects.ts";
 import type { Space } from "./plan.ts";
-import { LimitReached, type SalesforceClient } from "./source.ts";
+import type { SalesforceClient } from "./source.ts";
 import type { AsyncSalesforceStore } from "./store-rpc.ts";
 
 export const RECORDS_SPACE_TYPE = `${NS}.records`;
@@ -82,8 +82,8 @@ export async function queueApply(ctx: GroupContext, keys: string[]): Promise<voi
 }
 
 /**
- * Whether nothing more should be asked: a limit is reached, or the group's session may use none of
- * the connections.
+ * Whether nothing more should be asked: the whole org waits, or the group's session may use none of
+ * the connections. That one connection is told to wait does not get this far: see toldToWait.
  */
 export const halts = (err: unknown) =>
   err instanceof RetryAfter ||
@@ -96,11 +96,22 @@ export function reasonOf(err: unknown): string {
 }
 
 /**
- * While the group may use no connection, or the org's calls are used up, nobody can be listed, and
- * the time their last listing lasts stands still. Any other error is no reason for that.
+ * Whether the error is Salesforce's limit, or that it is busy. Then nothing is asked through the
+ * connection for a while. What it says of the others is only known once they were asked too:
+ * orgWaits.
  */
+export async function toldToWait({ store }: Run, slot: number, err: unknown): Promise<boolean> {
+  if (!(err instanceof RetryAfter)) return false;
+  await store.limited(slot, err.retryAfterSeconds);
+  await store.setError(slot, reasonOf(err));
+  return true;
+}
+
+/** Whether every connection was told to wait, so that nothing more is to be asked. */
+export const orgWaits = async ({ store }: Run) => (await store.paused()).includes("limit");
+
+/** While the group may use no connection, the time that people's last listing lasts stands still. */
 export async function pauseFor(run: Run, err: unknown): Promise<void> {
-  if (err instanceof LimitReached) await run.store.pause("limit");
   if (err instanceof PearError && err.error === "NotAuthorized") {
     await run.store.pause("notAuthorized");
   }

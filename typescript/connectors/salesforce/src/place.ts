@@ -40,11 +40,13 @@ import {
   halts,
   isOver,
   MAX_RECORD_BYTES,
+  orgWaits,
   put,
   queueApply,
   RECORDS_SPACE_TYPE,
   resolveMissing,
   spaceOf,
+  toldToWait,
   type Run,
 } from "./run.ts";
 import { noAccess, SalesforceRefused, SessionRefused, type Listed } from "./source.ts";
@@ -192,6 +194,12 @@ class Placement {
     this.failedBefore = new Set(out.map(({ id, view }) => `${id} ${view}`));
     const slots = Object.fromEntries(views.map((v) => [v.hash, v.slots]));
     await this.readSpaces();
+    // These are not to be asked now. Others go on without what only they could fetch, as when that
+    // fails.
+    for (const slot of await store.aside()) {
+      this.sick.add(slot);
+      await store.fetchedNothing(slot, this.object);
+    }
     const silent = await store.silent(this.object);
     for (const { slot } of silent) this.silent.add(slot);
     const long = silent.filter(({ ms, last }) => ms >= SILENT_MS && last <= SILENT_MS);
@@ -842,7 +850,7 @@ class Placement {
   private async ask(slot: number, view: ViewRow, lists: string[][]) {
     const { object } = this;
     const { fields } = view;
-    let failure: { err: unknown } | undefined;
+    let failure: { err: unknown; ofPart: boolean } | undefined;
     const got: ({ records: Record<string, unknown>[]; tooLarge: string[] } | undefined)[] = [];
     try {
       const parts = lists.map((ids) => ({ kind: "fetch" as const, object, fields, ids }));
@@ -851,18 +859,19 @@ class Placement {
         got.push(isFetch ? answer : undefined);
         if (isFetch) continue;
         const err = "error" in answer ? answer.error : new Error("salesforce: not a fetch's answer");
-        failure ??= { err };
+        failure ??= { err, ofPart: true };
       }
     } catch (err) {
-      failure = { err };
+      failure = { err, ofPart: false };
     }
     const first = got.findIndex((answer) => answer);
     if (first >= 0) {
+      if (!this.fetched.has(slot)) await this.run.store.unlimited(slot);
       this.fetched.set(slot, lists[first]![0]!);
       if (this.silent.delete(slot)) await this.run.store.fetched(slot, object);
       await this.answered(slot);
     }
-    if (failure) await this.fetchFailed(slot, failure.err);
+    if (failure) await this.fetchFailed(slot, failure);
     return got;
   }
 
@@ -871,8 +880,14 @@ class Placement {
     if (this.refused.delete(slot)) await this.run.store.worked(slot);
   }
 
-  private async fetchFailed(slot: number, err: unknown): Promise<void> {
-    if (halts(err)) return this.fail(err);
+  private async fetchFailed(
+    slot: number,
+    { err, ofPart }: { err: unknown; ofPart: boolean },
+  ): Promise<void> {
+    // That one part of a call was too busy says nothing of the connection.
+    if (!ofPart && (await this.waits(slot, err))) return;
+    if (!ofPart && halts(err)) return this.fail(err);
+    if (!(err instanceof PearError)) await this.run.store.unlimited(slot);
     this.failure = err;
     if (err instanceof SessionRefused) {
       if ((await this.run.store.refused(slot)) >= REFUSED_MS) return this.loseConnection(slot);
@@ -890,6 +905,15 @@ class Placement {
       this.warnOfFetch();
     }
     if (!this.stopped) await this.failed(slot);
+  }
+
+  /** Whether it was told to wait. That stops the placement only when all others were too. */
+  private async waits(slot: number, err: unknown): Promise<boolean> {
+    if (!(await toldToWait(this.run, slot, err))) return false;
+    this.failure = err;
+    if (await orgWaits(this.run)) this.fail(err);
+    else await this.giveUp(slot);
+    return true;
   }
 
   /** Whoever failed last is asked last. */
@@ -947,7 +971,7 @@ class Placement {
       await this.answered(slot);
       return noAccess(answer);
     } catch (err) {
-      if (halts(err)) this.fail(err);
+      if (!(await this.waits(slot, err)) && halts(err)) this.fail(err);
       return noAccess(err);
     }
   }

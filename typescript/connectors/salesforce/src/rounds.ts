@@ -19,9 +19,19 @@ import { applyOwed, hasEnded, matchUsers } from "./connections.ts";
 import { viewOf, type Describe } from "./objects.ts";
 import { placeObject } from "./place.ts";
 import type { Turn } from "./progress.ts";
-import { batches, halts, isOver, pauseFor, reasonOf, runAll, type Run } from "./run.ts";
+import {
+  batches,
+  halts,
+  isOver,
+  orgWaits,
+  pauseFor,
+  reasonOf,
+  runAll,
+  toldToWait,
+  type Run,
+} from "./run.ts";
 import { placeSchemas } from "./schemas.ts";
-import { LimitReached, noAccess, SalesforceRefused, type PartResult } from "./source.ts";
+import { noAccess, SalesforceRefused, type PartResult } from "./source.ts";
 
 /** Users in one fetch, of which one call holds five. */
 const FETCH = 200;
@@ -31,8 +41,8 @@ const FETCHES = 5;
  * One call's worth for each of up to `parallel` connections, then what that lost, then one object
  * that is ready to be placed. True when there is nothing more to do now: the round is over, or no
  * calls are left, or what is left waits, for a connection to be asked again, say; store.round()
- * tells which. Throws when a limit is reached or no connection may be used. After a limit call it
- * with more() false: it still takes away what people lost.
+ * tells which. Throws when every connection is told to wait, or none may be used. Until one may be
+ * asked again it still takes away what people lost, and does nothing else.
  *
  * It asks run.more() before each call and looks at the time in between, but a call that began runs
  * to its end, as does a batch of placeObject's.
@@ -46,8 +56,9 @@ export async function roundStep(run: Run, parallel: number): Promise<boolean> {
   }
 }
 
-async function step(run: Run, parallel: number): Promise<boolean> {
-  const { ctx, store } = run;
+async function step(all: Run, parallel: number): Promise<boolean> {
+  const { ctx, store } = all;
+  const run = (await store.resting()) ? { ...all, more: () => false } : all;
   if (await store.expire()) await applyOwed(run);
   let asked = false;
   let limited: RetryAfter | undefined;
@@ -79,9 +90,6 @@ async function step(run: Run, parallel: number): Promise<boolean> {
 
 // ---- Asking --------------------------------------------------------------------
 
-const weight = (err: unknown) =>
-  err instanceof PearError ? 2 : err instanceof LimitReached ? 1 : 0;
-
 type Answer = { described: Record<string, Describe | Error> } | { pages: PartResult[] };
 
 /** Whether anything was asked. */
@@ -96,17 +104,16 @@ async function ask(run: Run, parallel: number): Promise<boolean> {
   }
   // What the others answered is kept, whatever one says.
   let halt: { err: unknown } | undefined;
+  let wait: RetryAfter | undefined;
   for (const { turn, answer } of calls) {
     const got = await answer;
-    if ("err" in got && halts(got.err)) {
-      // The one that says the most: that no connection may be used, then that the limit is reached.
-      if (!halt || weight(got.err) > weight(halt.err)) halt = got;
-    } else {
-      await take(run, turn, got);
-    }
+    if ("err" in got && (await toldToWait(run, turn.slot, got.err))) wait = got.err as RetryAfter;
+    else if ("err" in got && halts(got.err)) halt ??= got;
+    else await take(run, turn, got);
   }
   await applyOwed(run);
   if (halt) throw halt.err;
+  if (wait && (await orgWaits(run))) throw wait;
   return calls.length > 0;
 }
 
@@ -121,14 +128,15 @@ async function take(run: Run, turn: Turn, got: Answer | { err: unknown }): Promi
   const { store } = run;
   const { slot } = turn;
   if ("err" in got) {
+    // Salesforce failed for another reason than that it is busy.
+    if (!(got.err instanceof PearError)) await store.unlimited(slot);
     if (await hasEnded(run, slot, got.err)) return;
-    // Salesforce failed for another reason than its limit.
-    if (!(got.err instanceof PearError)) await store.resume("limit");
-    const objects = "ask" in turn ? turn.ask : turn.list.map((l) => l.object);
-    for (const object of objects) await store.failListing(slot, object, reasonOf(got.err));
+    const why = reasonOf(got.err);
+    if ("ask" in turn) for (const object of turn.ask) await store.failListing(slot, object, why);
+    else for (const { object } of turn.list) await store.failPage(slot, object, why);
     return;
   }
-  await store.resume("limit");
+  await store.unlimited(slot);
   if ("described" in got) {
     for (const [object, d] of Object.entries(got.described)) {
       await takeDescribe(run, slot, object, d);
@@ -147,9 +155,13 @@ async function take(run: Run, turn: Turn, got: Answer | { err: unknown }): Promi
       await store.restartListing(slot, object, err.code);
       continue;
     }
-    await store.failListing(slot, object, reasonOf(err));
+    if (!noAccess(err)) {
+      await store.failPage(slot, object, reasonOf(err));
+      continue;
+    }
     // That they cannot use the object is believed once a describe says so too.
-    if (noAccess(err)) await store.describeSoon(slot, object);
+    await store.failListing(slot, object, reasonOf(err));
+    await store.describeSoon(slot, object);
   }
 }
 
@@ -222,6 +234,10 @@ async function readUsers(run: Run): Promise<boolean> {
     const answers = await run.client(slot).run(parts);
     read = answers.flatMap((a) => ("records" in a ? a.records : []));
   } catch (err) {
+    if (await toldToWait(run, slot, err)) {
+      if (await orgWaits(run)) throw err;
+      return true;
+    }
     if (halts(err)) throw err;
     // The next round tries again.
     await hasEnded(run, slot, err);

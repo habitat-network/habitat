@@ -107,7 +107,8 @@ describe("a round", () => {
     const ids = records(bed, 6, "anna", "ben");
     await bed.round();
     for (const i of [0, 5]) bed.share(ids[i]!, "ben", false);
-    bed.sf.failNext(bed.user("ben"), listing(ids[2]), 500);
+    // It is asked for once more.
+    for (const _ of [1, 2]) bed.sf.failNext(bed.user("ben"), listing(ids[2]), 500);
     await bed.round();
     expect(reads(bed, "ben", ids)).toEqual([1, 2, 3, 4, 5]);
     expect(bed.store.progress.listingErrors()).toEqual([
@@ -117,6 +118,19 @@ describe("a round", () => {
     expect(reads(bed, "ben", ids)).toEqual([1, 2, 3, 4]);
     expect(bed.store.progress.listingErrors()).toEqual([]);
     expectSound(bed);
+  });
+
+  it("goes on where it was when one page did not come", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 6, "anna", "ben");
+    await bed.round();
+    for (const i of [0, 5]) bed.share(ids[i]!, "ben", false);
+    bed.sf.failNext(bed.user("ben"), listing(ids[2]), 500);
+    bed.sf.requests.length = 0;
+    await bed.round();
+    expect(reads(bed, "ben", ids)).toEqual([1, 2, 3, 4]);
+    expect(soql(bed).filter((q) => q.includes(listing()))).toHaveLength(2);
+    expect(bed.store.progress.listingErrors()).toEqual([]);
   });
 
   it("deletes a record deleted in Salesforce, and changes no space's readers", async () => {
@@ -292,7 +306,7 @@ describe("a step", () => {
     expect(bed.sf.requests.map((r) => r.user)).toEqual([bed.user("anna"), bed.user("ben")]);
   });
 
-  it("goes on taking away what was lost when Salesforce's limit is reached", async () => {
+  it("goes on taking away what was lost though the others are told to wait", async () => {
     const bed = setup("anna", "ben");
     const ids = records(bed, 4, "anna", "ben");
     await bed.round();
@@ -300,12 +314,12 @@ describe("a step", () => {
     await begin(bed);
     await step(bed);
     bed.sf.failNext(bed.user("ben"), "POST", 403, LIMIT);
-    await expect(step(bed)).rejects.toMatchObject({ name: "RateLimited" });
+    expect(await step(bed)).toBe(false);
     await bed.drain();
     expect(reads(bed, "anna", ids)).toEqual([1, 2, 3]);
-    // His copy was the same one, and there is no call to write him another.
+    // Ben's copy was the same one, and only he could fetch him another.
     expect(reads(bed, "ben", ids)).toEqual([1, 2, 3]);
-    bed.clock += MINUTE;
+    bed.clock += 15 * MINUTE;
     await bed.settle();
     expect(reads(bed, "ben", ids)).toEqual([0, 1, 2, 3]);
   });
@@ -500,12 +514,81 @@ describe("a connection", () => {
   });
 });
 
+describe("a view that changed", () => {
+  it("is listed first also when its fields were gained, so nobody reads what they lost", async () => {
+    for (const all of [false, true]) {
+      const bed = setup("anna", "ben");
+      const less = all ? ["anna", "ben"] : ["ben"];
+      for (const name of less) bed.sf.hideField(OPP, "Amount", bed.user(name));
+      const ids = records(bed, 6, "anna", "ben");
+      await bed.round();
+      for (const name of less) bed.sf.hideField(OPP, "Amount", bed.user(name), false);
+      // Anna's loss is on the first page, ben's on the last.
+      bed.share(ids[0]!, "anna", false);
+      bed.share(ids[5]!, "ben", false);
+      await begin(bed);
+      const leaks: string[] = [];
+      bed.crashAfter = (what) => {
+        if (bed.reads("ben", ids[5]!).some((v) => "Amount" in v)) leaks.push(what);
+        return false;
+      };
+      while (!(await step(bed, {}, 3))) await bed.drain();
+      await bed.drain();
+      expect(leaks, `${less} gained it`).toEqual([]);
+      expect(reads(bed, "ben", ids)).toEqual([0, 1, 2, 3, 4]);
+    }
+  });
+
+  it("lets others lose what they lost meanwhile, and nothing is written", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 6, "anna", "ben");
+    await bed.round();
+    bed.sf.hideField(OPP, "Amount", bed.user("ben"));
+    bed.share(ids[0]!, "anna", false);
+    bed.share(ids[5]!, "ben", false);
+    await begin(bed);
+    await step(bed);
+    await bed.drain();
+    // The first pages: anna's says what she lost, ben's is not the last.
+    await step(bed);
+    await bed.drain();
+    expect(bed.store.progress.held()).toEqual([OPP]);
+    expect(reads(bed, "anna", ids)).not.toContain(0);
+    expect(pearLog(bed).filter((what) => what === "putRecords")).toHaveLength(1);
+    expect(bed.reads("ben", ids[5]!)).toEqual([]);
+    await bed.steps();
+    await bed.settle();
+    expect([reads(bed, "anna", ids), reads(bed, "ben", ids)]).toEqual([
+      [1, 2, 3, 4, 5],
+      [0, 1, 2, 3, 4],
+    ]);
+  });
+
+  it("is not described for ever when that fails after others gained the same", async () => {
+    const bed = setup("anna", "ben", "cat");
+    const ids = records(bed, 2, "anna", "ben", "cat");
+    for (const n of ["anna", "ben", "cat"]) bed.sf.hideField(OPP, "Amount", bed.user(n));
+    await bed.round();
+    for (const n of ["anna", "ben"]) bed.sf.hideField(OPP, "Amount", bed.user(n), false);
+    await begin(bed);
+    await step(bed);
+    bed.shared("anna", "ben");
+    await refreshConnections(bed.run(), bed.sources);
+    bed.trouble.set("anna", { match: /composite/, status: 500, code: "UNKNOWN_EXCEPTION" });
+    await bed.steps();
+    await bed.settle();
+    expect(bed.troubled.length).toBeLessThan(5);
+    expect(bed.reads("ben", ids[0]!)).toMatchObject([{ Amount: "0" }]);
+    expect(bed.reads("anna", ids[0]!)).toHaveLength(1);
+  });
+});
+
 describe("the last known readers", () => {
   /** Ben's listings fail from now on; a round each hour. */
   async function failing(bed: Bed, hours: number) {
     for (let h = 0; h < hours; h++) {
       bed.clock += HOUR;
-      bed.sf.failNext(bed.user("ben"), listing(), 500);
+      for (const _ of [1, 2]) bed.sf.failNext(bed.user("ben"), listing(), 500);
       await refreshConnections(bed.run(), bed.sources);
       bed.store.progress.beginRound();
       await bed.steps();
@@ -559,18 +642,9 @@ describe("the last known readers", () => {
     expect(bed.store.progress.paused()).toEqual(["limit"]);
     await bed.drain();
     expect(reads(bed, "ben", ids)).toEqual([0, 1, 2]);
-    // Salesforce only being down is another matter.
-    await step(bed);
+    // One answer is enough.
+    await step(bed, {}, 1);
     expect(bed.store.progress.paused()).toEqual([]);
-    for (let h = 0; h < 25; h++) {
-      for (const name of ["anna", "ben"]) bed.sf.failNext(bed.user(name), "POST", 503);
-      await step(bed).catch(() => {});
-      bed.sf["faults"].length = 0;
-      bed.clock += HOUR;
-    }
-    await step(bed, { more: () => false });
-    await bed.drain();
-    expect(reads(bed, "ben", ids)).toEqual([]);
   });
 });
 

@@ -38,10 +38,17 @@ const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["org", "objects", "connections", "views", "describe", "toCheck", "lots", "inLot"] as const),
   ...(["mustLeave", "spaces", "schemaSpaces", "unusedSchemaSpaces", "toApply"] as const),
   ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "leftOut", "others"] as const),
-  ...(["silent", "current", "ready", "paused", "round", "orgNames", "held"] as const),
+  ...(["silent", "current", "ready", "paused", "round", "orgNames", "held", "aside", "resting"] as const),
   ...(["nextPlacing", "lossesToPlace", "listingErrors", "placingErrors"] as const),
   ...(["usersToRead", "people"] as const),
 ]);
+
+export interface Trouble {
+  match: RegExp;
+  status: number;
+  code: string;
+  headers?: Record<string, string>;
+}
 
 export class Crash extends Error {}
 
@@ -72,6 +79,10 @@ export class Bed {
   readonly elsewhere = new Map<string, FakeSalesforce>();
   /** Who signed in as someone else: the user's name. */
   readonly signedInAs = new Map<string, string>();
+  /** By member: what their connection answers to these paths, for as long as it is here. */
+  readonly trouble = new Map<string, Trouble>();
+  /** Requests answered so, as "<member> <path>". */
+  readonly troubled: string[] = [];
   /** What pear says instead of listing the connections. */
   refusal?: Error;
   readonly sources: SharedSources = {
@@ -174,6 +185,12 @@ export class Bed {
     return async (path, init) => {
       if (this.refusal) throw this.refusal;
       if (this.signedOut.has(name)) throw new ConnectionUnavailable("not active");
+      const t = this.trouble.get(name);
+      if (t?.match.test(path)) {
+        this.troubled.push(`${name} ${path}`);
+        const body = JSON.stringify([{ errorCode: t.code, message: "by the test" }]);
+        return new Response(body, { status: t.status, headers: t.headers });
+      }
       return own(path, init);
     };
   }
@@ -274,6 +291,18 @@ export class Bed {
     this.sql.exec("UPDATE sf_listings SET ask = 0, state = 'done'");
     this.sql.exec("UPDATE sf_placings SET fresh = NULL");
     this.store.progress.endRound();
+  }
+
+  /** One tick, and all messages after it, some time later. What it threw, if anything. */
+  async tick(later = 0): Promise<Error | undefined> {
+    this.clock += later;
+    const ctx = this.hooked(this.h.context("content"));
+    const err = await this.connector.handleContent(ctx, { t: "tick" }).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    await this.drain();
+    return err;
   }
 
   // ---- What rounds and polling do, by hand ---------------------------------

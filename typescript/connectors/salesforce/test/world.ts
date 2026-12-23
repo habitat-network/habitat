@@ -427,8 +427,9 @@ export class World {
     const one = this.waiting.splice(this.r.below(this.waiting.length || 1), 1);
     for (const go of one) go();
     await new Promise((next) => setImmediate(next));
-    // Only what is logged changes anything.
-    if (this.bed.log.length !== before) this.check(at);
+    // What people read, and what the store says of it, changes in no other call.
+    const calls = this.bed.log.slice(before);
+    if (calls.some((what) => /^pear\.|^store\.applied/.test(what))) this.check(at);
     return one.length > 0;
   }
 

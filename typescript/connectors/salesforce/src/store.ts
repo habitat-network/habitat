@@ -439,10 +439,21 @@ export class SalesforceStore {
     this.progress.ended(slot);
   }
 
-  /** Every live connection, by slot. */
+  /**
+   * Every live connection, by slot. One of each member counts, the oldest; but of those that ended
+   * and did not work since, only when there is no better, and then the one that did so least often.
+   */
   connections(): ConnectionRow[] {
     const org = this.org();
-    const counted = new Set<Did>();
+    const best = new Map<unknown, unknown>(
+      this.sql
+        .exec<{ member: Did; slot: number }>(
+          `SELECT c.member, c.slot FROM sf_connections c LEFT JOIN sf_links l ON l.slot = c.slot
+           WHERE c.org = ? ORDER BY IFNULL(l.tries, 0) DESC, c.slot DESC`,
+          org ?? null,
+        )
+        .map((c) => [c.member, c.slot]),
+    );
     return this.sql
       .exec<Record<string, unknown>>(
         `SELECT slot, id, member, org, user, email, name, error, failed, refused
@@ -450,9 +461,7 @@ export class SalesforceStore {
       )
       .map((row) => {
         const c = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== null));
-        const { member } = c as unknown as ConnectionRow;
-        const counts = org !== undefined && c.org === org && !counted.has(member);
-        if (counts) counted.add(member);
+        const counts = best.get(c.member) === c.slot;
         return { ...(c as unknown as ConnectionRow), counts };
       });
   }

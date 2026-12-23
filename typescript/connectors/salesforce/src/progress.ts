@@ -9,8 +9,11 @@
 // and is then worked on whether or not there is a round. A listing goes by id, and its cursor is the
 // last id it saw.
 //
-// The 24 hours that readers last are counted on a clock of our own, which stands still in a pause:
-// `completed` and `fresh` are times on it. Everything else is on the real one.
+// The 24 hours that readers last are counted on a clock of our own: `completed` and `fresh` are times
+// on it. It counts only while the connector runs and pear answers, and stands still in a pause, so
+// that an outage of ours, or of the whole org, takes nothing from anyone. One connection that fails
+// is no reason for that: its member could keep what they read by it. Everything else is on the real
+// clock.
 
 import type { Did, Sql } from "@habitat-network/connector-sdk";
 
@@ -24,10 +27,11 @@ const FIRST = 1;
 const AT_ONCE = 2;
 
 const SCHEMA = [
+  // Our clock: it says `time`, and did at `seen`.
   `CREATE TABLE IF NOT EXISTS sf_clock (
     id INTEGER PRIMARY KEY,
-    stood INTEGER NOT NULL,
-    since INTEGER
+    time INTEGER NOT NULL,
+    seen INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sf_pauses (reason TEXT PRIMARY KEY)`,
   // The last round. number: goes up with each.
@@ -39,19 +43,22 @@ const SCHEMA = [
   )`,
   // account: the one it signed in as, by pear. known: whether Salesforce was asked since whose it is;
   // until then nothing else is asked through it. until: when it may be asked again, after it ended or
-  // its session was refused; tries: how often it ended since it last worked. turn: when it was last
-  // its turn, on a counter.
+  // its session was refused, or it was told to wait; tries: how often it ended since it last worked.
+  // limited: 1 from when Salesforce told it to wait until it answers it something else. turn: when it
+  // was last its turn, on a counter.
   `CREATE TABLE IF NOT EXISTS sf_links (
     slot INTEGER PRIMARY KEY,
     account TEXT,
     known INTEGER NOT NULL DEFAULT 0,
     until INTEGER,
     tries INTEGER NOT NULL DEFAULT 0,
+    limited INTEGER NOT NULL DEFAULT 0,
     turn INTEGER NOT NULL DEFAULT 0
   )`,
   // ask: 1 when it is to be described. state: 'list', 'done' or 'failed', which is of this round.
   // after: the last id listed, at `moved`. completed: when it was last listed to its end; for one
-  // that never was, when the object was first seen.
+  // that never was, when the object was first seen. failed: 1 when the last page asked for did not
+  // come. changed: when its view last did.
   // soon: 1 when it is to be described as a fetch failed; idle: 1 when the last one such had nothing
   // new; again: when the next one such may be, if one is wanted.
   // gained: the view it has now, as JSON, while it still reads the one it had, which has fewer
@@ -64,7 +71,9 @@ const SCHEMA = [
     after TEXT,
     moved INTEGER,
     restarted INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
     urgent INTEGER NOT NULL DEFAULT 0,
+    changed INTEGER,
     completed INTEGER,
     described INTEGER,
     soon INTEGER NOT NULL DEFAULT 0,
@@ -114,6 +123,20 @@ const READERS_LAST_MS = 24 * HOUR;
 const CURSOR_LASTS_MS = 6 * HOUR;
 /** A listing holds what others gained back for so long at most. */
 const GAINS_WAIT_MS = 12 * HOUR;
+/**
+ * The placing of an object waits for the listing of a changed view for as long at most, and for less
+ * while its connection cannot be asked: the others' access is not to hang on it.
+ */
+const HOLD_MS = 12 * HOUR;
+const HOLD_ASIDE_MS = HOUR;
+/**
+ * What our clock counts at most of the time between two answers of pear: a longer one is an outage,
+ * of it or of the connector. Not nothing, or ticks an hour and a minute apart would stop it.
+ */
+const GAP_MS = HOUR;
+/** What a connection that is told to wait waits at least, and at most, whatever it is told. */
+const WAIT_LEAST_MS = MINUTE;
+const WAIT_MOST_MS = HOUR;
 /** Before an object whose placing did not finish is tried again. Readers may be applied by then. */
 const PLACE_AGAIN_MS = MINUTE;
 /** A connection that ended is asked again at once, then after this, and twice as long each time. */
@@ -127,8 +150,11 @@ const DESCRIBE_AGAIN_MS = 15 * MINUTE;
  */
 export const REFUSED_MS = 5 * MINUTE;
 
-/** Why readers do not grow old for now. */
-export type Pause = "notAuthorized" | "limit";
+/**
+ * Why readers do not grow old for now: pear lets us use no connection, or does not answer, or every
+ * connection is told to wait.
+ */
+export type Pause = "notAuthorized" | "pear" | "limit";
 
 export type Turn =
   | { slot: number; ask: string[] }
@@ -152,6 +178,7 @@ interface Row {
   after: string | null;
   moved: number | null;
   restarted: number;
+  failed: number;
   urgent: number;
   described: number | null;
   soon: number;
@@ -168,8 +195,8 @@ type Placing = {
   error: string | null;
 };
 
-const ROW = `object, slot, ask, state, after, moved, restarted, urgent, described, soon, idle, again,
-  gained, alone`;
+const ROW = `object, slot, ask, state, after, moved, restarted, failed, urgent, described, soon,
+  idle, again, gained, alone`;
 
 /** Whether it has all of these fields, and more. */
 const hasMore = (now: View, had: View) =>
@@ -189,19 +216,14 @@ export class SalesforceProgress {
 
   /** Readers do not grow old until every reason to pause is over. */
   pause(reason: Pause): void {
+    this.count();
     this.sql.exec("INSERT OR IGNORE INTO sf_pauses (reason) VALUES (?)", reason);
-    this.sql.exec(
-      `INSERT INTO sf_clock (id, stood, since) VALUES (1, 0, ?)
-       ON CONFLICT (id) DO UPDATE SET since = IFNULL(since, excluded.since)`,
-      this.store.now(),
-    );
   }
 
   resume(reason: Pause): void {
     if (!this.paused().includes(reason)) return;
+    this.count();
     this.sql.exec("DELETE FROM sf_pauses WHERE reason = ?", reason);
-    if (this.paused().length > 0) return;
-    this.sql.exec("UPDATE sf_clock SET stood = stood + ? - since, since = NULL", this.store.now());
   }
 
   paused(): Pause[] {
@@ -210,12 +232,22 @@ export class SalesforceProgress {
       .map((r) => r.reason);
   }
 
-  /** The time without the pauses. */
+  /** Our clock. It goes on only in count(). */
   private active(): number {
-    const [c] = this.sql.exec<{ stood: number; since: number | null }>(
-      "SELECT stood, since FROM sf_clock",
+    return this.sql.exec<{ time: number }>("SELECT time FROM sf_clock")[0]?.time ?? 0;
+  }
+
+  /** Counts the time since the last call, but not in a pause, and little of an outage. */
+  private count(): void {
+    const now = this.store.now();
+    const [c] = this.sql.exec<{ seen: number }>("SELECT seen FROM sf_clock");
+    const ms = Math.min(Math.max(now - (c?.seen ?? now), 0), GAP_MS);
+    this.sql.exec(
+      `INSERT INTO sf_clock (id, time, seen) VALUES (1, 0, ?)
+       ON CONFLICT (id) DO UPDATE SET time = time + ?, seen = excluded.seen`,
+      now,
+      this.paused().length === 0 ? ms : 0,
     );
-    return (c?.since ?? this.store.now()) - (c?.stood ?? 0);
   }
 
   /**
@@ -238,9 +270,10 @@ export class SalesforceProgress {
   /**
    * The connections there are now, oldest first. Returns those to be asked whose they are: new ones,
    * those that ended, once their wait is over, and those that signed in as another account, which
-   * read nothing from now on.
+   * read nothing from now on. That pear said which there are is what our clock goes by.
    */
   syncLinks(live: { id: string; member: Did; account?: string }[]): { slot: number; id: string }[] {
+    this.count();
     const rows = this.store.syncConnections(live.map(({ id, member }) => ({ id, member })));
     const accounts = new Map(live.map((c) => [`${c.id} ${c.member}`, c.account ?? null]));
     for (const { slot, id, member } of rows) {
@@ -257,6 +290,7 @@ export class SalesforceProgress {
     }
     // One may count now that did not, as its member's older one is gone.
     this.fill();
+    this.checkLimit();
     const due = this.sql.exec<{ slot: number }>(
       "SELECT slot FROM sf_links WHERE known = 0 AND (until IS NULL OR until <= ?) ORDER BY slot",
       this.store.now(),
@@ -287,6 +321,7 @@ export class SalesforceProgress {
     );
     this.store.setError(now.slot, null);
     this.fill();
+    this.checkLimit();
     return now.slot;
   }
 
@@ -297,6 +332,46 @@ export class SalesforceProgress {
       this.store.now() + REFUSED_MS,
       slot,
     );
+  }
+
+  /**
+   * Salesforce told it to wait, as the limit is reached or it is busy: it is asked nothing meanwhile,
+   * and its readers grow old. Only once every connection that could be asked was told so is it the
+   * org's trouble, and a pause.
+   */
+  limited(slot: number, seconds: number): void {
+    // A retry time can say anything, also nothing (NaN).
+    const wait = Math.min(Math.max(seconds * 1000 || 0, WAIT_LEAST_MS), WAIT_MOST_MS);
+    this.sql.exec(
+      "UPDATE sf_links SET limited = 1, until = ? WHERE slot = ?",
+      this.store.now() + wait,
+      slot,
+    );
+    this.checkLimit();
+  }
+
+  /** Salesforce answered it something else, be it an error. */
+  unlimited(slot: number): void {
+    const was = this.sql.exec("SELECT 1 FROM sf_links WHERE slot = ? AND limited = 1", slot);
+    if (was.length === 0) return;
+    this.sql.exec("UPDATE sf_links SET limited = 0, until = NULL WHERE slot = ?", slot);
+    this.store.setError(slot, null);
+    this.checkLimit();
+  }
+
+  /** The connections that are not to be asked anything now. */
+  aside(): number[] {
+    return this.sql
+      .exec<{ slot: number }>(
+        "SELECT slot FROM sf_links WHERE until > ? ORDER BY slot",
+        this.store.now(),
+      )
+      .map((l) => l.slot);
+  }
+
+  /** Whether the whole org waits, so that there is nobody to ask now. */
+  resting(): boolean {
+    return this.paused().includes("limit") && this.ready().size === 0;
   }
 
   /** The org's name, for the page. */
@@ -317,7 +392,10 @@ export class SalesforceProgress {
 
   // ---- Rounds ---------------------------------------------------------------
 
-  /** Everything is described and listed again, from the start. */
+  /**
+   * Everything is described and listed again. A listing that is under way goes on, as its connection
+   * may be one that is told to wait again and again: it would never come to the end.
+   */
   beginRound(): void {
     this.sql.exec(
       `INSERT INTO sf_round (id, number, started) VALUES (1, 1, ?)
@@ -326,8 +404,8 @@ export class SalesforceProgress {
       this.store.now(),
     );
     this.sql.exec(
-      `UPDATE sf_listings SET ask = 1, state = 'list', after = NULL, moved = NULL, restarted = 0,
-         again = NULL, error = NULL`,
+      `UPDATE sf_listings SET ask = 1, state = 'list', restarted = 0, failed = 0, again = NULL,
+         error = NULL`,
     );
     this.fill();
   }
@@ -376,7 +454,7 @@ export class SalesforceProgress {
           isUrgent(some) - isUrgent(others) || turns.get(a)! - turns.get(b)! || a - b,
       )
       .slice(0, most);
-    return slots.map(([slot, rows]): Turn => {
+    return slots.flatMap(([slot, rows]): Turn[] => {
       this.sql.exec(
         "UPDATE sf_links SET turn = (SELECT MAX(turn) + 1 FROM sf_links) WHERE slot = ?",
         slot,
@@ -389,17 +467,19 @@ export class SalesforceProgress {
           chosen.indexOf(a.object) - chosen.indexOf(b.object),
       );
       const some = rows.filter((r) => r.ask === rows[0]!.ask).slice(0, PER_CALL);
-      if (rows[0]!.ask) return { slot, ask: some.map((r) => r.object) };
-      return { slot, list: some.map((r) => this.placeIn(r)) };
+      if (rows[0]!.ask) return [{ slot, ask: some.map((r) => r.object) }];
+      const list = some.flatMap((r) => this.placeIn(r) ?? []);
+      return list.length > 0 ? [{ slot, list }] : [];
     });
   }
 
-  /** Where the listing goes on. */
-  private placeIn({ object, slot, after, moved }: Row): { object: string; after?: string } {
+  /** Where the listing goes on; undefined when its place was too old twice, and it failed. */
+  private placeIn(row: Row): { object: string; after?: string } | undefined {
+    const { object, slot, after, moved } = row;
     if (after === null) return { object };
     if (this.store.now() - moved! < CURSOR_LASTS_MS) return { object, after };
-    this.update(object, slot, "after = NULL, moved = NULL");
-    return { object };
+    this.restartListing(slot, object, "nobody went on with the listing");
+    return row.restarted ? undefined : { object };
   }
 
   /**
@@ -433,6 +513,8 @@ export class SalesforceProgress {
       for (const g of all) {
         if (g.slot !== slot) this.store.setView(g.slot, object, g.view!);
         this.update(object, g.slot, "gained = NULL");
+        // Their view has another name now, and yet no setView saw it change.
+        this.viewChanged(object, g.slot, false);
       }
     } else if (!all.some((g) => g.asked)) {
       this.update(object, slot, "gained = NULL");
@@ -498,7 +580,8 @@ export class SalesforceProgress {
       this.update(
         object,
         slot,
-        "state = 'done', after = NULL, moved = NULL, urgent = 0, error = NULL, completed = ?",
+        `state = 'done', after = NULL, moved = NULL, failed = 0, urgent = 0, error = NULL,
+           completed = ?`,
         now,
       );
       this.sql.exec(
@@ -508,7 +591,7 @@ export class SalesforceProgress {
         now,
       );
     } else {
-      this.update(object, slot, "after = ?, moved = ?", last, this.store.now());
+      this.update(object, slot, "after = ?, moved = ?, failed = 0", last, this.store.now());
     }
     return lost;
   }
@@ -521,9 +604,17 @@ export class SalesforceProgress {
     const row = this.row(object, slot);
     if (!row) return;
     this.update(object, slot, "ask = 0, soon = 0, again = NULL, urgent = 0, error = ?", error);
+    // What it gained is for the next describe to say: who waits for it would ask for it on and on.
+    if (row.ask) this.update(object, slot, "gained = NULL, alone = 0");
     if (row.state === "list") {
       this.update(object, slot, "state = 'failed', after = NULL, moved = NULL");
     }
+  }
+
+  /** A page did not come. It is asked for once more: a listing can be hundreds of them. */
+  failPage(slot: number, object: string, error: string): void {
+    if (this.row(object, slot)?.failed) return this.failListing(slot, object, error);
+    this.update(object, slot, "failed = 1");
   }
 
   /** Salesforce does not know any more where the listing was. It begins anew, once in a round. */
@@ -626,16 +717,21 @@ export class SalesforceProgress {
 
   /**
    * The objects of which nothing is to be written yet, as nextPlacing says. Also while a connection
-   * is put aside, as that is over in minutes: it works again then, or ends.
+   * is put aside, but not for long.
    */
   held(): string[] {
     const counting = this.counting();
+    const aside = this.aside();
+    const now = this.store.now();
     return this.sql
-      .exec<{ object: string; slot: number }>(
-        "SELECT object, slot FROM sf_listings WHERE (ask = 1 OR state = 'list') AND urgent = ?",
+      .exec<{ object: string; slot: number; changed: number }>(
+        `SELECT object, slot, changed FROM sf_listings
+         WHERE (ask = 1 OR state = 'list') AND urgent = ?`,
         AT_ONCE,
       )
-      .flatMap((r) => (counting.includes(r.slot) ? [r.object] : []));
+      .filter((r) => counting.includes(r.slot))
+      .filter((r) => now - r.changed < (aside.includes(r.slot) ? HOLD_ASIDE_MS : HOLD_MS))
+      .map((r) => r.object);
   }
 
   placedLosses(object: string, all: boolean): void {
@@ -703,7 +799,7 @@ export class SalesforceProgress {
   ended(slot: number): void {
     const now = this.store.now();
     this.sql.exec(
-      `UPDATE sf_links SET known = 0, tries = tries + 1, until = CASE tries WHEN 0 THEN ?
+      `UPDATE sf_links SET known = 0, limited = 0, tries = tries + 1, until = CASE tries WHEN 0 THEN ?
          ELSE ? + MIN(? * (1 << MIN(tries - 1, 10)), ?) END
        WHERE slot = ?`,
       now,
@@ -719,6 +815,9 @@ export class SalesforceProgress {
       FIRST,
       slot,
     );
+    // Its member's other connection may count now.
+    this.fill();
+    this.checkLimit();
   }
 
   /** It reads nothing of the object now, so it is to describe and list all of it, as if new. */
@@ -734,7 +833,12 @@ export class SalesforceProgress {
 
   /** It has another view, or one where it had none: what it listed before says too little. */
   viewChanged(object: string, slot: number, isNew: boolean): void {
-    this.update(object, slot, "state = 'list', after = NULL, moved = NULL, restarted = 0");
+    this.update(
+      object,
+      slot,
+      "state = 'list', after = NULL, moved = NULL, restarted = 0, failed = 0, changed = ?",
+      this.store.now(),
+    );
     if (isNew) this.update(object, slot, "completed = ?", this.active());
     else this.update(object, slot, "urgent = ?", AT_ONCE);
   }
@@ -824,12 +928,23 @@ export class SalesforceProgress {
     );
   }
 
+  /** Pauses while there are connections to ask, and each was told to wait when it last was asked. */
+  private checkLimit(): void {
+    const counting = this.counting();
+    const known = this.sql
+      .exec<{ slot: number; limited: number }>("SELECT slot, limited FROM sf_links WHERE known = 1")
+      .filter((l) => counting.includes(l.slot));
+    if (known.length > 0 && known.every((l) => l.limited === 1)) this.pause("limit");
+    else this.resume("limit");
+  }
+
   /** Salesforce answered it: whatever ended it is over. */
   private worked(slot: number): void {
     this.sql.exec(
-      "UPDATE sf_links SET until = NULL, tries = 0 WHERE slot = ? AND known = 1",
+      "UPDATE sf_links SET until = NULL, tries = 0, limited = 0 WHERE slot = ? AND known = 1",
       slot,
     );
+    this.checkLimit();
     this.store.setError(slot, null);
   }
 

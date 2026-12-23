@@ -30,7 +30,14 @@ function setup(members: string[], objects = [OBJ]) {
   store.setOrg(ORG);
   share(store, ...members);
   progress.beginRound();
-  return { clock, sql, store, progress };
+  /** Time in which there were ticks, and pear answered them. */
+  const pass = (ms: number) => {
+    for (let left = ms; left > 0; left -= HOUR) {
+      clock.now += Math.min(left, HOUR);
+      share(store, ...members);
+    }
+  };
+  return { clock, sql, store, progress, pass };
 }
 
 function share(store: SalesforceStore, ...members: string[]) {
@@ -89,10 +96,49 @@ describe("whose turn it is", () => {
     see(w, 0, FULL);
     w.progress.savePage(0, OBJ, undefined, [rec(1)], false);
     w.progress.beginRound();
+    // It is to be described first.
     w.progress.savePage(0, OBJ, id(1), [], true);
     see(w, 0, FULL);
+    w.progress.restartListing(0, OBJ, "INVALID_QUERY_LOCATOR");
     w.progress.savePage(0, OBJ, id(1), [], true);
     expect(w.progress.nextTurns(1)).toEqual([{ slot: 0, list: [{ object: OBJ }] }]);
+  });
+
+  it("goes on with a listing that is under way when a round begins", () => {
+    const w = setup(["a"]);
+    see(w, 0, FULL);
+    w.progress.savePage(0, OBJ, undefined, [rec(1)], false);
+    w.progress.beginRound();
+    see(w, 0, FULL);
+    expect(w.progress.nextTurns(1)).toEqual([{ slot: 0, list: [{ object: OBJ, after: id(1) }] }]);
+  });
+
+  it("fails a listing whose place was too old twice in a round", () => {
+    const w = setup(["a"]);
+    see(w, 0, FULL);
+    for (const _ of [1, 2]) {
+      w.progress.savePage(0, OBJ, undefined, [rec(1)], false);
+      w.clock.now += 6 * HOUR;
+      w.progress.nextTurns(1);
+    }
+    expect(w.progress.listingErrors()).toHaveLength(1);
+    expect(w.progress.nextTurns(1)).toEqual([]);
+    expect(w.progress.endRound()).toBe(true);
+  });
+
+  it("asks once more for a page that did not come, and for each later one", () => {
+    const w = setup(["a"]);
+    see(w, 0, FULL);
+    w.progress.savePage(0, OBJ, undefined, [rec(1)], false);
+    w.progress.failPage(0, OBJ, "x");
+    expect(w.progress.nextTurns(1)).toEqual([{ slot: 0, list: [{ object: OBJ, after: id(1) }] }]);
+    w.progress.savePage(0, OBJ, id(1), [rec(2)], false);
+    w.progress.failPage(0, OBJ, "x");
+    expect(w.progress.nextTurns(1)).toEqual([{ slot: 0, list: [{ object: OBJ, after: id(2) }] }]);
+    expect(w.progress.listingErrors()).toEqual([]);
+    w.progress.failPage(0, OBJ, "x");
+    expect(w.progress.nextTurns(1)).toEqual([]);
+    expect(w.progress.listingErrors()).toEqual([{ slot: 0, object: OBJ, error: "x" }]);
   });
 
   it("begins a listing again once when Salesforce knows its place no more, then fails it", () => {
@@ -177,6 +223,30 @@ describe("a connection that ended", () => {
     expect(waits).toEqual([0, 15, 30, 60, 60, 60]);
   });
 
+  it("is not asked at once again when only its userinfo works", () => {
+    const w = setup(["a"]);
+    const live = [{ id: "c-a", member: did("a"), account: "a" }];
+    w.store.loseConnection(0);
+    share(w.store, "a");
+    w.store.loseConnection(0);
+    expect(w.progress.syncLinks(live)).toEqual([]);
+    w.clock.now += 15 * 60_000;
+    share(w.store, "a");
+    // It works: a later end is a first one.
+    see(w, 0, FULL);
+    w.store.loseConnection(0);
+    expect(w.progress.syncLinks(live)).toHaveLength(1);
+  });
+
+  it("lists all anew, also objects that it had no view of", () => {
+    const w = setup(["a"], [OBJ, "B"]);
+    see(w, 0, FULL);
+    see(w, 0, null, "B");
+    w.store.loseConnection(0);
+    share(w.store, "a");
+    expect(w.progress.nextTurns(1)).toEqual([{ slot: 0, ask: [OBJ, "B"] }]);
+  });
+
   it("holds nobody's gains back meanwhile", () => {
     const w = setup(["a", "b"]);
     see(w, 0, FULL);
@@ -221,7 +291,7 @@ describe("the end of an object", () => {
     let last: string | undefined;
     for (let n = 1; n <= 12; n++) {
       expect(w.progress.nextPlacing()).toBeUndefined();
-      w.clock.now += HOUR;
+      w.pass(HOUR);
       w.progress.savePage(1, OBJ, last, [rec(n)], false);
       last = id(n);
     }
@@ -295,7 +365,7 @@ describe("the last known readers", () => {
     w.progress.savePage(0, OBJ, undefined, [rec(1)], true);
     const reads = () => w.store.views(OBJ).length > 0;
     const at = (hours: number, ms = 0) => {
-      w.clock.now = START + hours * HOUR + ms;
+      w.pass(START + hours * HOUR + ms - w.clock.now);
       w.progress.expire();
       return reads();
     };
@@ -329,37 +399,37 @@ describe("the last known readers", () => {
   it("do not count a pause, whether it begins or ends before the 24 hours do", () => {
     const w = listed();
     w.at(2);
-    w.progress.pause("limit");
+    w.progress.pause("pear");
     // From before the 24 hours are over to long after.
     expect(w.at(50)).toBe(true);
-    w.progress.resume("limit");
+    w.progress.resume("pear");
     expect([w.at(50 + 22, -1), w.at(50 + 22)]).toEqual([true, false]);
   });
 
   it("do not count a pause that began before the listing ended twice", () => {
     const w = listed();
     w.at(5);
-    w.progress.pause("limit");
+    w.progress.pause("pear");
     w.at(6);
     w.progress.beginRound();
     see(w, 0, FULL);
     w.progress.savePage(0, OBJ, undefined, [rec(1)], true);
     w.at(8);
-    w.progress.resume("limit");
+    w.progress.resume("pear");
     // 24 hours, and the two that the clock stood after the listing.
     expect([w.at(32, -1), w.at(32)]).toEqual([true, false]);
   });
 
   it("count again only when no reason to pause is left, and none counts twice", () => {
     const w = listed();
-    w.progress.pause("limit");
+    w.progress.pause("pear");
     w.at(3);
     w.progress.pause("notAuthorized");
-    w.progress.pause("limit");
+    w.progress.pause("pear");
     w.at(5);
-    w.progress.resume("limit");
+    w.progress.resume("pear");
     w.at(10);
-    w.progress.resume("limit");
+    w.progress.resume("pear");
     expect(w.progress.paused()).toEqual(["notAuthorized"]);
     w.progress.resume("notAuthorized");
     expect([w.at(34, -1), w.at(34)]).toEqual([true, false]);
@@ -369,10 +439,10 @@ describe("the last known readers", () => {
     const w = setup(["a"]);
     w.clock.now += 5 * HOUR;
     see(w, 0, FULL);
-    w.clock.now += 24 * HOUR - 1;
+    w.pass(24 * HOUR - 1);
     w.progress.expire();
     expect(w.store.views(OBJ)).toHaveLength(1);
-    w.clock.now += 1;
+    w.pass(1);
     w.progress.expire();
     expect(w.store.views(OBJ)).toEqual([]);
   });
