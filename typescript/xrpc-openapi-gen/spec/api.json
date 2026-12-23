@@ -7283,6 +7283,9 @@
                         },
                         {
                           "const": "RelationNotFound"
+                        },
+                        {
+                          "const": "NotAuthorized"
                         }
                       ]
                     },
@@ -7974,6 +7977,9 @@
                         },
                         {
                           "const": "InvalidRelation"
+                        },
+                        {
+                          "const": "NotAuthorized"
                         }
                       ]
                     },
@@ -8113,6 +8119,9 @@
                         },
                         {
                           "const": "InvalidRelation"
+                        },
+                        {
+                          "const": "NotAuthorized"
                         }
                       ]
                     },
@@ -9033,6 +9042,9 @@
                         },
                         {
                           "const": "SpaceNotFound"
+                        },
+                        {
+                          "const": "NotAuthorized"
                         }
                       ]
                     },

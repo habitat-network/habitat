@@ -20,6 +20,13 @@ var (
 	// ErrDenied means the caller is authenticated but may not do what was
 	// asked (HTTP 403). It is wrapped with the reason.
 	ErrDenied = errors.New("access denied")
+	// ErrSessionRefused is the [ErrDenied] of a group session asked about a
+	// space of its own group that its token and its authorizer's current
+	// roles do not both let it act on. Whoever answers it may say so, where
+	// any other denial hides the space: it is decided the same way whether or
+	// not the space exists. What it is wrapped with may differ between the
+	// two, so only this error's own text belongs in an answer.
+	ErrSessionRefused = fmt.Errorf("%w: the group session is not allowed this", ErrDenied)
 	// ErrSpaceNotFound means the space asked about does not exist on this
 	// host or was deleted. It wraps spaces.ErrSpaceNotFound or
 	// spacepolicy.ErrSpaceDeleted, whichever it was.
