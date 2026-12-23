@@ -612,4 +612,58 @@ describe("a deletion pear refuses", () => {
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expectMirror(h, o);
   });
+
+  it("again and again holds up neither the other items nor the next stage", async () => {
+    const o = seedOrg();
+    const h = await harness(o);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    // The shared drive goes, and Projects with all in it; the drive's space
+    // and Projects' own cannot be deleted.
+    o.d.drives.delete(o.i.team!);
+    o.d.delete(o.i.projects!);
+    const stuck = [
+      space(DRIVE_SPACE_TYPE, o.i.team!),
+      space(FOLDER_SPACE_TYPE, o.i.projects!),
+    ];
+    h.pear.refused = (c) =>
+      c.method === "deleteSpace" && stuck.includes(c.space!);
+    h.enqueue("content", { t: "crawl.drives" });
+    await h.drain();
+    expect(new Set(h.deadLetters.map((m) => (m.body as DriveBody).t))).toEqual(
+      new Set(["crawl.drives", "crawl.files"]),
+    );
+    const folders = h.pear.spaceKeys(FOLDER_SPACE_TYPE);
+    expect(folders).toContain(o.i.projects!);
+    expect(folders).not.toContain(o.i.archive!);
+    expect(h.pear.spaceKeys(FILE_SPACE_TYPE)).not.toContain(o.i.secret!);
+    // Still owed: the next crawl deletes them.
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expectMirror(h, o);
+  });
+
+  it("a folder that came back since the crawl began is not deleted", async () => {
+    const o = seedOrg();
+    const h = await harness(o);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const [first, second] = [o.i.docs!, o.i.vault!].sort();
+    o.d.delete(first!);
+    o.d.delete(second!);
+    h.pear.refused = ({ method, space: s }) => {
+      if (method === "deleteSpace" && s === space(FOLDER_SPACE_TYPE, first!))
+        h.state.remember("folders", second!);
+      return false;
+    };
+    await driveConnector.handleContent(h.context("content"), {
+      t: "crawl.files",
+      kind: "folder",
+    });
+    for (let i = 0; i < 50 && h.queues.content.length; i++) await h.drain(1);
+    expect(h.pear.spaces.has(space(FOLDER_SPACE_TYPE, first!))).toBe(false);
+    expect(h.pear.spaces.has(space(FOLDER_SPACE_TYPE, second!))).toBe(true);
+  });
 });

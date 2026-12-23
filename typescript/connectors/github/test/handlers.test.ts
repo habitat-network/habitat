@@ -547,4 +547,29 @@ describe("a deletion pear refuses", () => {
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expectMirror(h, o);
   });
+
+  it("again and again holds up neither the other repositories nor the teams", async () => {
+    const o = seedOrg();
+    const h = await harness(o);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const [stuck, other] = [o.r.ops!, o.r.secret!].sort((a, b) => a - b);
+    o.gh.deleteRepo(stuck!);
+    o.gh.deleteRepo(other!);
+    o.gh.deleteTeam(o.t.infra!);
+    o.gh.takeDeliveries();
+    h.pear.refused = ({ method, space }) =>
+      method === "deleteSpace" && space === repoSpace(stuck!);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.pear.spaces.has(repoSpace(other!))).toBe(false);
+    expect(h.pear.spaces.has(teamSpace(o.t.infra!))).toBe(false);
+    expect(h.deadLetters.map((m) => (m.body as GitHubBody).t)).toEqual(["crawl.repos"]);
+    // Still owed: the next crawl deletes it.
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expectMirror(h, o);
+  });
 });

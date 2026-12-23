@@ -16,6 +16,7 @@
 // "Identities, staged readers and record shape".
 
 import type {
+  Bookkeeping,
   Connector,
   Did,
   GroupContext,
@@ -25,7 +26,13 @@ import type {
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
-import { createIdentities, isSpaceNotFound, spaceUri } from "@habitat-network/connector-sdk";
+import {
+  createIdentities,
+  GONE_CHUNK,
+  isSpaceNotFound,
+  removeGone,
+  spaceUri,
+} from "@habitat-network/connector-sdk";
 
 import { GONE, SourceClient, type SourceMessage, type SourceSettings } from "./source.ts";
 
@@ -181,16 +188,24 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
       await ctx.enqueue("content", { t: "crawl.channels", crawl, cursor: page.nextCursor });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    for (const channel of gone) await removeChannel(ctx, channel);
-    await ctx.state.endCrawl(crawl, gone);
+    await removeGone(ctx, crawl, {
+      size: 1,
+      remove: ([channel]) => ctx.pear.deleteSpace(channelSpace(ctx.group, channel!)),
+      forget: channelState,
+    });
   }
 
   async function removeChannel(ctx: GroupContext<"content">, channel: string): Promise<void> {
     await ctx.pear.deleteSpace(channelSpace(ctx.group, channel));
-    await ctx.state.forget(CHANNELS_SCOPE, channel);
-    await ctx.state.forgetScope(messagesScope(channel));
-    await ctx.state.dropStaged(channel);
+    await ctx.state.batch([["forget", CHANNELS_SCOPE, channel], ...channelState(channel)]);
+  }
+
+  /** What is kept of a mirrored channel, and goes with it. */
+  function channelState(channel: string): Bookkeeping[] {
+    return [
+      ["forgetScope", messagesScope(channel)],
+      ["dropStaged", channel],
+    ];
   }
 
   async function crawlMessages(
@@ -219,14 +234,14 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
       });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    if (gone.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        gone.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
-      );
-    }
-    await ctx.state.endCrawl(crawl, gone);
+    await removeGone(ctx, crawl, {
+      size: GONE_CHUNK,
+      remove: (keys) =>
+        ctx.pear.deleteRecords(
+          space,
+          keys.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
+        ),
+    });
   }
 
   async function message(

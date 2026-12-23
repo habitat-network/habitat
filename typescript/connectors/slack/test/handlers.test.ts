@@ -1446,9 +1446,7 @@ describe("a deletion pear refuses", () => {
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expectMirror(h, s);
   });
-});
 
-describe("a deletion pear refuses", () => {
   it("of a thread's replies, found by a crawl, is made by the retry", async () => {
     const ws = seedWorkspace();
     const h = await harness(ws);
@@ -1474,5 +1472,49 @@ describe("a deletion pear refuses", () => {
     await h.drain();
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expectMirror(h, s);
+  });
+
+  it("a large one keeps its progress: the retry deletes only the rest", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const general = ws.ch.general!;
+    // 1,000 messages known here and gone from Slack, 300 with a thread.
+    const gone = Array.from({ length: 1_000 }, (_, i) => `100.${String(i).padStart(6, "0")}`);
+    h.state.rememberAll(`messages:${general}`, gone);
+    h.state.rememberAll(`replies:${general}`, gone.slice(0, 300));
+    let deletions = 0;
+    h.pear.refused = ({ method }) => method === "deleteRecords" && ++deletions === 3;
+    h.enqueue("content", { t: "crawl.messages", channel: general });
+    const { sends } = h;
+    await h.drain();
+    expect(h.failures).toHaveLength(1);
+    // Five of 200, and the refused one again.
+    expect(deletions).toBe(6);
+    expect(h.sends - sends).toBeLessThan(20);
+    expectMirror(h, ws.slack);
+    expect(h.state.keys(`messages:${general}`)).not.toContain(gone[0]);
+  });
+
+  it("a channel that came back since the crawl began is not deleted", async () => {
+    const ws = seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const [first, second] = [ws.ch.random!, ws.ch.secret!].sort();
+    ws.slack.leave(first!, ws.slack.botUserId);
+    ws.slack.leave(second!, ws.slack.botUserId);
+    ws.slack.takeEvents();
+    // An event brings the second back while the first is being deleted.
+    h.pear.refused = ({ method }) => {
+      if (method === "deleteSpace") h.state.remember("channels", second!);
+      return false;
+    };
+    h.enqueue("content", { t: "crawl.channels" });
+    await h.drain();
+    expect(h.pear.spaces.has(space(first!))).toBe(false);
+    expect(h.pear.spaces.has(space(second!))).toBe(true);
+    expect(h.state.isKnown("channels", second!)).toBe(true);
   });
 });

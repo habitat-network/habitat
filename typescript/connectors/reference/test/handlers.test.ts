@@ -525,4 +525,20 @@ describe("a deletion pear refuses", () => {
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expectMirror(h, ws.id);
   });
+
+  it("a large one keeps its progress: the retry deletes only the rest", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const gone = Array.from({ length: 1_000 }, (_, i) => `gone${1_000 + i}`);
+    h.state.rememberAll(`messages:${ws.ch.general}`, gone);
+    let deletions = 0;
+    h.pear.refused = ({ method }) => method === "deleteRecords" && ++deletions === 3;
+    h.enqueue("content", { t: "crawl.messages", channel: ws.ch.general! });
+    await h.drain();
+    expect(h.failures).toHaveLength(1);
+    expect(deletions).toBe(6);
+    expectMirror(h, ws.id);
+  });
 });

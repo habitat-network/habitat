@@ -29,9 +29,11 @@ const BATCHABLE = [
   "keys",
   "beginCrawl",
   "markSeen",
+  "forgetGone",
   "endCrawl",
   "acquireLease",
   "releaseLease",
+  "dropStaged",
 ] as const;
 type Batchable = (typeof BATCHABLE)[number];
 
@@ -39,6 +41,12 @@ type Batchable = (typeof BATCHABLE)[number];
 export type StateCall = {
   [M in Batchable]: [method: M, ...args: Parameters<GroupState[M]>];
 }[Batchable];
+
+/** What GroupState holds beside a known item, and drops with it (forgetGone). */
+export type Bookkeeping =
+  | [method: "setSetting", key: string, value: undefined]
+  | [method: "forgetScope", scope: string]
+  | [method: "dropStaged", space: string];
 
 /** The source ids whose changed mapping has yet to reach the spaces staged for them. */
 export interface OwedRestage {
@@ -62,7 +70,13 @@ export interface AsyncGroupState {
   beginCrawl(scope: string): Promise<string>;
   markSeen(crawlId: string, keys: string[]): Promise<void>;
   finishCrawl(crawlId: string): Promise<string[]>;
-  endCrawl(crawlId: string, deleted: string[]): Promise<void>;
+  stillGone(crawlId: string, keys: string[]): Promise<string[]>;
+  forgetGone(
+    crawlId: string,
+    deleted: string[],
+    also?: Record<string, Bookkeeping[]>,
+  ): Promise<string[]>;
+  endCrawl(crawlId: string): Promise<void>;
   nextGeneration(key: string): Promise<number>;
   claimGeneration(key: string, gen: number): Promise<boolean>;
   acquireLease(key: string, holder: string, ttlMs: number): Promise<boolean>;
@@ -77,6 +91,12 @@ export interface AsyncGroupState {
   stagedSpaces(sourceIds: string[]): Promise<string[]>;
   dropStaged(space: string): Promise<void>;
 }
+
+/**
+ * How long a superseded crawl is kept, for its messages still queued or
+ * retried: longer than a queue goes on retrying one.
+ */
+const SUPERSEDED_KEEP_MS = 24 * 60 * 60 * 1000;
 
 /** The staged source id that stands for every source account. */
 const ALL = "*";
@@ -270,6 +290,11 @@ export class GroupState {
 
   /** Starts a crawl of scope, superseding any crawl of scope in progress. */
   beginCrawl(scope: string): string {
+    this.sql.exec(
+      "DELETE FROM connector_crawls WHERE scope = ? AND superseded = 1 AND started_at < ?",
+      scope,
+      this.now() - SUPERSEDED_KEEP_MS,
+    );
     const older = this.sql.exec<{ id: string }>(
       "SELECT id FROM connector_crawls WHERE scope = ? AND superseded = 0",
       scope,
@@ -314,42 +339,73 @@ export class GroupState {
    * The items of the crawl's scope that it did not see and that were last
    * remembered before it began: gone from the source. Nothing is forgotten
    * yet, so a caller whose deletions fail finds them again on its retry, or
-   * a later crawl does. Once they are deleted, and nothing is left to do that
-   * a retry needs the crawl for, call endCrawl. A superseded or unknown crawl
-   * returns [].
+   * a later crawl does: removeGone (crawls.ts) deletes and forgets them. A
+   * superseded or unknown crawl returns [].
    */
   finishCrawl(crawlId: string): string[] {
+    return this.gone(crawlId);
+  }
+
+  /** Which of keys finishCrawl would still return. */
+  stillGone(crawlId: string, keys: string[]): string[] {
+    return this.gone(crawlId, keys);
+  }
+
+  private gone(crawlId: string, among?: string[]): string[] {
     const crawl = this.crawl(crawlId);
     if (!crawl || crawl.superseded) return [];
     return this.sql
       .exec<{ key: string }>(
         `SELECT k.key FROM connector_known k
          WHERE k.scope = ? AND k.seq < ?
+           ${among ? "AND k.key IN (SELECT value FROM json_each(?))" : ""}
            AND NOT EXISTS (
              SELECT 1 FROM connector_crawl_seen s WHERE s.crawl_id = ? AND s.key = k.key
            )
          ORDER BY k.key`,
         crawl.scope,
         crawl.start_seq,
+        ...(among ? [JSON.stringify(among)] : []),
         crawlId,
       )
       .map((r) => r.key);
   }
 
   /**
-   * Ends the crawl and forgets the items finishCrawl returned, now deleted;
-   * one remembered again since stays known. An unknown crawl does nothing.
+   * Forgets items the crawl found gone, now deleted, and returns them; one
+   * remembered again since stays known. `also` is what goes with each item,
+   * dropped in the same call and only if the item is, so an item that came
+   * back keeps what it has. The crawl goes on. Works for a superseded crawl.
    */
-  endCrawl(crawlId: string, deleted: string[]): void {
+  forgetGone(
+    crawlId: string,
+    deleted: string[],
+    also: Record<string, Bookkeeping[]> = {},
+  ): string[] {
     const crawl = this.crawl(crawlId);
-    if (!crawl) return;
+    if (!crawl) return [];
+    const forgotten = this.sql
+      .exec<{ key: string }>(
+        `SELECT key FROM connector_known
+         WHERE scope = ? AND seq < ? AND key IN (SELECT value FROM json_each(?))
+         ORDER BY key`,
+        crawl.scope,
+        crawl.start_seq,
+        JSON.stringify(deleted),
+      )
+      .map((r) => r.key);
     this.sql.exec(
       `DELETE FROM connector_known
-       WHERE scope = ? AND seq < ? AND key IN (SELECT value FROM json_each(?))`,
+       WHERE scope = ? AND key IN (SELECT value FROM json_each(?))`,
       crawl.scope,
-      crawl.start_seq,
-      JSON.stringify(deleted),
+      JSON.stringify(forgotten),
     );
+    for (const key of forgotten) this.batch(also[key] ?? []);
+    return forgotten;
+  }
+
+  /** Ends the crawl: a retry can no longer go on with it. */
+  endCrawl(crawlId: string): void {
     this.sql.exec("DELETE FROM connector_crawl_seen WHERE crawl_id = ?", crawlId);
     this.sql.exec("DELETE FROM connector_crawls WHERE id = ?", crawlId);
   }
@@ -619,7 +675,9 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     beginCrawl: async (scope) => state.beginCrawl(scope),
     markSeen: async (crawlId, keys) => state.markSeen(crawlId, keys),
     finishCrawl: async (crawlId) => state.finishCrawl(crawlId),
-    endCrawl: async (crawlId, deleted) => state.endCrawl(crawlId, deleted),
+    stillGone: async (crawlId, keys) => state.stillGone(crawlId, keys),
+    forgetGone: async (crawlId, deleted, also) => state.forgetGone(crawlId, deleted, also),
+    endCrawl: async (crawlId) => state.endCrawl(crawlId),
     nextGeneration: async (key) => state.nextGeneration(key),
     claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
     acquireLease: async (key, holder, ttlMs) => state.acquireLease(key, holder, ttlMs),

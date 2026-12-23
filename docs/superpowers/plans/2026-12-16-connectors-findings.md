@@ -906,7 +906,4 @@ the code; 82 onward come from building it.
      - a sync whose message was lost (say, its settle dead-lettered) is
        replaced by a poll only 15 minutes after its last step;
      - the settle is still one queue message: it reads what the sync
-       found in one state call and must finish within one invocation;
-     - `finishCrawl` forgets gone pages and spaces before deleting them,
-       so a pear error there can strand a record or leave an empty
-       space (this predates the change).
+       found in one state call and must finish within one invocation.

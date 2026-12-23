@@ -1136,4 +1136,26 @@ describe("a deletion pear refuses", () => {
     for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
     expect(view(h)).toEqual({ [`${ALICE},${BOB}`]: ["Handbook"] });
   });
+
+  it("again and again holds up no other page, and is still owed", async () => {
+    const o = seedOrg();
+    const h = harness(o);
+    await sync(h);
+    const alices = await space(h, [ALICE]);
+    const bobs = await space(h, [BOB]);
+    // Alice keeps only the plan's child's space in use; bob's notes go.
+    o.n.trash(o.p.c!);
+    o.n.trash(o.p.b1!);
+    h.pear.refused = (c) => c.method === "deleteRecords" && c.space === alices;
+    for (const w of syncStart()) h.enqueue(w.lane, w.body);
+    await h.drain();
+    expect(h.deadLetters.map((m) => (m.body as NotionBody).t)).toEqual(["sync.settle"]);
+    expect(h.pear.spaces.has(bobs)).toBe(false);
+    expect(h.state.isKnown("pages", normalizeId(o.p.c!))).toBe(false);
+    expect(h.state.isKnown("pages", normalizeId(o.p.b1!))).toBe(true);
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    await sync(h);
+    expect(view(h)).toEqual({ [`${ALICE},${BOB}`]: ["Handbook"], [ALICE]: ["Alice's plan"] });
+  });
 });

@@ -39,6 +39,7 @@
 // and a periodic full crawl repairs whatever the feed missed.
 
 import type {
+  Bookkeeping,
   Connector,
   Did,
   GroupContext,
@@ -55,6 +56,7 @@ import {
   matchByEmail,
   memberEmails,
   metadataSpace,
+  removeGone,
   spaceUri,
   toRecordValue,
 } from "@habitat-network/connector-sdk";
@@ -341,18 +343,20 @@ export function createDriveConnector(): Connector<DriveBody> {
     id: string,
   ): Promise<void> {
     await ctx.pear.deleteSpace(itemSpace(ctx.group, "drive", id));
-    await forgetItem(ctx, DRIVES_SCOPE, id);
+    await ctx.state.batch([["forget", DRIVES_SCOPE, id], ...itemState(id)]);
   }
 
-  async function forgetItem(
-    ctx: GroupContext<"content">,
-    scope: string,
-    id: string,
-  ): Promise<void> {
-    await ctx.state.forget(scope, id);
-    await ctx.state.setSetting(permsSetting(id), undefined);
-    await ctx.state.setSetting(relationsSetting(id), undefined);
-    await ctx.state.dropStaged(itemKey(id));
+  /** What is kept of a mirrored drive or folder, and goes with it. */
+  function itemState(id: string): Bookkeeping[] {
+    return [["setSetting", permsSetting(id), undefined], ...ownSpaceState(id)];
+  }
+
+  /** What is kept of an item's own space, and goes with it. */
+  function ownSpaceState(id: string): Bookkeeping[] {
+    return [
+      ["setSetting", relationsSetting(id), undefined],
+      ["dropStaged", itemKey(id)],
+    ];
   }
 
   async function mirrorFolder(
@@ -385,7 +389,7 @@ export function createDriveConnector(): Connector<DriveBody> {
     id: string,
   ): Promise<void> {
     await ctx.pear.deleteSpace(itemSpace(ctx.group, "folder", id));
-    await forgetItem(ctx, FOLDERS_SCOPE, id);
+    await ctx.state.batch([["forget", FOLDERS_SCOPE, id], ...itemState(id)]);
   }
 
   /**
@@ -429,10 +433,19 @@ export function createDriveConnector(): Connector<DriveBody> {
     id: string,
     space: SpaceUri,
   ): Promise<void> {
+    await deleteFrom(ctx, id, space);
+    if (space === itemSpace(ctx.group, "file", id))
+      await ctx.state.batch(ownSpaceState(id));
+  }
+
+  /** leaveHome's part in pear. */
+  async function deleteFrom(
+    ctx: GroupContext<"content">,
+    id: string,
+    space: SpaceUri,
+  ): Promise<void> {
     if (space === itemSpace(ctx.group, "file", id)) {
       await ctx.pear.deleteSpace(space);
-      await ctx.state.setSetting(relationsSetting(id), undefined);
-      await ctx.state.dropStaged(itemKey(id));
       return;
     }
     try {
@@ -449,10 +462,22 @@ export function createDriveConnector(): Connector<DriveBody> {
     ctx: GroupContext<"content">,
     id: string,
   ): Promise<void> {
+    await deleteFile(ctx, id);
+    await ctx.state.batch([["forget", FILES_SCOPE, id], ...fileState(id)]);
+  }
+
+  /** Deletes the file's record, wherever it lives. */
+  async function deleteFile(
+    ctx: GroupContext<"content">,
+    id: string,
+  ): Promise<void> {
     const home = await ctx.state.getSetting<SpaceUri>(homeSetting(id));
-    if (home) await leaveHome(ctx, id, home);
-    await ctx.state.setSetting(homeSetting(id), undefined);
-    await ctx.state.forget(FILES_SCOPE, id);
+    if (home) await deleteFrom(ctx, id, home);
+  }
+
+  /** What is kept of a mirrored file, and goes with it. */
+  function fileState(id: string): Bookkeeping[] {
+    return [["setSetting", homeSetting(id), undefined], ...ownSpaceState(id)];
   }
 
   async function removeItem(
@@ -493,11 +518,13 @@ export function createDriveConnector(): Connector<DriveBody> {
       });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    for (const id of gone) await removeDrive(ctx, id);
-    // Folders before files: a file's place depends on its folder's sharing.
-    await ctx.enqueue("content", { t: "crawl.files", kind: "folder" });
-    await ctx.state.endCrawl(crawl, gone);
+    await removeGone(ctx, crawl, {
+      size: 1,
+      remove: ([id]) => ctx.pear.deleteSpace(itemSpace(ctx.group, "drive", id!)),
+      forget: itemState,
+      // Folders before files: a file's place depends on its folder's sharing.
+      next: () => ctx.enqueue("content", { t: "crawl.files", kind: "folder" }),
+    });
   }
 
   async function crawlFiles(
@@ -518,14 +545,20 @@ export function createDriveConnector(): Connector<DriveBody> {
       await ctx.enqueue("content", { ...body, crawl, cursor: page.nextCursor });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    for (const id of gone) {
-      if (body.kind === "folder") await removeFolder(ctx, id);
-      else await removeFile(ctx, id);
+    if (body.kind === "folder") {
+      await removeGone(ctx, crawl, {
+        size: 1,
+        remove: ([id]) => ctx.pear.deleteSpace(itemSpace(ctx.group, "folder", id!)),
+        forget: itemState,
+        next: () => ctx.enqueue("content", { t: "crawl.files", kind: "file" }),
+      });
+      return;
     }
-    if (body.kind === "folder")
-      await ctx.enqueue("content", { t: "crawl.files", kind: "file" });
-    await ctx.state.endCrawl(crawl, gone);
+    await removeGone(ctx, crawl, {
+      size: 1,
+      remove: ([id]) => deleteFile(ctx, id!),
+      forget: fileState,
+    });
   }
 
   async function itemContent(

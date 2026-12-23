@@ -50,6 +50,7 @@ import {
   isSpaceNotFound,
   RetryAfter,
   spaceUri,
+  tryEach,
   type StateCall,
 } from "@habitat-network/connector-sdk";
 
@@ -554,27 +555,47 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
       held(await ctx.state.acquireLease(SETTLE_LEASE, holder, SETTLE_LEASE_MS));
     }
 
+    // Each removal is forgotten once made, and extends the lease either way.
+    // One that fails holds up no other; the retry makes it. Not removeGone:
+    // only a settle adds pages and spaces, and the lease keeps others out,
+    // so none can come back meanwhile and need no asking about.
+    const removal = async (remove: () => Promise<void>, forget: StateCall) => {
+      try {
+        await remove();
+      } catch (err) {
+        held(await ctx.state.acquireLease(SETTLE_LEASE, holder, SETTLE_LEASE_MS));
+        throw err;
+      }
+      held((await ctx.state.batch([extend, forget]))[0]);
+    };
     // Pages no connection returns any more.
     const gone = await ctx.state.finishCrawl(pagesCrawl);
     const goneHomes = await homesOf(gone);
-    for (const id of gone) {
-      for (const skey of homeSpaces(goneHomes.get(id))) await deletePage(ctx, skey, id);
-      held((await ctx.state.batch([extend, ["setSetting", homeSetting(id), undefined]]))[0]);
-    }
+    const pageFailed = await tryEach(gone, (id) =>
+      removal(
+        async () => {
+          for (const skey of homeSpaces(goneHomes.get(id))) await deletePage(ctx, skey, id);
+        },
+        ["forgetGone", pagesCrawl, [id], { [id]: [["setSetting", homeSetting(id), undefined]] }],
+      ),
+    );
     // Spaces with no page left.
     const emptied = await ctx.state.finishCrawl(spacesCrawl);
-    for (const skey of emptied) {
-      await ctx.pear.deleteSpace(pagesSpace(ctx.group, skey));
-      held(await ctx.state.acquireLease(SETTLE_LEASE, holder, SETTLE_LEASE_MS));
-    }
+    const spaceFailed = await tryEach(emptied, (skey) =>
+      removal(
+        () => ctx.pear.deleteSpace(pagesSpace(ctx.group, skey)),
+        ["forgetGone", spacesCrawl, [skey]],
+      ),
+    );
+    // Not settled then: a settled sync is never settled again.
+    const failed = pageFailed ?? spaceFailed;
+    if (failed) throw failed.error;
 
     // Settled: a settle delivered again does nothing, so the bookkeeping can go.
     await ctx.state.remember(SETTLED_SCOPE, sync);
-    // Only now are the gone pages and spaces forgotten: had deleting one
-    // failed above, the retry would find it again.
     const [, , started, settled, legacy] = (await ctx.state.batch([
-      ["endCrawl", pagesCrawl, gone],
-      ["endCrawl", spacesCrawl, emptied],
+      ["endCrawl", pagesCrawl],
+      ["endCrawl", spacesCrawl],
       ["keys", SYNCS_SCOPE],
       ["keys", SETTLED_SCOPE],
       ["keys", LEGACY_SYNCS_SCOPE],

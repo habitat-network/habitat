@@ -28,6 +28,7 @@
 // docs/superpowers/specs/2026-12-15-external-connectors-design.md.
 
 import type {
+  Bookkeeping,
   Connector,
   Did,
   GroupContext,
@@ -40,8 +41,10 @@ import type {
 } from "@habitat-network/connector-sdk";
 import {
   createIdentities,
+  GONE_CHUNK,
   isSpaceNotFound,
   matchByEmail,
+  removeGone,
   spaceUri,
   toRecordValue,
 } from "@habitat-network/connector-sdk";
@@ -440,12 +443,15 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    for (const repo of gone) await removeRepo(ctx, Number(repo));
-    if (isOrg(await ctx.state.getSetting<Account>(ACCOUNT_SETTING))) {
-      await ctx.enqueue("content", { t: "crawl.teams" });
-    }
-    await ctx.state.endCrawl(crawl, gone);
+    await removeGone(ctx, crawl, {
+      size: 1,
+      remove: ([repo]) => ctx.pear.deleteSpace(repoSpace(ctx.group, Number(repo))),
+      forget: (repo) => repoState(Number(repo)),
+      next: async () => {
+        if (isOrg(await ctx.state.getSetting<Account>(ACCOUNT_SETTING)))
+          await ctx.enqueue("content", { t: "crawl.teams" });
+      },
+    });
   }
 
   async function removeRepo(
@@ -453,10 +459,18 @@ export function createGitHubConnector(): Connector<GitHubBody> {
     repo: number,
   ): Promise<void> {
     await ctx.pear.deleteSpace(repoSpace(ctx.group, repo));
-    await ctx.state.forget(REPOS_SCOPE, String(repo));
-    for (const kind of KINDS)
-      await ctx.state.forgetScope(itemsScope(repo, kind));
-    await ctx.state.dropStaged(repoKey(repo));
+    await ctx.state.batch([
+      ["forget", REPOS_SCOPE, String(repo)],
+      ...repoState(repo),
+    ]);
+  }
+
+  /** What is kept of a mirrored repository, and goes with it. */
+  function repoState(repo: number): Bookkeeping[] {
+    return [
+      ...KINDS.map((kind): Bookkeeping => ["forgetScope", itemsScope(repo, kind)]),
+      ["dropStaged", repoKey(repo)],
+    ];
   }
 
   async function repoContent(
@@ -503,14 +517,14 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       await ctx.enqueue("content", { ...body, crawl, cursor: page.nextCursor });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    if (gone.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        gone.map((rkey) => ({ collection: COLLECTIONS[body.kind], rkey })),
-      );
-    }
-    await ctx.state.endCrawl(crawl, gone);
+    await removeGone(ctx, crawl, {
+      size: GONE_CHUNK,
+      remove: (keys) =>
+        ctx.pear.deleteRecords(
+          space,
+          keys.map((rkey) => ({ collection: COLLECTIONS[body.kind], rkey })),
+        ),
+    });
   }
 
   async function item(
@@ -576,12 +590,16 @@ export function createGitHubConnector(): Connector<GitHubBody> {
       });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    for (const team of gone) await removeTeam(ctx, Number(team));
     // A repository's relations name only teams with a space: a new one
-    // joins them when the repositories' access is read again.
+    // joins them when the repositories' access is read again. Before the
+    // removals: were one to fail, the retry would know this page's teams
+    // already, and take none of them for new.
     if (fresh) await ctx.enqueue("access", { t: "crawl.access" });
-    await ctx.state.endCrawl(crawl, gone);
+    await removeGone(ctx, crawl, {
+      size: 1,
+      remove: ([team]) => ctx.pear.deleteSpace(teamSpace(ctx.group, Number(team))),
+      forget: (team) => [["dropStaged", teamKey(Number(team))]],
+    });
   }
 
   async function removeTeam(
