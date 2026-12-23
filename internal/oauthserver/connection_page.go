@@ -29,7 +29,20 @@ const (
 	msgBadOwner         = "This link doesn't say who the connection is for."
 	msgNoSuchConnection = "We couldn't find that connection."
 	msgNoClient         = "This connector isn't set up for this organization yet."
+	msgBadForm          = "We couldn't read that form."
 )
+
+// How a visit with no app to return to ends. A connect that failed says
+// msgCredentialConnect.
+const (
+	msgConnected     = "Done. You can close this tab."
+	msgCancelled     = "Cancelled. You can close this tab."
+	msgConnectDenied = "The connection was refused."
+	msgSignInExpired = "This sign-in expired. Start again from the app."
+)
+
+// connectErrorKey is the session flash key of a connectError.
+const connectErrorKey = "connectError"
 
 // connectionOwner is whom a connection is for.
 type connectionOwner string
@@ -180,6 +193,21 @@ type connectProvider struct {
 	Name string                 `json:"name"`
 }
 
+// connectError is what the connection page shows of a submit that failed.
+type connectError struct {
+	Message string `json:"message"`
+	// Values are the submitted fields that aren't secret.
+	Values map[string]string `json:"values"`
+}
+
+// connectPageForm is the connect page's POST body; the link's parameters
+// stay in the query string.
+type connectPageForm struct {
+	Name   string            `json:"name"`
+	Cancel bool              `json:"cancel"`
+	Values map[string]string `json:"values"` // secrets: never echoed
+}
+
 // connectPage shows what a link asks to connect, and as whom. It changes
 // nothing.
 func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
@@ -193,7 +221,8 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 	// The form posts back this query, so the submit acts as the person shown.
 	q.Set("login_hint", t.Person.String())
 	query := q.Encode()
-	self := connectPagePath + "?" + query
+	// Without the hint, or signing out would ask for whoever just left.
+	self := withLoginHint(connectPagePath+"?"+query, "")
 
 	using := "habitat"
 	if t.Provider.App != "" {
@@ -230,7 +259,7 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 	if u, err := url.Parse(t.ReturnTo); err == nil {
 		returnHost = u.Host
 	}
-	return inertia.Render("connections/connect", inertia.Props{
+	props := inertia.Props{
 		"person":     connectPerson{DID: t.Person, Handle: o.handleOf(ctx, t.Person)},
 		"org":        connectOrg{DID: t.Org, Name: o.orgName(ctx, t.Org)},
 		"provider":   connectProvider{ID: t.Provider.ID, Name: providerName},
@@ -244,9 +273,99 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 		"query":      query,
 		"self":       self,
 		"switchAccount": sessionChoosePath + "?" + url.Values{
-			"return": {withLoginHint(self, "")},
+			"return": {self},
 		}.Encode(),
+	}
+	if failed, ok := r.Session().Value[connectError](connectErrorKey); ok {
+		props["error"] = failed.Message
+		props["values"] = failed.Values
+	}
+	return inertia.Render("connections/connect", props)
+}
+
+// connectPageSubmit connects what a link asks for, or cancels. It acts as the
+// person in the URL, and runs every check of the page again.
+func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
+	q := r.URL.Query()
+	t, stop := o.checkConnect(r, q)
+	if stop != nil {
+		return stop
+	}
+	form, err := r.Bind[connectPageForm]()
+	if err != nil {
+		// Not web.Fail, which would flash the submitted secrets to the session.
+		return web.Abortf(http.StatusBadRequest, msgBadForm)
+	}
+	if form.Cancel {
+		return o.finish(t.ReturnTo, credentials.Connection{}, returnCancelled)
+	}
+	// Where a failed submit goes: the page again, for the same person.
+	q.Set("login_hint", t.Person.String())
+	page := connectPagePath + "?" + q.Encode()
+	if t.Option.Kind != credentials.ConnectForm {
+		return o.connectPageFailed(r, t, page, form.Values, credentials.ErrNotSupported)
+	}
+	in := credentials.ConnectInput{
+		Org: t.Org, Member: t.member(), Provider: t.Provider.ID,
+		Reconnect: t.Reconnect, Actor: t.Person,
+	}
+	if t.Reconnect == "" {
+		in.Name = form.Name
+	}
+	conn, err := o.credentials.ConnectWithForm(r.Context(), in, form.Values)
+	if err != nil {
+		return o.connectPageFailed(r, t, page, form.Values, err)
+	}
+	return o.finish(t.ReturnTo, conn, "")
+}
+
+// connectPageFailed sends the member back to page with what went wrong and
+// the values they submitted that aren't secret.
+func (o *OAuthServer) connectPageFailed(
+	r *web.Request,
+	t connectTarget,
+	page string,
+	values map[string]string,
+	err error,
+) *web.Response {
+	slog.WarnContext(r.Context(), "connect from connection page",
+		"provider", t.Provider.ID, "error", redact(err.Error(), values))
+	// Only the provider's fields say what is secret, so others are dropped.
+	kept := map[string]string{}
+	for _, f := range t.Option.Fields {
+		if v, ok := values[f.Name]; ok && !f.Secret {
+			kept[f.Name] = v
+		}
+	}
+	r.Session().Flash(connectErrorKey, connectError{
+		Message: connectFailure(err, values), Values: kept,
 	})
+	return seeOther(page)
+}
+
+// finish ends a connection-page visit: at returnTo if set, else on pear.
+func (o *OAuthServer) finish(
+	returnTo string, conn credentials.Connection, code returnCode,
+) *web.Response {
+	if returnTo != "" {
+		// The app is another origin, which Inertia's XHR must not follow.
+		return inertia.Location(finishURL(returnTo, conn.ID, conn.Provider, code))
+	}
+	done := func(message string) *web.Response {
+		return inertia.Render("connections/done", inertia.Props{"message": message})
+	}
+	switch code {
+	case "":
+		return done(msgConnected)
+	case returnCancelled:
+		return done(msgCancelled)
+	case returnDenied:
+		return web.Abortf(http.StatusBadRequest, msgConnectDenied)
+	case returnExpired:
+		return web.Abortf(http.StatusBadRequest, msgSignInExpired)
+	case returnFailed:
+	}
+	return web.Abortf(http.StatusBadRequest, msgCredentialConnect)
 }
 
 // orgName is how a page names org: its display name, else its handle.

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,6 +36,9 @@ const submitFormPrefix = "credentials: submit form: "
 // msgCredentialConnect is what a connection that could not be made says when
 // the cause is not one the member can act on.
 const msgCredentialConnect = "We couldn't connect this account. Try again."
+
+// msgNameTaken is what a connect says when its name is in use.
+const msgNameTaken = "A connection with this name already exists."
 
 // credentialError is what the consent page shows of a connect that failed.
 type credentialError struct {
@@ -247,22 +252,34 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 func (o *OAuthServer) credentialFailed(
 	r *web.Request, requestKey, provider string, values map[string]string, err error,
 ) *web.Response {
-	msg := msgCredentialConnect
-	if errors.Is(err, credentials.ErrNameTaken) {
-		msg = "A connection with this name already exists."
-	} else if _, words, ok := strings.Cut(err.Error(), submitFormPrefix); ok {
-		// A provider's own words about the form, such as "api key is required".
-		msg = redact(words, values)
-	}
+	msg := connectFailure(err, values)
 	slog.WarnContext(r.Context(), "connect credential",
 		"provider", provider, "error", redact(err.Error(), values))
 	r.Session().Flash(credentialErrorKey, credentialError{Provider: provider, Message: msg})
 	return seeOther(pagePath(consentPath, requestKey))
 }
 
+// connectFailure is what a member is told of the connect that failed with err.
+// values are what they submitted, which it never repeats.
+func connectFailure(err error, values map[string]string) string {
+	if errors.Is(err, credentials.ErrNameTaken) {
+		return msgNameTaken
+	}
+	if _, words, ok := strings.Cut(err.Error(), submitFormPrefix); ok {
+		// A provider's own words about the form, such as "api key is required".
+		return redact(words, values)
+	}
+	return msgCredentialConnect
+}
+
 // redact removes every secret in values from msg.
 func redact(msg string, values map[string]string) string {
-	for _, v := range values {
+	// Longest first: replacing a value found inside a secret would leave the
+	// rest of the secret behind.
+	longest := slices.SortedFunc(maps.Values(values), func(a, b string) int {
+		return len(b) - len(a)
+	})
+	for _, v := range longest {
 		if v != "" {
 			msg = strings.ReplaceAll(msg, v, "…")
 		}

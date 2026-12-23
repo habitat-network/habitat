@@ -142,6 +142,11 @@ func TestFinishURL(t *testing.T) {
 			want: "https://app.example/x?connection=c1&provider=slack.com",
 		},
 		{
+			name: "nowhere to return to",
+			got:  finishURL("", "c1", "slack.com", ""),
+			want: "",
+		},
+		{
 			name: "success without a connection",
 			got:  finishURL("https://app.example/x", "", "slack.com", ""),
 			want: "https://app.example/x?provider=slack.com",

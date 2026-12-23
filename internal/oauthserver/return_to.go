@@ -86,13 +86,17 @@ func parseReturnTo(raw string) (*url.URL, bool) {
 }
 
 // finishURL is returnTo with pear's result set, replacing any connection,
-// provider or error keys the app sent. code "" means success.
+// provider or error keys the app sent. code "" means success. It is "" when
+// there is nowhere to return to.
 func finishURL(
 	returnTo string,
 	conn credentials.ConnectionID,
 	provider credentials.ProviderID,
 	code returnCode,
 ) string {
+	if returnTo == "" {
+		return ""
+	}
 	u, err := url.Parse(returnTo)
 	if err != nil {
 		// Callers pass what validReturn returned, which always parses.
