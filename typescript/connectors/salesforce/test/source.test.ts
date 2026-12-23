@@ -386,7 +386,6 @@ describe("run", () => {
       [fetch, { body: [{ Id: id(1) }] }],
       [fetch, { body: [{ Id: id(1) }, { Id: id(3) }] }],
       [fetch, { body: [{ Id: id(1) }, { Id: id(1) }] }], // one twice, for one left out
-      [fetch, { body: [{ Id: id(2) }, { Id: id(1) }] }],
       [fetch, { body: [{ Id: id(1) }, "x"] }],
     ];
     for (const [part, answer] of bad) {
@@ -418,6 +417,20 @@ describe("run", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0])).toContain(ids[4]);
     expect(String(warn.mock.calls[0])).not.toContain("xxx");
+  });
+
+  it("takes fetched records in any order, each once", async () => {
+    const [a, b] = [{ Id: id(1) }, { Id: id(2) }];
+    const fetch = async (...body: unknown[]) =>
+      (
+        await new SalesforceClient(answering({ body })).run([
+          { kind: "fetch", object: "Account", fields: ["Id"], ids: [a.Id, b.Id] },
+        ])
+      )[0];
+    expect(await fetch(b, a)).toEqual({ records: [b, a], tooLarge: [] });
+    // b is the missing one, wherever the null is.
+    expect(await fetch(null, a)).toEqual({ records: [a], tooLarge: [] });
+    expect(errorOf(await fetch(a, a)).message).toMatch(/something else/);
   });
 
   it("keeps nothing of a record that was not asked for", async () => {

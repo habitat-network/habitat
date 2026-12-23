@@ -244,14 +244,16 @@ function read(part: Part, body: unknown): PartResult {
       return { count: total };
     }
     case "fetch": {
-      // One entry for each id, in order; null for a record this member cannot read.
+      // One entry for each id; null for a record this member cannot read.
+      // Salesforce does not promise the order, so only the ids are relied on.
       if (!Array.isArray(body) || body.length !== part.ids.length) {
         throw unclear("the answer to a fetch is not one");
       }
       const keep = new Set(["attributes", "Id", ...part.fields]);
-      const records = body.flatMap((r: unknown, i) => {
+      const asked = new Set<unknown>(part.ids);
+      const records = body.flatMap((r: unknown) => {
         if (r === null) return [];
-        if (!isObject(r) || r.Id !== part.ids[i]) {
+        if (!isObject(r) || !asked.delete(r.Id)) {
           throw unclear(`a fetch of ${part.object} answered with something else`);
         }
         return [Object.fromEntries(Object.entries(r).filter(([name]) => keep.has(name)))];
