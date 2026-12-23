@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { RateLimited } from "@habitat-network/connector-sdk";
 
-import { catalogPass, tasksPass } from "../src/catalog.ts";
+import { catalogPass, firstTasksPass, tasksPass } from "../src/catalog.ts";
 import { peoplePass } from "../src/people.ts";
 import { NS } from "../src/spaces.ts";
 import type { FakeGong } from "../src/testing/fake-gong.ts";
@@ -87,12 +87,15 @@ const FAILURES: [string, () => Response, reported: boolean][] = [
   ["a 400", () => refusal(400), false],
   ["a 403", () => refusal(403), false],
   ["a 404", () => refusal(404), false],
+  ["a 403 not of Gong's", () => blocked(), true],
   ["a 401", () => refusal(401), true],
   ["a 500", () => refusal(500), true],
   ["another shape", () => Response.json({ things: [] }), true],
   ["no JSON", () => new Response("<html>"), true],
 ];
 const refusal = (status: number) => Response.json({ errors: ["No"] }, { status });
+/** As a firewall answers, or a wrong host. */
+const blocked = () => new Response("<html>Blocked</html>", { status: 403 });
 
 describe("the catalog", () => {
   it("puts each workspace's settings in its catalog, read by those with a profile there", async () => {
@@ -581,6 +584,25 @@ describe("whom flows are listed as", () => {
     expect(asked.size).toBe(23);
   });
 
+  it("is another one known when Gong refuses the addresses of three", async () => {
+    const t = await setup(company());
+    const id = t.gong.addFlow({});
+    for (const user of ["m1", "r1", "r2", "vp"]) t.store.setEngage(user, true);
+    const asked: string[] = [];
+    t.onRequest((path, _, query) => {
+      if (path !== FLOWS) return;
+      const user = query.get("flowOwnerEmail")!.split("@")[0]!;
+      asked.push(user);
+      if (user !== "vp") return refusal(400);
+    });
+    await t.nextDay();
+    expect(asked).toEqual(["m1", "r1", "r2"]);
+    asked.length = 0;
+    await t.nextDay();
+    expect(asked).toEqual(["vp"]);
+    expect(t.held("flow")).toEqual([id]);
+  });
+
   it("is still the same after Gong once refused the address", async () => {
     const t = await setup(company());
     t.engage("r2");
@@ -668,6 +690,24 @@ it("a flow asked for by id whose answer is too large stays", async () => {
   expect(await t.nextDay()).toEqual([]);
   expect(t.held("flow")).toEqual([id]);
   expect(warnings.length).toBeGreaterThan(0);
+});
+
+it("a flow is checked by id when listing its workspace fails", async () => {
+  const t = await setup();
+  const [mine, open] = [t.gong.addFlow({}), t.gong.addFlow({})];
+  await t.run(catalogPass);
+  Object.assign(t.gong.flows[0]!, { visibility: "Personal", owner: "m1@example.com" });
+  t.onRequest((path) => (path === FLOWS ? refusal(500) : undefined));
+  const errors = await t.nextDay();
+  expect(t.held("flow")).not.toContain(mine);
+  expect(t.held("flow")).toEqual([open]);
+  // For each of the two workspaces, and that is still said.
+  expect(errors).toHaveLength(2);
+  for (const error of errors) expect(error.split("; ")).toHaveLength(2);
+
+  t.onRequest((path) => (path === FLOWS || path === STEPS ? refusal(500) : undefined));
+  for (const error of await t.nextDay()) expect(error.split("; ")).toHaveLength(2);
+  expect(t.held("flow")).toEqual([open]);
 });
 
 describe("a company that gave up Gong Engage", () => {
@@ -762,6 +802,38 @@ describe("a company that gave up Gong Engage", () => {
     all = true;
     t.engage();
     await t.nextDay();
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+  });
+
+  it.each([
+    ["by something in between", blocked],
+    ["by Gong", () => refusal(403)],
+  ])("keeps them when everything is refused %s", async (_, answer) => {
+    const t = await ended();
+    t.onRequest(answer);
+    for (let day = 0; day < 4; day++) {
+      await t.nextDay();
+      await t.run(tasksPass).catch(() => {});
+    }
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+  });
+
+  it("keeps them while listing flows fails, as nobody was refused", async () => {
+    const t = await ended();
+    t.engage("vp");
+    t.store.setEngage("vp", true);
+    t.onRequest((path) => {
+      if (path === FLOWS) return refusal(500);
+      if (path === STEPS) return refusal(403);
+    });
+    for (let day = 0; day < 4; day++) await t.nextDay();
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+  });
+
+  it("keeps them when what refuses their steps is not Gong", async () => {
+    const t = await ended();
+    t.onRequest((path) => (path === STEPS ? blocked() : undefined));
+    for (let day = 0; day < 4; day++) await t.nextDay();
     expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
   });
 
@@ -1105,7 +1177,8 @@ describe("tasks", () => {
     t.engage("m1", "r1");
     for (let day = 0; day < 8; day++) await t.nextDay(tasksPass);
     t.engage("m1");
-    expect(await daysUntilGone()).toBe(30);
+    // Asked every week: the first refusal at least 30 days after the first came on day 35.
+    expect(await daysUntilGone()).toBe(36);
     t.engage("m1", "r1");
     for (let day = 0; day < 8; day++) await t.nextDay(tasksPass);
     expect(t.of("task", id)).toEqual(dids("r1"));
@@ -1118,7 +1191,47 @@ describe("tasks", () => {
     t.engage("m1");
     await t.nextDay(tasksPass);
     t.onRequest((_, body) => (body?.filter?.userId === "r1" ? refusal(500) : undefined));
-    expect(await daysUntilGone()).toBe(29);
+    for (let day = 0; day < 60; day++) await t.nextDay(tasksPass);
+    // Refused only once, though so long ago.
+    expect(t.held("task")).toEqual([id]);
+    t.onRequest(() => {});
+    expect(await daysUntilGone()).toBeLessThanOrEqual(2);
+  });
+
+  it("of a refused user are asked for every week, however many others wait", async () => {
+    const t = await setup(company());
+    const more = await t.addWithout(60);
+    t.engage(...more, "m1", "r2", "vp", "r1");
+    t.link("r1", "r2", "m1", "vp", ...more);
+    const [id] = ["r1", "r2", "m1"].map((userId) => t.gong.addTask({ userId }));
+    await t.run(tasksPass);
+    t.engage(...more, "m1", "r2", "vp");
+    t.taskLists();
+    const days: number[] = [];
+    for (let day = 0; day < 22; day++) {
+      t.allow(4);
+      await t.nextDay(tasksPass);
+      if (t.taskLists().includes("r1 W1")) days.push(day);
+    }
+    expect(days).toEqual([0, 7, 14, 21]);
+    expect(t.of("task", id!)).toEqual(dids("r1"));
+  });
+
+  it("have in status since when the longest waiting list was not asked for", async () => {
+    const t = await setup(company());
+    t.link("m1", "r1", "r2");
+    t.engage("m1", "r1");
+    expect(t.store.status().oldestTasksAt).toBeUndefined();
+    await t.run(tasksPass);
+    const first = t.now();
+    t.wait(DAY - 1);
+    expect(t.store.status().oldestTasksAt).toBeUndefined();
+    t.wait(1);
+    t.allow(1);
+    await t.run(tasksPass);
+    // m1's was read just now, and r2 was refused less than a week ago.
+    t.wait(2 * DAY - 1);
+    expect(t.store.status().oldestTasksAt).toBe(first);
   });
 
   it("are read of all but those that fail, and what failed is said until it works", async () => {
@@ -1162,6 +1275,70 @@ describe("tasks", () => {
   });
 });
 
+describe("the first sync of tasks", () => {
+  it("reads each list once, and tasks leaves those to it until backfill ended too", async () => {
+    const t = await setup();
+    const id = t.gong.addTask({ userId: "r1", workspaceId: "W2" });
+    t.endFirstSync([]);
+    await t.run(tasksPass);
+    expect(t.taskLists()).toEqual([]);
+    t.link("r1", "m1");
+    await t.run(firstTasksPass);
+    expect(t.taskLists()).toEqual(["m1 W1", "r1 W1", "r1 W2"]);
+    expect(t.of("task", id)).toEqual(dids("r1"));
+    await t.run(firstTasksPass);
+    expect(t.taskLists()).toEqual([]);
+
+    t.endFirstSync(["firstTasks"]);
+    t.link("r1", "m1", "vp");
+    await t.run(tasksPass);
+    expect(t.taskLists()).toEqual([]);
+    await t.run(firstTasksPass);
+    expect(t.taskLists()).toEqual(["vp W1"]);
+
+    t.endFirstSync();
+    t.link("r1", "m1", "vp", "r2");
+    await t.run(firstTasksPass);
+    expect(t.taskLists()).toEqual([]);
+    await t.run(tasksPass);
+    expect(t.taskLists()).toEqual(["r2 W1", "r2 W2"]);
+  });
+
+  it("still reads those again a day later while it is open", async () => {
+    const t = await setup(company());
+    t.endFirstSync([]);
+    await t.run(firstTasksPass);
+    t.taskLists();
+    await t.nextDay(tasksPass);
+    expect(t.taskLists()).toEqual(["m1 W1", "r1 W1", "r2 W1", "vp W1"]);
+  });
+
+  it("leaves out users known to have no Engage, also once their week is over", async () => {
+    const t = await setup();
+    t.endFirstSync([]);
+    t.engage("m1", "vp");
+    await t.run(firstTasksPass);
+    expect(t.taskLists()).toEqual(["m1 W1", "r1 W1", "r2 W1", "vp W1"]);
+    t.wait(8 * DAY);
+    await t.run(firstTasksPass);
+    expect(t.taskLists()).toEqual([]);
+  });
+
+  it("asks once for a list that fails, and waits after 5 in a row", async () => {
+    const t = await setup(company());
+    t.link("m1", "r1", "r2", "vp", ...(await t.addWithout(3)));
+    t.endFirstSync([]);
+    t.onRequest(() => refusal(500));
+    await expect(t.run(firstTasksPass)).rejects.toThrow("HTTP 500");
+    t.onRequest(() => {});
+    await t.run(firstTasksPass);
+    expect(t.taskLists()).toEqual(["u12 W1", "vp W1"]);
+    // Tasks says so until they work.
+    expect(await t.runOn(tasksPass)).toEqual([expect.stringContaining("HTTP 500")]);
+    expect(await t.nextDay(tasksPass)).toEqual([]);
+  });
+});
+
 describe("a crash at any point", () => {
   /** Settles a company, and then has one of each kind of change: gone, moved, new and closed. */
   const catalog = {
@@ -1196,12 +1373,14 @@ describe("a crash at any point", () => {
   it.each([
     ["the catalog", catalog, 40],
     ["tasks", tasks, 40],
+    ["the first tasks", { ...tasks, pass: firstTasksPass, open: true, change() {} }, 20],
   ])("ends the same, and never shows anything to more people: %s", async (_, of, least) => {
     const { pass, kinds } = of;
     const changed = async () => {
       const t = await setup();
       of.begin(t);
-      await t.run(pass);
+      if ("open" in of) t.endFirstSync([]);
+      else await t.run(pass);
       of.change(t);
       t.wait(DAY);
       return t;

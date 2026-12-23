@@ -6,6 +6,7 @@ import { Harness, memorySql } from "@habitat-network/connector-testkit";
 import { Rules } from "../src/access.ts";
 import { createGongConnector, type GongBody } from "../src/handlers.ts";
 import { peoplePass, WentOn, type PassRun, type Step } from "../src/people.ts";
+import type { PassName } from "../src/schedule.ts";
 import { GongClient } from "../src/source.ts";
 import { createMissing, NS } from "../src/spaces.ts";
 import { asyncGongStore, callStore, GongStore, storeVia } from "../src/store.ts";
@@ -74,7 +75,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
   /** Runs before and after each request, store call and pear call of a pass. */
   let onPoint: (when: "before" | "after", what: string) => void = () => {};
   /** May answer a request in Gong's place. */
-  let onRequest: (path: string, body: any) => Response | void = () => {};
+  let onRequest: (path: string, body: any, query: URLSearchParams) => Response | void = () => {};
   const point = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
     onPoint("before", what);
     const out = await run();
@@ -94,7 +95,12 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
       left--;
       return point(
         name,
-        async () => onRequest(name, JSON.parse(init?.body ?? "null")) ?? base(path, init),
+        async () =>
+          onRequest(
+            name,
+            JSON.parse(init?.body ?? "null"),
+            new URLSearchParams(path.split("?")[1]),
+          ) ?? base(path, init),
       );
     },
   });
@@ -144,6 +150,14 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
       const specs = store.missingSpaces().map((s) => s.spec);
       await createMissing(content, plain(), new Rules(store.people()!), specs);
       await t.apply();
+    },
+    /** Every pass of the first sync has ended, or only these. */
+    endFirstSync(names: PassName[] = ["firstTasks", "backfill"]) {
+      const tick = store.beginTick()!;
+      for (const name of ["firstTasks", "backfill"] satisfies PassName[]) {
+        store.savePass(tick, name, names.includes(name) ? { startedAt: 1, finishedAt: 1 } : {});
+      }
+      store.endTick(tick);
     },
     /** One step; true when the pass is done. */
     async step(pass: Pass): Promise<boolean> {
@@ -206,5 +220,6 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
   };
   await t.run(peoplePass);
   gong.requests.length = 0;
+  t.endFirstSync();
   return t;
 }

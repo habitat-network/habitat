@@ -10,7 +10,8 @@
 //
 // Tasks take a request for each linked user and workspace, more than a large company has in a day.
 // So the pass goes round in two queues: lists that hold tasks, where someone may lose one, and all
-// others. Whoever waited longest is next, on whatever day.
+// others. Whoever waited longest is next, on whatever day. During the first sync, a pass of its own
+// reads each list for the first time, from the first sync's share.
 //
 // Flows and tasks hold prospects' personal data. Once Gong Engage ended, nothing would correct them
 // any more, so they go.
@@ -23,7 +24,7 @@ import {
   BadAnswer,
   CursorExpired,
   GongError,
-  GongRefused,
+  isGongs403,
   TooLarge,
   type Flow,
   type Task,
@@ -41,7 +42,7 @@ const LISTERS = 10;
 const KNOWN = 3;
 /** Flows asked for by id in one step, which is one request. */
 const CHECKED = 20;
-/** A user refused for so long loses their tasks. */
+/** A user refused again after so long, and never answered otherwise between, loses their tasks. */
 const REFUSED_MS = 30 * DAY;
 /** Lists of tasks that may fail in a row before the pass waits. */
 const FAILING = 5;
@@ -141,13 +142,17 @@ interface At {
   /** Whom its flows were asked for in vain, and how many of them were known to have Gong Engage. */
   tried?: string[];
   known?: number;
-  /** With nobody to list them as, the last of its flows that was asked for by id. */
+  /** Listing them failed: its flows are only asked for by id. */
+  byId?: boolean;
+  /** The last of its flows that was asked for by id. */
   checked?: string;
   /** Users this run asked for flows in vain, less those known, and how many one workspace may. */
   refused: number;
   quota: number;
   /** The last workspace such users were asked in: the next run begins after it. */
   after?: string;
+  /** Gong gave one of the lists but for flows: it does not refuse just anything. */
+  answered?: boolean;
   /** Some user was found to list flows as. */
   found?: boolean;
   /** The UTC day Gong said that the company has no Gong Engage, counted from 1970. */
@@ -171,7 +176,7 @@ export async function catalogPass(run: PassRun): Promise<Step> {
   try {
     if (LISTS[list]) {
       const { items, cursor } = await LISTS[list].read(run.client, at.page);
-      return { cursor: await mirror(run, people, at, items, cursor) };
+      return { cursor: await mirror(run, people, { ...at, answered: true }, items, cursor) };
     }
     return { cursor: await listFlows(run, people, at, list.slice(flowsOf("").length)) };
   } catch (err) {
@@ -179,7 +184,10 @@ export async function catalogPass(run: PassRun): Promise<Step> {
     if (at.page && isBadRequest(err) && (await mayRestart(store, nameOf(list), at.pages ?? 0))) {
       return { cursor: startAgain(at) };
     }
-    return { cursor: passOver(at, list, err) };
+    const next = passOver(at, list, err);
+    if (LISTS[list] || at.byId) return { cursor: next };
+    // One that is the company's no longer must not stay readable for as long as this fails.
+    return { cursor: { ...next, left: at.left, byId: true } satisfies At };
   }
 }
 
@@ -208,7 +216,7 @@ const nameOf = (list: string) => `${"catalog" satisfies PassName} ${list}`;
 /** The first list from its first page, with someone else to list it as. */
 const startAgain = ({ page: _, pages: _n, given: _g, lister: _l, ...at }: At): At => at;
 const nextList = (at: At): At => {
-  const { tried: _, known: _k, checked: _c, ...rest } = startAgain(at);
+  const { tried: _, known: _k, byId: _b, checked: _c, ...rest } = startAgain(at);
   return { ...rest, left: at.left.slice(1) };
 };
 
@@ -221,20 +229,24 @@ const isGongs = (err: unknown): err is Error =>
 
 /**
  * Whether a failure is only warned about, as asking again would not help: an answer too large, or
- * one of the ways Gong says that the company has no such thing.
+ * one of the ways Gong says that the company has no such thing. Not if it isn't Gong that says so.
  */
 function isWarnedOf(err: Error, what: string): boolean {
   if (err instanceof TooLarge) warnTooLarge(what, err.message);
-  else if (err instanceof GongError && [400, 403, 404].includes(err.status)) {
+  else if (err instanceof GongError && isGivenUp(err)) {
     console.warn("gong connector: not listed", { what, error: err.message });
   } else return false;
   return true;
 }
 
+const isGivenUp = ({ status, errors }: GongError) =>
+  errors !== undefined && [400, 403, 404].includes(status);
+
 /** The list can't be read. What is there of it stays. */
 function passOver(at: At, list: string, err: Error): At {
   const next = nextList(at);
-  if (isWarnedOf(err, list)) return next;
+  // Also when the flows can't be asked for by id either.
+  if (isWarnedOf(err, list) || at.failed.some((failed) => failed.list === list)) return next;
   return { ...next, failed: [...at.failed, { list, error: err.message }] };
 }
 
@@ -296,6 +308,7 @@ const isId = (id: unknown): id is string => typeof id === "string" && id !== "";
  */
 async function listFlows(run: PassRun, people: People, at: At, workspace: string): Promise<At> {
   const { ctx, store, client } = run;
+  if (at.byId) return checkFlows(run, at);
   const lister = at.lister ?? (await findLister(run, people, at, workspace));
   const email = people.persons.find((person) => person.id === lister)?.email;
   if (!lister || !email) return at.page ? startAgain(at) : checkFlows(run, at);
@@ -303,7 +316,7 @@ async function listFlows(run: PassRun, people: People, at: At, workspace: string
   try {
     listed = await client.flows(email, workspace, at.page);
   } catch (err) {
-    const without = err instanceof GongRefused && err.status === 403;
+    const without = isGongs403(err);
     // Or it may be Gong refusing the address, or the workspace. On a later page, the cursor.
     if (!without && (at.page || !isBadRequest(err))) throw err;
     const isKnown = (await store.engage()).some(({ user, has }) => user === lister && has);
@@ -330,8 +343,9 @@ async function listFlows(run: PassRun, people: People, at: At, workspace: string
 }
 
 /**
- * Asks for some of the workspace's mirrored flows by id, as there is nobody to list them as: one
- * that is the company's no longer must not stay readable. New ones and changes have to wait.
+ * Asks for some of the workspace's mirrored flows by id, as there is nobody to list them as, or
+ * that failed: one that is the company's no longer must not stay readable. New ones and changes
+ * have to wait.
  */
 async function checkFlows({ ctx, store, client, now }: PassRun, at: At): Promise<At> {
   if (at.denied !== undefined) return nextList(at);
@@ -347,7 +361,7 @@ async function checkFlows({ ctx, store, client, now }: PassRun, at: At): Promise
     answer = await client.flowSteps(some);
   } catch (err) {
     // To Gong's reference, this 403 is about the company and not some user.
-    if (!(err instanceof GongRefused && err.status === 403)) throw err;
+    if (!isGongs403(err)) throw err;
     return { ...nextList(at), denied: today };
   }
   await store.companyHasEngage();
@@ -374,16 +388,23 @@ async function findLister(
   const spent = at.refused >= LISTERS || tried.length - known >= at.quota;
   const told = new Map((await store.engage()).map((row) => [row.user, row]));
   const reachable = new Set(people.persons.filter((p) => p.email).map((p) => p.id));
-  const rank = (user: string) => {
-    const row = told.get(user);
-    return row?.has ? -Infinity : row ? row.at : -1;
+  // Of those known, last the ones whose address Gong refused since: else the same few are asked
+  // every day, and nobody after them.
+  const rank = (user: string): [group: number, at: number] => {
+    const { has, at = 0, toldAt } = told.get(user) ?? {};
+    if (has) return at === toldAt ? [0, 0] : [1, at];
+    return has === undefined ? [2, 0] : [3, at];
+  };
+  const byRank = (a: string, b: string) => {
+    const [[groupA, atA], [groupB, atB]] = [rank(a), rank(b)];
+    return groupA - groupB || atA - atB || (a < b ? -1 : 1);
   };
   return new Rules(people)
     .withProfile(workspace)
     .filter((user) => reachable.has(user) && !tried.includes(user))
     .filter((user) => !lacksEngage(told.get(user), now))
     .filter((user) => (told.get(user)?.has ? known < KNOWN : !spent))
-    .sort((a, b) => (rank(a) === rank(b) ? (a < b ? -1 : 1) : rank(a) - rank(b)))[0];
+    .sort(byRank)[0];
 }
 
 /** Gong said so less than a week ago. */
@@ -398,9 +419,12 @@ async function finish({ ctx, store }: PassRun, at: At, flows: string[]): Promise
     await removeAll(ctx, store, FLOW, strays);
     return { cursor: at };
   }
-  // Said on one day only, it may be a mistake of Gong's. Asked again at each step, as someone's
-  // tasks may have been answered meanwhile.
-  if (at.denied !== undefined && !at.found && (await store.companyRefused(at.denied))) {
+  // Said on one day only, or by a Gong that refuses everything, or can't list flows, it may pass.
+  // Asked again at each step, as someone's tasks may have been answered meanwhile.
+  const isPassing = !at.answered || at.failed.some(({ list }) => !LISTS[list]);
+  if (
+    at.denied !== undefined && !at.found && !isPassing && (await store.companyRefused(at.denied))
+  ) {
     for (const collection of [FLOW, TASK]) {
       const some = await store.strays(collection, [], STRAYS);
       if (some.length === 0) continue;
@@ -426,22 +450,14 @@ interface Round {
   failing: number;
 }
 
+/** The same for the first sync, which has one queue. */
+type First = Pick<Round, "failing">;
+
 /** The tasks of one linked user in one workspace. A run ends when none is due. */
 export async function tasksPass(run: PassRun): Promise<Step> {
-  const { ctx, store, client, now } = run;
-  const people = await store.people();
-  if (!people) throw new Error("gong connector: users and profiles come before tasks");
-  const rules = new Rules(people);
+  const { store, now } = run;
+  const { rules, lists } = await listsOf(run);
   const at = (run.cursor as Round | undefined) ?? { turn: 0, failing: 0 };
-
-  // Nobody else reads a user's tasks: without a member linked, there is no use for them.
-  const linked = Object.keys(await ctx.state.identities()).filter((user) => rules.isActive(user));
-  const lists = new Map<string, List>();
-  for (const user of linked) {
-    for (const workspace of rules.workspacesOf(user)) {
-      lists.set(tasksOf({ user, workspace }), { user, workspace });
-    }
-  }
   const told = new Map((await store.engage()).map((row) => [row.user, row]));
   const today = Math.floor(now / DAY);
   if (at.tidied !== today) {
@@ -453,17 +469,69 @@ export async function tasksPass(run: PassRun): Promise<Step> {
     .filter(([name, { user }]) => lists.has(name) && !lacksEngage(told.get(user), now))
     .flatMap(([, { error }]) => error ?? []);
   const error = failed.length > 0 ? [...new Set(failed)].join("; ") : undefined;
-  const next = run.left > 0 ? await nextTasks(run, lists, asked, told, at.turn) : undefined;
+  // The first sync has a pass for those never asked for.
+  const mine = (await store.firstSyncOpen())
+    ? new Map([...lists].filter(([name]) => asked.has(name)))
+    : lists;
+  const next = run.left > 0 ? await nextTasks(run, mine, asked, told, at.turn) : undefined;
   if (!next) return { done: true, next: { ...at, failing: 0 } satisfies Round, error };
-  const [name, { user, workspace }] = next;
-  const went: Round = { ...at, turn: (at.turn + 1) % 3, failing: 0 };
-  /** The others go on, unless it is not about this list. */
-  const failedBy = async (message: string): Promise<Step> => {
-    await store.askedTasks(user, workspace, { error: message });
-    if (at.failing + 1 < FAILING) return { cursor: { ...went, failing: at.failing + 1 } };
-    throw new WentOn([...new Set([message, ...failed])].join("; "), went);
-  };
+  const message = await readList(run, rules, next);
+  return goOn({ ...at, turn: (at.turn + 1) % 3 }, message, failed);
+}
 
+/**
+ * Every list for the first time, until the first sync is over: a user linked after that waits their
+ * turn in tasksPass. Not those of users known to lack Gong Engage, who may be most of them.
+ */
+export async function firstTasksPass(run: PassRun): Promise<Step> {
+  const { store } = run;
+  // Its errors are left to tasksPass, as nothing would ever take them back here.
+  if (!(await store.firstSyncOpen())) return { done: true };
+  const { rules, lists } = await listsOf(run);
+  const without = new Set((await store.engage()).filter((r) => r.has === false).map((r) => r.user));
+  const asked = new Set((await store.taskLists()).map(tasksOf));
+  const [next] = [...lists]
+    .filter(([name, { user }]) => !asked.has(name) && !without.has(user))
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  if (!next) return { done: true };
+  const at = (run.cursor as First | undefined) ?? { failing: 0 };
+  return goOn(at, await readList(run, rules, next));
+}
+
+/** After a list was read, or failed with this message. The others go on, unless it is not that. */
+function goOn(at: Partial<Round> & First, message?: string, failed: string[] = []): Step {
+  if (message === undefined) return { cursor: { ...at, failing: 0 } };
+  if (at.failing + 1 < FAILING) return { cursor: { ...at, failing: at.failing + 1 } };
+  const errors = [...new Set([message, ...failed])].join("; ");
+  throw new WentOn(errors, { ...at, failing: 0 });
+}
+
+/** The lists of tasks there are to read, by name. */
+async function listsOf({ ctx, store }: PassRun) {
+  const people = await store.people();
+  if (!people) throw new Error("gong connector: users and profiles come before tasks");
+  const rules = new Rules(people);
+  // Nobody else reads a user's tasks: without a member linked, there is no use for them.
+  const linked = Object.keys(await ctx.state.identities()).filter((user) => rules.isActive(user));
+  const lists = new Map<string, List>();
+  for (const user of linked) {
+    for (const workspace of rules.workspacesOf(user)) {
+      lists.set(tasksOf({ user, workspace }), { user, workspace });
+    }
+  }
+  return { rules, lists };
+}
+
+/** Asks for one list, and keeps when, whatever comes of it. Gives how it failed, if it did. */
+async function readList(
+  { ctx, store, client }: PassRun,
+  rules: Rules,
+  [name, { user, workspace }]: [string, List],
+): Promise<string | undefined> {
+  const failedBy = async (error: string) => {
+    await store.askedTasks(user, workspace, { error });
+    return error;
+  };
   let tasks: Task[] | undefined;
   try {
     tasks = await client.tasks(user, workspace);
@@ -471,13 +539,13 @@ export async function tasksPass(run: PassRun): Promise<Step> {
     if (!isGongs(err)) throw err;
     if (!isWarnedOf(err, `tasks of ${name}`)) return failedBy(err.message);
     await store.askedTasks(user, workspace);
-    return { cursor: went };
+    return undefined;
   }
   await store.setEngage(user, tasks !== undefined);
   if (!tasks) {
     // What they had stays for now: it may be a license moved about.
     await store.askedTasks(user, workspace);
-    return { cursor: went };
+    return undefined;
   }
 
   const whole = tasks.every((task) => isId(task?.id) && isId(task.userId));
@@ -492,7 +560,7 @@ export async function tasksPass(run: PassRun): Promise<Step> {
   const gone = (await store.childrenOf(TASK, [name])).filter((id) => !has.has(id));
   await removeAll(ctx, store, TASK, gone);
   await store.askedTasks(user, workspace, { held: held.length > 0 });
-  return { cursor: went };
+  return undefined;
 }
 
 type List = Pick<TaskList, "user" | "workspace">;
@@ -500,8 +568,9 @@ type List = Pick<TaskList, "user" | "workspace">;
 /**
  * The list to ask for next, of those due: a day after the last time, or a week if Gong refused the
  * user. Of each queue it is the one whose last answer is the oldest, a refusal being one too: else
- * users without Gong Engage would come before those with tasks, week after week. When a queue has
- * none due, the other takes its turn.
+ * users without Gong Engage would come before those with tasks, week after week. Those refused who
+ * have tasks stay among the lists with tasks: what they have goes only by what Gong says again.
+ * When a queue has none due, the other takes its turn.
  */
 async function nextTasks(
   { store, now }: PassRun,
@@ -521,9 +590,7 @@ async function nextTasks(
       return (last === undefined || now >= last + DAY) && !lacksEngage(told.get(user), now);
     })
     .sort((a, b) => since(a) - since(b) || (a[0] < b[0] ? -1 : 1));
-  const isHolding = ([name, { user }]: [string, List]) =>
-    holding.has(name) && told.get(user)?.has !== false;
-  return due.find((list) => isHolding(list) === turn < 2) ?? due[0];
+  return due.find(([name]) => holding.has(name) === turn < 2) ?? due[0];
 }
 
 /** The name of a list of tasks, and the parent of those in it. */
@@ -532,10 +599,11 @@ const tasksOf = ({ user, workspace }: List) => `${user}:${workspace}`;
 /**
  * Takes out the tasks of no list: of users no longer linked, active or in the workspace. The first
  * two read nothing since the users pass, or the unlinking, gave their spaces no readers. Also those
- * of users Gong only refused for 30 days. False: there may be more.
+ * of users Gong refused, and refused again 30 days later or more, and nothing else between: once
+ * may have been a mistake. False: there may be more.
  */
 async function tidyTasks(
-  { ctx, store, now }: PassRun,
+  { ctx, store }: PassRun,
   lists: ReadonlyMap<string, List>,
   told: ReadonlyMap<string, Engage>,
 ): Promise<boolean> {
@@ -543,8 +611,9 @@ async function tidyTasks(
   const over = (await store.taskLists()).filter((row) => !lists.has(tasksOf(row)));
   await store.forgetTaskLists(over);
   const current = [...lists].filter(([, { user }]) => {
-    const since = told.get(user)?.refusedSince ?? now;
-    return now < since + REFUSED_MS;
+    const { refusedSince, toldAt } = told.get(user) ?? {};
+    // Without another answer since the first refusal, the last that told anything was one too.
+    return !refusedSince || !toldAt || toldAt < refusedSince + REFUSED_MS;
   });
   const strays = await store.strays(TASK, current.map(([name]) => name), STRAYS);
   await removeAll(ctx, store, TASK, strays);

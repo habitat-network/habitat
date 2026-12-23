@@ -323,6 +323,8 @@ describe("refusals", () => {
 
   it("tells a user without Gong Engage from one without tasks", async () => {
     expect(await refusing(403, "Access denied").tasks("1", "2")).toBeUndefined();
+    const other = new GongClient(async () => new Response("<html>Blocked", { status: 403 }));
+    await expect(other.tasks("1", "2")).rejects.toMatchObject({ status: 403 });
     expect(await answering(200, { tasks: [] }).tasks("1", "2")).toEqual([]);
     await expect(refusing(401, "scope").tasks("1", "2")).rejects.toBeInstanceOf(GongRefused);
   });

@@ -16,7 +16,7 @@ import {
 
 import { Rules } from "./access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
-import { catalogPass, tasksPass } from "./catalog.ts";
+import { catalogPass, firstTasksPass, tasksPass } from "./catalog.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
@@ -35,6 +35,7 @@ export type PassName =
   | "coaching"
   | "tasks"
   | "all"
+  | "firstTasks"
   | "backfill";
 
 export interface ScheduledPass {
@@ -50,6 +51,11 @@ export interface ScheduledPass {
    * nothing would be seen until midnight.
    */
   spread?: boolean;
+  /**
+   * Part of the first sync: it takes turns with the others that are, a step each. One that repeats
+   * does so until each of them ended once, as their share is not for every day.
+   */
+  firstSync?: boolean;
   run(r: PassRun): Promise<Step>;
 }
 
@@ -58,6 +64,11 @@ export interface GongStatus {
   since: string;
   backfilledTo?: string;
   firstSyncDone: boolean;
+  /**
+   * When the list of tasks that waits the longest was last asked for, in ms, if any is due again:
+   * how far behind tasks can be. A run of the pass ends whenever nothing is due, and tells nothing.
+   */
+  oldestTasksAt?: number;
   requestsToday: number;
   /** Whoever limits the connector's requests, and until when. */
   pause?: { by: "gong" | "pear"; until: number };
@@ -80,9 +91,12 @@ const DAY = 24 * HOUR;
 /** Room to read two months of 2,000 users' statistics and coaching in a day. */
 const REPORTS = { pool: "reports", share: 350 };
 
+/** For what is read for the first time. */
+const FIRST_SYNC = { pool: "firstSync", share: 2000, firstSync: true };
+
 /**
- * In priority order. Without backfill, which ends, the shares are at most 3,000 a day, 30% of what
- * Gong allows the whole company. A pool's counts once.
+ * In priority order. Without the first sync, which ends, the shares are at most 3,000 a day, 30% of
+ * what Gong allows the whole company. A pool's counts once.
  */
 export const PASSES: readonly ScheduledPass[] = [
   { name: "people", everyMs: HOUR, share: 400, spread: true, run: peoplePass },
@@ -97,7 +111,9 @@ export const PASSES: readonly ScheduledPass[] = [
   // of them, a round takes several days.
   { name: "tasks", everyMs: HOUR, share: 300, run: tasksPass },
   { name: "all", everyMs: DAY, share: 600, run: allPass },
-  { name: "backfill", everyMs: Infinity, share: 2000, run: backfillPass },
+  // Again for whoever is linked while backfill goes on.
+  { name: "firstTasks", everyMs: HOUR, ...FIRST_SYNC, run: firstTasksPass },
+  { name: "backfill", everyMs: Infinity, ...FIRST_SYNC, run: backfillPass },
 ];
 
 /** The least time between two requests. */
@@ -252,13 +268,23 @@ async function runDue(
   while (requests < MAX_REQUESTS && clock() - began < MAX_TICK_MS) {
     const marks = await store.due();
     const hasPeople = rows.get("people")?.finishedAt !== undefined;
-    const pass = passes.find(
-      (p) =>
-        (hasPeople || p.name === "people") &&
-        !outOfShare.has(p.name) &&
-        isDue(p, rows.get(p.name)!, marks[p.name], clock(), spent[p.name] ?? 0),
-    );
-    if (!pass) return;
+    const firstSync = passes.filter((p) => p.firstSync);
+    const isOpen = firstSync.some((p) => rows.get(p.name)!.finishedAt === undefined);
+    const canRun = (p: ScheduledPass) => {
+      const row = rows.get(p.name)!;
+      if (!hasPeople && p.name !== "people") return false;
+      if (outOfShare.has(p.name)) return false;
+      // A run begun is ended, or its error would stay in status.
+      if (p.firstSync && p.everyMs < Infinity && !isOpen && !row.run && !row.error) return false;
+      return isDue(p, row, marks[p.name], clock(), spent[p.name] ?? 0);
+    };
+    const first = passes.find(canRun);
+    if (!first) return;
+    const steppedAt = (p: ScheduledPass) => rows.get(p.name)!.steppedAt ?? 0;
+    // The one whose last step is the longest ago; also across ticks, as some have room for one.
+    const pass = first.firstSync
+      ? firstSync.filter(canRun).reduce((a, b) => (steppedAt(b) < steppedAt(a) ? b : a))
+      : first;
     const { name } = pass;
     // The users pass failed in the middle of it: the next tick finishes that first.
     if (name !== "people" && (await store.recomputeOwed())) return;
@@ -308,6 +334,7 @@ async function runDue(
       continue;
     }
     const { lost } = row;
+    const turn = pass.firstSync && { steppedAt: now };
     const used = run.requests + repeated - before.repeated;
     const made = run.made + requests - before.requests;
     if ("done" in step) {
@@ -317,12 +344,12 @@ async function runDue(
       const { next } = step;
       const unread = step.error?.slice(0, MAX_ERROR);
       const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next, unread };
-      await save(name, ended, run.mark);
+      await save(name, { ...ended, ...turn }, run.mark);
     } else {
       const { finishedAt, tookMs, today, unread } = row;
       const kept = { finishedAt, tookMs, requests: row.requests, today, unread, lost };
       const going = { mark: run.mark, cursor: step.cursor, requests: used, made };
-      await save(name, { ...kept, startedAt, run: going });
+      await save(name, { ...kept, ...turn, startedAt, run: going });
     }
     // Now, not as the tick ends: until pear has them, some records are held back.
     if (name === "people") await queueApply(outer, store);

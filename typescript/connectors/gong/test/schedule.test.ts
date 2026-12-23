@@ -495,14 +495,15 @@ describe("the allowance", () => {
     [...new Map(of.map((p) => [p.pool ?? p.name, p.share])).values()].reduce((a, b) => a + b, 0);
 
   it("never exceeds 3,000 requests a day once the first sync is done", async () => {
-    expect(sum(PASSES.filter((p) => p.name !== "backfill"))).toBeLessThanOrEqual(3000);
+    const lasting = PASSES.filter((p) => p.pool !== "firstSync");
+    expect(sum(lasting)).toBeLessThanOrEqual(3000);
     expect(sum(PASSES)).toBeLessThanOrEqual(5000);
 
     for (const syncing of [true, false]) {
       // Passes that never have enough, but for people, which asks 10 times an hour.
-      const ends = new Set<PassName>(syncing ? ["people"] : ["people", "backfill"]);
-      const greedy = PASSES.map(({ name, everyMs, share, pool }) => {
-        return [name, { everyMs, share, pool, requests: 10, steps: ends.has(name) ? 1 : 1e9 }];
+      const ends = new Set<PassName>(syncing ? ["people"] : ["people", "firstTasks", "backfill"]);
+      const greedy = PASSES.map(({ run: _, name, ...of }) => {
+        return [name, { ...of, spread: false, requests: 10, steps: ends.has(name) ? 1 : 1e9 }];
       });
       const t = setup(Object.fromEntries(greedy) as Record<PassName, Stub>);
       await t.cron(11 * HOUR);
@@ -510,7 +511,7 @@ describe("the allowance", () => {
       t.requestedAt.length = 0;
       await t.cron(DAY - 10 * MINUTE);
       expect(t.store.status().firstSyncDone).toBe(!syncing);
-      const most = sum(PASSES.filter((p) => syncing || p.name !== "backfill")) - 400 + 240;
+      const most = sum(syncing ? PASSES : lasting) - 400 + 240;
       expect(t.store.status().requestsToday).toBe(most);
       expect(t.requestedAt).toHaveLength(most);
     }
@@ -597,7 +598,7 @@ describe("a pass made due", () => {
 
   it("is the first sync when the chosen date changes", async () => {
     const backfill = { everyMs: Infinity };
-    const t = setup({ backfill });
+    const t = setup({ firstTasks: { firstSync: true, everyMs: HOUR }, backfill });
     expect(t.store.status().firstSyncDone).toBe(false);
     await t.tick();
     expect(t.store.status().firstSyncDone).toBe(true);
@@ -932,8 +933,11 @@ describe("with the real passes", () => {
       ["scorecards", 15, 350],
       ["tasks", 60, 300],
       ["all", 1440, 600],
+      ["firstTasks", 60, 2000],
       ["backfill", Infinity, 2000],
     ]);
+    const first = PASSES.filter((p) => p.pool === "firstSync").map((p) => p.name);
+    expect(first).toEqual(["firstTasks", "backfill"]);
     const pooled = PASSES.filter((p) => p.pool === "reports").map((p) => p.name);
     expect(pooled).toEqual(["stats", "coaching", "scorecards"]);
   });
@@ -961,7 +965,11 @@ describe("with the real passes", () => {
       gong.addUser({ id: `u${i}`, emailAddress: `u${i}@example.com` });
       gong.profiles[1]!.userIds.push(`u${i}`);
     }
-    const t = setup({ people: { run: peoplePass }, tasks: { share: 4, run: tasksPass } }, gong);
+    const passes = { people: { run: peoplePass }, tasks: { share: 4, run: tasksPass } };
+    const t = setup({ ...passes, firstTasks: { firstSync: true }, backfill: {} }, gong);
+    // After the first sync, as if everyone was linked since.
+    await t.tick();
+    t.wait(DAY);
     const days: string[][] = [];
     for (let day = 0; day < 6; day++) {
       gong.requests.length = 0;
@@ -1018,6 +1026,80 @@ describe("with the real passes", () => {
     expect(monthsLeft()).toBeGreaterThanOrEqual(3);
     expect(t.store.status().firstSyncDone).toBe(false);
   }, 60_000);
+});
+
+describe("the passes of the first sync", () => {
+  const POOL = { pool: "firstSync", share: 100, firstSync: true };
+
+  it("take turns within their share, one alone when the other can't go on", async () => {
+    const firstTasks = { ...POOL, everyMs: HOUR, requests: 1, steps: 20 };
+    const backfill = { ...POOL, everyMs: Infinity, requests: 3, steps: 1e9 };
+    const t = setup({ firstTasks, backfill });
+    // Also across ticks, of which each ends after 40 requests.
+    for (let i = 0; i < 3; i++) await t.tick();
+    const names = t.steps().slice(1).map((step) => step.split(" ")[0]);
+    for (let i = 0; i < 40; i++) expect(names[i]).toBe(i % 2 ? "backfill" : "firstTasks");
+    expect(new Set(names.slice(40))).toEqual(new Set(["backfill"]));
+    expect(t.store.status().requestsToday).toBe(100);
+  });
+
+  it("do not wait for one that failed", async () => {
+    const run = async () => {
+      throw new Error("no");
+    };
+    const firstTasks = { ...POOL, everyMs: HOUR, run };
+    const backfill = { ...POOL, everyMs: Infinity, requests: 1, steps: 5 };
+    const t = setup({ firstTasks, backfill });
+    await t.tick();
+    expect(t.steps()).toHaveLength(6);
+    expect(t.store.status().firstSyncDone).toBe(false);
+  });
+
+  it("run until both have ended once: then the first tasks never come again", async () => {
+    const firstTasks = { ...POOL, everyMs: HOUR };
+    const backfill = { ...POOL, everyMs: Infinity, requests: 1, steps: 100 };
+    const t = setup({ firstTasks, backfill });
+    await t.tick();
+    expect(t.steps()).toContain("firstTasks");
+    expect(t.store.status().firstSyncDone).toBe(false);
+    t.wait(HOUR);
+    await t.tick();
+    expect(t.steps()).toContain("firstTasks");
+    t.wait(DAY);
+    await t.tick();
+    expect(t.store.status().firstSyncDone).toBe(true);
+    t.steps();
+    t.wait(DAY);
+    await t.tick();
+    expect(t.steps()).toEqual(["people"]);
+    t.store.setSince("2020-01-01T00:00:00Z");
+    await t.tick();
+    const steps = t.steps().map((step) => step.split(" ")[0]);
+    expect(steps).toContain("backfill");
+    expect(steps).not.toContain("firstTasks");
+  });
+
+  it("end a run begun before the other ended, so that its error does not stay", async () => {
+    let runs = 0;
+    const run = async (): Promise<Step> => {
+      if (++runs === 2) throw new WentOn("a list failed", 1);
+      return { done: true };
+    };
+    const firstTasks = { ...POOL, everyMs: HOUR, run };
+    const backfill = { ...POOL, everyMs: Infinity, requests: 1, steps: 45 };
+    const t = setup({ firstTasks, backfill });
+    await t.tick();
+    t.wait(HOUR);
+    await t.tick();
+    expect(t.store.status().firstSyncDone).toBe(true);
+    expect(t.pass("firstTasks")!.error).toBe("a list failed");
+    t.wait(HOUR);
+    await t.tick();
+    expect(t.pass("firstTasks")!.error).toBeUndefined();
+    t.wait(DAY);
+    await t.tick();
+    expect(runs).toBe(3);
+  });
 });
 
 describe("a pass that needs much of its share", () => {

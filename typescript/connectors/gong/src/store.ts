@@ -149,12 +149,13 @@ const SCHEMA = [
     PRIMARY KEY (user, workspace)
   )`,
   // Whether a user has Gong Engage, by Gong's last answer about them, which was at `at`, in ms;
-  // null when that did not tell. refused_since: when Gong first said they lack it, if it has said
-  // nothing else since.
+  // null when none ever told. told_at: the last answer that did tell. refused_since: when Gong
+  // first said they lack it, if it has said nothing else since.
   `CREATE TABLE IF NOT EXISTS gong_engage (
     user TEXT PRIMARY KEY,
     has INTEGER,
     at INTEGER NOT NULL,
+    told_at INTEGER,
     refused_since INTEGER
   )`,
 ];
@@ -171,6 +172,9 @@ const DAY = 24 * 60 * MINUTE;
 
 /** The counter with the day Gong first said that the company has no Gong Engage. */
 const COMPANY_REFUSED = "companyRefusedOn";
+
+/** The passes that make up the first sync. */
+const FIRST_SYNC: PassName[] = ["firstTasks", "backfill"];
 
 /** The group's lease a tick runs under, and how long it lasts unless renewed. */
 const TICK_LEASE = "tick";
@@ -223,6 +227,8 @@ export interface PassRow {
    * those of the largest.
    */
   today?: { day: number; runs: number; made: number; most: number };
+  /** When its last step began, for a pass that takes turns. */
+  steppedAt?: number;
   /** What its last run that ended could not read, though it did end. */
   unread?: string;
   /** Of its last step, if that failed: not to be run again before retryAt, unless marked since. */
@@ -284,6 +290,8 @@ export interface Engage {
   user: string;
   has: boolean | null;
   at: number;
+  /** When an answer last told; earlier than `at` when the last one did not. */
+  toldAt: number | null;
   refusedSince: number | null;
 }
 
@@ -1185,6 +1193,25 @@ export class GongStore {
     );
   }
 
+  /**
+   * When the list of tasks that waits the longest was last asked for, or its user refused; none
+   * while no list is due.
+   */
+  private oldestTasksAt(): number | undefined {
+    const now = this.now();
+    const [oldest] = this.sql.exec<{ at: number | null }>(
+      `SELECT min(at) AS at FROM (
+         SELECT max(l.asked_at, CASE e.has WHEN 0 THEN e.at ELSE 0 END) AS at,
+           CASE e.has WHEN 0 THEN ? ELSE ? END AS every
+         FROM gong_task_lists l LEFT JOIN gong_engage e ON e.user = l.user
+       ) WHERE at + every <= ?`,
+      7 * DAY,
+      DAY,
+      now,
+    );
+    return oldest?.at ?? undefined;
+  }
+
   /** They are as good as never read. */
   forgetTaskLists(lists: Pick<TaskList, "user" | "workspace">[]): void {
     for (const { user, workspace } of lists) {
@@ -1200,7 +1227,8 @@ export class GongStore {
   engage(): Engage[] {
     return this.sql
       .exec<Omit<Engage, "has"> & { has: number | null }>(
-        "SELECT user, has, at, refused_since AS refusedSince FROM gong_engage",
+        `SELECT user, has, at, told_at AS toldAt, refused_since AS refusedSince
+         FROM gong_engage`,
       )
       .map((row) => ({ ...row, has: row.has === null ? null : row.has === 1 }));
   }
@@ -1209,9 +1237,10 @@ export class GongStore {
   setEngage(user: string, has: boolean | null): void {
     const now = this.now();
     this.sql.exec(
-      `INSERT INTO gong_engage (user, has, at, refused_since) VALUES (?, ?, ?, ?)
+      `INSERT INTO gong_engage (user, has, at, told_at, refused_since) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (user) DO UPDATE SET
          has = coalesce(excluded.has, has), at = excluded.at,
+         told_at = coalesce(excluded.told_at, told_at),
          refused_since = CASE excluded.has
            WHEN 1 THEN NULL
            ELSE coalesce(refused_since, excluded.refused_since)
@@ -1219,6 +1248,7 @@ export class GongStore {
       user,
       has === null ? null : Number(has),
       now,
+      has === null ? null : now,
       has === false ? now : null,
     );
     if (has) this.companyHasEngage();
@@ -1384,9 +1414,15 @@ export class GongStore {
     return until > this.now() ? until : undefined;
   }
 
+  /** Whether some pass of the first sync has not ended once. */
+  firstSyncOpen(): boolean {
+    return FIRST_SYNC.some((name) => this.pass(name).finishedAt === undefined);
+  }
+
   /** For the connectors page. */
   status(): GongStatus {
     const backfilledTo = this.backfilledTo();
+    const oldestTasksAt = this.oldestTasksAt();
     const spending = this.spending();
     const without = new Set(spending.filter((r) => r.left <= 0).map((r) => r.pass));
     const names = new Set([...this.passNames(), ...without]);
@@ -1410,7 +1446,8 @@ export class GongStore {
     return {
       since: this.since(),
       ...(backfilledTo && { backfilledTo }),
-      firstSyncDone: this.pass("backfill").finishedAt !== undefined && !this.due().backfill,
+      firstSyncDone: !this.firstSyncOpen() && !this.due().backfill,
+      ...(oldestTasksAt !== undefined && { oldestTasksAt }),
       requestsToday: spending.reduce((sum, r) => sum + r.requests, 0),
       ...(pause && { pause }),
       passes,
@@ -1550,6 +1587,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   refusedMonth: true,
   taskLists: true,
   askedTasks: true,
+  firstSyncOpen: true,
   forgetTaskLists: true,
   engage: true,
   setEngage: true,
