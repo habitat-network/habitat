@@ -73,13 +73,23 @@ test("an admin connects Gong and each member reads the calls they could open the
     dave: `dave-${org.handle}@gong.test`,
     erin: `erin-${org.handle}@gong.test`,
   };
-  const addUser = async (emailAddress: string, managerId?: string) =>
-    (await gong<{ id: string }>("/admin/users", { emailAddress, managerId }))
-      .id;
+  // The card names the users as Gong does.
+  const names = {
+    olive: ["Olive", "Lead"],
+    dave: ["Dave", "Rep"],
+    erin: ["Erin", "Outsider"],
+  };
+  const addUser = async (who: keyof typeof emails, managerId?: string) => {
+    const [firstName, lastName] = names[who];
+    const user = { emailAddress: emails[who], firstName, lastName, managerId };
+    return (await gong<{ id: string }>("/admin/users", user)).id;
+  };
+  const labelOf = (who: string) =>
+    `Member for ${names[who as keyof typeof names].join(" ")}`;
   await gong("/admin/workspaces", { id: workspace, name: "Sales" });
-  const manager = await addUser(emails.olive);
-  const rep = await addUser(emails.dave, manager);
-  const outsider = await addUser(emails.erin);
+  const manager = await addUser("olive");
+  const rep = await addUser("dave", manager);
+  const outsider = await addUser("erin");
   const addProfile = (level: string, userIds: string[]) =>
     gong("/admin/profiles", {
       workspaceId: workspace,
@@ -116,9 +126,17 @@ test("an admin connects Gong and each member reads the calls they could open the
       await expect(p.getByText(text)).toBeVisible({ timeout: 3_000 });
     }).toPass({ timeout: 90_000, intervals: [1_000, 2_000, 3_000] });
   }
+  // expectClosed waits until the page has said that the member can't read
+  // the space, or that nothing is there: a page still loading, or one that
+  // failed, doesn't show the text either.
   async function expectClosed(p: Page, url: string, text: string) {
     await p.goto(url);
-    await p.waitForLoadState("networkidle");
+    await expect(
+      p
+        .getByTestId("error-note")
+        .filter({ hasText: /AccountNotAuthorized|SpaceDeleted|SpaceNotFound/ })
+        .or(p.getByText("No records in this collection.")),
+    ).toBeVisible({ timeout: 30_000 });
     await expect(p.getByText(text)).toHaveCount(0);
   }
 
@@ -165,13 +183,13 @@ test("an admin connects Gong and each member reads the calls they could open the
     // The connector's first pass reads the company's users.
     await expect(async () => {
       await olive.page.reload();
-      await expect(section.getByLabel(`Member for ${emails.erin}`)).toBeVisible(
-        { timeout: 3_000 },
-      );
+      await expect(section.getByLabel(labelOf("erin"))).toBeVisible({
+        timeout: 3_000,
+      });
     }).toPass({ timeout: 60_000, intervals: [1_000, 2_000, 3_000] });
     for (const { name, account } of [olive, dave, erin]) {
       await section
-        .getByLabel(`Member for ${emails[name as keyof typeof emails]}`)
+        .getByLabel(labelOf(name))
         .selectOption({ label: account.handle });
     }
     await section.getByRole("button", { name: "Save links" }).click();
@@ -225,7 +243,9 @@ test("an admin connects Gong and each member reads the calls they could open the
     await expect(progress).not.toContainText(
       /Something went wrong|Gong refused|did not answer/,
     );
-    await expectClosed(dave.page, callsUrl(openSpace), "Call pear refuses");
+    // Dave reads that space, so the page lists the call beside it.
+    await expectReads(dave.page, callsUrl(openSpace), "Open call with Acme");
+    await expect(dave.page.getByText("Call pear refuses")).toHaveCount(0);
   });
 
   await test.step("the open call is made private: olive loses it, dave does not", async () => {
