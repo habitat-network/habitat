@@ -14,18 +14,17 @@ import type {
 import { fromRpcError, groupStubIn, type ConnectorGroup } from "./group-object.ts";
 import { sourceFetch, type SourceResponse } from "./credentials.ts";
 import type { Did } from "./pear.ts";
+import { sendBatches } from "./queue.ts";
 import type { AsyncGroupState } from "./state.ts";
 
 export * from "./group-object.ts";
 export * from "./credentials.ts";
 export * from "./webhook.ts";
 export * from "./shared-webhook.ts";
+export * from "./shared-connections.ts";
 
 /** The connector's two queues, by lane. */
 export type LaneQueues<B = unknown> = Record<Lane, Queue<Envelope<B>>>;
-
-/** Cloudflare Queues' sendBatch takes at most 100 messages (and 256 KB). */
-export const SEND_BATCH = 100;
 
 /** Sends each item to its lane's queue as an envelope for group. */
 export async function sendEnvelopes<B>(
@@ -34,11 +33,11 @@ export async function sendEnvelopes<B>(
   items: { lane: Lane; body: B }[],
 ): Promise<void> {
   for (const lane of ["access", "content"] as const) {
-    const bodies = items.filter((i) => i.lane === lane);
-    for (let i = 0; i < bodies.length; i += SEND_BATCH) {
-      await queues[lane].sendBatch(
-        bodies.slice(i, i + SEND_BATCH).map(({ body }) => ({ body: { group, lane, body } })),
-      );
+    const envelopes = items
+      .filter((i) => i.lane === lane)
+      .map(({ body }) => ({ group, lane, body }));
+    for (const batch of sendBatches(envelopes)) {
+      await queues[lane].sendBatch(batch.map((body) => ({ body })));
     }
   }
 }
@@ -78,7 +77,12 @@ export function stubState(stub: GroupStub): AsyncGroupState {
     releaseLease: async (key, holder) => {
       await stub.releaseLease(key, holder);
     },
-    setIdentities: (map) => stub.setIdentities(map),
+    setIdentities: (map, at) => stub.setIdentities(map, at),
+    addIdentities: (links) => stub.addIdentities(links),
+    owedRestage: () => stub.owedRestage(),
+    clearRestage: async (owed) => {
+      await stub.clearRestage(owed);
+    },
     identities: () => stub.identities(),
     stageReaders: async (space, ids) => {
       await stub.stageReaders(space, ids);
@@ -165,6 +169,8 @@ export function workerContext<B, G extends ConnectorGroup>(
       enqueue: async (lane: Lane, body: unknown) => {
         await queues[lane].send({ group: envelope.group, lane, body: body as B });
       },
+      enqueueAll: (lane: Lane, bodies: unknown[]) =>
+        sendEnvelopes(queues, envelope.group, bodies.map((body) => ({ lane, body: body as B }))),
     } as GroupContext;
   };
 }

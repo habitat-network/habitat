@@ -19,6 +19,32 @@ export interface QueueBatch<T> {
   readonly messages: readonly QueueMessage<T>[];
 }
 
+/** The most messages Cloudflare Queues' sendBatch takes. */
+export const SEND_BATCH = 100;
+/** The most bytes it takes: 256 KB, read as the smaller 256,000. */
+const SEND_BATCH_BYTES = 256_000;
+/** Allowed for each message beside its JSON: Queues counts its metadata too. */
+const MESSAGE_OVERHEAD_BYTES = 200;
+
+/** Splits messages, in order, into lists that each fit in one sendBatch. */
+export function sendBatches<T>(messages: T[]): T[][] {
+  const encoder = new TextEncoder();
+  const out: T[][] = [];
+  let bytes = 0;
+  for (const m of messages) {
+    const size = encoder.encode(JSON.stringify(m)).length + MESSAGE_OVERHEAD_BYTES;
+    const batch = out.at(-1);
+    if (!batch || batch.length === SEND_BATCH || bytes + size > SEND_BATCH_BYTES) {
+      out.push([m]);
+      bytes = size;
+    } else {
+      batch.push(m);
+      bytes += size;
+    }
+  }
+  return out;
+}
+
 /** Backoff for errors other than RetryAfter (RateLimited is one), in seconds. */
 export const MAX_BACKOFF_SECONDS = 300;
 /** Cloudflare Queues' largest delaySeconds on retry: 24 hours. */

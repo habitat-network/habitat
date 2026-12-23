@@ -39,6 +39,13 @@ export type StateCall = {
   [M in Batchable]: [method: M, ...args: Parameters<GroupState[M]>];
 }[Batchable];
 
+/** The source ids whose changed mapping has yet to reach the spaces staged for them. */
+export interface OwedRestage {
+  ids: string[];
+  /** Says which changes this covers, so clearing it keeps any later one. */
+  seq: number;
+}
+
 /** GroupState's methods as seen across Durable Object RPC. */
 export interface AsyncGroupState {
   /** GroupState.batch: several calls as one round trip, results in order. */
@@ -58,7 +65,10 @@ export interface AsyncGroupState {
   claimGeneration(key: string, gen: number): Promise<boolean>;
   acquireLease(key: string, holder: string, ttlMs: number): Promise<boolean>;
   releaseLease(key: string, holder: string): Promise<void>;
-  setIdentities(map: Record<string, Did>): Promise<string[]>;
+  setIdentities(map: Record<string, Did>, at?: number): Promise<OwedRestage>;
+  addIdentities(links: Record<string, Did>): Promise<OwedRestage>;
+  owedRestage(): Promise<OwedRestage>;
+  clearRestage(owed: OwedRestage): Promise<void>;
   identities(): Promise<Record<string, Did>>;
   stageReaders(space: string, sourceIds: string[] | "all"): Promise<void>;
   stagedReaders(space: string): Promise<Did[] | undefined>;
@@ -111,6 +121,12 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS connector_identities (
     source_id TEXT PRIMARY KEY,
     did TEXT NOT NULL
+  )`,
+  // Source ids whose mapping changed and whose staged spaces may still have
+  // the readers from before; seq is of the latest change.
+  `CREATE TABLE IF NOT EXISTS connector_owed_restages (
+    source_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL
   )`,
   // Who the source last said may read each space, by source account id,
   // mapped or not; source_id '*' is every source account.
@@ -401,10 +417,30 @@ export class GroupState {
   }
 
   /**
-   * Replaces the source account → member DID mapping and returns the source
-   * ids whose DID was added, removed or changed, sorted.
+   * Replaces the source account → member DID mapping, and returns the source
+   * ids owed a restage: those whose DID was added, removed or changed, by
+   * this call or by an earlier one not cleared yet (clearRestage). They are
+   * stored with the mapping, because a caller that dies before restaging
+   * finds nothing changed when it runs again.
+   *
+   * `at` is when the map was made (ms). A map older than the newest applied
+   * changes nothing: a retried message must not bring back a link removed
+   * since. Of two made at the same time the later call wins. A map with no
+   * time (addIdentities', or a message queued by an older version) is always
+   * applied, and the newest time stays as it was.
    */
-  setIdentities(map: Record<string, Did>): string[] {
+  setIdentities(map: Record<string, Did>, at?: number): OwedRestage {
+    if (at !== undefined) {
+      const newest = this.sql.exec<{ value: number }>(
+        "SELECT value FROM connector_counters WHERE name = 'identities_at'",
+      )[0]?.value;
+      if (newest !== undefined && at < newest) return this.owedRestage();
+      this.sql.exec(
+        `INSERT INTO connector_counters (name, value) VALUES ('identities_at', ?)
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
+        at,
+      );
+    }
     const json = JSON.stringify(map);
     const changed = this.sql
       .exec<{ id: string }>(
@@ -423,14 +459,51 @@ export class GroupState {
         json,
       )
       .map((r) => r.id);
-    if (changed.length === 0) return [];
+    if (changed.length === 0) return this.owedRestage();
+    this.sql.exec(
+      `INSERT INTO connector_owed_restages (source_id, seq)
+       SELECT value, ? FROM json_each(?) WHERE true
+       ON CONFLICT (source_id) DO UPDATE SET seq = excluded.seq`,
+      this.bumpSeq(),
+      JSON.stringify(changed),
+    );
     this.sql.exec("DELETE FROM connector_identities");
     this.sql.exec(
       `INSERT INTO connector_identities (source_id, did)
        SELECT key, value FROM json_each(?) WHERE true`,
       json,
     );
-    return changed;
+    return this.owedRestage();
+  }
+
+  /**
+   * Links the source ids that have no link now, and changes no other; returns
+   * what setIdentities does. For a caller whose links come from slow reads: a
+   * mapping it read before them may have changed since.
+   */
+  addIdentities(links: Record<string, Did>): OwedRestage {
+    return this.setIdentities({ ...links, ...this.identities() });
+  }
+
+  /** The source ids still owed a restage, sorted. */
+  owedRestage(): OwedRestage {
+    const rows = this.sql.exec<{ source_id: string; seq: number }>(
+      "SELECT source_id, seq FROM connector_owed_restages ORDER BY source_id",
+    );
+    return {
+      ids: rows.map((r) => r.source_id),
+      seq: rows.reduce((max, r) => Math.max(max, r.seq), 0),
+    };
+  }
+
+  /** Records that owed was restaged. An id that changed again since stays owed. */
+  clearRestage(owed: OwedRestage): void {
+    this.sql.exec(
+      `DELETE FROM connector_owed_restages
+       WHERE seq <= ? AND source_id IN (SELECT value FROM json_each(?))`,
+      owed.seq,
+      JSON.stringify(owed.ids),
+    );
   }
 
   identities(): Record<string, Did> {
@@ -545,7 +618,10 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
     acquireLease: async (key, holder, ttlMs) => state.acquireLease(key, holder, ttlMs),
     releaseLease: async (key, holder) => state.releaseLease(key, holder),
-    setIdentities: async (map) => state.setIdentities(map),
+    setIdentities: async (map, at) => state.setIdentities(map, at),
+    addIdentities: async (links) => state.addIdentities(links),
+    owedRestage: async () => state.owedRestage(),
+    clearRestage: async (owed) => state.clearRestage(owed),
     identities: async () => state.identities(),
     stageReaders: async (space, ids) => state.stageReaders(space, ids),
     stagedReaders: async (space) => state.stagedReaders(space),

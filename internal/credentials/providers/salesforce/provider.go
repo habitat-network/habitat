@@ -38,17 +38,16 @@ const App credentials.AppID = "salesforce"
 // DefaultHost signs in to production orgs.
 const DefaultHost = "login.salesforce.com"
 
-// Params a connection keeps, besides credentials.AccountParam.
+// Params a connection keeps, besides credentials.AccountParam and
+// credentials.LoginHostParam: the host to sign in at instead of
+// login.salesforce.com, which is test.salesforce.com for a sandbox, or an
+// org's My Domain.
 const (
 	// InstanceURLParam is the base URL of the org's API, without a trailing
 	// slash.
 	InstanceURLParam = "instanceUrl"
 	// OrgIDParam is the Salesforce org's ID (00D…).
 	OrgIDParam = "salesforceOrgId"
-	// LoginHostParam, given when connecting, is the host to sign in at
-	// instead of login.salesforce.com: test.salesforce.com for a sandbox, or
-	// an org's My Domain.
-	LoginHostParam = "loginHost"
 )
 
 // tokenLifetime is when a token is taken to expire. Salesforce does not say:
@@ -74,8 +73,8 @@ var salesforceHost = regexp.MustCompile(`^([a-z0-9-]+\.)+salesforce\.(com|mil)$`
 // Config is where Salesforce is and what time it is.
 type Config struct {
 	// Host serves the sign-in pages and token endpoint of connections that
-	// name no LoginHostParam: login.salesforce.com (the default), or a fake
-	// in a test bed, which is then also accepted as an instance.
+	// name no credentials.LoginHostParam: login.salesforce.com (the default),
+	// or a fake in a test bed, which is then also accepted as an instance.
 	Host string
 	// Now defaults to time.Now.
 	Now func() time.Time
@@ -108,6 +107,10 @@ func New(cfg Config) credentials.Provider {
 		Redirect:     c,
 		Refresher:    c,
 		AfterConnect: c,
+		CheckLoginHost: func(host string) error {
+			_, err := c.loginHost(credentials.Params{credentials.LoginHostParam: host})
+			return err
+		},
 	}
 }
 
@@ -151,7 +154,7 @@ func orgID(identity string) string {
 
 // loginHost is where the connection signs in.
 func (c connector) loginHost(p credentials.Params) (string, error) {
-	host := strings.ToLower(p[LoginHostParam])
+	host := strings.ToLower(p[credentials.LoginHostParam])
 	if host == "" {
 		return c.host, nil
 	}

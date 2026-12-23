@@ -511,3 +511,16 @@ describe("webhookAccountOf", () => {
     expect(webhookAccountOf(null)).toBeUndefined();
   });
 });
+
+describe("a change of links that reaches many spaces", () => {
+  it("restages 1,000 spaces in 10 sends", async () => {
+    const h = await harness(seedOrg(), { map: false });
+    for (let i = 0; i < 1_000; i++) h.state.stageReaders(`repo:${1_000 + i}`, ["77"]);
+    const [set] = identitiesSet({ 77: did("alice") });
+    await githubConnector.handleAccess(h.context("access"), set!.body);
+    expect(h.queues.access).toHaveLength(1_000);
+    expect(h.queues.access[7]!.body).toEqual({ t: "repo.apply", repo: 1_007 });
+    // And one for publishing the links.
+    expect(h.sends).toBe(11);
+  });
+});

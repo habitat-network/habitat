@@ -68,6 +68,7 @@ function contextFor(pear: PearApi) {
       state,
       source: async () => new Response(null, { status: 500 }),
       enqueue: async () => {},
+      enqueueAll: async () => {},
     }) as GroupContext;
 }
 

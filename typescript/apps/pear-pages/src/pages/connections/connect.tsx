@@ -20,6 +20,7 @@ export type ConnectLink = {
   return_to: string;
   login_hint: string;
   share: string;
+  login_host: string;
 };
 
 export type ConnectField = {
@@ -48,6 +49,9 @@ export type ConnectProps = {
   // whether that starts ticked.
   shareable: boolean;
   share: boolean;
+  // The host the member signs in at when it is not the provider's usual one,
+  // else "". Someone else may have written the link, so the member is told.
+  loginHost: string;
   // The host the member goes back to, "" for pear's own Done page.
   returnHost: string;
   // Where Cancel goes.
@@ -101,6 +105,12 @@ export default function ConnectPage(props: ConnectProps) {
                 ? `${orgName}'s own ${providerName} app`
                 : `Habitat's ${providerName} app`}
             </dd>
+          </>
+        )}
+        {props.loginHost && (
+          <>
+            <dt className="text-muted-foreground">Signing in at:</dt>
+            <dd className="break-all">{props.loginHost}</dd>
           </>
         )}
       </dl>

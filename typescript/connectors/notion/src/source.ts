@@ -31,6 +31,7 @@ import {
   sourceFetch,
   type Did,
   type FetchHandler,
+  type SharedSources,
   type SourceFetch,
   type UsableConnection,
 } from "@habitat-network/connector-sdk";
@@ -53,13 +54,8 @@ export interface NotionSettings {
  */
 export type NotionConnection = UsableConnection;
 
-/** Where the connector reads Notion: the connections, and requests through each. */
-export interface NotionSources {
-  /** The group's connections its session may use, any provider. */
-  connections(): Promise<NotionConnection[]>;
-  /** Requests to Notion through pear's proxy, with this connection's token. */
-  fetch(connection: string): SourceFetch;
-}
+/** Where the connector reads Notion: its connections, and requests through each. */
+export type NotionSources = SharedSources;
 
 /** Rich text, as Notion returns it in titles and blocks. */
 export interface RichText {

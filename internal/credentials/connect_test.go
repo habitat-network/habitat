@@ -275,6 +275,49 @@ func TestRedirectFlowKeepsParams(t *testing.T) {
 	require.Equal(t, credentials.Params{"workspace": "w1"}, conn.Params)
 }
 
+func TestReconnectSignsInAtTheConnectionsOwnHost(t *testing.T) {
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	var began credentials.Params
+	fake.BeginFunc = func(in credentials.BeginInput) { began = in.Params }
+	p := fake.Provider()
+	p.CheckLoginHost = func(string) error { return nil }
+	reg, err := credentials.NewRegistry(p)
+	require.NoError(t, err)
+	s := newStoreWithRegistry(t, reg)
+	connect := func(in credentials.ConnectInput) credentials.Connection {
+		t.Helper()
+		state := startAndState(t, s, in)
+		conn, err := s.CompleteConnection(t.Context(), member, state, url.Values{"code": {"abc"}})
+		require.NoError(t, err)
+		return conn
+	}
+	in := formInput()
+	in.Params = credentials.Params{credentials.LoginHostParam: "sandbox.example.com"}
+	conn := connect(in)
+
+	again := formInput()
+	again.Reconnect = conn.ID
+	for range 2 { // The host is kept for the next reconnect too.
+		got := connect(again)
+		require.Equal(t, "sandbox.example.com", began[credentials.LoginHostParam])
+		require.Equal(t, "sandbox.example.com", got.Params[credentials.LoginHostParam])
+	}
+
+	// Another member's connection tells nobody its host.
+	began = nil
+	other := again
+	other.Member, other.Actor = "did:plc:other", "did:plc:other"
+	_, err = s.StartConnection(t.Context(), other, "https://pear/cb")
+	require.ErrorIs(t, err, credentials.ErrNotFound)
+	require.Nil(t, began)
+
+	// A host the input names is the one used.
+	again.Params = credentials.Params{credentials.LoginHostParam: "acme.example.com"}
+	got := connect(again)
+	require.Equal(t, "acme.example.com", began[credentials.LoginHostParam])
+	require.Equal(t, "acme.example.com", got.Params[credentials.LoginHostParam])
+}
+
 // lookup is a provider whose AfterConnect calls the source with the client
 // it is given, as a Slack provider looks up its workspace.
 type lookup struct {

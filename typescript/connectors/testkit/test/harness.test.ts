@@ -210,6 +210,15 @@ describe("drain", () => {
     expect(h.deadLetters).toEqual([{ lane: "access", body: "broken", attempts: 3 }]);
   });
 
+  it("enqueueAll queues every body, and counts the sends Queues would need", async () => {
+    const h = new Harness<number>({ handleAccess: async () => {}, handleContent: async () => {} });
+    const ctx = h.context("content");
+    await ctx.enqueueAll("access", Array.from({ length: 101 }, (_, i) => i));
+    await ctx.enqueue("content", 7);
+    expect(h.queues.access.map((m) => m.body)).toEqual(Array.from({ length: 101 }, (_, i) => i));
+    expect(h.sends).toBe(3);
+  });
+
   it("RetryAfter puts the message back without counting an attempt", async () => {
     let busy = 7;
     const c: Connector<string> = {

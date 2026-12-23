@@ -577,3 +577,16 @@ describe("drive connector: identities", () => {
     ]);
   });
 });
+
+describe("a change of links that reaches many spaces", () => {
+  it("restages 1,000 spaces in 10 sends", async () => {
+    const h = await harness(seedOrg(), { map: false });
+    for (let i = 0; i < 1_000; i++) h.state.stageReaders(`item:${1_000 + i}`, ["erin"]);
+    const [set] = identitiesSet({ erin: did("erin") });
+    await driveConnector.handleAccess(h.context("access"), set!.body);
+    expect(h.queues.access).toHaveLength(1_000);
+    expect(h.queues.access[7]!.body).toEqual({ t: "item.apply", id: "1007" });
+    // And one for publishing the links.
+    expect(h.sends).toBe(11);
+  });
+});
