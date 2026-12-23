@@ -18,7 +18,8 @@ const FULL = viewWith("Amount", "Id", "SystemModstamp");
 const id = (n: number) => `001${String(n).padStart(12, "0")}AAA`;
 const rec = (n: number): Listed => ({ id: id(n), stamp: "2026-12-22T10:00:00.000+0000" });
 const HOUR = 3_600_000;
-const START = 1_000_000;
+// After the stamps of the records.
+const START = Date.UTC(2027, 0, 1);
 
 /** These members' connections are known, belong to the org, and are to list `objects`. */
 function setup(members: string[], objects = [OBJ]) {

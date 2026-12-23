@@ -1,12 +1,17 @@
 // SalesforceStore across Durable Object RPC: one method that takes a store method's name and its
 // arguments, and the store as the connector sees it from a Worker.
 
+import type { EditsHooks, SalesforceEdits } from "./edits.ts";
 import type { ProgressHooks, SalesforceProgress } from "./progress.ts";
 import type { SalesforceStore } from "./store.ts";
 
-/** Of the store and of its progress, whose names are all different. */
-type StoreMethods = Omit<SalesforceStore, "now" | "progress"> &
-  Omit<SalesforceProgress, ProgressHooks>;
+/** What the parts of the store call of each other. */
+type StoreHooks = "edited" | "giveUpOn" | "waiting" | "unasked" | "nextNumber";
+
+/** Of the store, its progress and its edits, whose names are all different. */
+type StoreMethods = Omit<SalesforceStore, "now" | "progress" | "edits" | StoreHooks> &
+  Omit<SalesforceProgress, ProgressHooks> &
+  Omit<SalesforceEdits, EditsHooks>;
 
 /** SalesforceStore as seen across Durable Object RPC. */
 export type AsyncSalesforceStore = {
@@ -49,14 +54,32 @@ const PROGRESS: Record<Exclude<keyof SalesforceProgress, ProgressHooks>, true> =
   lossesToPlace: true,
   placedLosses: true,
   held: true,
+  nextEdited: true,
   usersToRead: true,
   saveUsers: true,
   people: true,
 };
 
+/** Those of edits.ts. */
+const EDITS: Record<Exclude<keyof SalesforceEdits, EditsHooks>, true> = {
+  question: true,
+  beginPoll: true,
+  lastPoll: true,
+  polledTo: true,
+  pollErrors: true,
+  bestSlot: true,
+  nextPolls: true,
+  polled: true,
+  pollFailed: true,
+  nextChecks: true,
+  checked: true,
+  checkFailed: true,
+};
+
 /** Every method a caller may name; a record, so that leaving one out does not compile. */
 const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   ...PROGRESS,
+  ...EDITS,
   org: true,
   setOrg: true,
   objects: true,
@@ -121,7 +144,8 @@ export function callStore(store: SalesforceStore, method: string, args: unknown[
   if (!Object.hasOwn(METHODS, method)) {
     throw new TypeError(`SalesforceStore has no method ${method}`);
   }
-  const of = Object.hasOwn(PROGRESS, method) ? store.progress : store;
+  const isEdits = Object.hasOwn(EDITS, method);
+  const of = isEdits ? store.edits : Object.hasOwn(PROGRESS, method) ? store.progress : store;
   const run = (of as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!;
   return run.apply(of, args);
 }

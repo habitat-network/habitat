@@ -1,28 +1,39 @@
-// Random histories of rounds: the World of placing, but with the connector's own ticks, or a few
-// steps of one. Listings fail part way, or are told that
-// their place is not known any more; connections are refused for a tick, end, and come back; the
-// org's calls run out; pear says that no connection may be used; hours pass, so that readers grow
-// old. Only the questions about edited records are asked by hand, as polling will.
+// Random histories of rounds and polls: the World of placing, but with the connector's own ticks, or a
+// few steps of one, in any order. Salesforce has the connector's clock, and stamps of whole seconds;
+// it is changed also while it is asked. Answers come a second time, late. Listings fail part way, or
+// are told that their place is not known any more; connections are refused for a tick, end, and come
+// back; the org's calls run out; pear says that no connection may be used; hours pass, so that
+// readers grow old.
 //
 // Some faults last for days: a connection that is told to wait or fails, one to another org too, an
 // outage of pear, and ticks that do not come.
 //
 // Beside what World checks: a member loses a record only if Salesforce no longer shows it to them,
-// or their connection or its view ended; nobody reads anything 24 hours after they last listed it
-// all, on our clock; and that stands still only for all of the org. After some quiet days everybody
-// whose connection works reads exactly what Salesforce shows them, whatever the others' does.
+// or their connection or its view ended, or did not answer when it was asked about the record, but
+// others did; an edit that a poll saw is soon read by everyone whom Salesforce shows it and whose
+// connection works, and by nobody else, without a round; nobody reads anything 24 hours after they
+// last listed it all, on our clock; and that stands still only for all of the org. After some quiet
+// days everybody whose connection works reads exactly what Salesforce shows them, whatever the
+// others' does.
 
 import { expect, it } from "vitest";
 
 import { ConnectionUnavailable, PearError } from "@habitat-network/connector-sdk";
 
 import { bits } from "../src/bits.ts";
-import { refreshConnections, roundStep, type Run } from "../src/index.ts";
+import {
+  checkStep,
+  pollStep,
+  refreshConnections,
+  roundStep,
+  type Listed,
+  type Run,
+} from "../src/index.ts";
 import "./quiet.ts";
 import { did } from "./bed.ts";
 import { SalesforceClient } from "../src/source.ts";
 import { FakeSalesforce } from "../src/testing/fake-salesforce.ts";
-import { lateKey, NAMES, namesOf, OPP, World } from "./world.ts";
+import { lateKey, NAMES, namesOf, OPP, versionOf, World } from "./world.ts";
 
 // More of them: BLOCKS=60 SEEDS=10 npx vitest run test/rounds-random
 const BLOCKS = Number(process.env.BLOCKS ?? 3);
@@ -56,9 +67,21 @@ class Rounds extends World {
 
   /** By slot: the fields that Salesforce named when last asked, and before that in this step. */
   private readonly fields = new Map<number, string[][]>();
+  /** By member, record and version: the fields that Salesforce named when it was asked for both. */
+  private readonly checked = new Map<string, string[]>();
+  /** "<slot> <record>", for those who did not answer in this step when asked about the record. */
+  private readonly givenUp = new Set<string>();
+  /** Answers that come again, late. */
+  private readonly again: (() => void)[] = [];
+  /** How many of those changed anything. */
+  private twice = 0;
+  /** What polls found, as "<record> <stamp>". */
+  private readonly polled = new Set<string>();
+  /** Edits that a poll saw, and of which it was checked who reads them. */
+  static followed = 0;
 
   constructor(seed: number) {
-    super(seed);
+    super(seed, true);
     const { bed, r } = this;
     bed.sf.pageSize = 1 + r.below(3);
     if (r.chance(0.3)) {
@@ -75,8 +98,19 @@ class Rounds extends World {
       return (path, init) => this.request(name, path, () => fetch(id)(path, init), init?.body);
     };
     const { store } = bed;
-    const { progress } = store;
+    const { progress, edits } = store;
     const { page } = store;
+    this.noteChecks();
+    const { savePage } = progress;
+    progress.savePage = (...args) => {
+      this.comesAgain(() => savePage.apply(progress, args));
+      return savePage.apply(progress, args);
+    };
+    const { polled } = edits;
+    edits.polled = (...args) => {
+      for (const x of args[3]) this.polled.add(`${x.id} ${x.stamp}`);
+      polled.apply(edits, args);
+    };
     const { viewLost, viewChanged, described, ended, pause, resume, syncLinks } = progress;
     progress.syncLinks = (live) => {
       this.count();
@@ -92,13 +126,14 @@ class Rounds extends World {
       this.pauses.delete(reason);
       resume.call(progress, reason);
     };
-    progress.described = (slot, object, view, d) => {
-      if (view) this.fields.set(slot, [view.fields, ...(this.fields.get(slot) ?? [])]);
-      described.call(progress, slot, object, view, d);
+    progress.described = (slot, object, view, d, asked) => {
+      if (view) this.sawFields(slot, view.fields);
+      if (asked) this.comesAgain(() => described.call(progress, slot, object, view, d, asked));
+      described.call(progress, slot, object, view, d, asked);
     };
-    store.page = (slot, object, range, rows) => {
+    store.page = (slot, object, range, rows, at) => {
       if (range.to === undefined) this.completed.set(slot, this.active);
-      return page.call(store, slot, object, range, rows);
+      return page.call(store, slot, object, range, rows, at);
     };
     progress.viewLost = (object, slot) => {
       const from = this.completed.get(slot) ?? -Infinity;
@@ -115,6 +150,74 @@ class Rounds extends World {
     };
   }
 
+  private sawFields(slot: number, fields: string[]): void {
+    this.fields.set(slot, [fields, ...(this.fields.get(slot) ?? [])]);
+  }
+
+  private comesAgain(answer: () => void): void {
+    if (this.r.chance(0.1)) this.again.push(answer);
+  }
+
+  /** One of those comes, and changes nothing of who reads what. */
+  private comeLate(): void {
+    const { bed, again, r } = this;
+    if (again.length === 0) return;
+    const now = () => JSON.stringify(bed.sql.exec("SELECT * FROM sf_records ORDER BY object, id"));
+    const before = now();
+    again.splice(r.below(again.length), 1)[0]!();
+    // Not thrown here, where it would pass for a failure of Salesforce.
+    if (now() !== before) this.twice++;
+  }
+
+  /** In the second of its last edit a record is edited once more, and somebody may lose it. */
+  private editTwice(): void {
+    const { bed, r } = this;
+    const recent = this.records().filter((x) => {
+      const age = bed.clock - Date.parse(String(x.fields.SystemModstamp).replace("+0000", "Z"));
+      return age < 1000;
+    });
+    if (recent.length === 0) return;
+    const x = r.pick(recent);
+    if (r.chance(0.7)) bed.share(x.id, r.pick(NAMES), false);
+    const n = ++this.edits;
+    bed.sf.edit(x.id, versionOf(n));
+    this.remember();
+  }
+
+  /** Notes what the checks of edited records say. */
+  private noteChecks(): void {
+    const { store } = this.bed;
+    const { edits } = store;
+    const { checked } = edits;
+    const { giveUpOn } = store;
+    store.giveUpOn = (object, slots, ids) => {
+      for (const slot of slots) {
+        for (const id of ids) {
+          this.givenUp.add(`${slot} ${id}`);
+          this.listings.get(slot)?.ids.delete(id);
+        }
+      }
+      return giveUpOn.call(store, object, slots, ids);
+    };
+    edits.checked = (slot, object, asked, ids, rows, view, d) => {
+      const answer = () => checked.call(edits, slot, object, asked, ids, rows, view, d);
+      this.comesAgain(answer);
+      if (view && !edits.isLate(object, slot, asked)) {
+        this.sawFields(slot, view.fields);
+        for (const x of rows) this.checked.set(this.checkKey(slot, x), view.fields);
+      }
+      answer();
+    };
+  }
+
+  /** Once its second is over, a stamp stands for the last version that had it. */
+  private checkKey(slot: number, { id, stamp }: Listed): string {
+    const of = [...this.versions].filter(([key, v]) => {
+      return key.startsWith(id) && v.SystemModstamp === stamp;
+    });
+    return `${did(this.nameOf(slot))} ${of.at(-1)?.[0]}`;
+  }
+
   protected override remember(): void {
     super.remember();
     for (const [slot, ids] of this.visible ?? []) {
@@ -127,7 +230,8 @@ class Rounds extends World {
    * A field that was hidden from a member after their last describe is still copied for them, also
    * in records they first list or that change after that: what a describe says holds until the next,
    * as what a listing says does. Excused only for a version of a record that Salesforce did show
-   * them, and for the fields that it named to them when last asked.
+   * them, and for the fields that it named to them when last asked. Not when that was with the
+   * question whether they can read this version.
    */
   protected override noteLate(): void {
     const slots = new Map(this.bed.store.connections().map((c) => [c.member, c.slot]));
@@ -139,8 +243,10 @@ class Rounds extends World {
       for (const reader of readers) {
         if (this.late.has(lateKey(reader, rkey, value))) still.add(lateKey(reader, rkey, value));
         if (this.wasShown(reader, rkey, value)) continue;
-        if (!this.shown.has(`${reader} ${rkey} ${value.SystemModstamp}`)) continue;
+        const version = `${reader} ${rkey} ${value.Name}`;
+        if (!this.shown.has(version)) continue;
         const known = this.fields.get(slots.get(reader) ?? -1) ?? [];
+        if (known[0] && this.checked.get(version) === known[0]) continue;
         if (!known.some((fields) => names.every((name) => fields.includes(name)))) continue;
         still.add(lateKey(reader, rkey, value));
       }
@@ -179,6 +285,8 @@ class Rounds extends World {
     const { bed, bad, r } = this;
     if (this.isBusy && r.chance(0.2)) bed.clock += r.below(40_000);
     if (this.isBusy && r.chance(0.05)) this.change();
+    if (this.isBusy && r.chance(0.3)) this.editTwice();
+    if (r.chance(0.2)) this.comeLate();
     const asked = typeof body === "string" ? JSON.parse(body) : undefined;
     const parts = (asked?.compositeRequest ?? []) as { url: string; body?: { ids?: string[] } }[];
     const isDescribe = parts.some((p) => p.url.endsWith("/describe"));
@@ -281,29 +389,11 @@ class Rounds extends World {
     await refreshConnections(run, bed.sources);
     const round = progress.round();
     if (!round || (round.finishedAt !== undefined && r.chance(0.6))) progress.beginRound();
-    for (let over = false; !over && steps > 0; steps--) {
-      over = await roundStep(run, 1 + r.below(3));
-    }
-  }
-
-  /** The connections are asked about edited records; for one that fails for good, `out` answers. */
-  private async poll(out: string[] = []): Promise<void> {
-    const { bed } = this;
-    const ids = bed.store.toCheck(OPP, 400).map((x) => x.id);
-    if (ids.length === 0) return;
-    for (const slot of this.viewers()) {
-      if (out.includes(this.nameOf(slot))) {
-        bed.store.answered(slot, OPP, ids, []);
-        continue;
-      }
-      const { pageSize } = bed.sf;
-      // Only listings are to come in small pages.
-      bed.sf.pageSize = 2000;
-      const run = bed.client(slot).run([{ kind: "among", object: OPP, ids }]);
-      // Who fails is asked next time.
-      const [answer] = await run.catch(() => []);
-      bed.sf.pageSize = pageSize;
-      if (answer && "rows" in answer) bed.store.answered(slot, OPP, ids, answer.rows);
+    if (r.chance(0.6)) bed.store.edits.beginPoll();
+    const kinds = [pollStep, checkStep, (own: Run) => roundStep(own, 1 + r.below(3))];
+    // One of them may have nothing to do when the next has.
+    for (let idle = 0; idle < 5 && steps > 0; steps--) {
+      idle = (await r.pick(kinds)(run)) ? idle + 1 : 0;
     }
   }
 
@@ -338,6 +428,7 @@ class Rounds extends World {
     bed.clock += r.chance(0.1) ? r.below(40) * HOUR : r.below(90) * 60_000;
 
     this.interrupted.clear();
+    this.givenUp.clear();
     for (const [slot, all] of this.fields) this.fields.set(slot, all.slice(0, 1));
     const before = this.targets();
     const viewers = this.viewers();
@@ -348,13 +439,12 @@ class Rounds extends World {
     const isOwn = r.chance(0.7);
     const work = isOwn
       ? () => this.ownTick()
-      : () => this.tick(this.limitedRun(), 1 + r.below(8));
+      : () => this.tick(this.limitedRun(), 1 + r.below(16));
     const ok = await this.risk(work, at);
     if (isOwn) this.checkPause(at);
     if (ok) await this.rest(at);
     this.checkNothingTaken(before, viewers, at);
     if (ok) this.checkAge(at);
-    if (r.chance(0.5)) await this.risk(() => this.poll(), at);
     this.visible = undefined;
     this.gone.clear();
     this.check(at);
@@ -366,6 +456,7 @@ class Rounds extends World {
     for (const slot of viewers) {
       if (this.interrupted.has(slot) || !this.connected.includes(this.members.get(slot)!)) continue;
       for (const id of this.visible!.get(slot)!) {
+        if (this.givenUp.has(`${slot} ${id}`)) continue;
         if (!bits.has(before.get(id) ?? "", slot) || bits.has(now.get(id) ?? "", slot)) continue;
         throw new Error(`${at}: slot ${slot} lost ${id}, which Salesforce shows them`);
       }
@@ -407,6 +498,10 @@ class Rounds extends World {
     bed.signedOut.clear();
     bed.trouble.clear();
     bed.refusal = undefined;
+    await this.rest(at);
+    this.findLost();
+    const isPlain = this.everBad.size === 0 && bed.store.leftOut(OPP).length === 0;
+    await this.followEdits(at);
     // These are still shared, but do not work: they are to read nothing in the end.
     const out = r.chance(0.6) ? NAMES.filter(() => r.chance(0.3)) : [];
     if (this.connected.some((name) => !out.includes(name))) {
@@ -421,7 +516,6 @@ class Rounds extends World {
     if (r.chance(0.5)) this.hinder(OTHER);
     await this.rest(at);
     this.findLost();
-    const isPlain = this.everBad.size === 0 && bed.store.leftOut(OPP).length === 0;
     let from = 0;
     // As many hours as a copy that failed may wait.
     for (let hour = 1; hour <= 30; hour++) {
@@ -431,7 +525,6 @@ class Rounds extends World {
       if (hour === 5) bed.sf.pageSize = 2000;
       await this.beside(() => this.ownTick(), `${at}, hour ${hour}`);
       await this.rest(at);
-      await this.poll(out);
       this.check(`${at}, hour ${hour}`);
       this.checkAge(`${at}, hour ${hour}`);
       if (hour === 4 && isPlain) this.checkWorking(`${at}, soon`);
@@ -445,16 +538,60 @@ class Rounds extends World {
     expect(progress.paused(), at).toEqual([]);
     expect(bed.store.owedPlacings(), at).toEqual([]);
     expect(bed.store.lots(OPP, "changed"), at).toEqual([]);
+    expect(this.twice, `${at}: answers that counted twice`).toBe(0);
+  }
+
+  /**
+   * Once all is in order there are no more rounds, but edits, which often change who sees a record or
+   * which fields. The ticks of the next hour bring what a poll sees of them to everyone whose
+   * connection works. One may fail meanwhile.
+   */
+  private async followEdits(at: string): Promise<void> {
+    const { bed, r } = this;
+    const { progress } = bed.store;
+    const tick = async (minutes: number, what: string) => {
+      bed.clock += minutes * 60_000;
+      await this.beside(() => this.ownTick(), `${at}, ${what}`);
+      await this.rest(at);
+      this.check(`${at}, ${what}`);
+    };
+    // Whatever failed by itself is tried again after a day at most.
+    for (const hours of [25, 1, 1, 1]) await tick(hours * 60, "before the edits");
+    const waits = new Set(bed.store.leftOut(OPP).map((x) => x.id));
+    const { beginRound } = progress;
+    progress.beginRound = () => {};
+    const failing = r.chance(0.4) && this.connected.length > 1 ? r.pick(this.connected) : undefined;
+    if (failing) this.hinder(failing);
+    this.polled.clear();
+    const before = new Map(this.records().map((x) => [x.id, x.fields.Name]));
+    for (let n = 0; n < 6; n++) this.change();
+    for (let n = 0; n < 3; n++) await tick(16, `after the edits ${n}`);
+    // The object was hidden from the others when they were asked: they are described with a round.
+    const working = this.viewers()
+      .map((slot) => this.nameOf(slot))
+      .filter((name) => name !== failing);
+    for (const x of this.records()) {
+      if (before.get(x.id) === x.fields.Name || waits.has(x.id)) continue;
+      if (!this.polled.has(`${x.id} ${x.fields.SystemModstamp}`)) continue;
+      Rounds.followed++;
+      for (const name of working) {
+        const reads = bed.reads(name, x.id).map((value) => value.Name);
+        const wanted = this.sees(name).includes(x) ? [x.fields.Name] : [];
+        expect(reads, `${at}: ${name} and the edit of ${x.id}`).toEqual(wanted);
+      }
+    }
+    progress.beginRound = beginRound;
+    bed.trouble.clear();
   }
 
   /** Those whose connection works read what Salesforce shows them. */
   private checkWorking(at: string): void {
     const copies = this.bed.copies();
     for (const name of this.connected) {
-      const wanted = this.sees(name).map((x) => `${x.id} ${x.fields.SystemModstamp}`);
+      const wanted = this.sees(name).map((x) => `${x.id} ${x.fields.Name}`);
       const reads = copies
         .filter((c) => c.readers.includes(did(name)) && c.rkey !== OPP && c.key !== "self")
-        .map((c) => `${c.rkey} ${c.value.SystemModstamp}`);
+        .map((c) => `${c.rkey} ${c.value.Name}`);
       expect(reads.sort(), `${at}: ${name}`).toEqual(wanted.sort());
     }
   }
@@ -471,5 +608,6 @@ it.each(Array.from({ length: BLOCKS }, (_, i) => i))(
       await world.quiet(`seed ${seed}`);
       world.checkAll(`seed ${seed}`);
     }
+    expect(Rounds.followed).toBeGreaterThan(0);
   },
 );

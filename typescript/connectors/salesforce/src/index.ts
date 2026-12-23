@@ -4,6 +4,7 @@ export * from "./handlers.ts";
 export * from "./objects.ts";
 export { placeObject } from "./place.ts";
 export * from "./plan.ts";
+export { checkStep, pollStep } from "./poll.ts";
 export type { Pause } from "./progress.ts";
 export { roundStep } from "./rounds.ts";
 export { RECORDS_SPACE_TYPE, type Run } from "./run.ts";

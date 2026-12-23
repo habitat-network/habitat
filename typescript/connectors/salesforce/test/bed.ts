@@ -40,7 +40,8 @@ const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "leftOut", "others"] as const),
   ...(["silent", "current", "ready", "paused", "round", "orgNames", "held", "aside", "resting"] as const),
   ...(["nextPlacing", "lossesToPlace", "listingErrors", "placingErrors"] as const),
-  ...(["usersToRead", "people"] as const),
+  ...(["usersToRead", "people", "nextEdited"] as const),
+  ...(["lastPoll", "polledTo", "pollErrors", "bestSlot"] as const),
 ]);
 
 export interface Trouble {
@@ -53,7 +54,7 @@ export interface Trouble {
 export class Crash extends Error {}
 
 export class Bed {
-  readonly sf = new FakeSalesforce();
+  readonly sf: FakeSalesforce;
   readonly sql = memorySql();
   readonly h: Harness<SalesforceBody>;
   readonly store: SalesforceStore;
@@ -70,7 +71,7 @@ export class Bed {
   /** Crashed: nothing gets through until revive. */
   dead = false;
   /** The store's clock, and the runs'. */
-  clock = 1_000_000;
+  clock = Date.UTC(2027, 0, 1);
   /** Members with a connection, by name, oldest first. */
   private live: string[] = [];
   /** Whose connection pear cannot use, though it is shared still. */
@@ -101,7 +102,9 @@ export class Bed {
   };
   readonly connector: Connector<SalesforceBody>;
 
-  constructor(opts: HarnessOptions = {}) {
+  /** With `inTime`, Salesforce has the clock of the connector, and stamps of whole seconds. */
+  constructor({ inTime = false, ...opts }: HarnessOptions & { inTime?: boolean } = {}) {
+    this.sf = new FakeSalesforce(inTime ? { now: () => this.clock, sameSecond: true } : {});
     this.connector = createSalesforceConnector({
       store: () => this.remote,
       sources: () => this.sources,
@@ -291,6 +294,8 @@ export class Bed {
     this.sql.exec("UPDATE sf_listings SET ask = 0, state = 'done'");
     this.sql.exec("UPDATE sf_placings SET fresh = NULL");
     this.store.progress.endRound();
+    this.store.edits.beginPoll();
+    this.sql.exec("UPDATE sf_polls SET open = 0");
   }
 
   /** One tick, and all messages after it, some time later. What it threw, if anything. */

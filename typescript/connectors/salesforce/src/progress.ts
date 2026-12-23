@@ -18,7 +18,8 @@
 import type { Did, Sql } from "@habitat-network/connector-sdk";
 
 import { bits } from "./bits.ts";
-import type { Describe, View } from "./objects.ts";
+import type { Question } from "./edits.ts";
+import { hasMore, type Describe, type View } from "./objects.ts";
 import type { Listed } from "./source.ts";
 import type { SalesforceStore } from "./store.ts";
 
@@ -44,8 +45,8 @@ const SCHEMA = [
   // account: the one it signed in as, by pear. known: whether Salesforce was asked since whose it is;
   // until then nothing else is asked through it. until: when it may be asked again, after it ended or
   // its session was refused, or it was told to wait; tries: how often it ended since it last worked.
-  // limited: 1 from when Salesforce told it to wait until it answers it something else. turn: when it
-  // was last its turn, on a counter.
+  // limited: 1 from when Salesforce told it to wait until it answers it something else; told: when it
+  // last did, by the count of questions (edits.ts). turn: when it was last its turn, on a counter.
   `CREATE TABLE IF NOT EXISTS sf_links (
     slot INTEGER PRIMARY KEY,
     account TEXT,
@@ -53,6 +54,7 @@ const SCHEMA = [
     until INTEGER,
     tries INTEGER NOT NULL DEFAULT 0,
     limited INTEGER NOT NULL DEFAULT 0,
+    told INTEGER NOT NULL DEFAULT 0,
     turn INTEGER NOT NULL DEFAULT 0
   )`,
   // ask: 1 when it is to be described. state: 'list', 'done' or 'failed', which is of this round.
@@ -63,6 +65,7 @@ const SCHEMA = [
   // new; again: when the next one such may be, if one is wanted.
   // gained: the view it has now, as JSON, while it still reads the one it had, which has fewer
   // fields; alone: 1 when that is not to be waited for again.
+  // counted: the records that the listing had so far; reach: those of the last complete one.
   `CREATE TABLE IF NOT EXISTS sf_listings (
     object TEXT NOT NULL,
     slot INTEGER NOT NULL,
@@ -81,19 +84,23 @@ const SCHEMA = [
     again INTEGER,
     gained TEXT,
     alone INTEGER NOT NULL DEFAULT 0,
+    counted INTEGER NOT NULL DEFAULT 0,
+    reach INTEGER,
     error TEXT,
     PRIMARY KEY (object, slot)
   ) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS sf_listings_open ON sf_listings (slot)
      WHERE ask = 1 OR state = 'list' OR again IS NOT NULL`,
   // fresh: since when a complete listing waits for the object's end. lost: 1 when a page took records
-  // from someone, and they are not placed yet. tried, lost_tried: when that was last begun.
+  // from someone, and they are not placed yet. edited: 1 when everyone was asked about records that
+  // were edited, and those are not placed yet. tried, lost_tried: when that was last begun.
   `CREATE TABLE IF NOT EXISTS sf_placings (
     object TEXT PRIMARY KEY,
     fresh INTEGER,
     tried INTEGER,
     lost INTEGER NOT NULL DEFAULT 0,
     lost_tried INTEGER,
+    edited INTEGER NOT NULL DEFAULT 0,
     error TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS sf_orgs (
@@ -168,7 +175,15 @@ export type ProgressHooks =
   | "forgetConnection"
   | "forgetObjects"
   | "restart"
-  | "fill";
+  | "fill"
+  | "ready"
+  | "reach"
+  | "worked"
+  | "lose"
+  | "toPlace"
+  | "toldAt"
+  | "byTurn"
+  | "tookTurn";
 
 interface Row {
   object: string;
@@ -192,15 +207,12 @@ type Placing = {
   object: string;
   fresh: number | null;
   tried: number | null;
+  edited: number;
   error: string | null;
 };
 
 const ROW = `object, slot, ask, state, after, moved, restarted, failed, urgent, described, soon,
   idle, again, gained, alone`;
-
-/** Whether it has all of these fields, and more. */
-const hasMore = (now: View, had: View) =>
-  now.hash !== had.hash && had.fields.every((f) => now.fields.includes(f));
 
 export class SalesforceProgress {
   private readonly sql: Sql;
@@ -349,8 +361,9 @@ export class SalesforceProgress {
     // A retry time can say anything, also nothing (NaN).
     const wait = Math.min(Math.max(seconds * 1000 || 0, WAIT_LEAST_MS), WAIT_MOST_MS);
     this.sql.exec(
-      "UPDATE sf_links SET limited = 1, until = ? WHERE slot = ?",
+      "UPDATE sf_links SET limited = 1, until = ?, told = ? WHERE slot = ?",
       this.store.now() + wait,
+      this.store.nextNumber("question"),
       slot,
     );
     this.checkLimit();
@@ -448,23 +461,16 @@ export class SalesforceProgress {
     for (const row of this.open()) {
       bySlot.set(row.slot, [...(bySlot.get(row.slot) ?? []), row]);
     }
-    const turns = new Map(
-      this.sql
-        .exec<{ slot: number; turn: number }>("SELECT slot, turn FROM sf_links")
-        .map((l) => [l.slot, l.turn]),
-    );
+    const inTurn = this.byTurn([...bySlot.keys()]);
     const isUrgent = (rows: Row[]) => (rows.some((r) => r.urgent > 0) ? 0 : 1);
     const slots = [...bySlot]
       .sort(
         ([a, some], [b, others]) =>
-          isUrgent(some) - isUrgent(others) || turns.get(a)! - turns.get(b)! || a - b,
+          isUrgent(some) - isUrgent(others) || inTurn.indexOf(a) - inTurn.indexOf(b),
       )
       .slice(0, most);
     return slots.flatMap(([slot, rows]): Turn[] => {
-      this.sql.exec(
-        "UPDATE sf_links SET turn = (SELECT MAX(turn) + 1 FROM sf_links) WHERE slot = ?",
-        slot,
-      );
+      this.tookTurn(slot);
       // By object in one order for all, so that one after the other is done with by everyone.
       rows.sort(
         (a, b) =>
@@ -492,10 +498,18 @@ export class SalesforceProgress {
    * What a describe said that the connection sees of the object; null when it is sure that it cannot
    * use it. One that only gained fields goes on reading what it did until all others who read the
    * same view were asked: if they gained the same, the view's copies are written again in place.
+   * An answer that is late is ignored (edits.ts): it is asked for again.
    */
-  described(slot: number, object: string, view: View | null, d?: Describe): void {
+  described(
+    slot: number,
+    object: string,
+    view: View | null,
+    d?: Describe,
+    asked?: Question,
+  ): void {
     const row = this.row(object, slot);
-    if (!row) return;
+    if (!row || this.store.edits.isLate(object, slot, asked)) return;
+    this.store.edits.heard(object, slot);
     this.worked(slot);
     this.update(object, slot, "ask = 0, soon = 0, again = NULL, described = ?", this.store.now());
     if (view === null) {
@@ -560,7 +574,7 @@ export class SalesforceProgress {
 
   /**
    * A page of the connection's listing, asked for with this `after`. Returns how many records it
-   * lost. A page of a listing that began anew since is ignored.
+   * lost. A page of a listing that began anew since is ignored, and one that is late (edits.ts).
    */
   savePage(
     slot: number,
@@ -568,8 +582,10 @@ export class SalesforceProgress {
     after: string | undefined,
     rows: Listed[],
     done: boolean,
+    asked?: Question,
   ): number {
     this.worked(slot);
+    if (this.store.edits.isLate(object, slot, asked)) return 0;
     const row = this.row(object, slot);
     if (!row || row.ask || row.state !== "list" || row.after !== (after ?? null)) return 0;
     if (!this.store.views(object).some((v) => bits.has(v.slots, slot))) return 0;
@@ -579,15 +595,19 @@ export class SalesforceProgress {
       this.failListing(slot, object, "an empty page that is not the last");
       return 0;
     }
-    const lost = this.store.page(slot, object, { after, ...(done ? {} : { to: last }) }, rows);
+    const range = { after, ...(done ? {} : { to: last }) };
+    const lost = this.store.page(slot, object, range, rows, asked?.at);
+    this.store.edits.heard(object, slot);
     if (lost > 0) this.lose(object);
+    const before = after === undefined ? "0" : "counted";
+    this.update(object, slot, `counted = ${before} + ?`, rows.length);
     if (done) {
       const now = this.active();
       this.update(
         object,
         slot,
         `state = 'done', after = NULL, moved = NULL, failed = 0, urgent = 0, error = NULL,
-           completed = ?`,
+           completed = ?, reach = counted`,
         now,
       );
       this.sql.exec(
@@ -652,7 +672,8 @@ export class SalesforceProgress {
 
   /**
    * The object to place next, if any: first what was tried the longest ago. gains: every connection
-   * is done with it, or failed it; call finishObject. The others' placing did not finish. None while
+   * is done with it, or failed it; call finishObject. The others' placing did not finish, or was
+   * not begun, of records that were edited (nextEdited). None while
    * a connection whose view of the object changed has yet to list it: until then we do not know what
    * they lost, and would show it to them in their new view.
    */
@@ -667,15 +688,36 @@ export class SalesforceProgress {
       .objects()
       .filter((object) => !held.has(object))
       .flatMap((object) => {
-        const { fresh = null, tried = null, error = null } = known.get(object) ?? {};
+        const { fresh = null, tried = null, edited, error = null } = known.get(object) ?? {};
         const gains = fresh !== null && (!listed.has(object) || fresh <= tooLong);
         // What failed may be its object records, which are not owed: all else is in place then.
-        const unfinished = owed.has(object) || error !== null;
+        const unfinished = owed.has(object) || !!edited || error !== null;
         const again = unfinished && (tried === null || now - tried >= PLACE_AGAIN_MS);
         return gains || again ? [{ object, gains, tried: tried ?? -1 }] : [];
       })
       .sort((a, b) => a.tried - b.tried)
       .map(({ object, gains }) => ({ object, gains }))[0];
+  }
+
+  /** Everyone was asked about some edited records of the object: they can be placed, at once. */
+  toPlace(object: string): void {
+    this.sql.exec(
+      `INSERT INTO sf_placings (object, edited) VALUES (?, 1)
+       ON CONFLICT (object) DO UPDATE SET edited = 1, tried = NULL`,
+      object,
+    );
+  }
+
+  /** The object to place next for the sake of edited records, but none that is held(). */
+  nextEdited(): string | undefined {
+    const held = this.held();
+    return this.sql
+      .exec<{ object: string }>(
+        `SELECT object FROM sf_placings WHERE edited = 1 AND (tried IS NULL OR tried <= ?)
+         ORDER BY IFNULL(tried, 0), object`,
+        this.store.now() - PLACE_AGAIN_MS,
+      )
+      .find((p) => !held.includes(p.object))?.object;
   }
 
   /** Whoever listed the object's records should read them; placing it is owed from now on. */
@@ -695,9 +737,14 @@ export class SalesforceProgress {
     );
   }
 
-  /** How that ended. */
-  tried(object: string, error: string | null): void {
-    this.sql.exec("UPDATE sf_placings SET error = ? WHERE object = ?", error, object);
+  /** How that ended; all: nothing is left to place. */
+  tried(object: string, error: string | null, all = false): void {
+    this.sql.exec(
+      "UPDATE sf_placings SET error = ?, edited = CASE WHEN ? THEN 0 ELSE edited END WHERE object = ?",
+      error,
+      all ? 1 : 0,
+      object,
+    );
   }
 
   placingErrors(): { object: string; error: string }[] {
@@ -742,9 +789,11 @@ export class SalesforceProgress {
 
   placedLosses(object: string, all: boolean): void {
     this.sql.exec(
-      "UPDATE sf_placings SET lost = ?, lost_tried = ? WHERE object = ?",
+      `UPDATE sf_placings SET lost = ?, lost_tried = ?,
+         edited = CASE WHEN ? THEN 0 ELSE edited END WHERE object = ?`,
       all ? 0 : 1,
       this.store.now(),
+      all ? 1 : 0,
       object,
     );
   }
@@ -832,9 +881,10 @@ export class SalesforceProgress {
       object,
       slot,
       `ask = 1, state = 'list', after = NULL, moved = NULL, urgent = ?, completed = NULL,
-       gained = NULL, alone = 0`,
+       gained = NULL, alone = 0, reach = NULL`,
       FIRST,
     );
+    this.store.edits.heard(object, slot);
   }
 
   /** It has another view, or one where it had none: what it listed before says too little. */
@@ -847,11 +897,15 @@ export class SalesforceProgress {
     );
     if (isNew) this.update(object, slot, "completed = ?", this.active());
     else this.update(object, slot, "urgent = ?", AT_ONCE);
+    // What it answered was for the view it had.
+    this.store.edits.heard(object, slot);
+    this.store.unasked(object, slot);
   }
 
   forgetConnection(slot: number): void {
     this.sql.exec("DELETE FROM sf_listings WHERE slot = ?", slot);
     this.sql.exec("DELETE FROM sf_links WHERE slot = ?", slot);
+    this.store.edits.forgetConnection(slot);
   }
 
   /** These are no longer chosen. */
@@ -862,6 +916,7 @@ export class SalesforceProgress {
         JSON.stringify(names),
       );
     }
+    this.store.edits.forgetObjects(names);
   }
 
   /** Another org was chosen: nothing that was asked is of any use, and all that is there must go. */
@@ -869,6 +924,7 @@ export class SalesforceProgress {
     for (const table of ["sf_listings", "sf_placings", "sf_round", "sf_people"]) {
       this.sql.exec(`DELETE FROM ${table}`);
     }
+    this.store.edits.restart();
     const spaces = [...this.store.spaces(), ...this.store.schemaSpaces()];
     for (const object of new Set(spaces.map((s) => s.object))) {
       this.lose(object);
@@ -885,6 +941,42 @@ export class SalesforceProgress {
       JSON.stringify(this.store.objects()),
       JSON.stringify(this.counting()),
     );
+    // Before the first round nothing is listed.
+    if (this.round()) this.store.edits.fill();
+  }
+
+  // ---- For edits.ts ---------------------------------------------------------
+
+  /** When Salesforce last told the connection to wait, by the count of questions. */
+  toldAt(slot: number): number {
+    const [l] = this.sql.exec<{ told: number }>("SELECT told FROM sf_links WHERE slot = ?", slot);
+    return l?.told ?? 0;
+  }
+
+  /** How many records of the object each connection listed, the last time that it came to the end. */
+  reach(object: string): Map<number, number> {
+    const rows = this.sql.exec<{ slot: number; n: number }>(
+      "SELECT slot, IFNULL(reach, counted) AS n FROM sf_listings WHERE object = ?",
+      object,
+    );
+    return new Map(rows.map((r) => [r.slot, r.n]));
+  }
+
+  /** These slots, those first whose last turn is the longest ago. */
+  byTurn(slots: number[]): number[] {
+    const turns = new Map(
+      this.sql
+        .exec<{ slot: number; turn: number }>("SELECT slot, turn FROM sf_links")
+        .map((l) => [l.slot, l.turn]),
+    );
+    return [...slots].sort((a, b) => (turns.get(a) ?? 0) - (turns.get(b) ?? 0) || a - b);
+  }
+
+  tookTurn(slot: number): void {
+    this.sql.exec(
+      "UPDATE sf_links SET turn = (SELECT MAX(turn) + 1 FROM sf_links) WHERE slot = ?",
+      slot,
+    );
   }
 
   // ---- Inside ---------------------------------------------------------------
@@ -894,7 +986,7 @@ export class SalesforceProgress {
   }
 
   /** The connections that count and may be asked now. */
-  private ready(): Set<number> {
+  ready(): Set<number> {
     const some = this.sql.exec<{ slot: number }>(
       "SELECT slot FROM sf_links WHERE known = 1 AND (until IS NULL OR until <= ?)",
       this.store.now(),
@@ -945,7 +1037,7 @@ export class SalesforceProgress {
   }
 
   /** Salesforce answered it: whatever ended it is over. */
-  private worked(slot: number): void {
+  worked(slot: number): void {
     this.sql.exec(
       "UPDATE sf_links SET until = NULL, tries = 0, limited = 0 WHERE slot = ? AND known = 1",
       slot,
@@ -955,10 +1047,10 @@ export class SalesforceProgress {
   }
 
   private placings(): Placing[] {
-    return this.sql.exec<Placing>("SELECT object, fresh, tried, error FROM sf_placings");
+    return this.sql.exec<Placing>("SELECT object, fresh, tried, edited, error FROM sf_placings");
   }
 
-  private lose(object: string): void {
+  lose(object: string): void {
     this.sql.exec(
       `INSERT INTO sf_placings (object, lost) VALUES (?, 1)
        ON CONFLICT (object) DO UPDATE SET lost = 1, lost_tried = NULL`,

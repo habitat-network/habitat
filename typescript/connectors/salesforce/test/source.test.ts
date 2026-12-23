@@ -11,6 +11,7 @@ import {
   SalesforceClient,
   SalesforceRefused,
   SessionRefused,
+  noAccess,
   type Listed,
   type Part,
   type PartResult,
@@ -506,6 +507,32 @@ describe("run", () => {
     await expect(client.describe(["../query"])).rejects.toThrow();
     expect(await client.run([])).toEqual([]);
     expect(sf.requests).toEqual([]);
+  });
+});
+
+describe("a describe among questions", () => {
+  it("is of the same call, and none of the five", async () => {
+    const sf = new FakeSalesforce();
+    const ann = sf.addUser({ name: "ann", email: "ann@example.com" });
+    const [id] = sf.addRecords("Account", [{ Name: "one" }]);
+    sf.share(id!, ann);
+    sf.hideObject("Lead", ann);
+    const client = new SalesforceClient(sf.source(ann));
+    const objects = ["Account", "Contact", "Lead", "Task", "Event"];
+    const got = await client.run(
+      objects.flatMap((object) => [
+        { kind: "describe" as const, object },
+        { kind: "among" as const, object, ids: [id!] },
+      ]),
+    );
+    expect(sf.requests).toHaveLength(1);
+    expect(got[0]).toEqual({ describe: (await client.describe(["Account"])).Account });
+    expect(got[1]).toMatchObject({ rows: [{ id }], done: true });
+    // One that fails says so by itself.
+    expect(noAccess((got[4] as { error: unknown }).error)).toBe(true);
+    expect(got[6]).toMatchObject({ describe: { name: "Task" } });
+    const six = Array.from({ length: 6 }, () => ({ kind: "count" as const, object: "Task" }));
+    await expect(client.run(six)).rejects.toThrow("6 parts");
   });
 });
 

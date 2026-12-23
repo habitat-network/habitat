@@ -41,11 +41,14 @@ function random(seed: number) {
 
 const ACCESS = "access" as const;
 
+/** What the nth change writes. The name tells versions apart, as two can have one stamp. */
+export const versionOf = (n: number) => ({ Name: `deal ${n}`, Amount: n, Description: `text ${n}` });
+
 /** The fields of a copy. */
 export const namesOf = ({ $type: _, attributes: __, ...fields }: Record<string, unknown>) =>
   Object.keys(fields);
 export const lateKey = (reader: Did, rkey: string, value: Record<string, unknown>) =>
-  [reader, rkey, value.SystemModstamp, ...namesOf(value).sort()].join(" ");
+  [reader, rkey, value.Name, ...namesOf(value).sort()].join(" ");
 
 /** A copy that some members read before a placement. */
 interface Held {
@@ -80,9 +83,9 @@ export class World {
   /** By member: the sets of fields the object had for them. */
   protected readonly described = new Map<string, Set<string>[]>();
 
-  constructor(seed: number) {
+  constructor(seed: number, inTime = false) {
     this.r = random(seed);
-    this.bed = new Bed({ shuffle: true, seed });
+    this.bed = new Bed({ shuffle: true, seed, inTime });
     this.bed.pause = () => new Promise((go) => this.waiting.push(go));
     this.noteListings();
     this.bed.users(...NAMES);
@@ -97,18 +100,20 @@ export class World {
     const { store } = this.bed;
     const { page, answered, setView } = store;
     const viewOf = (slot: number) => store.views(OPP).find((v) => bits.has(v.slots, slot))?.hash;
-    store.page = (slot, object, range, rows) => {
+    store.page = (slot, object, range, rows, at) => {
       const { ids = [], changed = false } = this.listings.get(slot) ?? {};
       const { after = "", to } = range;
       const others = [...ids].filter((id) => id <= after || (to !== undefined && id > to));
       const all = new Set([...others, ...rows.map((x) => x.id)]);
       // Only its last page says that it listed all in the view it has.
       this.listings.set(slot, { ids: all, changed: changed && to !== undefined });
-      return page.call(store, slot, object, range, rows);
+      return page.call(store, slot, object, range, rows, at);
     };
-    store.answered = (slot, object, asked, rows) => {
-      for (const x of rows) this.listings.get(slot)?.ids.add(x.id);
-      answered.call(store, slot, object, asked, rows);
+    store.answered = (slot, object, asked, rows, at) => {
+      const ids = this.listings.get(slot)?.ids;
+      for (const id of asked) ids?.delete(id);
+      for (const x of rows) ids?.add(x.id);
+      return answered.call(store, slot, object, asked, rows, at);
     };
     store.setView = (slot, ...rest) => {
       const had = viewOf(slot);
@@ -142,13 +147,13 @@ export class World {
       }
     };
     for (const x of this.records()) {
-      this.versions.set(`${x.id} ${x.fields.SystemModstamp}`, { ...x.fields });
+      this.versions.set(`${x.id} ${x.fields.Name}`, { ...x.fields });
     }
     for (const name of NAMES) {
       const fields = this.fieldsOf(name);
       if (!this.noObject.has(name)) note(this.described, did(name), fields);
       for (const x of this.sees(name)) {
-        note(this.shown, `${did(name)} ${x.id} ${x.fields.SystemModstamp}`, fields);
+        note(this.shown, `${did(name)} ${x.id} ${x.fields.Name}`, fields);
       }
     }
   }
@@ -157,8 +162,7 @@ export class World {
     const n = ++this.edits;
     // Mostly alike, so that spaces hold several records, of which some then part ways.
     const readers = this.r.chance(0.7) ? NAMES.slice(0, 2) : NAMES.filter(() => this.r.chance(0.5));
-    const fields = { Name: "Deal", Amount: n, Description: `text ${n}` };
-    this.bed.record(OPP, fields, ...readers);
+    this.bed.record(OPP, versionOf(n), ...readers);
   }
 
   /** Something changes in Salesforce. */
@@ -178,7 +182,7 @@ export class World {
       // An edit often changes who sees the record, as a new owner does.
       if (r.chance(0.6)) bed.share(x.id, name, !x.readers.has(bed.user(name)));
       if (r.chance(0.3)) this.remember();
-      bed.sf.edit(x.id, { Amount: n, Description: `text ${n}` });
+      bed.sf.edit(x.id, versionOf(n));
     } else if (kind < 10 && records.length) {
       const x = r.pick(records);
       bed.share(x.id, name, !x.readers.has(bed.user(name)));
@@ -302,7 +306,7 @@ export class World {
     for (const id of new Set(ids)) {
       if (id === undefined || !bed.sf.records.has(id)) continue;
       const n = ++this.edits;
-      bed.sf.edit(id, { Amount: n, Description: `text ${n}` });
+      bed.sf.edit(id, versionOf(n));
     }
     this.remember();
   }
@@ -513,7 +517,7 @@ export class World {
   /** Whether Salesforce showed the member this version with these fields. */
   protected wasShown(reader: Did, rkey: string, value: Record<string, unknown>): boolean {
     const names = namesOf(value);
-    const shown = this.shown.get(`${reader} ${rkey} ${value.SystemModstamp}`);
+    const shown = this.shown.get(`${reader} ${rkey} ${value.Name}`);
     return !!shown?.some((all) => names.every((f) => all.has(f)));
   }
 
@@ -640,7 +644,7 @@ export class World {
       if (!ok) throw new Error(`${at}: ${reader} reads of fields never shown: ${names}`);
       return;
     }
-    const version = `${rkey} ${value.SystemModstamp}`;
+    const version = `${rkey} ${value.Name}`;
     const names = namesOf(value);
     const ok = this.wasShown(reader, rkey, value) || this.late.has(lateKey(reader, rkey, value));
     if (!ok) throw new Error(`${at}: ${reader} reads ${version} with ${names}, never shown`);

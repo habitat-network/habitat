@@ -220,20 +220,26 @@ export class FakeSalesforce {
   private readonly hidden = new Set<string>();
   private readonly faults: Fault[] = [];
   private readonly nowFn?: () => number;
+  private readonly sameSecond: boolean;
   private clock = Date.UTC(2026, 11, 1);
   private seq = 0;
   private customs = 0;
 
-  /** Without `now`, the clock starts on 2026-12-01 and moves a second with each change. */
+  /**
+   * Without `now`, the clock starts on 2026-12-01 and moves a second with each change. With
+   * `sameSecond`, changes within a second have one stamp, as Salesforce's do.
+   */
   constructor(
     opts: {
       org?: { id?: string; name?: string; sandbox?: boolean };
       now?: () => number;
+      sameSecond?: boolean;
       pageSize?: number;
     } = {},
   ) {
     this.org = { id: idOf("00D", 1), name: "Fake Org", sandbox: false, ...opts.org };
     this.nowFn = opts.now;
+    this.sameSecond = opts.sameSecond ?? false;
     this.pageSize = opts.pageSize ?? 2000;
     for (const [name, [keyPrefix, fields]] of Object.entries(STANDARD)) {
       this.objects.set(name, {
@@ -577,7 +583,8 @@ export class FakeSalesforce {
     const key = (r: FakeRecord) => (order === "Id" ? "" : String(r.fields.SystemModstamp)) + r.id;
     found.sort((a, b) => (key(a) < key(b) ? -1 : 1));
     const all = found.slice(0, limit === undefined ? undefined : Number(limit));
-    const page = all.slice(0, this.pageSize);
+    // Only listings are of any length.
+    const page = limit === undefined ? all : all.slice(0, this.pageSize);
     const more = page.length < all.length;
     return {
       status: 200,
@@ -710,10 +717,11 @@ export class FakeSalesforce {
     return this.nowFn?.() ?? this.clock;
   }
 
-  /** The time of a change, a second after the last at least, as Salesforce writes it. */
+  /** The time of a change, a second after the last at least if so wished, as Salesforce writes it. */
   private tick(): string {
     const now = Math.floor((this.nowFn?.() ?? 0) / 1000) * 1000;
-    this.clock = this.nowFn && now > this.clock ? now : this.clock + 1000;
+    const least = this.clock + (this.sameSecond ? 0 : 1000);
+    this.clock = this.nowFn && now > this.clock ? now : least;
     return new Date(this.clock).toISOString().replace("Z", "+0000");
   }
 }

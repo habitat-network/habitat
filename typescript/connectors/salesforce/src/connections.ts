@@ -10,7 +10,16 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import { REFUSED_MS } from "./progress.ts";
-import { halts, isOver, pauseFor, queueApply, reasonOf, toldToWait, type Run } from "./run.ts";
+import {
+  halts,
+  isOver,
+  orgWaits,
+  pauseFor,
+  queueApply,
+  reasonOf,
+  toldToWait,
+  type Run,
+} from "./run.ts";
 import { SALESFORCE_PROVIDER, SalesforceClient, SessionRefused } from "./source.ts";
 
 /** Those that members shared and that work. */
@@ -49,6 +58,38 @@ export async function hasEnded(run: Run, slot: number, err: unknown): Promise<bo
   await store.setError(slot, reasonOf(err));
   return true;
 }
+
+/**
+ * One call for each of these, at once. What the others answered is kept, whatever one says. One that
+ * is told to wait is not for `take`. Throws when nothing more is to be asked through anyone.
+ */
+export async function askEach<T extends { slot: number }, A>(
+  run: Run,
+  turns: T[],
+  call: (turn: T) => Promise<A>,
+  take: (turn: T, got: A | { err: unknown }) => Promise<void>,
+): Promise<void> {
+  const calls: { turn: T; answer: Promise<A | { err: unknown }> }[] = [];
+  for (const [i, turn] of turns.entries()) {
+    if (i > 0 && !run.more()) break;
+    calls.push({ turn, answer: call(turn).catch((err: unknown) => ({ err })) });
+  }
+  let halt: { err: unknown } | undefined;
+  let wait: unknown;
+  for (const { turn, answer } of calls) {
+    const got = await answer;
+    const err = failureOf(got);
+    if (err && (await toldToWait(run, turn.slot, err.err))) wait = err.err;
+    else if (err && halts(err.err)) halt ??= err;
+    else await take(turn, got);
+  }
+  await applyOwed(run);
+  if (halt) throw halt.err;
+  if (wait && (await orgWaits(run))) throw wait;
+}
+
+const failureOf = (got: unknown) =>
+  typeof got === "object" && got !== null && "err" in got ? (got as { err: unknown }) : undefined;
 
 /**
  * Which connections there are, and the org and user of each that is new, ended, or signed in as
