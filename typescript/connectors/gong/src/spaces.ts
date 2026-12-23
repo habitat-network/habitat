@@ -1,0 +1,383 @@
+// The connector's spaces: what each is for (Spec), its key, who should read it, and putting records
+// in them. A record is in one space at a time: it leaves the old one before it enters the new, and
+// the store names every space it may be in before pear is asked, so whatever a crash leaves behind
+// is found and cleared the next time the record is placed or removed.
+
+import {
+  PUT_BATCH,
+  recordKey,
+  spaceUri,
+  toRecordValue,
+  withoutNulls,
+  type Did,
+  type GroupContext,
+  type RecordPut,
+  type SpaceUri,
+} from "@habitat-network/connector-sdk";
+
+import type { Rules } from "./access.ts";
+import type { AsyncGongStore, Copy, Location } from "./store.ts";
+
+export type Spec =
+  /** user null: nobody in particular. */
+  | { kind: "coverage"; workspace: string; user: string | null }
+  /** people: the owner and the company's attendees, sorted. */
+  | { kind: "calls"; workspace: string; private: boolean; people: string[] }
+  /** user: whom `readers` names; without one, only "call" has readers. */
+  | {
+      kind: "scorecards";
+      call: CallsSpec;
+      readers: "call" | "managers" | "managersAndUser" | "user";
+      user?: string;
+    }
+  | { kind: "stats"; user: string }
+  /** people: the manager and everyone in the record, sorted. */
+  | { kind: "coachings"; workspace: string; people: string[] }
+  | { kind: "tasks"; user: string }
+  /** workspace null: the company's. */
+  | { kind: "catalog"; workspace: string | null };
+export type CallsSpec = Extract<Spec, { kind: "calls" }>;
+
+/** Whether a kind's readers are members set directly; the others' are read relations. */
+export const IS_MEMBERSPACE: Record<Spec["kind"], boolean> = {
+  coverage: true,
+  stats: true,
+  tasks: true,
+  catalog: true,
+  calls: false,
+  scorecards: false,
+  coachings: false,
+};
+
+const NS = "network.habitat.connector.gong";
+export const spaceType = (kind: Spec["kind"]) => `${NS}.${kind}`;
+
+/** The space of a key spaceKey gave. */
+export function spaceOf(group: Did, key: string): SpaceUri {
+  const slash = key.indexOf("/");
+  return spaceUri(group, spaceType(key.slice(0, slash) as Spec["kind"]), key.slice(slash + 1));
+}
+
+/** The first 128 bits of the text's SHA-256, in hex. */
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest, 0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const distinct = (ids: string[]) => [...new Set(ids)].sort();
+
+/**
+ * An id inside a readable key. Like recordKey, but ":" is escaped too, as it separates the parts,
+ * and "." with it, as a key may not be "." or "..". "~~" stands for no characters at all.
+ */
+const keyPart = (id: string) =>
+  id.replace(/[^A-Za-z0-9_-]/g, (c) => `~${c.charCodeAt(0).toString(16)}~`) || "~~";
+
+function spaceSkey(spec: Spec): string | Promise<string> {
+  switch (spec.kind) {
+    case "coverage": {
+      const workspace = keyPart(spec.workspace);
+      return spec.user === null ? workspace : `${workspace}:${keyPart(spec.user)}`;
+    }
+    case "stats":
+    case "tasks":
+      return keyPart(spec.user);
+    case "catalog":
+      return spec.workspace === null ? "company" : `workspace:${keyPart(spec.workspace)}`;
+    case "calls":
+      return sha256(JSON.stringify([spec.workspace, spec.private, distinct(spec.people)]));
+    case "scorecards": {
+      const { workspace, private: isPrivate, people } = spec.call;
+      return sha256(
+        JSON.stringify([workspace, isPrivate, distinct(people), spec.readers, spec.user ?? null]),
+      );
+    }
+    case "coachings":
+      return sha256(JSON.stringify([spec.workspace, distinct(spec.people)]));
+  }
+}
+
+/** "<kind>/<skey>"; the skey of calls, scorecards and coachings is a hash of the spec. */
+export async function spaceKey(spec: Spec): Promise<string> {
+  return `${spec.kind}/${await spaceSkey(spec)}`;
+}
+
+/** The coverage spaces a non-private call, or a scorecard all its readers see, reads through. */
+export function coverageOf(spec: Spec): Spec[] {
+  if (spec.kind === "scorecards") return spec.readers === "call" ? coverageOf(spec.call) : [];
+  if (spec.kind !== "calls" || spec.private) return [];
+  const { workspace } = spec;
+  const people = spec.people.length > 0 ? distinct(spec.people) : [null];
+  return people.map((user) => ({ kind: "coverage", workspace, user }));
+}
+
+function readsCall(rules: Rules, user: string, call: CallsSpec): boolean {
+  if (call.private) return call.people.includes(user) && rules.readsOwn(user, call.workspace);
+  const subjects = call.people.length > 0 ? call.people : [null];
+  return subjects.some((subject) => rules.covers(user, subject, call.workspace, "calls"));
+}
+
+function scorecardReaders(rules: Rules, spec: Extract<Spec, { kind: "scorecards" }>): string[] {
+  if (spec.readers === "call") {
+    return spec.call.private ? spec.call.people.filter((p) => readsCall(rules, p, spec.call)) : [];
+  }
+  const { user } = spec;
+  if (user === undefined) return [];
+  const named = [
+    ...(spec.readers === "user" ? [] : rules.managersAbove(user)),
+    ...(spec.readers === "managers" ? [] : [user]),
+  ];
+  return named.filter((reader) => readsCall(rules, reader, spec.call));
+}
+
+/** The users desiredReaders names, besides those it reads through. */
+function desiredUsers(rules: Rules, spec: Spec): string[] {
+  switch (spec.kind) {
+    case "coverage":
+      return rules.viewers(spec.user, spec.workspace, "calls");
+    case "calls":
+      return spec.private ? spec.people.filter((p) => readsCall(rules, p, spec)) : [];
+    case "scorecards":
+      return scorecardReaders(rules, spec);
+    case "stats": {
+      // In no workspace, nothing is known about the user: nobody, not everybody.
+      const [first, ...others] = rules.workspacesOf(spec.user);
+      if (first === undefined) return [];
+      return rules
+        .viewers(spec.user, first, "insights")
+        .filter((viewer) => others.every((w) => rules.covers(viewer, spec.user, w, "insights")));
+    }
+    case "coachings": {
+      // About nobody we know of: nobody, as for statistics.
+      const [first, ...others] = spec.people;
+      if (first === undefined) return [];
+      return rules
+        .viewers(first, spec.workspace, "coaching")
+        .filter((v) => others.every((p) => rules.covers(v, p, spec.workspace, "coaching")));
+    }
+    case "tasks":
+      return rules.isActive(spec.user) ? [spec.user] : [];
+    case "catalog":
+      return rules.withProfile(spec.workspace);
+  }
+}
+
+/** Gong user ids, and coverage space keys to read through. */
+export async function desiredReaders(
+  rules: Rules,
+  spec: Spec,
+): Promise<{ users: string[]; through: string[] }> {
+  return {
+    users: distinct(desiredUsers(rules, spec)),
+    through: await Promise.all(coverageOf(spec).map(spaceKey)),
+  };
+}
+
+/** One RPC takes 32 MiB; a character is at most 3 bytes, so this leaves plenty of room. */
+const MAX_CHARS = 4_000_000;
+/** Rows, or ids, in one store call. */
+const STORE_BATCH = 500;
+
+/**
+ * Splits what one RPC carries: at most `count` items and MAX_CHARS characters of JSON, unless one
+ * item alone is longer.
+ */
+export function batches<T>(
+  items: readonly T[],
+  count = STORE_BATCH,
+  chars: (item: T) => number = (item) => JSON.stringify(item).length,
+): T[][] {
+  const out: T[][] = [];
+  let size = 0;
+  for (const item of items) {
+    const length = chars(item);
+    const last = out.at(-1);
+    if (last && last.length < count && size + length <= MAX_CHARS) {
+      last.push(item);
+      size += length;
+    } else {
+      out.push([item]);
+      size = length;
+    }
+  }
+  return out;
+}
+
+function groupBy<T>(items: readonly T[], of: (item: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const item of items) {
+    const group = out.get(of(item));
+    if (group) group.push(item);
+    else out.set(of(item), [item]);
+  }
+  return out;
+}
+
+/** A record of one of Gong's objects, and the space it belongs in. */
+export interface Placed {
+  collection: string;
+  /** Gong's id. */
+  id: string;
+  /** Default: the id, escaped where a record key can't hold it. */
+  rkey?: string;
+  spec: Spec;
+  value: unknown;
+  /** The id of what it belongs to (a scorecard's call), to find it by. */
+  parent?: string;
+}
+
+type Stored = Location & { collection: string };
+
+interface Write {
+  row: Copy & { rkey: string; parent?: string };
+  hash: string;
+  put: RecordPut;
+  /** The value's length as JSON. */
+  chars: number;
+}
+
+async function locate(
+  store: AsyncGongStore,
+  items: readonly { collection: string; id: string }[],
+): Promise<Stored[]> {
+  const out: Stored[] = [];
+  for (const [collection, of] of groupBy(items, (i) => i.collection)) {
+    for (const part of batches([...new Set(of.map((i) => i.id))])) {
+      for (const at of await store.locations(collection, part)) out.push({ collection, ...at });
+    }
+  }
+  return out;
+}
+
+async function deleteCopies(
+  ctx: GroupContext<"content">,
+  store: AsyncGongStore,
+  copies: Stored[],
+): Promise<void> {
+  const rows = copies.map(({ collection, id, key }): Copy => ({ collection, id, key }));
+  for (const part of batches(rows)) await store.willDelete(part);
+  for (const [key, inSpace] of groupBy(copies, (c) => c.key)) {
+    await ctx.pear.deleteRecords(
+      spaceOf(ctx.group, key),
+      inSpace.map(({ collection, rkey }) => ({ collection, rkey })),
+    );
+  }
+  for (const part of batches(rows)) await store.deleted(part);
+}
+
+/** Deletes the spaces with nothing left in them, those an earlier crash left included. */
+async function deleteEmptySpaces(
+  ctx: GroupContext<"content">,
+  store: AsyncGongStore,
+): Promise<void> {
+  for (;;) {
+    const keys = await store.emptySpaces(STORE_BATCH);
+    if (keys.length === 0) return;
+    for (const key of keys) await ctx.pear.deleteSpace(spaceOf(ctx.group, key));
+    await store.dropSpaces(keys);
+  }
+}
+
+/** Makes the spaces that do not exist, with no readers, and records who should read them. */
+async function createMissing(
+  ctx: GroupContext<"content">,
+  store: AsyncGongStore,
+  rules: Rules,
+  specs: Spec[],
+): Promise<void> {
+  // Coverage first: a space may only be recorded, and so applied, once those it reads through are.
+  const wanted = new Map<string, Spec>();
+  for (const spec of [...specs.flatMap(coverageOf), ...specs]) {
+    wanted.set(await spaceKey(spec), spec);
+  }
+  const known = new Set<string>();
+  for (const part of batches([...wanted.keys()])) {
+    for (const key of await store.knownSpaces(part)) known.add(key);
+  }
+  const rows: Parameters<AsyncGongStore["addSpaces"]>[0] = [];
+  for (const [key, spec] of wanted) {
+    if (known.has(key)) continue;
+    const skey = key.slice(key.indexOf("/") + 1);
+    if (IS_MEMBERSPACE[spec.kind]) await ctx.pear.createClosedSpace(spaceType(spec.kind), skey);
+    else await ctx.pear.createRelationSpace(spaceType(spec.kind), skey);
+    rows.push({ key, spec, ...(await desiredReaders(rules, spec)) });
+  }
+  for (const part of batches(rows)) await store.addSpaces(part);
+}
+
+/**
+ * Puts each record in the space its spec names, and only there. Everything that moves leaves its
+ * old space before anything is written, so a call made private closes first. A record given twice
+ * is placed as given last. Runs under the tick's lease: two at once could undo each other.
+ */
+export async function placeAll(
+  ctx: GroupContext<"content">,
+  store: AsyncGongStore,
+  rules: Rules,
+  items: Placed[],
+): Promise<void> {
+  const nameOf = (r: { collection: string; id: string }) => JSON.stringify([r.collection, r.id]);
+  const targets = new Map<string, Placed & { key: string; rkey: string }>();
+  for (const item of items) {
+    const rkey = item.rkey ?? recordKey(item.id);
+    targets.set(nameOf(item), { ...item, rkey, key: await spaceKey(item.spec) });
+  }
+  const wanted = [...targets.values()];
+
+  const inPlace = new Map<string, Stored>();
+  const elsewhere: Stored[] = [];
+  for (const at of await locate(store, wanted)) {
+    const target = targets.get(nameOf(at))!;
+    if (at.key === target.key && at.rkey === target.rkey) inPlace.set(nameOf(at), at);
+    else elsewhere.push(at);
+  }
+  await deleteCopies(ctx, store, elsewhere);
+
+  const writes: Write[] = [];
+  for (const { collection, id, rkey, key, parent, value } of wanted) {
+    const record = withoutNulls(toRecordValue(value)) as Record<string, unknown>;
+    const json = JSON.stringify(record);
+    const hash = await sha256(json);
+    if (inPlace.get(nameOf({ collection, id }))?.hash === hash) continue;
+    writes.push({
+      row: { collection, id, rkey, key, parent },
+      hash,
+      put: { collection, rkey, value: record },
+      chars: json.length,
+    });
+  }
+  const written = new Set(writes.map((w) => w.row.key));
+  const specs = new Map(wanted.filter((t) => written.has(t.key)).map((t) => [t.key, t.spec]));
+  await createMissing(ctx, store, rules, [...specs.values()]);
+
+  for (const part of batches(writes.map((w) => w.row))) await store.willWrite(part);
+  for (const [key, inSpace] of groupBy(writes, (w) => w.row.key)) {
+    for (const part of batches(inSpace, PUT_BATCH, (w) => w.chars)) {
+      await ctx.pear.putRecords(
+        spaceOf(ctx.group, key),
+        part.map((w) => w.put),
+      );
+    }
+  }
+  const wrote = writes.map(({ row: { collection, id, key }, hash }) => {
+    return { collection, id, key, hash };
+  });
+  for (const part of batches(wrote)) await store.wrote(part);
+
+  await deleteEmptySpaces(ctx, store);
+}
+
+/** Deletes records from every space they may be in, and the spaces that leaves empty. */
+export async function removeAll(
+  ctx: GroupContext<"content">,
+  store: AsyncGongStore,
+  collection: string,
+  ids: string[],
+): Promise<void> {
+  const copies = await locate(
+    store,
+    ids.map((id) => ({ collection, id })),
+  );
+  await deleteCopies(ctx, store, copies);
+  await deleteEmptySpaces(ctx, store);
+}

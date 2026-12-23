@@ -12,6 +12,7 @@ import {
   recordKey,
   spaceUri,
   toRecordValue,
+  withoutNulls,
 } from "../src/records.ts";
 
 const group = "did:plc:group" as Did;
@@ -35,6 +36,14 @@ describe("toRecordValue", () => {
 
   it("drops undefined fields", () => {
     expect(toRecordValue({ a: undefined, b: "x" })).toEqual({ b: "x" });
+  });
+
+  it("leaves nulls out at every depth", () => {
+    expect(withoutNulls({ a: null, b: [1, null, { c: null, d: "x" }], e: 0, f: "" })).toEqual({
+      b: [1, { d: "x" }],
+      e: 0,
+      f: "",
+    });
   });
 });
 

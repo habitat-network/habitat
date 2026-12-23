@@ -78,6 +78,17 @@ export class Rules {
     return this.covers(user, user, workspace, "calls");
   }
 
+  isActive(user: string): boolean {
+    return this.persons.get(user)?.active ?? false;
+  }
+
+  /** Active users with any profile in the workspace, or in any workspace for null, sorted. */
+  withProfile(workspace: string | null): string[] {
+    const listed = workspace === null ? [...this.profiles.values()] : [this.profiles.get(workspace)];
+    const users = new Set(listed.flatMap((profiles) => [...(profiles?.keys() ?? [])]));
+    return [...users].filter((user) => this.isActive(user)).sort();
+  }
+
   /** Every manager above the user, nearest first; a cycle ends the walk. */
   managersAbove(user: string): string[] {
     return [...(this.above.get(user) ?? [])];
