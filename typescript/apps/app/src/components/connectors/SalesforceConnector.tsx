@@ -21,6 +21,7 @@ import { ShareConnection } from "@/components/connectors/ShareConnection";
 import { useConnectReturn } from "@/components/connectors/useConnectReturn";
 import type { ConnectReturn } from "@/lib/connectReturn";
 import {
+  defaultsRefused,
   objectsChange,
   orgChange,
   orgLabel,
@@ -66,6 +67,7 @@ export function SalesforceConnector({
     onReturnHandled,
   });
   const { admin } = data;
+  const [picks, setPicks] = useState(0);
   return (
     <section className="flex flex-col gap-6" data-testid="salesforce-connector">
       <div className="flex items-center gap-2">
@@ -111,9 +113,16 @@ export function SalesforceConnector({
       <MySalesforce org={org} view={data} />
       {admin && (
         <>
-          <MirroredOrg org={org} view={admin} />
+          <MirroredOrg
+            org={org}
+            view={admin}
+            onPicked={() => setPicks((n) => n + 1)}
+          />
           {admin.org !== null && (
+            // Begins anew when another org is picked here, but not when
+            // another admin picked one: why a save was refused still shows.
             <MirroredObjects
+              key={picks}
               org={org}
               view={{ org: admin.org, objects: admin.objects }}
             />
@@ -276,17 +285,24 @@ function Refused({ error }: { error: Error | null }) {
 function MirroredOrg({
   org,
   view,
+  onPicked,
 }: {
   org: string;
   view: SalesforceAdminView;
+  onPicked: () => void;
 }) {
   const queryClient = useQueryClient();
   const [picked, setPicked] = useState<string>();
   const [asking, setAsking] = useState(false);
   const save = useMutation({
-    mutationFn: (data: { id: string; replaces: string | null }) =>
-      setSalesforceOrg({ data: { org, ...data } }),
-    onSuccess: () => setPicked(undefined),
+    mutationFn: async (data: { id: string; replaces: string | null }) => {
+      const { refused } = await setSalesforceOrg({ data: { org, ...data } });
+      return { org: data.id, refused };
+    },
+    onSuccess: () => {
+      setPicked(undefined);
+      onPicked();
+    },
     // Also after a refusal: that may be as the page is old.
     onSettled: () =>
       queryClient.invalidateQueries({
@@ -296,10 +312,7 @@ function MirroredOrg({
   const current = view.orgs.find((o) => o.id === view.org);
   const change = orgChange(view, picked);
   const next = change?.next;
-  // Until objects are chosen after all.
-  const refused = view.objects.some((o) => o.chosen)
-    ? null
-    : save.data?.refused;
+  const refused = defaultsRefused(save.data, view);
   return (
     <div className="flex flex-col gap-3" data-testid="salesforce-org">
       <h3 className="font-medium">Salesforce organization</h3>
@@ -396,7 +409,10 @@ function MirroredObjects({
       queryKey: ["connectors", "salesforce", org],
     });
   const save = useMutation({
-    mutationFn: () => setSalesforceObjects({ data: { org, ...send } }),
+    mutationFn: async () => {
+      const { hours } = await setSalesforceObjects({ data: { org, ...send } });
+      return { org: send.mirrored, hours };
+    },
     onSuccess: async () => {
       // First, or the boxes would show the last choice for a moment.
       await reload();
@@ -411,7 +427,7 @@ function MirroredObjects({
       o.label.toLowerCase().includes(wanted) ||
       o.name.toLowerCase().includes(wanted),
   );
-  const takes = save.data && takesLine(save.data.hours);
+  const takes = takesLine(save.data, view.org);
   return (
     <div className="flex flex-col gap-3" data-testid="salesforce-objects">
       <h3 className="font-medium">Objects to mirror</h3>

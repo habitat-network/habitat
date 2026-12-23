@@ -13,6 +13,7 @@ import {
   orgLabel,
   ownConnection,
   defaultsLine,
+  defaultsRefused,
   objectsChange,
   orgChange,
   ownLine,
@@ -262,18 +263,39 @@ describe("a member's own connection", () => {
 
 describe("the choice of objects", () => {
   it("says how long a round takes with them, once that is known", () => {
-    expect(takesLine(3.2)).toBe(
+    const line = (hours: number | null) =>
+      takesLine({ org: "00D1", hours }, "00D1");
+    expect(line(3.2)).toBe(
       "Checking who can see what takes about 3 hours with these objects.",
     );
-    expect(takesLine(1.2)).toBe(
+    expect(line(1.2)).toBe(
       "Checking who can see what takes about 1 hour with these objects.",
     );
-    expect(takesLine(0.2)).toBe(
+    expect(line(0.2)).toBe(
       "Checking who can see what takes less than an hour with these objects.",
     );
-    expect(takesLine(null)).toBeUndefined();
+    expect(line(null)).toBeUndefined();
     // Of no objects.
-    expect(takesLine(0)).toBeUndefined();
+    expect(line(0)).toBeUndefined();
+  });
+
+  it("says it only of the org it was saved for", () => {
+    const saved = { org: "00D1", hours: 3.2 };
+    expect(takesLine(saved, "00D1")).toBeDefined();
+    expect(takesLine(saved, "00D2")).toBeUndefined();
+    expect(takesLine(undefined, "00D1")).toBeUndefined();
+  });
+
+  it("says why the usual objects were not chosen until some are, and of that org", () => {
+    const refused = { org: "00D1", refused: "Too many." };
+    const view = (org: string, chosen: boolean) => ({
+      org,
+      objects: [{ chosen: false }, { chosen }],
+    });
+    expect(defaultsRefused(refused, view("00D1", false))).toBe("Too many.");
+    expect(defaultsRefused(refused, view("00D1", true))).toBeUndefined();
+    expect(defaultsRefused(refused, view("00D2", false))).toBeUndefined();
+    expect(defaultsRefused(undefined, view("00D1", false))).toBeUndefined();
   });
 
   it("says why it was refused", () => {

@@ -67,8 +67,8 @@ export class Meter {
   private known: Calls;
   private made = 0;
   private read = 0;
-  /** Of those, for polls and checks. */
-  polls = 0;
+  /** Calls for polls and checks, and what was read with them. */
+  readonly polls = { calls: 0, read: 0 };
   /** The one call was made that shows how the org is. */
   private hasAsked = false;
   /** A round is under way or due. */
@@ -129,8 +129,9 @@ export class Meter {
   }
 
   /** Records were fetched, of so many characters. */
-  hasRead(characters: number): void {
+  hasRead(kind: CallKind, characters: number): void {
     this.read += characters;
+    if (kind === "poll") this.polls.read += characters;
   }
 
   /** The larger counts are right: some calls of ours may not be in the store's yet. */
@@ -150,7 +151,7 @@ export class Meter {
     this.made += by;
     this.known.day[kind] += by;
     this.known.recent[kind] += by;
-    if (kind === "poll") this.polls += by;
+    if (kind === "poll") this.polls.calls += by;
   }
 
   /** The sources, with every request counted that reaches Salesforce. */

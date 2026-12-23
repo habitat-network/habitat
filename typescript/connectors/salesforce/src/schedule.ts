@@ -268,7 +268,7 @@ class Tick {
       until: this.began + this.ms,
       client: (slot) => {
         const fetch = sources.fetch(this.ids.get(slot)!);
-        return new SalesforceClient(fetch, undefined, (n) => meter.hasRead(n));
+        return new SalesforceClient(fetch, undefined, (n) => meter.hasRead(kind, n));
       },
       more: () => meter.more(kind),
       batch: this.batch,
@@ -416,22 +416,27 @@ class Tick {
   /** Polls first, then checks, then the round. False when the time was over before they were done. */
   private async steps(): Promise<boolean> {
     const { meter } = this;
-    const polls = this.of("poll");
+    let isIdle = false;
+    /** However many edits there are, the round has half of the tick. */
+    const havePolls = () => {
+      if (isIdle || !meter.needsRound) return true;
+      const { calls, read } = meter.polls;
+      const isHalf = calls >= this.most.calls / 2 || read >= this.most.read / 2;
+      return !isHalf && this.now() < this.began + this.ms / 2;
+    };
+    const all = this.of("poll");
+    // Asked before each call, as one step can fetch the edited records of a whole object.
+    const polls = { ...all, more: () => havePolls() && all.more() };
     const rounds = this.of("round");
     const fetches = this.of("fetch");
     const step = (work: () => Promise<boolean>) => this.attempt(work);
-    /** However many edits there are, the round has half of the tick. */
-    const havePolls = () =>
-      !meter.needsRound ||
-      (meter.polls < this.most.calls / 2 && this.now() < this.began + this.ms / 2);
 
     await this.begin();
-    let isIdle = false;
     while (!isOver(rounds)) {
-      if (isIdle || havePolls()) {
+      if (havePolls()) {
         meter.isShort = false;
         const isDone = (await step(() => pollStep(polls))) && (await step(() => checkStep(polls)));
-        if (isDone && !meter.isStopped) await this.store.setPollsShort(meter.isShort);
+        if (isDone && !meter.isStopped && havePolls()) await this.store.setPollsShort(meter.isShort);
         if (this.failure || this.isRefused) return true;
         if (!isDone) {
           isIdle = false;

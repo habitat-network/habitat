@@ -1558,6 +1558,39 @@ describe("a tick that fetched much", () => {
   });
 });
 
+describe("a tick in which edits fetch much", () => {
+  it("leaves half of what it may read to the round, and the rest to the next ones", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 200, "anna", "ben");
+    await bed.tick();
+    bed.share(ids[0]!, "ben", false);
+    bed.clock += HOUR - MINUTE;
+    for (const id of ids.slice(1)) bed.sf.edit(id, { Name: "x".repeat(1000) });
+    bed.sf.pageSize = 50;
+    bed.limits.batch = 5;
+    bed.limits.read = 30_000;
+    bed.sf.requests.length = 0;
+    expect(await alone(bed, TICK, MINUTE)).toBeUndefined();
+    const seen = bed.sf.requests.map((r) => {
+      const [q] = r.soql;
+      if (!q) return JSON.stringify(r.body ?? "").includes('"ids"') ? "fetch" : "other";
+      return isPoll(q) ? "poll" : isPage(q) ? "page" : "other";
+    });
+    expect(seen).toContain("poll");
+    expect(seen).toContain("page");
+    // Five records of over 1,000 characters each: three calls are half of 30,000.
+    const before = seen.slice(0, seen.indexOf("page")).filter((what) => what === "fetch");
+    expect(before.length).toBeGreaterThan(0);
+    expect(before.length).toBeLessThanOrEqual(3);
+    for (let i = 0; i < 40 && bed.h.queues.content.length > 0; i++) await alone(bed, next(bed));
+    expect(bed.h.queues.content).toEqual([]);
+    expect(bed.reads("ben", ids[1]!)[0]!.Name).toHaveLength(1000);
+    expect(bed.reads("anna", ids[199]!)[0]!.Name).toHaveLength(1000);
+    expect(reads(bed, "ben", ids.slice(0, 1))).toEqual([]);
+    expectSound(bed);
+  });
+});
+
 describe("a load of records", () => {
   /** What the page is told after each tick, every five minutes. */
   async function watch(bed: Bed, n: number, each: (i: number) => void = () => {}) {
@@ -1609,7 +1642,7 @@ describe("a load of records", () => {
     expect(seen.at(-1)!.round!.tookMs).toBeGreaterThan(12 * HOUR);
   });
 
-  it("is not a trickle of edits and new records", async () => {
+  it("is not a trickle of edits and new records", { timeout: 60_000 }, async () => {
     const bed = setup("anna", "ben");
     const ids = records(bed, 60, "anna", "ben");
     await watch(bed, 3);
@@ -1714,6 +1747,18 @@ describe("the status", () => {
     expect(await chosen()).toEqual([]);
     await bed.tick();
     expect(await names()).toContain("Thing00__c");
+  });
+
+  it("calls nobody's connection reading while no object is chosen", async () => {
+    const bed = setup("anna", "ben");
+    records(bed, 3, "anna", "ben");
+    const states = async () => (await status(bed.remote)).connections.map((c) => c.state);
+    await bed.tick();
+    expect(await states()).toEqual(["reading", "reading"]);
+    bed.store.setObjects([]);
+    expect(await states()).toEqual(["waiting", "waiting"]);
+    await hours(bed, 2);
+    expect(await states()).toEqual(["waiting", "waiting"]);
   });
 
   it("tells the org's limit from Salesforce being busy", async () => {

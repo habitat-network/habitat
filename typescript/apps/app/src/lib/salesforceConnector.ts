@@ -256,9 +256,15 @@ export function objectsChange(
   };
 }
 
-// takesLine says how long a round takes with the chosen objects. hours is
-// null while that is not known.
-export function takesLine(hours: number | null): string | undefined {
+// takesLine says how long a round takes with the objects that were saved,
+// while the page shows the Salesforce org they were saved for. hours is null
+// while that is not known.
+export function takesLine(
+  saved: { org: string; hours: number | null } | undefined,
+  shown: string,
+): string | undefined {
+  if (saved?.org !== shown) return undefined;
+  const { hours } = saved;
   if (hours === null || hours === 0) return undefined;
   const whole = Math.round(hours);
   const time =
@@ -291,3 +297,15 @@ export function refusalLine(
 // defaultsLine says why nothing is mirrored though an org was picked.
 export const defaultsLine = (why: string) =>
   `The usual objects were not chosen for you, so nothing is mirrored yet. ${why}`;
+
+// defaultsRefused is that line for the org it was said of, for as long as
+// it shows on the page with no object chosen.
+export function defaultsRefused(
+  picked: { org: string; refused: string | null } | undefined,
+  view: { org: string | null; objects: { chosen: boolean }[] },
+): string | undefined {
+  if (picked?.org !== view.org || view.objects.some((o) => o.chosen)) {
+    return undefined;
+  }
+  return picked.refused ?? undefined;
+}
