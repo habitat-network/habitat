@@ -38,12 +38,15 @@ const CHECK = 2;
 /** Every value of flags but 0: listed, SQLite seeks past the many records in no space. */
 const FLAGGED = `${CHANGED}, ${CHECK}, ${CHANGED | CHECK}`;
 
+/** It gets no copy, whoever reads it, until it changes: it is too large, or failed (hold). */
+const NO_COPY = "(spaces = '' AND written <> '' AND written = stamp)";
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS sf_counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
   )`,
-  // The live connections.
+  // The live connections. failed: when a fetch through it failed last, on a counter.
   `CREATE TABLE IF NOT EXISTS sf_connections (
     slot INTEGER PRIMARY KEY,
     id TEXT NOT NULL,
@@ -52,7 +55,8 @@ const SCHEMA = [
     user TEXT,
     email TEXT,
     name TEXT,
-    error TEXT
+    error TEXT,
+    failed INTEGER
   )`,
   // Which view a connection has of an object. hash null: none now, but its bits may still be in the
   // records, from when it had one.
@@ -97,9 +101,9 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS sf_records_todo ON sf_records (object, flags, spaces, target)
      WHERE flags <> 0`,
   // version: when its readers last changed; applied: the version pear is known to have; given: the
-  // last one pear may have, null if it was never about to be given any. missing: pear said it has
-  // no such space, which it also says when it refuses us. schema: it holds its view's object
-  // record; holds: a hash of that record, '' when it is not known what is in it.
+  // last one pear may have, null if it was never about to be given any. missing: 1 when pear said it
+  // has no such space, 2 when we are deleting it with all that is in it. schema: it holds its view's
+  // object record; holds: a hash of that record, '' when it is not known what is in it.
   `CREATE TABLE IF NOT EXISTS sf_spaces (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
@@ -117,10 +121,26 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS sf_spaces_object ON sf_spaces (object)`,
   // Objects of which a full placement began and did not finish.
   `CREATE TABLE IF NOT EXISTS sf_owed_placings (object TEXT PRIMARY KEY)`,
+  // Records left out because they fail by themselves: how often they did, and when to try again.
+  `CREATE TABLE IF NOT EXISTS sf_held (
+    object TEXT NOT NULL,
+    id TEXT NOT NULL,
+    tries INTEGER NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (object, id)
+  ) WITHOUT ROWID`,
 ];
 
 const ORG = "salesforceOrg";
 const OBJECTS = "salesforceObjects";
+
+/** A record that fails waits this long, and twice as long each time, up to HOLD_MOST_MS. */
+const HOLD_MS = 15 * 60_000;
+const HOLD_MOST_MS = 24 * 60 * 60_000;
+
+/** sf_spaces.missing. */
+const GONE = 1;
+const DYING = 2;
 
 /** Characters of a describe's JSON in one row: under 2 MB, as the JSON is made ASCII first. */
 const DESCRIBE_PART = 1_000_000;
@@ -136,6 +156,8 @@ export interface ConnectionRow {
   email?: string;
   name?: string;
   error?: string;
+  /** When a fetch through it failed last, as failed() counts. */
+  failed?: number;
   /** It is read: it belongs to the chosen org, and is its member's oldest that does. */
   counts: boolean;
 }
@@ -203,6 +225,7 @@ export class SalesforceStore {
     if ((id ?? undefined) === this.org()) return;
     this.state.setSetting(ORG, id ?? undefined);
     this.sql.exec("DELETE FROM sf_records WHERE spaces = ''");
+    this.sql.exec("DELETE FROM sf_held");
     this.sql.exec(
       `UPDATE sf_records SET stamp = '', listed = '', target = '', asked = '', written = '',
          flags = ${CHANGED}`,
@@ -285,13 +308,29 @@ export class SalesforceStore {
     );
   }
 
+  /** A fetch through it failed. Whoever failed last is asked last. Returns connections().failed. */
+  failed(slot: number): number {
+    const at = this.nextNumber("failure");
+    this.sql.exec("UPDATE sf_connections SET failed = ? WHERE slot = ?", at, slot);
+    return at;
+  }
+
+  /**
+   * It cannot be used: signed out, say, or shared no more. It reads nothing from now on, and moves no
+   * record. Its row is left to syncConnections; if it is shared still, setView lets it list anew.
+   */
+  loseConnection(slot: number): void {
+    for (const object of this.viewedBy(slot)) this.leaveView(object, slot);
+  }
+
   /** Every live connection, by slot. */
   connections(): ConnectionRow[] {
     const org = this.org();
     const counted = new Set<Did>();
     return this.sql
       .exec<Record<string, unknown>>(
-        "SELECT slot, id, member, org, user, email, name, error FROM sf_connections ORDER BY slot",
+        `SELECT slot, id, member, org, user, email, name, error, failed
+         FROM sf_connections ORDER BY slot`,
       )
       .map((row) => {
         const c = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== null));
@@ -399,7 +438,8 @@ export class SalesforceStore {
       this.sql.exec(
         `UPDATE sf_records SET listed = ${withoutSlot("listed", slot)},
            target = ${withoutSlot("target", slot)},
-           flags = CASE WHEN ${hasSlot("target", slot)} THEN flags | ${CHANGED} ELSE flags END
+           flags = CASE WHEN ${hasSlot("target", slot)} AND NOT ${NO_COPY}
+             THEN flags | ${CHANGED} ELSE flags END
          WHERE ${missing}`,
         ...params,
       );
@@ -472,6 +512,8 @@ export class SalesforceStore {
           }
         }
       }
+      const noCopy = r.spaces === "" && r.written !== "" && r.written === r.stamp;
+      if (noCopy && !(r.flags & CHECK)) r.flags = 0;
       const changed =
         !had || (Object.keys(had) as (keyof RecordRow)[]).some((k) => had[k] !== r[k]);
       if (!changed) continue;
@@ -487,7 +529,8 @@ export class SalesforceStore {
    */
   gains(object: string): void {
     this.sql.exec(
-      `UPDATE sf_records SET target = listed, flags = flags | ${CHANGED}
+      `UPDATE sf_records SET target = listed,
+         flags = CASE WHEN ${NO_COPY} THEN flags ELSE flags | ${CHANGED} END
        WHERE object = ? AND target <> listed AND flags < ${CHECK}`,
       object,
     );
@@ -535,9 +578,11 @@ export class SalesforceStore {
   /**
    * Before a placement: whether it must be a full one, as asked, or because an earlier full one did
    * not finish, or a view changed since. What moves for that alone is not flagged, so were it
-   * forgotten, only the next round would find it. A full one is owed until endPlacing.
+   * forgotten, only the next round would find it. A full one is owed until endPlacing. Records
+   * that failed, and whose time has come, are changed again.
    */
   beginPlacing(object: string, full: boolean): boolean {
+    this.retryHeld(object);
     if (full) this.sql.exec("INSERT OR IGNORE INTO sf_owed_placings (object) VALUES (?)", object);
     return full || this.owedPlacings().includes(object);
   }
@@ -725,13 +770,44 @@ export class SalesforceStore {
       const written = stamps[r.id] ?? (spacesOf(there) === r.spaces ? r.written : "");
       const target = bits.and(r.target, viewers);
       const none = spaces.length === 0;
-      const done =
-        there.length === new Set(spaces).size &&
-        target === bits.and(readers, viewers) &&
-        (none || right(found, target)) &&
-        (written === r.stamp || (none && target === ""));
+      const done = none
+        ? written === r.stamp || target === ""
+        : there.length === new Set(spaces).size &&
+          target === bits.and(readers, viewers) &&
+          right(found, target) &&
+          written === r.stamp;
       this.move(object, r, there, { written, flags: done ? r.flags & ~CHANGED : r.flags });
     }
+    this.sql.exec(
+      "DELETE FROM sf_held WHERE object = ? AND id IN (SELECT value FROM json_each(?))",
+      object,
+      JSON.stringify(ids),
+    );
+  }
+
+  /**
+   * As placed in no space, for records that fail by themselves: they are left out until they
+   * change, or until beginPlacing tries them again, after a time that grows.
+   */
+  hold(object: string, ids: string[], readers: Bits, stamps: Record<string, string>): void {
+    const had = new Map(this.held(object).map((h) => [h.id, h.tries]));
+    this.placed(object, ids, [], readers, stamps);
+    for (const id of ids) {
+      const tries = (had.get(id) ?? 0) + 1;
+      const wait = Math.min(HOLD_MS * 2 ** (tries - 1), HOLD_MOST_MS);
+      this.sql.exec(
+        "INSERT INTO sf_held (object, id, tries, until) VALUES (?, ?, ?, ?)",
+        object,
+        id,
+        tries,
+        this.now() + wait,
+      );
+    }
+  }
+
+  /** The records that hold left out, how often they failed, and when they are tried again. */
+  held(object: string): { id: string; tries: number; until: number }[] {
+    return this.sql.exec("SELECT id, tries, until FROM sf_held WHERE object = ?", object);
   }
 
   /**
@@ -752,7 +828,7 @@ export class SalesforceStore {
 
   // ---- Spaces ---------------------------------------------------------------
 
-  /** The spaces of records, without those of object records. */
+  /** The spaces of records, without those of object records, and those we are deleting. */
   spaces(object?: string): Space[] {
     return this.allSpaces(object).filter((s) => !s.schema);
   }
@@ -846,39 +922,27 @@ export class SalesforceStore {
     this.rewrite(object, this.spacesOfView(object, to));
   }
 
-  /** The members who should read the space. */
-  readers(key: string): { version: number; users: Did[] } | undefined {
+  /**
+   * The members who should read the space, to be given to pear: from now on it may have them, even
+   * if the write fails or `applied` is never called. `gen` is for pear's guard. All of it is one
+   * call: were the generation taken in another, one that reads older readers could have the newer
+   * generation, so land last, and those readers would stay.
+   */
+  beginApply(key: string): { gen: number; version: number; users: Did[] } | undefined {
     const [row] = this.sql.exec<{ version: number; readers: Bits }>(
       "SELECT version, readers FROM sf_spaces WHERE key = ?",
       key,
     );
     if (!row) return undefined;
+    const gen = this.state.nextGeneration(key);
+    this.give(key, row.version);
     const users = this.connections().filter((c) => bits.has(row.readers, c.slot));
-    return { version: row.version, users: users.map((c) => c.member).sort() };
-  }
-
-  /**
-   * Before pear is given the readers of this version: from now on it may have them, even if the
-   * write fails or `applied` is never called. False if they changed since they were read: read them
-   * again, as records those older readers may not see could be in the space by now.
-   */
-  applying(key: string, version: number): boolean {
-    this.sql.exec(
-      "UPDATE sf_spaces SET given = ? WHERE key = ? AND (given IS NULL OR given < ?)",
-      version,
-      key,
-      version,
-    );
-    const latest = this.sql.exec<{ version: number }>(
-      "SELECT version FROM sf_spaces WHERE key = ?",
-      key,
-    );
-    return latest[0]?.version === version;
+    return { gen, version: row.version, users: users.map((c) => c.member).sort() };
   }
 
   /** Pear has the readers of this version. A change since stays to apply. */
   applied(key: string, version: number): void {
-    this.applying(key, version);
+    this.give(key, version);
     this.sql.exec(
       "UPDATE sf_spaces SET applied = ? WHERE key = ? AND applied < ?",
       version,
@@ -898,19 +962,22 @@ export class SalesforceStore {
   }
 
   /**
-   * Pear says it has no such space. It says so too when it refuses us, so nothing is forgotten: the
-   * space takes no contents, and is owed its readers, until found says which it was.
+   * Pear says it has no such space. Nothing is forgotten for that: the space takes no contents, and
+   * is owed its readers, until pear has it again (found). One we are deleting stays as it is.
    */
   missing(key: string): void {
     const [s] = this.sql.exec("SELECT 1 FROM sf_spaces WHERE key = ? AND missing = 0", key);
     if (!s) return;
-    this.sql.exec("UPDATE sf_spaces SET missing = 1 WHERE key = ?", key);
+    this.sql.exec(`UPDATE sf_spaces SET missing = ${GONE} WHERE key = ?`, key);
     this.oweReaders(key);
   }
 
   missingSpaces(limit: number): Space[] {
     return this.sql
-      .exec<SpaceRow>(`SELECT ${SPACE} FROM sf_spaces WHERE missing = 1 ORDER BY id LIMIT ?`, limit)
+      .exec<SpaceRow>(
+        `SELECT ${SPACE} FROM sf_spaces WHERE missing = ${GONE} ORDER BY id LIMIT ?`,
+        limit,
+      )
       .map(spaceIn);
   }
 
@@ -921,13 +988,13 @@ export class SalesforceStore {
    */
   found(key: string): void {
     const [s] = this.sql.exec<{ id: number; object: string }>(
-      "SELECT id, object FROM sf_spaces WHERE key = ?",
+      `SELECT id, object FROM sf_spaces WHERE key = ? AND missing <> ${DYING}`,
       key,
     );
     if (!s) return;
     this.sql.exec("UPDATE sf_spaces SET missing = 0, holds = '' WHERE id = ?", s.id);
     this.oweReaders(key);
-    this.applying(key, 0);
+    this.give(key, 0);
     this.rewrite(s.object, [s.id]);
   }
 
@@ -956,11 +1023,64 @@ export class SalesforceStore {
   }
 
   /**
+   * Before pear is asked to delete these spaces of records, with all that is in them. From now on
+   * they are no spaces for any other method, and have no readers, so that also the access lane takes
+   * them away should pear refuse the deletion. dyingSpaces lists them until dropSpace is done.
+   */
+  removeSpaces(ids: number[]): void {
+    for (const s of this.named(ids)) {
+      this.setSpaceReaders(s, "");
+      this.sql.exec(`UPDATE sf_spaces SET missing = ${DYING} WHERE id = ?`, s.id);
+    }
+  }
+
+  dyingSpaces(object?: string): Space[] {
+    return this.allSpaces(object, true);
+  }
+
+  /**
+   * Pear deleted the space: takes at most `limit` records out of it. True once none is left, and the
+   * space is forgotten; until then, call again. Records with another copy need not be written again
+   * for this, but may be owed one for those who read this one.
+   */
+  dropSpace(id: number, limit: number): boolean {
+    const s = this.dyingSpaces().find((d) => d.id === id);
+    if (!s) return true;
+    for (const list of this.spaceLists(s.object)) {
+      const there = idsIn(list);
+      if (!there.includes(id)) continue;
+      const rest = there.filter((other) => other !== id);
+      const ids = this.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM sf_records INDEXED BY sf_records_lots
+           WHERE object = ? AND spaces = ? LIMIT ?`,
+          s.object,
+          list,
+          limit,
+        )
+        .map((r) => r.id);
+      limit -= ids.length;
+      if (rest.length === 0) {
+        this.forget(s.object, ids);
+      } else {
+        for (const r of this.records(s.object, ids).values()) {
+          this.move(s.object, r, rest, { written: r.written, flags: r.flags | CHANGED });
+        }
+      }
+      // There may be more of this list.
+      if (limit <= 0) return false;
+    }
+    this.sql.exec("DELETE FROM sf_spaces WHERE id = ?", id);
+    this.settleRecords(s.object);
+    return true;
+  }
+
+  /**
    * Every space of the object, those of object records too, was deleted in pear. Nothing is known of
    * its records any more, nor of what was listed.
    */
   forgetObject(object: string): void {
-    for (const table of ["sf_records", "sf_spaces", "sf_owed_placings"]) {
+    for (const table of ["sf_records", "sf_spaces", "sf_owed_placings", "sf_held"]) {
       this.sql.exec(`DELETE FROM ${table} WHERE object = ?`, object);
     }
   }
@@ -968,7 +1088,7 @@ export class SalesforceStore {
   // ---- Inside ---------------------------------------------------------------
 
   /** Goes up for each name and never back: a slot, a space's id or a version is used once. */
-  private nextNumber(name: "slot" | "space" | "version"): number {
+  private nextNumber(name: "slot" | "space" | "version" | "failure"): number {
     return this.sql.exec<{ value: number }>(
       `INSERT INTO sf_counters (name, value) VALUES (?, 1)
        ON CONFLICT (name) DO UPDATE SET value = value + 1 RETURNING value`,
@@ -1035,6 +1155,34 @@ export class SalesforceStore {
     for (const s of this.allSpaces(object)) {
       if (s.view !== but) this.setSpaceReaders(s, bits.drop(s.readers, slot));
     }
+  }
+
+  /** Pear may have the readers of this version from now on. */
+  private give(key: string, version: number): void {
+    this.sql.exec(
+      "UPDATE sf_spaces SET given = ? WHERE key = ? AND (given IS NULL OR given < ?)",
+      version,
+      key,
+      version,
+    );
+  }
+
+  private retryHeld(object: string): void {
+    const now = this.now();
+    this.sql.exec(
+      `UPDATE sf_records SET written = '', flags = flags | ${CHANGED}
+       WHERE object = ? AND ${NO_COPY}
+         AND id IN (SELECT id FROM sf_held WHERE object = ? AND until <= ?)`,
+      object,
+      object,
+      now,
+    );
+    this.sql.exec(
+      `DELETE FROM sf_held WHERE object = ? AND until <= ? AND NOT EXISTS
+         (SELECT 1 FROM sf_records r WHERE r.object = sf_held.object AND r.id = sf_held.id)`,
+      object,
+      now,
+    );
   }
 
   private setSpaceReaders(s: Space, readers: Bits): void {
@@ -1158,22 +1306,39 @@ export class SalesforceStore {
     );
   }
 
-  private allSpaces(object?: string): Space[] {
+  /** Every list of spaces that records of the object are in. Each is sought: no row is scanned. */
+  private spaceLists(object: string): string[] {
+    const lists: string[] = [];
+    for (let last = ""; ; ) {
+      const [next] = this.sql.exec<{ spaces: string }>(
+        `SELECT spaces FROM sf_records INDEXED BY sf_records_lots
+         WHERE object = ? AND spaces > ? ORDER BY spaces LIMIT 1`,
+        object,
+        last,
+      );
+      if (!next) return lists;
+      lists.push((last = next.spaces));
+    }
+  }
+
+  private allSpaces(object?: string, dying = false): Space[] {
     return this.sql
       .exec<SpaceRow>(
-        `SELECT ${SPACE} FROM sf_spaces ${object === undefined ? "" : "WHERE object = ?"}
+        `SELECT ${SPACE} FROM sf_spaces WHERE missing ${dying ? "=" : "<>"} ${DYING}
+           ${object === undefined ? "" : "AND object = ?"}
          ORDER BY id`,
         ...(object === undefined ? [] : [object]),
       )
       .map(spaceIn);
   }
 
-  /** Those of these spaces that there are. */
+  /** Those of these spaces that there are, without those we are deleting. */
   private named(ids: number[]): Space[] {
     if (ids.length === 0) return [];
     return this.sql
       .exec<SpaceRow>(
-        `SELECT ${SPACE} FROM sf_spaces WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`,
+        `SELECT ${SPACE} FROM sf_spaces
+         WHERE missing <> ${DYING} AND id IN (SELECT value FROM json_each(?)) ORDER BY id`,
         JSON.stringify(ids),
       )
       .map(spaceIn);

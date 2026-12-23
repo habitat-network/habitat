@@ -16,15 +16,9 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import { NS } from "./objects.ts";
-import {
-  placeObject,
-  placeSchemas,
-  queueApply,
-  removeObject,
-  runAll,
-  spaceOf,
-  type Run,
-} from "./place.ts";
+import { placeObject } from "./place.ts";
+import { queueApply, runAll, spaceOf, type Run } from "./run.ts";
+import { placeSchemas, removeObject } from "./schemas.ts";
 import { SalesforceClient } from "./source.ts";
 import type { AsyncSalesforceStore } from "./store-rpc.ts";
 
@@ -53,8 +47,8 @@ export function identitiesSet(map: Record<string, Did>): Work[] {
   return [{ lane: "access", body: { t: "identities.set", map, at: Date.now() } }];
 }
 
-/** How often readers that change while they are read are read again. */
-const APPLY_TRIES = 5;
+/** How long a tick places records; what is left is done by the next. */
+const TICK_MS = 2 * 60_000;
 
 /** Gives pear one space's stored readers. */
 async function applyReaders(
@@ -62,29 +56,22 @@ async function applyReaders(
   store: AsyncSalesforceStore,
   key: string,
 ): Promise<void> {
-  for (let i = 0; i < APPLY_TRIES; i++) {
-    // Taken before the readers are read, so that older ones never land last.
-    const guard = { key, gen: await ctx.state.nextGeneration(key) };
-    const readers = await store.readers(key);
-    // Deleted since this was queued.
-    if (!readers) return;
-    const { version, users } = readers;
-    // They changed since: records these may not see could be in the space by now.
-    if (!(await store.applying(key, version))) continue;
-    let given: boolean;
-    try {
-      given = await ctx.pear.setMembers(spaceOf(ctx.group, key), users, guard);
-    } catch (err) {
-      if (!isSpaceNotFound(err)) throw err;
-      // Perhaps only refused: the readers stay owed, and placing asks for the space again.
-      await store.missing(key);
-      return;
-    }
-    // Refused, a newer apply claimed the space: it reports for itself, and may yet have failed.
-    if (given) await store.applied(key, version);
+  const apply = await store.beginApply(key);
+  // Deleted since this was queued.
+  if (!apply) return;
+  const { gen, version, users } = apply;
+  let given: boolean;
+  try {
+    given = await ctx.pear.setMembers(spaceOf(ctx.group, key), users, { key, gen });
+  } catch (err) {
+    if (!isSpaceNotFound(err)) throw err;
+    // Its readers stay owed, and placing asks for the space again.
+    await store.missing(key);
     return;
   }
-  throw new RetryAfter(1, `salesforce connector: the readers of ${key} keep changing`);
+  // Refused, a newer apply claimed the space: it reports for itself, and may yet have failed. And
+  // if the readers changed meanwhile, those stay owed: whoever changed them queued their apply.
+  if (given) await store.applied(key, version);
 }
 
 export function createSalesforceConnector(o: SalesforceOptions): Connector<SalesforceBody> {
@@ -103,7 +90,8 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
     return {
       ctx,
       store,
-      now: now(),
+      now,
+      until: now() + TICK_MS,
       client: (slot) => new SalesforceClient(sources.fetch(ids.get(slot)!)),
       more,
     };
@@ -125,7 +113,8 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
     };
     try {
       const chosen = await store.objects();
-      const all = [...(await store.spaces()), ...(await store.schemaSpaces())];
+      const lists = [store.spaces(), store.dyingSpaces(), store.schemaSpaces()];
+      const all = (await Promise.all(lists)).flat();
       const gone = new Set(all.map((s) => s.object).filter((name) => !chosen.includes(name)));
       const steps = [
         ...chosen.map((object) => () => placeObject(run, object, "changed")),

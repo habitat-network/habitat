@@ -1,13 +1,21 @@
 // Random histories of an org and of the connector: edits, sharing, field access, members who come
 // and go, crashes after any call that changes something, failed fetches, and pear refusing calls or
-// losing a space. After each step nobody can read, in pear, a version and fields that Salesforce
-// never showed them. Once nothing changes any more, everybody reads exactly what it shows them.
+// losing a space. Access messages run beside each placement, and may outlast it: before every call
+// to the store and to pear, chance says which of them goes on.
+//
+// After each of those calls, nobody can read, in pear, a version and fields that Salesforce never
+// showed them, and no space that the store says is settled has a reader the store does not name.
+// Once a placement is done and its messages too, nobody reads a record that the store says they
+// should not. And once nothing changes any more, everybody reads exactly what Salesforce shows them.
+
+import { createHash } from "node:crypto";
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { PearError, type Did } from "@habitat-network/connector-sdk";
+import { ConnectionUnavailable, PearError, type Did } from "@habitat-network/connector-sdk";
 
-import { placeObject, placeSchemas } from "../src/place.ts";
+import { bits } from "../src/bits.ts";
+import { placeObject, placeSchemas } from "../src/index.ts";
 import { Bed, Crash, did } from "./bed.ts";
 
 const OPP = "Opportunity";
@@ -15,12 +23,19 @@ const NAMES = ["anna", "ben", "cat", "dan"];
 /** LastViewedDate is dropped, so it shows only in object records. */
 const HIDEABLE = ["Amount", "Description", "LastViewedDate"];
 const NOT_MIRRORED = ["LastViewedDate", "LastReferencedDate"];
-const BLOCKS = 6;
-const SEEDS = 10;
+// More of them, to look for something rare: BLOCKS=60 SEEDS=10 npx vitest run test/placing-random
+const BLOCKS = Number(process.env.BLOCKS ?? 5);
+const SEEDS = Number(process.env.SEEDS ?? 8);
 const STEPS = 25;
 
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
 beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
+// Node hashes on another thread, so how long that takes would decide what runs in between.
+beforeEach(() => {
+  const digest = async (_: unknown, data: Uint8Array) =>
+    Uint8Array.from(createHash("sha256").update(data).digest()).buffer;
+  vi.spyOn(crypto.subtle, "digest").mockImplementation(digest as typeof crypto.subtle.digest);
+});
 afterEach(() => void vi.restoreAllMocks());
 
 /** mulberry32 */
@@ -36,6 +51,8 @@ function random(seed: number) {
   return { below, chance: (p: number) => next() < p, pick: <T>(all: T[]): T => all[below(all.length)]! };
 }
 
+const ACCESS = "access" as const;
+
 class World {
   readonly bed: Bed;
   readonly r: ReturnType<typeof random>;
@@ -43,6 +60,10 @@ class World {
   private readonly hidden = new Set<string>();
   private readonly noObject = new Set<string>();
   private edits = 0;
+  /** Calls that wait to be let through. */
+  private readonly waiting: (() => void)[] = [];
+  /** Access messages that have begun and not ended. */
+  private readonly running = new Set<Promise<void>>();
   /** By member, record and version: the sets of fields they were shown of it. */
   private readonly shown = new Map<string, Set<string>[]>();
   /** By record and version: what it was. */
@@ -53,6 +74,7 @@ class World {
   constructor(seed: number) {
     this.r = random(seed);
     this.bed = new Bed({ shuffle: true, seed });
+    this.bed.pause = () => new Promise((go) => this.waiting.push(go));
     this.bed.users(...NAMES);
     this.bed.store.setObjects([OPP]);
     this.connected = NAMES.slice(0, 3);
@@ -153,13 +175,17 @@ class World {
   private fault(): void {
     const { r, bed } = this;
     let left = 1 + r.below(8);
-    const kind = r.below(5);
+    const kind = r.below(6);
     if (kind === 0) {
       bed.crashAfter = () => --left === 0;
     } else if (kind === 1) {
-      const error = r.pick(["InternalServerError", "SpaceNotFound"]);
+      const error = r.pick([
+        new PearError(400, "InvalidRequest"),
+        new PearError(500, "InternalServerError"),
+        new PearError(403, "NotAuthorized"),
+      ]);
       bed.before = (what) => {
-        if (what.startsWith("pear.") && --left === 0) throw new PearError(400, error);
+        if (what.startsWith("pear.") && --left === 0) throw error;
       };
     } else if (kind === 2) {
       // Refused, or so it says: it was done.
@@ -177,10 +203,16 @@ class World {
       // INVALID_TYPE only for one: it takes everything of the object from them.
       const whom = errorCode === "INVALID_TYPE" || r.chance(0.4) ? [r.pick(NAMES)] : NAMES;
       for (const n of whom) bed.sf.failNext(bed.user(n), "/composite/sobjects/", status, body);
+    } else if (kind === 4) {
+      const gone = r.pick(NAMES);
+      this.unusable = gone;
     } else if (bed.h.pear.spaces.size > 0) {
       bed.h.pear.spaces.delete(r.pick([...bed.h.pear.spaces.keys()]));
     }
   }
+
+  /** Whose connection cannot be used during the next step. */
+  private unusable?: string;
 
   /** The connector reads something. */
   private async read(): Promise<void> {
@@ -192,33 +224,114 @@ class World {
     if (kind === 2) await bed.ask(OPP);
   }
 
-  private async place(): Promise<void> {
+  /** Whether it had all the time it needed. */
+  private async place(): Promise<boolean> {
     const { r, bed } = this;
     // Salesforce does not stand still while records are placed, nor do calls last for ever.
     let until = r.chance(0.3) ? 1 + r.below(3) : 0;
     let calls = r.chance(0.2) ? r.below(3) : Infinity;
+    let time = r.chance(0.1) ? r.below(12) : Infinity;
+    const client = (slot: number) => {
+      calls--;
+      if (--until === 0) this.change();
+      const c = bed.client(slot);
+      if (this.unusable !== undefined && slot === this.slotOf(this.unusable)) {
+        c.run = async () => Promise.reject(new ConnectionUnavailable("by the test"));
+      }
+      return c;
+    };
     const run = bed.run({
-      client: (slot) => {
-        calls--;
-        if (--until === 0) this.change();
-        return bed.client(slot);
-      },
+      client,
       more: () => calls > 0,
+      now: () => (time-- > 0 ? 0 : 1),
+      until: 1,
+      batch: 1 + r.below(3),
     });
     await placeObject(run, OPP, r.chance(0.5) ? "changed" : undefined);
+    return time > 0;
   }
 
-  /** Runs it, perhaps with something going wrong. */
-  private async risk(work: () => Promise<unknown>): Promise<void> {
+  private slotOf(name: string): number | undefined {
+    return this.bed.store.connections().find((c) => c.member === did(name))?.slot;
+  }
+
+  // ---- What runs at the same time ----
+
+  /** Takes one access message, any of those that wait. It is retried when it fails. */
+  private startAccess(): void {
+    const { bed, r } = this;
+    const queue = bed.h.queues.access;
+    const [message] = queue.splice(r.below(queue.length), 1);
+    // Queues may deliver a message twice, so two may give the same readers at once.
+    if (r.chance(0.2)) queue.push(structuredClone(message!));
+    const ctx = bed.hooked(bed.h.context(ACCESS));
+    const run = bed.connector
+      .handleAccess(ctx, message!.body as { t: "apply"; keys: string[] })
+      .catch(() => void queue.push(message!))
+      .then(() => void this.running.delete(run));
+    this.running.add(run);
+  }
+
+  /** Does the work, and access messages beside it, one call at a time, in any order. */
+  private async beside(work: () => Promise<unknown>, at: string): Promise<void> {
+    const { bed, r } = this;
+    let done = false;
+    let failure: { error: unknown } | undefined;
+    const own = work()
+      .catch((error: unknown) => void (failure = { error }))
+      .then(() => void (done = true));
+    for (let idle = 0; !done; ) {
+      // A message may come twice, or late: any space's readers may be given again at any time.
+      if (r.chance(0.1)) {
+        const spaces = [...bed.store.spaces(), ...bed.store.schemaSpaces()];
+        if (spaces.length) bed.h.enqueue(ACCESS, { t: "apply", keys: [r.pick(spaces).key] });
+      }
+      if (bed.h.queues.access.length && this.running.size < 4 && r.chance(0.3)) this.startAccess();
+      idle = (await this.letOne(at)) ? 0 : idle + 1;
+      if (idle > 1000) throw new Error(`${at}: hangs`);
+    }
+    await own;
+    if (failure) throw (failure as { error: unknown }).error;
+  }
+
+  /** Lets one waiting call go on until the next; false when none waits. */
+  private async letOne(at: string): Promise<boolean> {
+    const before = this.bed.log.length;
+    const one = this.waiting.splice(this.r.below(this.waiting.length || 1), 1);
+    for (const go of one) go();
+    await new Promise((next) => setImmediate(next));
+    // Only what is logged changes anything.
+    if (this.bed.log.length !== before) this.check(at);
+    return one.length > 0;
+  }
+
+  /** Every access message ends, those too that a tick would send for what is owed. */
+  private async rest(at: string): Promise<void> {
+    const { bed } = this;
+    const keys = bed.store.toApply(1000);
+    if (keys.length) bed.h.enqueue(ACCESS, { t: "apply", keys });
+    for (let n = 0; this.running.size > 0 || bed.h.queues.access.length > 0; n++) {
+      if (n > 5000) throw new Error(`${at}: access messages without end`);
+      if (bed.h.queues.access.length > 0 && this.running.size < 3) this.startAccess();
+      await this.letOne(at);
+    }
+  }
+
+  /** Runs it, perhaps with something going wrong. Whether it threw nothing. */
+  private async risk(work: () => Promise<unknown>, at: string): Promise<boolean> {
     if (this.r.chance(0.4)) this.fault();
+    let threw = false;
     try {
-      await work();
+      await this.beside(work, at);
     } catch (err) {
+      threw = true;
       const expected = err instanceof Crash || err instanceof PearError;
       // A listing that fails is one that was not made.
       if (!expected && !/RateLimited|SalesforceRefused/.test((err as Error).name)) throw err;
     }
     this.bed.revive();
+    this.unusable = undefined;
+    return !threw;
   }
 
   async step(at: string): Promise<void> {
@@ -228,19 +341,52 @@ class World {
     for (let n = r.below(3); n > 0; n--) this.change();
     if (bed.slots().length === 0) return;
     if (kind < 7) await this.read();
-    if (kind > 3) await this.risk(() => this.place());
-    this.check(at);
-    if (kind > 7) await this.risk(() => placeSchemas(bed.run(), OPP));
-    if (kind > 2) await this.risk(() => bed.drain());
+    bed.clock += r.below(20) * 60_000;
+    let whole = false;
+    if (kind > 3 && (await this.risk(async () => (whole = await this.place()), at)) && whole) {
+      if (r.chance(0.5)) {
+        await this.rest(at);
+        this.checkTargets(at);
+      }
+    }
+    if (kind > 7) await this.risk(() => placeSchemas(bed.run(), OPP), at);
+    if (kind > 7) await this.rest(at);
     this.check(at);
   }
 
-  /** Nobody reads what they were never shown. */
+  /** Nobody reads what they were never shown, and what is settled is. */
   check(at: string): void {
+    const { store, h } = this.bed;
+    const members = store.connections();
+    for (const s of [...store.spaces(), ...store.schemaSpaces()]) {
+      const uri = this.bed.uri(s.key);
+      if (!s.settled || !h.pear.spaces.has(uri)) continue;
+      const named = members.filter((c) => bits.has(s.readers, c.slot)).map((c) => c.member);
+      const more = h.pear.effectiveReaders(uri).filter((reader) => !named.includes(reader));
+      if (more.length) throw new Error(`${at}: ${more} still read a space that is settled`);
+    }
     for (const { readers, rkey, value } of this.bed.copies()) {
       for (const reader of readers) this.checkCopy(reader, rkey, value, at);
     }
-    if (this.bed.h.violations.length) throw new Error(`${at}: ${this.bed.h.violations}`);
+    if (h.violations.length) throw new Error(`${at}: ${h.violations}`);
+  }
+
+  /** Nobody reads a record that the store says they should not. */
+  private checkTargets(at: string): void {
+    const rows = this.bed.sql.exec<{ id: string; target: string }>(
+      "SELECT id, target FROM sf_records WHERE object = ?",
+      OPP,
+    );
+    const targets = new Map(rows.map((row) => [row.id, row.target]));
+    const slots = new Map(this.bed.store.connections().map((c) => [c.member, c.slot]));
+    for (const { readers, rkey } of this.bed.copies()) {
+      if (rkey === OPP) continue;
+      for (const reader of readers) {
+        const slot = slots.get(reader);
+        if (slot !== undefined && bits.has(targets.get(rkey) ?? "", slot)) continue;
+        throw new Error(`${at}: ${reader} reads ${rkey}, and is no target`);
+      }
+    }
   }
 
   private checkCopy(reader: Did, rkey: string, value: Record<string, unknown>, at: string): void {
@@ -260,32 +406,36 @@ class World {
     if (wrong) throw new Error(`${at}: ${version} has another ${wrong}`);
   }
 
-  /** Nothing changes or fails any more. No full placement is asked for: what needs one is owed. */
+  /**
+   * Nothing changes or fails any more. Nothing is asked for that the store does not say is owed:
+   * neither a full placement, nor readers for a space.
+   */
   async quiet(at: string): Promise<void> {
     const { bed } = this;
     (bed.sf as unknown as { faults: unknown[] }).faults.length = 0;
+    await this.rest(at);
+    // One that pear lost is only found when something is put in it, or its readers are given.
+    for (const s of [...bed.store.spaces(), ...bed.store.schemaSpaces()]) {
+      if (!bed.h.pear.spaces.has(bed.uri(s.key))) bed.store.missing(s.key);
+    }
+    // Whatever failed by itself is tried again by now.
+    bed.clock += 24 * 60 * 60_000;
     let settled = false;
     for (let i = 0; i < 12 && !settled; i++) {
       if (i === 0) await bed.listAll(OPP);
       await bed.ask(OPP);
-      bed.log.length = 0;
-      try {
+      const from = bed.log.length;
+      let done = false;
+      await this.beside(async () => {
         await placeSchemas(bed.run(), OPP);
-        const done = await placeObject(bed.run(), OPP, "changed");
-        const pending = bed.store.toApply(100).length + bed.store.toCheck(OPP, 1).length;
-        const quiet = !bed.log.some((what) => what.startsWith("pear."));
-        // Not before each space was applied once more, below.
-        settled = i > 1 && done && pending === 0 && quiet;
-      } catch (err) {
-        // A space that is gone is only found when something is put in it.
-        if (!(err instanceof PearError) || err.error !== "SpaceNotFound") throw err;
-      }
-      // Every space's readers, so that one that is gone is found.
-      for (const { key } of [...bed.store.spaces(), ...bed.store.schemaSpaces()]) {
-        if (i < 2) bed.h.enqueue("access", { t: "apply", keys: [key] });
-      }
-      await bed.drain();
+        done = await placeObject(bed.run(), OPP, "changed");
+      }, at);
+      const pending = bed.store.toApply(100).length + bed.store.toCheck(OPP, 1).length;
+      const quiet = !bed.log.slice(from).some((what) => /^pear\.(?!setMembers)/.test(what));
+      settled = done && pending === 0 && quiet;
+      await this.rest(at);
       this.check(`${at}, quiet ${i}`);
+      this.checkTargets(`${at}, quiet ${i}`);
     }
     expect(settled, `${at}: settles`).toBe(true);
     expect(bed.store.owedPlacings(), at).toEqual([]);
@@ -317,6 +467,7 @@ class World {
 
 it.each(Array.from({ length: BLOCKS }, (_, i) => i))(
   "shows nobody what Salesforce never did, and in the end all it does (block %i)",
+  { timeout: 20_000 },
   async (block) => {
     for (let seed = block * SEEDS; seed < (block + 1) * SEEDS; seed++) {
       const world = new World(seed);

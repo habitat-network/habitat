@@ -70,9 +70,7 @@ function put(store: SalesforceStore, slots: number[], rows: Listed[], view = "fu
 
 function applyAll(store: SalesforceStore) {
   for (const key of store.toApply(1000)) {
-    const { version } = store.readers(key)!;
-    store.applying(key, version);
-    store.applied(key, version);
+    store.applied(key, store.beginApply(key)!.version);
   }
 }
 
@@ -444,6 +442,28 @@ describe("placing", () => {
     expect(store.lots(OBJ, "changed")).toEqual([]);
   });
 
+  it("has nothing to do for one too large, in no space, whoever comes to read it or stops", () => {
+    const { store } = setup("a", "b", "c");
+    listAll(store, [0, 1], [rec(1)]);
+    store.placed(OBJ, ids(1), [], bits.of([0, 1]), { [id(1)]: at(1) });
+    const changed = () => store.lots(OBJ, "changed");
+    store.page(0, OBJ, {}, []);
+    expect(changed()).toEqual([]);
+    listAll(store, [0, 1], [rec(1)]);
+    expect(changed()).toEqual([]);
+    store.answered(2, OBJ, ids(1), [rec(1)]);
+    expect(changed()).toEqual([]);
+    store.check(OBJ, ids(1));
+    for (const slot of [0, 1, 2]) store.answered(slot, OBJ, ids(1), slot ? [rec(1)] : []);
+    expect(changed()).toEqual([]);
+    // Someone lost it while it was being placed.
+    store.placed(OBJ, ids(1), [], bits.of([0, 1, 2]), { [id(1)]: at(1) });
+    expect(changed()).toEqual([]);
+    store.answered(1, OBJ, ids(1), [rec(1, 2)]);
+    for (const slot of [0, 2]) store.answered(slot, OBJ, ids(1), []);
+    expect(changed()).toHaveLength(1);
+  });
+
   it("refuses to write to a space it does not know, and changes nothing", () => {
     const { store, writes } = setup("a");
     listAll(store, [0], [rec(1)]);
@@ -517,11 +537,11 @@ describe("connections", () => {
     const { store, writes } = setup("a", "b");
     listAll(store, [0, 1], [rec(1), rec(2)]);
     const s = put(store, [0, 1], [rec(1), rec(2)]);
-    expect(store.readers(s.key)!.users).toEqual([did("a"), did("b")]);
+    expect(store.beginApply(s.key)!.users).toEqual([did("a"), did("b")]);
     writes.length = 0;
     connect(store, "a");
     expect(store.toApply(10)).toEqual([s.key]);
-    expect(store.readers(s.key)!.users).toEqual([did("a")]);
+    expect(store.beginApply(s.key)!.users).toEqual([did("a")]);
     expect(writes.filter((w) => w.includes("sf_records"))).toEqual([]);
     expect(planNow(store)).toMatchObject({ narrow: [], widen: [], homes: [{ to: [s.id] }] });
   });
@@ -609,7 +629,7 @@ describe("connections", () => {
     const s = put(store, [0], [rec(1)]);
     store.learn(0, { org: ORG, user: "someone-else" });
     expect(store.connections()).toMatchObject([{ slot: 1, id: "c-a", counts: true }]);
-    expect(store.readers(s.key)!.users).toEqual([]);
+    expect(store.beginApply(s.key)!.users).toEqual([]);
   });
 
   it("keeps an error until it is cleared", () => {
@@ -627,11 +647,11 @@ describe("views", () => {
     listAll(store, [0, 1], [rec(1)]);
     const s = put(store, [0, 1], [rec(1)]);
     store.setView(1, OBJ, LESS);
-    expect(store.readers(s.key)!.users).toEqual([did("a")]);
+    expect(store.beginApply(s.key)!.users).toEqual([did("a")]);
     expect(planNow(store).homes.map((h) => h.to)).toEqual([[s.id, `new:less:${bits.of([1])}`]]);
     // Back again: what was put in the space meanwhile was not for them.
     store.setView(1, OBJ, FULL);
-    expect(store.readers(s.key)!.users).toEqual([did("a")]);
+    expect(store.beginApply(s.key)!.users).toEqual([did("a")]);
   });
 
   it("are listed again before they read anything, after there was none", () => {
@@ -711,7 +731,7 @@ describe("views", () => {
     store.renameView(OBJ, "full", "more");
     for (const slot of [0, 1]) store.setView(slot, OBJ, more);
     expect(spaceOf(store, s.id)).toMatchObject({ view: "more", settled: true });
-    expect(store.readers(s.key)!.users).toHaveLength(2);
+    expect(store.beginApply(s.key)!.users).toHaveLength(2);
     expect(store.views(OBJ)).toEqual([{ ...more, slots: bits.of([0, 1]) }]);
     const lot = store.lots(OBJ, "changed").find((l) => l.spaces.length)!;
     expect(store.inLot(OBJ, lot, 10)).toEqual([{ ...rec(1), written: false }]);
@@ -728,7 +748,7 @@ describe("renaming a view", () => {
     const s = put(store, [1], [rec(1)], "less");
     store.renameView(OBJ, "less", "full");
     expect(store.views(OBJ)).toMatchObject([{ ...FULL, slots: bits.of([0, 1]) }]);
-    expect(store.readers(s.key)!.users).toEqual([did("b")]);
+    expect(store.beginApply(s.key)!.users).toEqual([did("b")]);
     expect(spaceOf(store, s.id).view).toBe("full");
   });
 });
@@ -744,13 +764,13 @@ describe("spaces and pear", () => {
     const { store, space } = withSpace();
     expect(store.toApply(10)).toEqual([]);
     store.setReaders([{ space: space.id, readers: bits.of([0]) }]);
-    const first = store.readers(space.key)!;
+    const first = store.beginApply(space.key)!;
     expect(first.users).toEqual([did("a")]);
     store.setReaders([{ space: space.id, readers: bits.of([1]) }]);
     store.applied(space.key, first.version);
     expect(store.toApply(10)).toEqual([space.key]);
     expect(spaceOf(store, space.id).settled).toBe(false);
-    store.applied(space.key, store.readers(space.key)!.version);
+    store.applied(space.key, store.beginApply(space.key)!.version);
     // An older one that reports late changes nothing.
     store.applied(space.key, first.version);
     expect(store.toApply(10)).toEqual([]);
@@ -769,8 +789,8 @@ describe("spaces and pear", () => {
 
   it("knows nothing of a space that is not there", () => {
     const { store } = setup("a");
-    expect(store.readers("none")).toBeUndefined();
-    store.applying("none", 1);
+    expect(store.beginApply("none")).toBeUndefined();
+    expect(store.beginApply("none")).toBeUndefined();
     store.applied("none", 1);
     store.missing("none");
     store.found("none");
@@ -786,26 +806,34 @@ describe("spaces and pear", () => {
     expect(store.toApply(10)).toEqual([key]);
     expect(settled()).toBe(true);
     // Pear may have them from here on, whether or not applied is ever called.
-    const { version } = store.readers(key)!;
-    store.applying(key, version);
+    const { version } = store.beginApply(key)!;
     expect(settled()).toBe(false);
     store.setReaders([{ space: sid, readers: bits.of([0]) }]);
     expect(settled()).toBe(false);
     store.applied(key, version);
     expect(settled()).toBe(false);
-    store.applied(key, store.readers(key)!.version);
+    store.applied(key, store.beginApply(key)!.version);
     expect(settled()).toBe(true);
   });
 
-  it("does not let readers be given that changed since they were read", () => {
-    const { store } = setup("a", "b");
+  it("gives readers out with a generation of their own, a newer one for newer readers", () => {
+    const { store, state } = setup("a", "b");
     const { id: sid, key } = store.addSpace(OBJ, "full");
     store.setReaders([{ space: sid, readers: bits.of([0, 1]) }]);
-    const { version } = store.readers(key)!;
+    const first = store.beginApply(key)!;
+    expect(first.users).toEqual([did("a"), did("b")]);
     store.setReaders([{ space: sid, readers: bits.of([0]) }]);
-    expect(store.applying(key, version)).toBe(false);
-    expect(store.applying(key, store.readers(key)!.version)).toBe(true);
-    expect(store.applying("none", 1)).toBe(false);
+    const second = store.beginApply(key)!;
+    expect(second.users).toEqual([did("a")]);
+    expect(second.gen).toBeGreaterThan(first.gen);
+    expect(second.version).toBeGreaterThan(first.version);
+    // The guard's own: the older one can land no more once the newer did.
+    expect(state.claimGeneration(key, second.gen)).toBe(true);
+    expect(state.claimGeneration(key, first.gen)).toBe(false);
+    // The older one under way, or done, does not settle the space.
+    store.applied(key, first.version);
+    expect(spaceOf(store, sid).settled).toBe(false);
+    expect(store.toApply(10)).toEqual([key]);
   });
 
   it("only marks a space pear says it does not have", () => {
@@ -819,7 +847,7 @@ describe("spaces and pear", () => {
     store.missing(space.key);
     expect(writes).toEqual([]);
     // Even once its latest readers are said to be applied.
-    store.applied(space.key, store.readers(space.key)!.version);
+    store.applied(space.key, store.beginApply(space.key)!.version);
     expect(spaceOf(store, space.id).settled).toBe(false);
   });
 
@@ -904,7 +932,7 @@ describe("spaces of object records", () => {
     expect(store.toApply(10)).toEqual([s.key]);
     applyAll(store);
     connect(store, "a");
-    expect(store.readers(s.key)!.users).toEqual([did("a")]);
+    expect(store.beginApply(s.key)!.users).toEqual([did("a")]);
     expect(store.toApply(10)).toEqual([s.key]);
     store.missing(s.key);
     expect(store.missingSpaces(10)).toMatchObject([{ id: s.id, schema: true }]);
@@ -973,7 +1001,7 @@ describe("settings", () => {
     store.setOrg(other);
     expect(store.org()).toBe(other);
     expect(store.toApply(10)).toEqual([s.key]);
-    expect(store.readers(s.key)!.users).toEqual([]);
+    expect(store.beginApply(s.key)!.users).toEqual([]);
     expect(store.views(OBJ)).toEqual([]);
     expect(plain(store.lots(OBJ, "changed"))).toEqual([
       { spaces: [s.id], readers: [], records: 1 },
@@ -996,7 +1024,7 @@ describe("settings", () => {
     listAll(store, [0], [rec(1), rec(2)]);
     const s = put(store, [0], [rec(1)]);
     store.setObjects(["Case"]);
-    expect(store.readers(s.key)!.users).toEqual([]);
+    expect(store.beginApply(s.key)!.users).toEqual([]);
     expect(sql.exec("SELECT id FROM sf_records")).toEqual([{ id: id(1) }]);
     // A round still running does not bring it back.
     store.setView(0, OBJ, FULL);
@@ -1004,6 +1032,132 @@ describe("settings", () => {
     store.setObjects([OBJ]);
     store.setView(0, OBJ, FULL);
     expect(plain(store.lots(OBJ))).toEqual([{ spaces: [s.id], readers: [], records: 1 }]);
+  });
+});
+
+describe("a record left out for now", () => {
+  const MINUTE = 60_000;
+  const DAY = 24 * 60 * MINUTE;
+  function failing() {
+    let clock = 0;
+    const sql = memorySql();
+    const store = new SalesforceStore(sql, new GroupState(sql), () => clock);
+    store.setOrg(ORG);
+    connect(store, "a");
+    store.setView(0, OBJ, FULL);
+    listAll(store, [0], [rec(1), rec(2)]);
+    const hold = (stamp = 1) =>
+      store.hold(OBJ, ids(1), bits.of([0]), { [id(1)]: at(stamp) });
+    const due = () => {
+      store.beginPlacing(OBJ, false);
+      return store
+        .lots(OBJ, "changed")
+        .some((lot) => store.inLot(OBJ, lot, 10, "unwritten").some((r) => r.id === id(1)));
+    };
+    return { store, hold, due, tick: (ms: number) => (clock += ms) };
+  }
+
+  it("is changed again after 15 minutes, then after twice as long, up to a day", () => {
+    const { hold, due, tick } = failing();
+    const waits = [15, 30, 60, 120, 240, 480, 960].map((m) => m * MINUTE);
+    for (const wait of [...waits, DAY, DAY]) {
+      hold();
+      expect(due()).toBe(false);
+      tick(wait - 1);
+      expect(due()).toBe(false);
+      tick(1);
+      expect(due()).toBe(true);
+    }
+  });
+
+  it("is forgotten as such once it is placed, or is gone", () => {
+    const { store, hold } = failing();
+    hold();
+    expect(store.held(OBJ)).toMatchObject([{ id: id(1), tries: 1 }]);
+    const { id: space } = store.addSpace(OBJ, "full");
+    store.willWrite(OBJ, ids(1), [space]);
+    store.placed(OBJ, ids(1), [space], bits.of([0]), { [id(1)]: at(1) });
+    expect(store.held(OBJ)).toEqual([]);
+    hold();
+    store.forgetObject(OBJ);
+    expect(store.held(OBJ)).toEqual([]);
+  });
+
+  it("is tried at once when it is edited", () => {
+    const { store, hold, due } = failing();
+    hold();
+    store.answered(0, OBJ, ids(1), [rec(1, 2)]);
+    expect(due()).toBe(true);
+  });
+});
+
+describe("a space deleted whole", () => {
+  it("is no home from the moment it is chosen, and its records leave it by the batch", () => {
+    const { store } = setup("a", "b");
+    store.setView(1, OBJ, LESS);
+    const rows = [1, 2, 3, 4, 5].map((n) => rec(n));
+    listAll(store, [0, 1], rows);
+    const kept = put(store, [0], rows);
+    const dying = store.addSpace(OBJ, "less");
+    store.willWrite(OBJ, ids(1, 2, 3, 4, 5), [dying.id]);
+    const stamps = Object.fromEntries(rows.map((r) => [r.id, r.stamp]));
+    store.placed(OBJ, ids(1, 2, 3, 4, 5), [kept.id, dying.id], bits.of([0, 1]), stamps);
+    store.setReaders([{ space: dying.id, readers: bits.of([1]) }]);
+    expect(store.lots(OBJ, "changed")).toEqual([]);
+
+    store.removeSpaces([dying.id]);
+    expect(store.spaces().map((s) => s.id)).toEqual([kept.id]);
+    expect(store.dyingSpaces(OBJ).map((s) => s.id)).toEqual([dying.id]);
+    // Were pear to refuse the deletion, nobody would be left in it all the same.
+    expect(store.beginApply(dying.key)!.users).toEqual([]);
+    // Ours to delete: pear not having it is no reason to make it again.
+    store.missing(dying.key);
+    expect(store.missingSpaces(10)).toEqual([]);
+
+    expect(store.dropSpace(dying.id, 3)).toBe(false);
+    expect(store.dropSpace(dying.id, 3)).toBe(true);
+    expect(store.dropSpace(dying.id, 3)).toBe(true);
+    expect(store.dyingSpaces()).toEqual([]);
+    // Their other copies are still current; who read these copies is owed new ones.
+    expect(store.lots(OBJ, "changed")).toMatchObject([
+      { spaces: [kept.id], readers: bits.of([0, 1]), records: 5 },
+    ]);
+    expect(store.lots(OBJ, "changed")[0]!.stale).toBeUndefined();
+  });
+
+  it("takes along the records that nobody reads", () => {
+    const { store, sql } = setup("a");
+    listAll(store, [0], [rec(1), rec(2)]);
+    const space = put(store, [0], [rec(1), rec(2)]);
+    store.page(0, OBJ, {}, []);
+    store.removeSpaces([space.id]);
+    expect(store.dropSpace(space.id, 10)).toBe(true);
+    expect(sql.exec("SELECT id FROM sf_records")).toEqual([]);
+  });
+});
+
+describe("a connection that cannot be used", () => {
+  it("leaves its views of every object, and must list again to read any", () => {
+    const { store } = setup("a", "b");
+    store.setView(0, "Contact", FULL);
+    listAll(store, [0, 1], [rec(1)]);
+    const space = put(store, [0, 1], [rec(1)]);
+    store.loseConnection(0);
+    expect(spaceOf(store, space.id).readers).toBe(bits.of([1]));
+    expect(store.views("Contact")).toEqual([]);
+    expect(store.connections()).toHaveLength(2);
+    expect(store.owedPlacings()).toEqual([OBJ, "Contact"]);
+    store.setView(0, OBJ, FULL);
+    store.gains(OBJ);
+    expect(plain(store.lots(OBJ))).toMatchObject([{ readers: [1] }]);
+  });
+
+  it("is told apart by when a fetch through it failed last", () => {
+    const { store } = setup("a", "b");
+    const first = store.failed(1);
+    const second = store.failed(0);
+    expect(second).toBeGreaterThan(first);
+    expect(store.connections().map((c) => c.failed)).toEqual([second, first]);
   });
 });
 

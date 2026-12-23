@@ -7,7 +7,7 @@ import { Harness, memorySql, type HarnessOptions } from "@habitat-network/connec
 
 import { createSalesforceConnector, type SalesforceBody } from "../src/handlers.ts";
 import { viewOf } from "../src/objects.ts";
-import { spaceOf, type Run } from "../src/place.ts";
+import { spaceOf, type Run } from "../src/run.ts";
 import { noAccess, SalesforceClient, type Listed, type Part } from "../src/source.ts";
 import { asyncSalesforceStore, type AsyncSalesforceStore } from "../src/store-rpc.ts";
 import { SalesforceStore } from "../src/store.ts";
@@ -20,8 +20,8 @@ const email = (name: string) => `${name}@example.com`;
 /** Store calls that only read. */
 const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["org", "objects", "connections", "views", "describe", "toCheck", "lots", "inLot"] as const),
-  ...(["mustLeave", "spaces", "schemaSpaces", "unusedSchemaSpaces", "readers", "toApply"] as const),
-  ...(["missingSpaces", "emptySpaces", "owedPlacings"] as const),
+  ...(["mustLeave", "spaces", "schemaSpaces", "unusedSchemaSpaces", "toApply"] as const),
+  ...(["missingSpaces", "emptySpaces", "owedPlacings", "dyingSpaces", "held"] as const),
 ]);
 
 export class Crash extends Error {}
@@ -39,11 +39,15 @@ export class Bed {
   before: (what: string, args: unknown[]) => void = () => {};
   /** Whether to crash once the call is done. */
   crashAfter: (what: string) => boolean = () => false;
+  /** Awaited before each call to the store and to pear, so that other work can run in between. */
+  pause: () => Promise<void> = async () => {};
   /** Crashed: nothing gets through until revive. */
   dead = false;
+  /** The store's clock, and the runs'. */
+  clock = 1_000_000;
   /** Members with a connection, by name, oldest first. */
   private live: string[] = [];
-  private readonly connector: Connector<SalesforceBody>;
+  readonly connector: Connector<SalesforceBody>;
 
   constructor(opts: HarnessOptions = {}) {
     this.connector = createSalesforceConnector({
@@ -67,14 +71,19 @@ export class Bed {
         ...opts,
       },
     );
-    this.store = new SalesforceStore(this.sql, this.h.state);
+    this.store = new SalesforceStore(this.sql, this.h.state, () => this.clock);
     this.store.setOrg(this.sf.org.id);
     const plain = asyncSalesforceStore(this.store);
     this.remote = Object.fromEntries(
       Object.entries(plain).map(([name, call]) => {
         const run = call as (...args: unknown[]) => Promise<unknown>;
         if (READS.has(name as keyof AsyncSalesforceStore)) {
-          return [name, (...args: unknown[]) => (this.alive(), run(...args))];
+          const read = async (...args: unknown[]) => {
+            await this.pause();
+            this.alive();
+            return run(...args);
+          };
+          return [name, read];
         }
         return [name, (...args: unknown[]) => this.hook(`store.${name}`, args, () => run(...args))];
       }),
@@ -86,6 +95,7 @@ export class Bed {
   }
 
   private async hook<T>(what: string, args: unknown[], run: () => Promise<T>): Promise<T> {
+    await this.pause();
     this.alive();
     this.before(what, args);
     this.log.push(what);
@@ -97,7 +107,7 @@ export class Bed {
     return out;
   }
 
-  private hooked<C extends GroupContext>(ctx: C): C {
+  hooked<C extends GroupContext>(ctx: C): C {
     const pear = Object.fromEntries(
       Object.entries(ctx.pear).map(([name, call]) => {
         const run = call as (...args: unknown[]) => Promise<unknown>;
@@ -126,7 +136,8 @@ export class Bed {
     return {
       ctx: this.hooked(this.h.context("content")),
       store: this.remote,
-      now: 0,
+      now: () => this.clock,
+      until: Infinity,
       client: (slot) => this.client(slot),
       more: () => true,
       ...more,
