@@ -18,7 +18,8 @@ import {
   type Work,
 } from "../src/handlers.ts";
 import { Rules } from "../src/access.ts";
-import { WentOn, type PassRun, type Step } from "../src/people.ts";
+import { tasksPass } from "../src/catalog.ts";
+import { peoplePass, WentOn, type PassRun, type Step } from "../src/people.ts";
 import { PASSES, type PassName, type ScheduledPass } from "../src/schedule.ts";
 import { GongRefused } from "../src/source.ts";
 import { placeAll, spaceOf } from "../src/spaces.ts";
@@ -430,8 +431,8 @@ describe("a pass that fails", () => {
     const readers = () =>
       [...t.h.pear.spaces.keys()].map((uri) => [uri, t.h.pear.effectiveReaders(uri)]);
     const before = readers();
-    // The identities, the call, who sees r1's calls, and r1's statistics.
-    expect(before).toHaveLength(4);
+    // The identities, the call, who sees r1's calls, r1's statistics, and two catalogs.
+    expect(before).toHaveLength(6);
 
     t.requestedAt.length = 0;
     t.onRequest(() => {
@@ -901,14 +902,54 @@ describe("with the real passes", () => {
       ["people", 60, 400],
       ["recent", 15, 800],
       ["month", 240, 500],
+      ["catalog", 1440, 50],
       ["stats", 1440, 350],
       ["coaching", 1440, 350],
       ["scorecards", 15, 350],
+      ["tasks", 1440, 300],
       ["all", 1440, 600],
       ["backfill", Infinity, 2000],
     ]);
     const pooled = PASSES.filter((p) => p.pool === "reports").map((p) => p.name);
     expect(pooled).toEqual(["stats", "coaching", "scorecards"]);
+  });
+
+  it("mirrors the catalog and tasks", async () => {
+    const gong = company();
+    gong.settings.keywordTrackers.push({ trackerId: "k", workspaceId: gong.workspaces[0]!.id });
+    const [task, flow] = [gong.addTask({ userId: "r1" }), gong.addFlow({})];
+    const t = setup(undefined, gong);
+    await t.cron(HOUR);
+    const readers = (kind: string, id: string) =>
+      [...t.h.pear.spaces]
+        .filter(([, s]) => s.records.has(`network.habitat.connector.gong.${kind}/${id}`))
+        .flatMap(([uri]) => t.h.pear.effectiveReaders(uri));
+    expect(readers("task", task)).toEqual([did("r1")]);
+    for (const [kind, id] of [["keywordTracker", "k"], ["flow", flow], ["user", "r1"]]) {
+      expect(readers(kind!, id!), kind).toEqual(["all", "m1", "r1"].map(did));
+    }
+    expect(t.store.status().passes.filter((p) => p.error)).toEqual([]);
+  });
+
+  it("goes round everyone's tasks over days when they don't fit in one", async () => {
+    const gong = company();
+    for (let i = 10; i < 17; i++) {
+      gong.addUser({ id: `u${i}`, emailAddress: `u${i}@example.com` });
+      gong.profiles[1]!.userIds.push(`u${i}`);
+    }
+    const t = setup({ people: { run: peoplePass }, tasks: { share: 4, run: tasksPass } }, gong);
+    const days: string[][] = [];
+    for (let day = 0; day < 6; day++) {
+      gong.requests.length = 0;
+      // One tick has requests enough, and the next would find none left.
+      await t.send(poll());
+      await t.send(poll());
+      days.push(gong.requests.flatMap(({ body }) => body?.filter?.userId ?? []));
+      t.wait(DAY);
+    }
+    const order = ["all", "m1", "r1", ...Array.from({ length: 7 }, (_, i) => `u${i + 10}`)];
+    expect(days.map((d) => d.length)).toEqual([4, 4, 4, 4, 4, 4]);
+    expect(days.flat()).toEqual([...order, ...order, ...order.slice(0, 4)]);
   });
 
   it("closes a call made private while a first sync is running", async () => {

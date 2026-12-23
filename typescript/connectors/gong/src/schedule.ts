@@ -16,6 +16,7 @@ import {
 
 import { Rules } from "./access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "./calls.ts";
+import { catalogPass, tasksPass } from "./catalog.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
@@ -87,10 +88,13 @@ export const PASSES: readonly ScheduledPass[] = [
   { name: "people", everyMs: HOUR, share: 400, spread: true, run: peoplePass },
   { name: "recent", everyMs: 15 * MINUTE, share: 800, spread: true, run: recentPass },
   { name: "month", everyMs: 4 * HOUR, share: 500, spread: true, run: monthPass },
+  { name: "catalog", everyMs: DAY, share: 50, run: catalogPass },
   { name: "stats", everyMs: DAY, ...REPORTS, run: statsPass },
   { name: "coaching", everyMs: DAY, ...REPORTS, run: coachingPass },
   // Often, for calls that moved. Its sweep takes what is left.
   { name: "scorecards", everyMs: 15 * MINUTE, ...REPORTS, run: scorecardsPass },
+  // A request for each linked user and workspace. With more of them, a round takes several days.
+  { name: "tasks", everyMs: DAY, share: 300, run: tasksPass },
   { name: "all", everyMs: DAY, share: 600, run: allPass },
   { name: "backfill", everyMs: Infinity, share: 2000, run: backfillPass },
 ];

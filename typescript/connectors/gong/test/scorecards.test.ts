@@ -12,7 +12,6 @@ import {
   NOW,
   setup as start,
   warnings,
-  type Pass,
 } from "./steps.ts";
 
 const PATH = "/v2/stats/activity/scorecards";
@@ -23,19 +22,8 @@ type T = Awaited<ReturnType<typeof setup>>;
 
 async function setup(gong = company()) {
   const t = await start(gong);
-  /** Runs passes until they end, on past what they report. Gives what that was. */
-  const runOn = async (...passes: Pass[]) => {
-    const errors: string[] = [];
-    for (const pass of passes) {
-      while (!(await t.run(pass).then(() => true, (err: Error) => void errors.push(err.message)))) {
-        expect(errors.length).toBeLessThan(20);
-      }
-    }
-    return errors;
-  };
   return {
     ...t,
-    runOn,
     /** The day after, it lists by review and begins a sweep once more. */
     async nextDay() {
       t.wait(DAY);

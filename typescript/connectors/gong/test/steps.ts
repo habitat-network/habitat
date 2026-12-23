@@ -166,6 +166,16 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
         while (!(await t.step(pass))) expect(++steps, "steps").toBeLessThan(500);
       }
     },
+    /** Runs passes until they end, on past what they report. Gives what that was. */
+    async runOn(...passes: Pass[]): Promise<string[]> {
+      const errors: string[] = [];
+      for (const pass of passes) {
+        while (!(await t.run(pass).then(() => true, (e: Error) => void errors.push(e.message)))) {
+          expect(errors.length).toBeLessThan(20);
+        }
+      }
+      return errors;
+    },
     /** Every record of the collection, by its key. */
     records(collection: string): Record<string, any> {
       const all = [...h.pear.spaces.keys()].flatMap((uri) => [...h.pear.records(uri, collection)]);

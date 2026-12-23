@@ -285,7 +285,7 @@ describe("asking by id", () => {
     expect(asked(gong).map((list) => list.length)).toEqual([50, 50, 20]);
     gong.requests.length = 0;
     const flows = Array.from({ length: 21 }, (_, i) => gong.addFlow({ name: `Flow ${i}` }));
-    expect((await client.flowSteps(flows)).map((flow) => flow.id)).toEqual(flows);
+    expect((await client.flowSteps(flows)).flows.map((flow) => flow.id)).toEqual(flows);
     expect(gong.requests.map((r) => r.body.flowIds.length)).toEqual([20, 1]);
   });
 
@@ -294,7 +294,7 @@ describe("asking by id", () => {
     const { gong, client } = withCalls(1);
     expect(await client.callsById([], true)).toEqual([]);
     expect(await client.transcripts([])).toEqual({ transcripts: [], tooLarge: [] });
-    expect(await client.flowSteps([])).toEqual([]);
+    expect(await client.flowSteps([])).toEqual({ flows: [], tooLarge: [] });
     expect(gong.requests).toEqual([]);
   });
 
@@ -321,8 +321,9 @@ describe("refusals", () => {
     });
   });
 
-  it("reads 403 on tasks as none", async () => {
-    expect(await refusing(403, "Access denied").tasks("1", "2")).toEqual([]);
+  it("tells a user without Gong Engage from one without tasks", async () => {
+    expect(await refusing(403, "Access denied").tasks("1", "2")).toBeUndefined();
+    expect(await answering(200, { tasks: [] }).tasks("1", "2")).toEqual([]);
     await expect(refusing(401, "scope").tasks("1", "2")).rejects.toBeInstanceOf(GongRefused);
   });
 
@@ -569,9 +570,10 @@ describe("settings, flows and tasks", () => {
     expect(items.map((flow) => flow.id)).toEqual([open, own]);
     expect(items[0]).not.toHaveProperty("steps");
     // One deleted since it was listed does not cost the others.
-    expect(await client.flowSteps(["404", open])).toMatchObject([
-      { id: open, steps: [{ id: "1", stepOrder: 1 }] },
-    ]);
+    expect(await client.flowSteps(["404", open])).toMatchObject({
+      flows: [{ id: open, steps: [{ id: "1", stepOrder: 1 }] }],
+      tooLarge: [],
+    });
   });
 
   it("asks for every task of a user in a workspace", async () => {

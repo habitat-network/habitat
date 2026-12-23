@@ -6,5 +6,6 @@ export * from "./people.ts";
 export * from "./calls.ts";
 export * from "./scorecards.ts";
 export * from "./stats.ts";
+export * from "./catalog.ts";
 export * from "./schedule.ts";
 export * from "./handlers.ts";

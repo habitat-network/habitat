@@ -137,6 +137,20 @@ const SCHEMA = [
     last_day INTEGER NOT NULL,
     PRIMARY KEY (pass, month)
   )`,
+  // When a user's tasks in a workspace were last read, in ms.
+  `CREATE TABLE IF NOT EXISTS gong_task_lists (
+    user TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    read_at INTEGER NOT NULL,
+    PRIMARY KEY (user, workspace)
+  )`,
+  // Whether a user has Gong Engage, by Gong's last answer about them, which was at `at`, in ms;
+  // null when that did not tell.
+  `CREATE TABLE IF NOT EXISTS gong_engage (
+    user TEXT PRIMARY KEY,
+    has INTEGER,
+    at INTEGER NOT NULL
+  )`,
 ];
 
 const CALL = `${NS}.call`;
@@ -234,6 +248,7 @@ export interface Location {
   rkey: string;
   /** Null when what is there is not known: write it again. */
   hash: string | null;
+  parent: string | null;
 }
 
 /** One record in one space. */
@@ -241,6 +256,14 @@ export interface Copy {
   collection: string;
   id: string;
   key: string;
+}
+
+/** A user's tasks in a workspace. */
+export interface TaskList {
+  user: string;
+  workspace: string;
+  /** In ms. */
+  readAt: number;
 }
 
 /** A call Gong was seen to have. */
@@ -636,7 +659,7 @@ export class GongStore {
   /** Every space each record may be in. */
   locations(collection: string, ids: string[]): Location[] {
     return this.sql.exec<Location>(
-      `SELECT id, key, rkey, hash FROM gong_locations
+      `SELECT id, key, rkey, hash, parent FROM gong_locations
        WHERE collection = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id, key`,
       collection,
       JSON.stringify(ids),
@@ -730,6 +753,21 @@ export class GongStore {
          WHERE collection = ? AND parent IN (SELECT value FROM json_each(?)) ORDER BY id`,
         collection,
         JSON.stringify(parents),
+      )
+      .map((r) => r.id);
+  }
+
+  /** Records of a collection placed with none of these parents. */
+  strays(collection: string, parents: string[], limit: number): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT id FROM gong_locations
+         WHERE collection = ?
+           AND (parent IS NULL OR parent NOT IN (SELECT value FROM json_each(?)))
+         ORDER BY id LIMIT ?`,
+        collection,
+        JSON.stringify(parents),
+        limit,
       )
       .map((r) => r.id);
   }
@@ -1089,6 +1127,52 @@ export class GongStore {
     )[0]!.days;
   }
 
+  // ---- Gong Engage --------------------------------------------------------
+
+  /** Whose tasks were read, where, and when last. */
+  taskLists(): TaskList[] {
+    return this.sql.exec<TaskList>("SELECT user, workspace, read_at AS readAt FROM gong_task_lists");
+  }
+
+  readTasks(user: string, workspace: string): void {
+    this.sql.exec(
+      `INSERT INTO gong_task_lists (user, workspace, read_at) VALUES (?, ?, ?)
+       ON CONFLICT (user, workspace) DO UPDATE SET read_at = excluded.read_at`,
+      user,
+      workspace,
+      this.now(),
+    );
+  }
+
+  /** They are as good as never read. */
+  forgetTaskLists(lists: Pick<TaskList, "user" | "workspace">[]): void {
+    for (const { user, workspace } of lists) {
+      this.sql.exec(
+        "DELETE FROM gong_task_lists WHERE user = ? AND workspace = ?",
+        user,
+        workspace,
+      );
+    }
+  }
+
+  /** What Gong's answers last told of who has Gong Engage. */
+  engage(): { user: string; has: boolean | null; at: number }[] {
+    return this.sql
+      .exec<{ user: string; has: number | null; at: number }>("SELECT user, has, at FROM gong_engage")
+      .map(({ user, has, at }) => ({ user, has: has === null ? null : has === 1, at }));
+  }
+
+  /** has: null when Gong's answer did not tell. */
+  setEngage(user: string, has: boolean | null): void {
+    this.sql.exec(
+      `INSERT INTO gong_engage (user, has, at) VALUES (?, ?, ?)
+       ON CONFLICT (user) DO UPDATE SET has = excluded.has, at = excluded.at`,
+      user,
+      has === null ? null : Number(has),
+      this.now(),
+    );
+  }
+
   // ---- Passes -------------------------------------------------------------
 
   /** The pass is to run before its time. */
@@ -1363,6 +1447,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   willDelete: true,
   deleted: true,
   childrenOf: true,
+  strays: true,
   unseenScorecards: true,
   scorecardsToToday: true,
   setScorecardsToToday: true,
@@ -1394,6 +1479,11 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   fixMonth: true,
   fixedMonths: true,
   refusedMonth: true,
+  taskLists: true,
+  readTasks: true,
+  forgetTaskLists: true,
+  engage: true,
+  setEngage: true,
   makeDue: true,
   due: true,
   beginTick: true,
