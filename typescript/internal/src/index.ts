@@ -60,6 +60,18 @@ export {
 } from "./rememberedLogin";
 export type { RememberedLogin } from "./rememberedLogin";
 
+// Links to pear's connection pages
+export {
+  connectionPageUrl,
+  clientPageUrl,
+  readConnectionResult,
+} from "./connectionPage";
+export type {
+  ConnectionLink,
+  ConnectionLinkSession,
+  ConnectionResult,
+} from "./connectionPage";
+
 // Utilities
 export {
   default as clientMetadata,
