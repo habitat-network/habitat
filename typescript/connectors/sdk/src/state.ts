@@ -65,7 +65,7 @@ export interface AsyncGroupState {
   claimGeneration(key: string, gen: number): Promise<boolean>;
   acquireLease(key: string, holder: string, ttlMs: number): Promise<boolean>;
   releaseLease(key: string, holder: string): Promise<void>;
-  setIdentities(map: Record<string, Did>): Promise<OwedRestage>;
+  setIdentities(map: Record<string, Did>, at?: number): Promise<OwedRestage>;
   addIdentities(links: Record<string, Did>): Promise<OwedRestage>;
   owedRestage(): Promise<OwedRestage>;
   clearRestage(owed: OwedRestage): Promise<void>;
@@ -422,8 +422,25 @@ export class GroupState {
    * this call or by an earlier one not cleared yet (clearRestage). They are
    * stored with the mapping, because a caller that dies before restaging
    * finds nothing changed when it runs again.
+   *
+   * `at` is when the map was made (ms). A map older than the newest applied
+   * changes nothing: a retried message must not bring back a link removed
+   * since. Of two made at the same time the later call wins. A map with no
+   * time (addIdentities', or a message queued by an older version) is always
+   * applied, and the newest time stays as it was.
    */
-  setIdentities(map: Record<string, Did>): OwedRestage {
+  setIdentities(map: Record<string, Did>, at?: number): OwedRestage {
+    if (at !== undefined) {
+      const newest = this.sql.exec<{ value: number }>(
+        "SELECT value FROM connector_counters WHERE name = 'identities_at'",
+      )[0]?.value;
+      if (newest !== undefined && at < newest) return this.owedRestage();
+      this.sql.exec(
+        `INSERT INTO connector_counters (name, value) VALUES ('identities_at', ?)
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
+        at,
+      );
+    }
     const json = JSON.stringify(map);
     const changed = this.sql
       .exec<{ id: string }>(
@@ -601,7 +618,7 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     claimGeneration: async (key, gen) => state.claimGeneration(key, gen),
     acquireLease: async (key, holder, ttlMs) => state.acquireLease(key, holder, ttlMs),
     releaseLease: async (key, holder) => state.releaseLease(key, holder),
-    setIdentities: async (map) => state.setIdentities(map),
+    setIdentities: async (map, at) => state.setIdentities(map, at),
     addIdentities: async (links) => state.addIdentities(links),
     owedRestage: async () => state.owedRestage(),
     clearRestage: async (owed) => state.clearRestage(owed),

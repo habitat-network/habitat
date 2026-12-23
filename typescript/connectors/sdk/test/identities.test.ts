@@ -87,13 +87,13 @@ describe("a change of links that is interrupted or overlaps another", () => {
       state,
       restaged: [] as string[][],
       enqueued: [] as unknown[],
-      onRestage: async () => {},
+      onRestage: async (_changed: string[]) => {},
       onEnqueue: async () => {},
       onMembers: async () => {},
       onUsers: async () => {},
       /** Just before a mapping is stored: after all that its caller read. */
       onStore: async () => {},
-      set: (map: Record<string, Did>) => handle({ t: "identities.set", map }),
+      set: (map: Record<string, Did>, at?: number) => handle({ t: "identities.set", map, at }),
       match: () => handle({ t: "identities.match" }),
     };
     const identities = createIdentities({
@@ -105,7 +105,7 @@ describe("a change of links that is interrupted or overlaps another", () => {
       },
       restage: async (_ctx, changed) => {
         if (changed.length) t.restaged.push(changed);
-        await t.onRestage();
+        await t.onRestage(changed);
       },
     });
     const stored = asyncGroupState(state);
@@ -114,9 +114,9 @@ describe("a change of links that is interrupted or overlaps another", () => {
       lane: "access",
       state: {
         ...stored,
-        setIdentities: async (map) => {
+        setIdentities: async (map, at) => {
           await t.onStore();
-          return stored.setIdentities(map);
+          return stored.setIdentities(map, at);
         },
         addIdentities: async (map) => {
           await t.onStore();
@@ -136,8 +136,12 @@ describe("a change of links that is interrupted or overlaps another", () => {
         await t.onEnqueue();
         t.enqueued.push(body);
       },
+      enqueueAll: async (_lane: string, bodies: unknown[]) => {
+        await t.onEnqueue();
+        t.enqueued.push(...bodies);
+      },
     } as unknown as GroupContext<"access">;
-    const handle = (body: { t: string; map?: Record<string, Did> }) =>
+    const handle = (body: { t: string; map?: Record<string, Did>; at?: number }) =>
       identities.handleAccess(ctx, body);
     return t;
   }
@@ -250,6 +254,61 @@ describe("a change of links that is interrupted or overlaps another", () => {
       expect(t.state.owedRestage().ids).toEqual([]);
     },
   );
+
+  it("a retried older set does not undo a newer one", async () => {
+    const t = setup();
+    t.state.stageReaders("C1", ["U1"]);
+    t.onEnqueue = failOnce();
+    await expect(t.set({ U1: ALICE }, 1_000)).rejects.toThrow("interrupted");
+    await t.set({}, 2_000);
+    await t.set({ U1: ALICE }, 1_000);
+    expect(t.state.identities()).toEqual({});
+    expect(t.state.stagedReaders("C1")).toEqual([]);
+    expect(t.state.owedRestage().ids).toEqual([]);
+  });
+
+  it("a retried older set finishes the restage a newer one still owes", async () => {
+    const t = setup();
+    await t.set({ U1: ALICE }, 1_000);
+    t.onRestage = failOnce();
+    await expect(t.set({}, 2_000)).rejects.toThrow("interrupted");
+    t.restaged.length = 0;
+    await t.set({ U1: ALICE }, 1_000);
+    expect(t.restaged).toEqual([["U1"]]);
+    expect(t.state.identities()).toEqual({});
+  });
+
+  it("an id whose restage always fails does not keep match from linking others", async () => {
+    const t = setup({
+      users: [{ id: "U2", email: "bob@example.com" }],
+      emails: { [BOB]: "bob@example.com" },
+    });
+    t.onRestage = async (changed) => {
+      if (changed.includes("U1")) throw new Error("stuck");
+    };
+    await expect(t.set({ U1: ALICE })).rejects.toThrow("stuck");
+    t.restaged.length = 0;
+    await expect(t.match()).rejects.toThrow("stuck");
+    // U2 is linked, restaged and published; only U1 is still owed.
+    expect(t.state.identities()).toEqual({ U1: ALICE, U2: BOB });
+    expect(t.restaged).toEqual([["U2"], ["U1"]]);
+    expect(t.enqueued).toEqual([PUBLISH]);
+    expect(t.state.owedRestage().ids).toEqual(["U1"]);
+  });
+
+  it("match finishes an owed restage when the source cannot be read", async () => {
+    const t = setup({ emails: { [ALICE]: "alice@example.com" } });
+    await t.set({ U1: ALICE });
+    t.onRestage = failOnce();
+    await expect(t.set({})).rejects.toThrow("interrupted");
+    t.restaged.length = 0;
+    t.onUsers = async () => {
+      throw new Error("source down");
+    };
+    await expect(t.match()).rejects.toThrow("source down");
+    expect(t.restaged).toEqual([["U1"]]);
+    expect(t.state.owedRestage().ids).toEqual([]);
+  });
 
   it("the same map again, with nothing owed, publishes but restages nothing", async () => {
     const t = setup();

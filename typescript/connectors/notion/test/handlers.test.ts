@@ -276,6 +276,13 @@ describe("notion connector", () => {
     expect(h.state.identities()).toEqual({ "conn-alice": ALICE, "conn-bob": BOB });
   });
 
+  it("a sync leaves no restage owed for its connections", async () => {
+    const h = harness(seedOrg());
+    await sync(h);
+    expect(Object.keys(h.state.identities()).length).toBeGreaterThan(0);
+    expect(h.state.owedRestage().ids).toEqual([]);
+  });
+
   it("writes each page's record: id, title, url, parent, lastEditedTime and first-level text", async () => {
     const o = seedOrg();
     o.n.setBlocks(o.p.a!, [

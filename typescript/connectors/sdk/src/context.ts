@@ -52,6 +52,11 @@ export interface GroupContext<L extends Lane = Lane> {
    */
   source: SourceFetch;
   enqueue(lane: Lane, body: unknown): Promise<void>;
+  /**
+   * enqueue for many bodies, in as few requests as Queues allows: an
+   * invocation may make only so many. If it throws, some may have been sent.
+   */
+  enqueueAll(lane: Lane, bodies: unknown[]): Promise<void>;
 }
 
 export interface Connector<B = unknown> {

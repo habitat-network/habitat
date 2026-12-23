@@ -363,6 +363,36 @@ describe("identities and staged readers", () => {
     expect(state.identities()).toEqual({ U1: A, U2: B, U3: A });
   });
 
+  it("setIdentities ignores a map older than the newest applied, and returns what is owed", () => {
+    const { sql, state } = setup();
+    state.setIdentities({ U1: A }, 10);
+    expect(state.setIdentities({}, 20).ids).toEqual(["U1"]);
+    // The older one again: nothing changes, and the restage is still owed.
+    expect(state.setIdentities({ U1: A }, 10).ids).toEqual(["U1"]);
+    expect(state.identities()).toEqual({});
+    // Remembered over a restart.
+    new GroupState(sql).setIdentities({ U1: A }, 19);
+    expect(state.identities()).toEqual({});
+    // A newer map that changes nothing is remembered too.
+    state.setIdentities({}, 30);
+    state.setIdentities({ U1: A }, 25);
+    expect(state.identities()).toEqual({});
+    // Of two made at the same time, the later delivered wins.
+    state.setIdentities({ U2: B }, 30);
+    expect(state.identities()).toEqual({ U2: B });
+  });
+
+  it("a map with no time is applied, and leaves the newest time as it was", () => {
+    const { state } = setup();
+    state.setIdentities({ U1: A }, 20);
+    state.setIdentities({ U2: B });
+    expect(state.identities()).toEqual({ U2: B });
+    state.setIdentities({ U1: A }, 19);
+    expect(state.identities()).toEqual({ U2: B });
+    state.setIdentities({ U1: A }, 20);
+    expect(state.identities()).toEqual({ U1: A });
+  });
+
   it("stagedReaders resolves the staged source ids to mapped DIDs", () => {
     const { state } = setup();
     expect(state.stagedReaders("C1")).toBeUndefined();

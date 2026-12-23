@@ -301,7 +301,7 @@ export function identitiesMatch(): Work[] {
  * a changed id get readers from the staged list, without a Slack read.
  */
 export function identitiesSet(map: Record<string, Did>): Work[] {
-  return [{ lane: "access", body: { t: "identities.set", map } }];
+  return [{ lane: "access", body: { t: "identities.set", map, at: Date.now() } }];
 }
 
 /**
@@ -387,9 +387,11 @@ const identities = createIdentities({
   users: async (ctx) => linkableUsers(await (await sourceFor(ctx)).allUsers()),
   // A changed mapping changes the readers of every channel staged for it.
   restage: async (ctx, changed) => {
-    for (const channel of await ctx.state.stagedSpaces(changed)) {
-      await ctx.enqueue("access", { t: "channel.apply", channel });
-    }
+    const channels = await ctx.state.stagedSpaces(changed);
+    await ctx.enqueueAll(
+      "access",
+      channels.map((channel) => ({ t: "channel.apply", channel })),
+    );
   },
 });
 export const identitiesSpace = identities.space;

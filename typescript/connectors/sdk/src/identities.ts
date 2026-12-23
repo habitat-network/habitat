@@ -20,7 +20,8 @@ import type { OwedRestage } from "./state.ts";
 
 export type IdentityContentBody = { t: "identities.publish" };
 export type IdentityAccessBody =
-  | { t: "identities.set"; map: Record<string, Did> }
+  /** `at` is when the map was made (ms); messages queued before it was added have none. */
+  | { t: "identities.set"; map: Record<string, Did>; at?: number }
   | { t: "identities.access" }
   | { t: "identities.match" };
 
@@ -73,8 +74,9 @@ export interface IdentitiesSpec {
   /** The source's users eligible to be linked. Omit for no email matching. */
   users?(ctx: GroupContext<"access">): Promise<SourceUser[]>;
   /**
-   * Re-applies readers of the spaces staged for the changed source IDs. Runs
-   * again for the same IDs when it, or the step after it, was interrupted.
+   * Re-applies readers of the spaces staged for the changed source IDs. Use
+   * enqueueAll: one person may be staged in thousands. Runs again for the
+   * same IDs when it, or the step after it, was interrupted.
    */
   restage(ctx: GroupContext<"access">, changed: string[]): Promise<void>;
 }
@@ -117,8 +119,12 @@ export function createIdentities(spec: IdentitiesSpec): Identities {
   }
 
   /** Replaces the mapping; spaces staged for a changed source ID get their readers again. */
-  async function set(ctx: GroupContext<"access">, map: Record<string, Did>): Promise<void> {
-    await apply(ctx, await ctx.state.setIdentities(map));
+  async function set(
+    ctx: GroupContext<"access">,
+    map: Record<string, Did>,
+    at?: number,
+  ): Promise<void> {
+    await apply(ctx, await ctx.state.setIdentities(map, at));
   }
 
   /** Brings a stored mapping to the staged spaces and the identity space. */
@@ -133,20 +139,35 @@ export function createIdentities(spec: IdentitiesSpec): Identities {
    * Links source users to members by email. A link already made is never
    * replaced. Nothing records that a link was removed on purpose: a source
    * user an admin unlinked is linked again if their email matches a member.
+   *
+   * New links go before the restage an interrupted run still owes, so one
+   * that keeps failing holds up nobody else's. It is tried even when the
+   * match fails: a removed link still lets its member read until then.
    */
   async function match(
     ctx: GroupContext<"access">,
     users: (ctx: GroupContext<"access">) => Promise<SourceUser[]>,
   ): Promise<void> {
-    // First, and whatever the match finds: links an interrupted run stored
-    // look already made below, and a removed one still lets its member read.
-    const owed = await ctx.state.owedRestage();
-    if (owed.ids.length) await apply(ctx, owed);
+    try {
+      await linkByEmail(ctx, users);
+    } finally {
+      const owed = await ctx.state.owedRestage();
+      if (owed.ids.length) await apply(ctx, owed);
+    }
+  }
+
+  /** Stores the links match suggests, and restages those alone. */
+  async function linkByEmail(
+    ctx: GroupContext<"access">,
+    users: (ctx: GroupContext<"access">) => Promise<SourceUser[]>,
+  ): Promise<void> {
     const members = (await memberEmails(ctx)).filter((m) => normalEmail(m.email));
     if (!members.length) return;
     const suggested = matchByEmail(await users(ctx), members);
-    const added = await ctx.state.addIdentities(suggested);
-    if (added.ids.length) await apply(ctx, added);
+    const before = new Set((await ctx.state.owedRestage()).ids);
+    const { ids, seq } = await ctx.state.addIdentities(suggested);
+    const added = ids.filter((id) => !before.has(id));
+    if (added.length) await apply(ctx, { ids: added, seq });
   }
 
   /** Every member of the group reads the identity space. */
@@ -173,7 +194,7 @@ export function createIdentities(spec: IdentitiesSpec): Identities {
       const b = body as IdentityAccessBody;
       switch (b.t) {
         case "identities.set":
-          await set(ctx, b.map);
+          await set(ctx, b.map, b.at);
           return true;
         case "identities.access":
           await access(ctx);

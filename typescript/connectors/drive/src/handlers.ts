@@ -194,7 +194,7 @@ export function identitiesMatch(): Work[] {
  * without a Google read.
  */
 export function identitiesSet(map: Record<string, Did>): Work[] {
-  return [{ lane: "access", body: { t: "identities.set", map } }];
+  return [{ lane: "access", body: { t: "identities.set", map, at: Date.now() } }];
 }
 
 /**
@@ -257,13 +257,14 @@ const identities = createIdentities({
   users: async (ctx) => linkableUsers(await memberEmails(ctx)),
   // A changed mapping changes the readers of every item and group staged for it.
   restage: async (ctx, changed) => {
+    const bodies: AccessBody[] = [];
     for (const key of await ctx.state.stagedSpaces(changed)) {
       const [kind, ...rest] = key.split(":");
       const id = rest.join(":");
-      if (kind === "item") await ctx.enqueue("access", { t: "item.apply", id });
-      if (kind === "group")
-        await ctx.enqueue("access", { t: "group.apply", email: id });
+      if (kind === "item") bodies.push({ t: "item.apply", id });
+      if (kind === "group") bodies.push({ t: "group.apply", email: id });
     }
+    await ctx.enqueueAll("access", bodies);
   },
 });
 export const identitiesSpace = identities.space;

@@ -274,8 +274,8 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   releaseLease(key: string, holder: string): void {
     this.state.releaseLease(key, holder);
   }
-  setIdentities(map: Record<string, Did>): OwedRestage {
-    return this.state.setIdentities(map);
+  setIdentities(map: Record<string, Did>, at?: number): OwedRestage {
+    return this.state.setIdentities(map, at);
   }
   addIdentities(links: Record<string, Did>): OwedRestage {
     return this.state.addIdentities(links);
@@ -323,7 +323,7 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
       acquireLease: async (key: string, holder: string, ttlMs: number) =>
         s.acquireLease(key, holder, ttlMs),
       releaseLease: async (key: string, holder: string) => s.releaseLease(key, holder),
-      setIdentities: async (map: Record<string, Did>) => s.setIdentities(map),
+      setIdentities: async (map: Record<string, Did>, at?: number) => s.setIdentities(map, at),
       addIdentities: async (links: Record<string, Did>) => s.addIdentities(links),
       owedRestage: async () => s.owedRestage(),
       clearRestage: async (owed: OwedRestage) => s.clearRestage(owed),

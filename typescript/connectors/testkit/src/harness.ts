@@ -15,6 +15,7 @@ import {
   GroupState,
   guardedAccessPear,
   RetryAfter,
+  sendBatches,
   type AccessPear,
   type AsyncGroupState,
   type Connector,
@@ -89,6 +90,8 @@ export class Harness<B = unknown> {
   readonly state: GroupState;
   readonly asyncState: AsyncGroupState;
   readonly queues: Record<Lane, QueuedMessage[]> = { access: [], content: [] };
+  /** The requests to Queues the handlers' enqueue and enqueueAll would have made. */
+  sends = 0;
   /** Every failed run, RetryAfter included. */
   readonly failures: Failure[] = [];
   /** Messages that failed maxAttempts times. */
@@ -153,7 +156,14 @@ export class Harness<B = unknown> {
       pear: (lane === "access" ? this.accessPear : this.contentPear) as GroupContext<L>["pear"],
       state: this.asyncState,
       source: this.source,
-      enqueue: async (l: Lane, body: unknown) => this.enqueue(l, body),
+      enqueue: async (l: Lane, body: unknown) => {
+        this.sends++;
+        this.enqueue(l, body);
+      },
+      enqueueAll: async (l: Lane, bodies: unknown[]) => {
+        this.sends += sendBatches(bodies).length;
+        for (const body of bodies) this.enqueue(l, body);
+      },
     };
   }
 
