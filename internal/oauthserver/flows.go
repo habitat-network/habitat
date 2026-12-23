@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/habitat-network/habitat/internal/keyval"
 )
 
@@ -160,14 +162,25 @@ func (f *flowStore) hint(ctx context.Context, requestKey string, browser Browser
 	return h
 }
 
-// credentialFlow is a credential connection a member started at a provider
-// during consent.
+// credentialFlow is a connection a member started at a provider, during
+// consent or from the connection page.
 type credentialFlow struct {
 	RequestKey string `json:"r"`
 	Provider   string `json:"p"`
 	// Used is set once the provider's redirect has come back, so a reload of
 	// it is not taken for a new one.
-	Used bool `json:"u,omitempty"`
+	Used bool      `json:"u,omitempty"`
+	Page *pageFlow `json:"g,omitempty"` // nil: started during consent (RequestKey set)
+}
+
+// pageFlow is a connection the member started from the connection page.
+type pageFlow struct {
+	Person   syntax.DID      `json:"n"` // who started it
+	Org      syntax.DID      `json:"o"`
+	Owner    connectionOwner `json:"w"`
+	ReturnTo string          `json:"t,omitempty"` // validated
+	// Result is where the first visit to the callback ended, for a reload.
+	Result string `json:"e,omitempty"`
 }
 
 // saveCredentialState remembers that the browser started a connection of
@@ -175,11 +188,32 @@ type credentialFlow struct {
 func (f *flowStore) saveCredentialState(
 	ctx context.Context, browser BrowserID, requestKey, state, provider string,
 ) error {
+	return f.saveCredentialFlow(ctx, browser, state,
+		credentialFlow{RequestKey: requestKey, Provider: provider})
+}
+
+// saveCredentialFlow remembers that the browser started flow, which the
+// provider's redirect returns as state.
+func (f *flowStore) saveCredentialFlow(
+	ctx context.Context, browser BrowserID, state string, flow credentialFlow,
+) error {
 	if state == "" {
 		return errors.New("credential provider returned no state")
 	}
-	return putFlow(ctx, f.kv, credentialStateKey(state), browser,
-		credentialFlow{RequestKey: requestKey, Provider: provider})
+	return putFlow(ctx, f.kv, credentialStateKey(state), browser, flow)
+}
+
+// setCredentialResult records where the callback of the connection-page flow
+// under state ended.
+func (f *flowStore) setCredentialResult(
+	ctx context.Context, browser BrowserID, state, result string,
+) error {
+	flow, ok := getFlow[credentialFlow](ctx, f.kv, credentialStateKey(state), browser)
+	if !ok || flow.Page == nil {
+		return errors.New("no connection-page flow to record a result on")
+	}
+	flow.Page.Result = result
+	return f.saveCredentialFlow(ctx, browser, state, flow)
 }
 
 // credentialState returns the connection state names, if this browser started

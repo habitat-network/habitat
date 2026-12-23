@@ -1,9 +1,11 @@
 package oauthserver
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"testing"
@@ -656,4 +658,262 @@ func TestFinishWithoutReturnShowsFailure(t *testing.T) {
 	} {
 		requireError(b, "/finish?code="+string(code), http.StatusBadRequest, message)
 	}
+}
+
+const slackAuthURL = "https://slack.example/authorize?client_id=x&state=s1"
+
+// vendorCallback is where the provider of slackAuthURL sends the browser back.
+const vendorCallback = credentialCallbackPath + "?state=s1&code=abc"
+
+// startRedirect posts b's connect form on page, for a redirect provider.
+func (f *connectFixture) startRedirect(t *testing.T, b *testBrowser, page string) {
+	t.Helper()
+	f.creds.st.startURL = slackAuthURL
+	res := b.inertiaPostJSON(page, connectPageForm{Name: "work"})
+	require.Equal(t, http.StatusConflict, res.status, res.body)
+	require.Equal(t, slackAuthURL, res.header.Get("X-Inertia-Location"))
+}
+
+// slackReturning is link with a return_to that pear accepts.
+func (f *connectFixture) slackReturning() string {
+	return link("client_id", f.app.clientID(), "return_to", f.app.redirectURI())
+}
+
+// requireSentBack requires res, the answer to a plain request, to send the
+// browser to the app with query.
+func (f *connectFixture) requireSentBack(t *testing.T, res landing, query url.Values) {
+	t.Helper()
+	require.Equal(t, http.StatusFound, res.status, res.body)
+	require.Equal(t, f.app.redirectURI()+"?"+query.Encode(), res.header.Get("Location"))
+}
+
+func connected() url.Values {
+	return url.Values{"connection": {"oauth1"}, "provider": {string(slackID)}}
+}
+
+func errorCode(code returnCode) url.Values {
+	return url.Values{"error": {string(code)}}
+}
+
+func TestConnectPageRedirectRoundTrip(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+
+	f.startRedirect(t, b, f.slackReturning())
+
+	require.Equal(t, []credentials.ConnectInput{
+		{Org: testGroup, Provider: slackID, Name: "work", Actor: didA},
+	}, f.creds.st.starts)
+	require.Equal(t,
+		[]string{"https://habitat.example/oauth/credential-callback"}, f.creds.st.redirects)
+
+	f.requireSentBack(t, b.step(vendorCallback), connected())
+	require.Len(t, f.creds.st.completes, 1)
+	require.Equal(t, didA, f.creds.st.completes[0].caller)
+	require.Equal(t, "s1", f.creds.st.completes[0].state)
+	require.Equal(t, "abc", f.creds.st.completes[0].query.Get("code"))
+}
+
+func TestConnectPageRedirectReconnect(t *testing.T) {
+	f := newConnectFixture(t)
+	f.creds.conns = []credentials.Connection{conn(testGroup, "orgs", string(slackID))}
+	f.use()
+	b := f.signedIn(t, didA)
+
+	f.startRedirect(t, b, link("reconnect", "orgs"))
+
+	require.Equal(t, []credentials.ConnectInput{
+		{Org: testGroup, Provider: slackID, Reconnect: "orgs", Actor: didA},
+	}, f.creds.st.starts)
+}
+
+func TestConnectPageRedirectStartFails(t *testing.T) {
+	f := newConnectFixture(t)
+	f.creds.st.startURL = slackAuthURL
+	f.creds.st.startErr = errors.New("vendor is down")
+	b := f.signedIn(t, didA)
+
+	f.requireReturned(t,
+		b.inertiaPostJSON(f.slackReturning(), connectPageForm{Name: "work"}),
+		errorCode(returnFailed))
+	b.inertiaPostJSON(link(), connectPageForm{Name: "work"}).res.
+		AssertStatus(http.StatusBadRequest).
+		AssertProp("error.message", msgCredentialConnect)
+}
+
+func TestConnectPageCallbackAnonymousIsExpired(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, f.slackReturning())
+	f.now = f.now.Add(12*time.Hour + time.Second)
+
+	f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
+	require.Empty(t, f.creds.st.completes)
+}
+
+func TestConnectPageCallbackCompletesAsStarter(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, f.slackReturning())
+	f.signInAs(t, b, didB)
+
+	f.requireSentBack(t, b.step(vendorCallback), connected())
+	require.Len(t, f.creds.st.completes, 1)
+	require.Equal(t, didA, f.creds.st.completes[0].caller)
+}
+
+func TestConnectPageCallbackStarterSignedOut(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA, didB)
+	f.startRedirect(t, b, f.slackReturning()+"&login_hint="+url.QueryEscape(didA.String()))
+	b.post(sessionSignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
+	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
+
+	f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
+	require.Empty(t, f.creds.st.completes)
+}
+
+func TestConnectPageCallbackReload(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, f.slackReturning())
+
+	first := b.step(vendorCallback)
+	f.requireSentBack(t, first, connected())
+	again := b.step(vendorCallback)
+
+	require.Equal(t, http.StatusSeeOther, again.status, again.body)
+	require.Equal(t, first.header.Get("Location"), again.header.Get("Location"))
+	require.Len(t, f.creds.st.completes, 1)
+}
+
+func TestConnectPageCallbackWithoutReturn(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, link())
+
+	for range 2 {
+		inertiaGet(b, vendorCallback).res.AssertOK().
+			AssertInertia("connections/done").
+			AssertProp("message", "Done. You can close this tab.")
+	}
+	require.Len(t, f.creds.st.completes, 1)
+}
+
+func TestConnectPageCallbackFromOtherSession(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, f.slackReturning())
+	other := f.signedIn(t, didA)
+
+	requireError(other, vendorCallback, http.StatusBadRequest, msgRequestExpired)
+	require.Empty(t, f.creds.st.completes)
+
+	f.requireSentBack(t, b.step(vendorCallback), connected())
+}
+
+func TestConnectPageCallbackVendorDenied(t *testing.T) {
+	for vendorError, code := range map[string]returnCode{
+		"access_denied": returnDenied,
+		"server_error":  returnFailed,
+	} {
+		t.Run(vendorError, func(t *testing.T) {
+			f := newConnectFixture(t)
+			b := f.signedIn(t, didA)
+			f.startRedirect(t, b, f.slackReturning())
+
+			res := b.step(credentialCallbackPath + "?state=s1&error=" + vendorError)
+
+			f.requireSentBack(t, res, errorCode(code))
+			require.Empty(t, f.creds.st.completes)
+		})
+	}
+}
+
+func TestConnectPageCallbackFails(t *testing.T) {
+	for _, cause := range []error{
+		credentials.ErrDenied, credentials.ErrFlowCaller,
+		errors.New("exchange of code abc failed"),
+	} {
+		f := newConnectFixture(t)
+		f.creds.st.completeErr = cause
+		b := f.signedIn(t, didA)
+		f.startRedirect(t, b, f.slackReturning())
+		logs := captureLogs(t)
+
+		f.requireSentBack(t, b.step(vendorCallback), errorCode(returnFailed))
+		require.NotContains(t, logs.String(), "code abc")
+	}
+}
+
+func TestConnectPageCallbackAfterFlowExpired(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, f.slackReturning())
+	require.NoError(t, f.o.flows.kv.Delete(t.Context(), credentialStateKey("s1")))
+
+	requireError(b, vendorCallback, http.StatusBadRequest, msgRequestExpired)
+	require.Empty(t, f.creds.st.completes)
+}
+
+func TestConsentCallbackUnchanged(t *testing.T) {
+	st := &fakeConnectState{startURL: slackAuthURL}
+	c := newConnectConsent(t, true, st, redirectOption)
+	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+
+	back := c.b.step(vendorCallback)
+
+	require.Equal(t, http.StatusSeeOther, back.status, back.body)
+	require.Equal(t, pagePath(consentPath, c.request), back.header.Get("Location"))
+	require.Len(t, st.completes, 1)
+}
+
+// failedSubmit fails a submit of page's form, leaving its flash for the next
+// page b loads, which it returns.
+func (f *connectFixture) failedSubmit(t *testing.T, b *testBrowser, page string) string {
+	t.Helper()
+	f.creds.st.formErrs = append(f.creds.st.formErrs, credentials.ErrNameTaken)
+	return requireRedirect(t, b.inertiaPostJSON(page, keyForm())).RequestURI()
+}
+
+func TestConnectPageFormErrorKeepsTypedName(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+
+	back := f.failedSubmit(t, b, formLink())
+
+	b.visit(back).AssertProp("name", "work")
+	b.visit(back).AssertProp("name", string(openaiID))
+}
+
+func TestConnectPageFlashBelongsToItsLink(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA, didB)
+	page := formLink("owner", "member", "login_hint", didA.String())
+
+	for name, other := range map[string]string{
+		"provider": link("owner", "member", "login_hint", didA.String()),
+		"person":   formLink("owner", "member", "login_hint", didB.String()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			b.t = t
+			f.failedSubmit(t, b, page)
+
+			shown := inertiaGet(b, other)
+
+			shown.res.AssertOK().AssertInertia("connections/connect")
+			require.NotContains(t, shown.body, "already exists")
+			require.NotContains(t, shown.body, `"work"`)
+		})
+	}
+}
+
+// captureLogs collects what is logged for the rest of the test.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
 }

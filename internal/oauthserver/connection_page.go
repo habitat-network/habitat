@@ -195,7 +195,14 @@ type connectProvider struct {
 
 // connectError is what the connection page shows of a submit that failed.
 type connectError struct {
+	// The link that failed. Another link's page doesn't show the failure.
+	Provider credentials.ProviderID `json:"provider"`
+	Org      syntax.DID             `json:"org"`
+	Person   syntax.DID             `json:"person"`
+
 	Message string `json:"message"`
+	// Name is the connection name the member typed.
+	Name string `json:"name"`
 	// Values are the submitted fields that aren't secret.
 	Values map[string]string `json:"values"`
 }
@@ -245,6 +252,12 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 			name = names[0]
 		}
 	}
+	failed, ok := r.Session().Value[connectError](connectErrorKey)
+	showFailure := ok && failed.Provider == t.Provider.ID &&
+		failed.Org == t.Org && failed.Person == t.Person
+	if showFailure && t.Reconnect == "" && failed.Name != "" {
+		name = failed.Name
+	}
 	providerName := t.Provider.Name
 	if providerName == "" {
 		providerName = string(t.Provider.ID)
@@ -276,7 +289,7 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 			"return": {self},
 		}.Encode(),
 	}
-	if failed, ok := r.Session().Value[connectError](connectErrorKey); ok {
+	if showFailure {
 		props["error"] = failed.Message
 		props["values"] = failed.Values
 	}
@@ -302,9 +315,6 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 	// Where a failed submit goes: the page again, for the same person.
 	q.Set("login_hint", t.Person.String())
 	page := connectPagePath + "?" + q.Encode()
-	if t.Option.Kind != credentials.ConnectForm {
-		return o.connectPageFailed(r, t, page, form.Values, credentials.ErrNotSupported)
-	}
 	in := credentials.ConnectInput{
 		Org: t.Org, Member: t.member(), Provider: t.Provider.ID,
 		Reconnect: t.Reconnect, Actor: t.Person,
@@ -312,22 +322,115 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 	if t.Reconnect == "" {
 		in.Name = form.Name
 	}
+	switch t.Option.Kind {
+	case credentials.ConnectRedirect:
+		return o.startPageRedirect(r, t, in, form.Values)
+	case credentials.ConnectForm:
+	default:
+		return o.connectPageFailed(r, t, page, form, credentials.ErrNotSupported)
+	}
 	conn, err := o.credentials.ConnectWithForm(r.Context(), in, form.Values)
 	if err != nil {
-		return o.connectPageFailed(r, t, page, form.Values, err)
+		return o.connectPageFailed(r, t, page, form, err)
 	}
 	return o.finish(t.ReturnTo, conn, "")
 }
 
+// startPageRedirect sends the member to the provider to connect what t asks
+// for, remembering where they go afterwards. values are what they submitted,
+// which the log may not repeat.
+func (o *OAuthServer) startPageRedirect(
+	r *web.Request,
+	t connectTarget,
+	in credentials.ConnectInput,
+	values map[string]string,
+) *web.Response {
+	ctx := r.Context()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
+	authURL, err := o.credentials.StartConnection(ctx, in, o.issuer+credentialCallbackPath)
+	if err != nil {
+		slog.WarnContext(ctx, "start connection from connection page",
+			"provider", t.Provider.ID, "error", redact(err.Error(), values))
+		return o.finish(t.ReturnTo, credentials.Connection{}, returnFailed)
+	}
+	if err := o.flows.saveCredentialFlow(ctx, browser, stateOf(authURL), credentialFlow{
+		Provider: string(t.Provider.ID),
+		Page: &pageFlow{
+			Person: t.Person, Org: t.Org, Owner: t.Owner, ReturnTo: t.ReturnTo,
+		},
+	}); err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
+	}
+	return leave(r, authURL, seeOther(authURL))
+}
+
+// connectPageCallback finishes a connection started from the connection page,
+// as the person who started it, whoever else is signed in.
+func (o *OAuthServer) connectPageCallback(
+	r *web.Request, browser BrowserID, state string, flow credentialFlow,
+) *web.Response {
+	page := flow.Page
+	if flow.Used {
+		// A reload: connect nothing, and go where the first visit did.
+		if page.Result != "" {
+			return seeOther(page.Result)
+		}
+		return donePage(msgConnected)
+	}
+	conn, code := o.completePageConnection(r, page.Person, state)
+	// finishURL is "" when the visit ends on a page of pear's.
+	result := finishURL(page.ReturnTo, conn.ID, conn.Provider, code)
+	if err := o.flows.setCredentialResult(r.Context(), browser, state, result); err != nil {
+		// Only a reload is the worse for it.
+		slog.WarnContext(r.Context(), "keep connect result", "error", err)
+	}
+	return o.finish(page.ReturnTo, conn, code)
+}
+
+// completePageConnection completes, for person, the connection the provider's
+// redirect r is for. A non-empty code says why there is none.
+func (o *OAuthServer) completePageConnection(
+	r *web.Request, person syntax.DID, state string,
+) (credentials.Connection, returnCode) {
+	ctx := r.Context()
+	signedIn, err := o.isSignedIn(r, person)
+	if err != nil {
+		slog.WarnContext(ctx, "check sign-in for connect callback", "error", err)
+	}
+	if err != nil || !signedIn {
+		return credentials.Connection{}, returnExpired
+	}
+	query := r.URL.Query()
+	if query.Has("error") {
+		// The provider's own words go nowhere: only the code does.
+		if query.Get("error") == "access_denied" {
+			return credentials.Connection{}, returnDenied
+		}
+		return credentials.Connection{}, returnFailed
+	}
+	conn, err := o.credentials.CompleteConnection(ctx, person, state, query)
+	if err != nil {
+		// The error may quote the callback, whose code is a secret.
+		slog.WarnContext(ctx, "complete connection from connection page",
+			"error", redact(err.Error(), map[string]string{"code": query.Get("code")}))
+		return credentials.Connection{}, returnFailed
+	}
+	return conn, ""
+}
+
 // connectPageFailed sends the member back to page with what went wrong and
-// the values they submitted that aren't secret.
+// what they typed that isn't secret.
 func (o *OAuthServer) connectPageFailed(
 	r *web.Request,
 	t connectTarget,
 	page string,
-	values map[string]string,
+	form connectPageForm,
 	err error,
 ) *web.Response {
+	values := form.Values
 	slog.WarnContext(r.Context(), "connect from connection page",
 		"provider", t.Provider.ID, "error", redact(err.Error(), values))
 	// Only the provider's fields say what is secret, so others are dropped.
@@ -338,7 +441,8 @@ func (o *OAuthServer) connectPageFailed(
 		}
 	}
 	r.Session().Flash(connectErrorKey, connectError{
-		Message: connectFailure(err, values), Values: kept,
+		Provider: t.Provider.ID, Org: t.Org, Person: t.Person,
+		Message: connectFailure(err, values), Name: form.Name, Values: kept,
 	})
 	return seeOther(page)
 }
@@ -351,14 +455,11 @@ func (o *OAuthServer) finish(
 		// The app is another origin, which Inertia's XHR must not follow.
 		return inertia.Location(finishURL(returnTo, conn.ID, conn.Provider, code))
 	}
-	done := func(message string) *web.Response {
-		return inertia.Render("connections/done", inertia.Props{"message": message})
-	}
 	switch code {
 	case "":
-		return done(msgConnected)
+		return donePage(msgConnected)
 	case returnCancelled:
-		return done(msgCancelled)
+		return donePage(msgCancelled)
 	case returnDenied:
 		return web.Abortf(http.StatusBadRequest, msgConnectDenied)
 	case returnExpired:
@@ -366,6 +467,11 @@ func (o *OAuthServer) finish(
 	case returnFailed:
 	}
 	return web.Abortf(http.StatusBadRequest, msgCredentialConnect)
+}
+
+// donePage says how a visit with no app to return to ended.
+func donePage(message string) *web.Response {
+	return inertia.Render("connections/done", inertia.Props{"message": message})
 }
 
 // orgName is how a page names org: its display name, else its handle.

@@ -45,6 +45,7 @@ type fakeConnectState struct {
 	// entry succeeding; calls past the end succeed.
 	formErrs    []error
 	startURL    string
+	startErr    error
 	completeErr error
 
 	forms      []credentials.ConnectInput
@@ -142,7 +143,7 @@ func (f fakeCredentials) StartConnection(
 	}
 	f.st.starts = append(f.st.starts, in)
 	f.st.redirects = append(f.st.redirects, redirectURI)
-	return f.st.startURL, nil
+	return f.st.startURL, f.st.startErr
 }
 
 func (f fakeCredentials) CompleteConnection(
@@ -155,7 +156,11 @@ func (f fakeCredentials) CompleteConnection(
 	if f.st.completeErr != nil {
 		return credentials.Connection{}, f.st.completeErr
 	}
-	c := conn(testGroup, "oauth1", "openai.com")
+	provider := "openai.com"
+	if n := len(f.st.starts); n > 0 {
+		provider = string(f.st.starts[n-1].Provider)
+	}
+	c := conn(testGroup, "oauth1", provider)
 	f.st.added = append(f.st.added, c)
 	return c, nil
 }

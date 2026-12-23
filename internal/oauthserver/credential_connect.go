@@ -65,7 +65,8 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	}
 	form, err := r.Bind[connectForm]()
 	if err != nil {
-		return web.Fail(err)
+		// Not web.Fail, which would flash the submitted secrets to the session.
+		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	ctx := r.Context()
 	requester, stop := o.pageRequest(r, browser, form.Request)
@@ -187,11 +188,7 @@ func (o *OAuthServer) startCredentialRedirect(
 	if err != nil {
 		return o.credentialFailed(r, form.Request, form.Provider, nil, err)
 	}
-	u, err := url.Parse(authURL)
-	state := ""
-	if err == nil {
-		state = u.Query().Get("state")
-	}
+	state := stateOf(authURL)
 	if state == "" {
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
@@ -203,8 +200,19 @@ func (o *OAuthServer) startCredentialRedirect(
 	return leave(r, authURL, seeOther(authURL))
 }
 
+// stateOf is the state parameter of a provider's authorization URL, or "" if it
+// has none.
+func stateOf(authURL string) string {
+	u, err := url.Parse(authURL)
+	if err != nil {
+		return ""
+	}
+	return u.Query().Get("state")
+}
+
 // credentialCallback finishes a connection the member started at a provider,
-// in the browser that started it, and returns them to consent.
+// in the browser that started it, and returns them to consent or to where the
+// connection page sends them.
 func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	ctx := r.Context()
 	browser, err := browserOf(r)
@@ -216,6 +224,9 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	flow, ok := o.flows.credentialState(ctx, browser, state)
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
+	}
+	if flow.Page != nil {
+		return o.connectPageCallback(r, browser, state, flow)
 	}
 	requestKey, provider := flow.RequestKey, flow.Provider
 	if flow.Used {

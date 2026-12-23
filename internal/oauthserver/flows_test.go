@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/keyval"
@@ -165,4 +166,27 @@ func TestFlowStoreMissingFlowDoesNotLog(t *testing.T) {
 
 	require.False(t, f.owns(t.Context(), "k", "A"))
 	require.Empty(t, logs.String())
+}
+
+func TestFlowStoreCredentialResult(t *testing.T) {
+	f := newTestFlows(t)
+	ctx := t.Context()
+	flow := credentialFlow{
+		Provider: "slack.com",
+		Page:     &pageFlow{Person: "did:plc:abc", Org: "did:plc:org"},
+	}
+	require.Error(t, f.saveCredentialFlow(ctx, "A", "", flow))
+	require.NoError(t, f.saveCredentialFlow(ctx, "A", "s", flow))
+	first, ok := f.credentialState(ctx, "A", "s")
+	require.True(t, ok)
+	require.False(t, first.Used)
+
+	require.Error(t, f.setCredentialResult(ctx, "B", "s", "https://evil.example"))
+	require.NoError(t, f.setCredentialResult(ctx, "A", "s", "https://app.example/back"))
+
+	again, ok := f.credentialState(ctx, "A", "s")
+	require.True(t, ok)
+	require.True(t, again.Used)
+	require.Equal(t, "https://app.example/back", again.Page.Result)
+	require.Equal(t, syntax.DID("did:plc:abc"), again.Page.Person)
 }
