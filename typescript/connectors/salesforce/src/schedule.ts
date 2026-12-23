@@ -117,6 +117,8 @@ export async function tick(
   const hold = async () => {
     const at = now();
     if (!isLost && at - renewed < RENEW_MS) return;
+    // Once it ran out another may have run, and be done: that nobody has it now says nothing.
+    if (at - renewed >= LEASE_MS) isLost = true;
     if (isLost || !(await ctx.state.acquireLease(LEASE, holder, LEASE_MS))) {
       isLost = true;
       throw new TickLost("another tick began");
@@ -184,10 +186,14 @@ class Tick {
   /** Whether work is left that the next tick can do at once. */
   async run(): Promise<boolean> {
     const { store } = this;
-    this.meter = new Meter(store, this.now, await store.calls(), this.calls);
+    const calls = await store.calls();
+    this.meter = new Meter(store, this.now, calls, this.calls);
+    // The call that heard so was an earlier tick's, and may have been its last.
+    if (!orgIsBusy(calls)) await store.resume("busy");
     await this.attempt(() => this.refresh());
     if (await store.resting()) this.meter.isStopped = true;
     const org = await store.org();
+    await this.look();
 
     let isCut = !(await this.attempt(() => this.losses()));
     if (!this.isRefused && !this.failure) {
@@ -220,6 +226,28 @@ class Tick {
     }
   }
 
+  /**
+   * What calls are needed for now. A round that is under way or due needs some, though it may have
+   * nothing to list at this moment.
+   */
+  private async look(): Promise<void> {
+    const { store, meter } = this;
+    const { lists, late, fetches } = await store.needs();
+    const { isDone, isDue } = await this.roundTime();
+    meter.needsLists = lists || !isDone || isDue;
+    meter.needsFetches = fetches;
+    meter.isLate = late;
+    meter.needsRound = !isDone || isDue || fetches;
+  }
+
+  private async roundTime(): Promise<{ isDone: boolean; isDue: boolean }> {
+    const last = await this.store.round();
+    const isDone = !last || last.finishedAt !== undefined;
+    const { round } = await this.store.wanted();
+    const isDue = !last || (isDone && (round || this.now() - last.startedAt >= ROUND_MS));
+    return { isDone, isDue };
+  }
+
   /** The run for calls of this kind. */
   private of(kind: CallKind): Run {
     const { ctx, store, meter } = this;
@@ -236,7 +264,7 @@ class Tick {
   }
 
   private quiet(): Run {
-    return { ...this.of("round"), more: () => false };
+    return { ...this.of("fetch"), more: () => false };
   }
 
   private async refresh(): Promise<boolean> {
@@ -278,7 +306,7 @@ class Tick {
    */
   private async rest(until: number): Promise<boolean> {
     const { store } = this;
-    const run = { ...this.of("round"), until };
+    const run = { ...this.of("fetch"), until };
     const quiet = { ...run, more: () => false };
     const { objects } = await store.inTurn("rest");
     const failing = new Set((await store.placingErrors()).map((p) => p.object));
@@ -298,9 +326,7 @@ class Tick {
     }
     await store.setTurn("rest", short ?? objects[1] ?? "", false);
 
-    const lists = [store.spaces(), store.dyingSpaces(), store.schemaSpaces()];
-    const all = (await Promise.all(lists)).flat();
-    const gone = new Set(all.map((s) => s.object).filter((name) => !objects.includes(name)));
+    const gone = (await store.placedObjects()).filter((name) => !objects.includes(name));
     for (const object of gone) {
       try {
         if (isOver(run) || !(await removeObject(run, object))) return false;
@@ -351,11 +377,9 @@ class Tick {
     const { store, meter } = this;
     const now = this.now();
     const wanted = await store.wanted();
-    const last = await store.round();
-    const isDone = !last || last.finishedAt !== undefined;
-    const isDue = !last || (isDone && (wanted.round || now - last.startedAt >= ROUND_MS));
+    const { isDue } = await this.roundTime();
     if (isDue) await store.startRound();
-    meter.needsRound = isDue || !isDone;
+    await this.look();
 
     const poll = await store.pollTime();
     if (!poll) {
@@ -379,6 +403,7 @@ class Tick {
     const { meter } = this;
     const polls = this.of("poll");
     const rounds = this.of("round");
+    const fetches = this.of("fetch");
     const step = (work: () => Promise<boolean>) => this.attempt(work);
     /** However many edits there are, the round has half of the tick. */
     const havePolls = () =>
@@ -399,8 +424,9 @@ class Tick {
         }
       }
       if (isIdle) return true;
-      isIdle = await step(() => roundStep(rounds, PARALLEL));
+      isIdle = await step(() => roundStep(rounds, PARALLEL, fetches));
       if (this.failure || this.isRefused) return true;
+      await this.look();
       // It may have been over an hour old, and the next one is due.
       if (isIdle && (await this.begin())) isIdle = false;
     }
@@ -414,7 +440,7 @@ export async function runFor(o: SalesforceOptions, ctx: GroupContext<"content">)
   const now = o.now ?? Date.now;
   const meter = new Meter(store, now, await store.calls());
   meter.isStopped = await store.resting();
-  const sources = meter.counted(o.sources(ctx), "other");
+  const sources = meter.counted(o.sources(ctx), "choice");
   const ids = new Map((await store.connections()).map((c) => [c.slot, c.id]));
   return {
     ctx,
@@ -422,7 +448,7 @@ export async function runFor(o: SalesforceOptions, ctx: GroupContext<"content">)
     now,
     until: Infinity,
     client: (slot) => new SalesforceClient(sources.fetch(ids.get(slot)!)),
-    more: () => meter.more("other"),
+    more: () => meter.more("choice"),
   };
 }
 
@@ -465,11 +491,22 @@ export class ChoiceRefused extends Error {
 /**
  * Chooses the objects to mirror, if rounds of them do not take too long, and says how long. The next
  * ticks list what is new, and remove what is not chosen any more; nobody reads that from now on.
- * Throws, changing nothing, when it refuses them, or cannot count them.
+ * Throws, changing nothing, when it refuses them, or cannot count them. Only to remove some nothing
+ * is counted or refused, or an admin could not do that when it is needed most: while calls are short.
+ * The estimate then goes by what was counted or listed before; its hours are 0 before the limit is
+ * known.
  */
 export async function chooseObjects(run: Run, names: string[]): Promise<Estimate> {
   const { store } = run;
   const chosen = [...new Set(names)];
+  const current = await store.objects();
+  if (chosen.every((name) => current.includes(name))) {
+    const had = { ...(await store.sizes()), ...(await store.counts()) };
+    const counts = Object.fromEntries(chosen.map((name) => [name, had[name] ?? 0]));
+    const estimate = { hours: await hoursOf(run, counts), counts };
+    await store.setObjects(chosen);
+    return estimate;
+  }
   const known = new Map((await store.list()).map((o) => [o.name, o.offered]));
   const isOffered = (name: string) =>
     /^[A-Za-z][A-Za-z0-9_]*$/.test(name) &&
@@ -478,17 +515,27 @@ export async function chooseObjects(run: Run, names: string[]): Promise<Estimate
   if (others.length > 0) throw new ChoiceRefused("notOffered", others);
 
   const counts = await countRecords(run, chosen);
-  const limit = (await store.calls()).usage?.limit;
-  if (limit === undefined) throw new Error("salesforce: the org's limit of calls is not known");
-  const connections = (await store.connections()).filter((c) => c.counts).length;
-  const pages = chosen.map((name) => Math.ceil(counts[name]! / PAGE));
-  const all = pages.reduce((sum, n) => sum + n, 0);
-  const lists = Math.max(Math.ceil(all / PER_CALL), ...pages);
-  const calls = connections * (lists + Math.ceil(chosen.length / PER_CALL));
-  const estimate = { hours: calls / ((0.15 * limit) / 24), counts };
+  if ((await store.calls()).usage === undefined) {
+    throw new Error("salesforce: the org's limit of calls is not known");
+  }
+  const estimate = { hours: await hoursOf(run, counts), counts };
   if (estimate.hours > MAX_HOURS) throw new ChoiceRefused("tooLong", [], estimate);
+  // First: by these the first round knows which object takes the longest.
+  await store.saveCounts(counts);
   await store.setObjects(chosen);
   return estimate;
+}
+
+/** How long rounds of so many records take. 0 while the limit is not known. */
+async function hoursOf({ store }: Run, counts: Record<string, number>): Promise<number> {
+  const limit = (await store.calls()).usage?.limit;
+  if (limit === undefined) return 0;
+  const connections = (await store.connections()).filter((c) => c.counts).length;
+  const pages = Object.values(counts).map((n) => Math.ceil(n / PAGE));
+  const all = pages.reduce((sum, n) => sum + n, 0);
+  const lists = Math.max(Math.ceil(all / PER_CALL), ...pages);
+  const calls = connections * (lists + Math.ceil(pages.length / PER_CALL));
+  return calls / ((0.15 * limit) / 24);
 }
 
 /**
@@ -646,7 +693,7 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
     ...(round ? { round: { ...round, ...(tookMs === undefined ? {} : { tookMs }) } } : {}),
     ...(polledAt === undefined ? {} : { polledAt }),
     calls: {
-      today: calls.day.poll + calls.day.round + calls.day.other,
+      today: Object.values(calls.day).reduce((a, b) => a + b, 0),
       allowed: calls.usage ? calls.allowed : 0,
     },
     ...(pause === undefined ? {} : { paused: pause }),

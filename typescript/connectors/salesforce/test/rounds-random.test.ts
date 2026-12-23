@@ -578,9 +578,11 @@ class Rounds extends World {
     const work = isOwn
       ? () => this.someTicks(at)
       : () => this.tick(this.limitedRun(), 1 + r.below(16));
-    const ok = await this.risk(work, at);
+    let crashed = false;
+    const ok = await this.risk(() => work().finally(() => (crashed = bed.dead)), at);
     if (this.wrong) throw new Error(this.wrong);
-    if (isOwn) this.checkPause(at);
+    // An answer that came right before a crash was heard by us, but not by the store.
+    if (isOwn && !crashed) this.checkPause(at);
     if (ok) await this.rest(at);
     this.checkNothingTaken(before, viewers, at);
     if (ok) this.checkAge(at);

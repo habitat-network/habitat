@@ -12,16 +12,17 @@ import type { Usage } from "./source.ts";
 import type { SalesforceStore } from "./store.ts";
 
 const SCHEMA = [
-  // The calls of PART_MS each. part: when it began, in ms.
+  // The calls of PART_MS each. part: when it began, in ms. org: whose they are, '' if not known yet.
   `CREATE TABLE IF NOT EXISTS sf_calls (
     part INTEGER NOT NULL,
+    org TEXT NOT NULL,
     kind TEXT NOT NULL,
     calls INTEGER NOT NULL,
-    PRIMARY KEY (part, kind)
+    PRIMARY KEY (part, org, kind)
   ) WITHOUT ROWID`,
-  // The chosen org's calls by everyone, and its limit, as Salesforce last said.
+  // An org's calls by everyone, and its limit, as Salesforce last said.
   `CREATE TABLE IF NOT EXISTS sf_usage (
-    id INTEGER PRIMARY KEY,
+    org TEXT PRIMARY KEY,
     used INTEGER NOT NULL,
     most INTEGER NOT NULL,
     at INTEGER NOT NULL
@@ -40,6 +41,8 @@ const SCHEMA = [
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+/** Some spaces are given their readers again this often at most. */
+const AGAIN_MS = 15 * MINUTE;
 /** The part of the org's calls that is ours. The rest is for whatever else the company runs. */
 const SHARE = 0.2;
 /** How finely calls are counted. By whole hours, an hour of each day would be lost. */
@@ -51,22 +54,29 @@ const PART_MS = 10 * MINUTE;
  */
 export const PACE_MS = 2 * HOUR;
 /**
- * The allowance until the first answer names the limit. Only calls that say whose a connection is
- * are made before that, and one that asks for the org's name.
+ * How many calls may be made in an hour before an answer named the limit. Those say whose a
+ * connection is, and what its org's name is. By the hour, as the limit is only learned by a call:
+ * were none let through for a day, nothing would go on for as long. Even all day long it is less
+ * than our share of the smallest limit there is, 15,000.
  */
 const UNTIL_KNOWN = 100;
+/** Nothing is asked while the whole org has used so much of its calls. */
+const ORG_USED = 0.9;
+
+/** Whether the org has used so much of its calls that we stop. */
+export const isBusy = ({ used, limit }: Usage): boolean => used >= ORG_USED * limit;
 
 /**
- * What a call is for: polls and checks of what they found; rounds, and placing what they found; or
- * anything else, such as whose a connection is.
+ * What a call is for: polls and checks of what they found; the listings of rounds; fetching the
+ * records to place; an admin's choice of objects; or anything else, such as whose a connection is.
  */
-export type CallKind = "poll" | "round" | "other";
+export type CallKind = "poll" | "round" | "fetch" | "choice" | "other";
 
 export type Counts = Record<CallKind, number>;
 
-/** The calls made, and what is known of the org's. */
+/** The calls made to the chosen org, and what is known of all of its. */
 export interface Calls {
-  /** In the last 24 hours. */
+  /** In the last 24 hours; in the last one, until the limit is known. */
   day: Counts;
   /** In the last PACE_MS. */
   recent: Counts;
@@ -83,7 +93,7 @@ interface PollTime {
 }
 
 /** What the store calls, and nobody else: not reached by RPC. */
-export type AllowanceHooks = "restart";
+export type AllowanceHooks = "restart" | "learnedOrg";
 
 export class SalesforceAllowance {
   private readonly sql: Sql;
@@ -116,62 +126,86 @@ export class SalesforceAllowance {
 
   // ---- Calls ----------------------------------------------------------------
 
+  /** Also those of which it is not known whose they are; all, while no org is chosen. */
   private since(ms: number): Counts {
+    const org = this.store.org() ?? null;
     const rows = this.sql.exec<{ kind: CallKind; n: number }>(
-      "SELECT kind, SUM(calls) AS n FROM sf_calls WHERE part > ? GROUP BY kind",
+      `SELECT kind, SUM(calls) AS n FROM sf_calls
+       WHERE part > ? AND (org IN (?, '') OR ? IS NULL) GROUP BY kind`,
       this.store.now() - ms,
+      org,
+      org,
     );
-    return { poll: 0, round: 0, other: 0, ...Object.fromEntries(rows.map((r) => [r.kind, r.n])) };
+    const counts = Object.fromEntries(rows.map((r) => [r.kind, r.n]));
+    return { poll: 0, round: 0, fetch: 0, choice: 0, other: 0, ...counts };
+  }
+
+  /** Of the org that the connection is to. */
+  private orgOf(connection: string): string {
+    return this.store.connections().find((c) => c.id === connection)?.org ?? "";
   }
 
   calls(): Calls {
     const [u] = this.sql.exec<{ used: number; most: number; at: number }>(
-      "SELECT used, most, at FROM sf_usage",
+      "SELECT used, most, at FROM sf_usage WHERE org = ?",
+      this.store.org() ?? "",
     );
     return {
       // A part counts until its end is a day old, so that no 24 hours have more than are allowed.
-      day: this.since(DAY + PART_MS),
+      day: this.since((u ? DAY : HOUR) + PART_MS),
       recent: this.since(PACE_MS),
       allowed: u ? Math.floor(u.most * SHARE) : UNTIL_KNOWN,
       ...(u ? { usage: { used: u.used, limit: u.most, at: u.at } } : {}),
     };
   }
 
-  /** A call is about to be sent. */
-  callSent(kind: CallKind): Calls {
+  /** A call is about to be sent through the connection. */
+  callSent(kind: CallKind, connection: string): Calls {
     const now = this.store.now();
     this.sql.exec("DELETE FROM sf_calls WHERE part <= ?", now - DAY - PART_MS);
     this.sql.exec(
-      `INSERT INTO sf_calls (part, kind, calls) VALUES (?, ?, 1)
-       ON CONFLICT (part, kind) DO UPDATE SET calls = calls + 1`,
+      `INSERT INTO sf_calls (part, org, kind, calls) VALUES (?, ?, ?, 1)
+       ON CONFLICT (part, org, kind) DO UPDATE SET calls = calls + 1`,
       now - (now % PART_MS),
+      this.orgOf(connection),
       kind,
     );
     if (kind === "poll") this.set("pollCalls", this.pollCalls() + 1);
-    return this.calls();
+    const calls = this.calls();
+    // Not when that was heard: this is a second call, after the one that looked whether it is over.
+    if (calls.usage && !isBusy(calls.usage)) this.store.progress.resume("busy");
+    return calls;
   }
 
   /** It was not sent after all: pear refused it. */
-  callRefused(kind: CallKind): void {
+  callRefused(kind: CallKind, connection: string): void {
+    this.takeBack(kind, this.orgOf(connection));
+  }
+
+  private takeBack(kind: CallKind, org: string): void {
     this.sql.exec(
-      `UPDATE sf_calls SET calls = calls - 1 WHERE kind = ? AND calls > 0
-         AND part = (SELECT MAX(part) FROM sf_calls WHERE kind = ? AND calls > 0)`,
+      `UPDATE sf_calls SET calls = calls - 1 WHERE org = ? AND kind = ? AND calls > 0
+         AND part = (SELECT MAX(part) FROM sf_calls WHERE org = ? AND kind = ? AND calls > 0)`,
+      org,
       kind,
+      org,
       kind,
     );
   }
 
   /** What an answer said of its org. Only the chosen one's limit is ours: undefined for another. */
   sawUsage(connection: string, { used, limit }: Usage): Calls | undefined {
-    const org = this.store.org();
-    const own = this.store.connections().some((c) => c.id === connection && c.org === org);
-    if (org === undefined || !own || limit <= 0) return undefined;
+    const org = this.orgOf(connection);
+    if (org === "" || limit <= 0) return undefined;
     this.sql.exec(
-      "INSERT OR REPLACE INTO sf_usage (id, used, most, at) VALUES (1, ?, ?, ?)",
+      "INSERT OR REPLACE INTO sf_usage (org, used, most, at) VALUES (?, ?, ?, ?)",
+      org,
       used,
       limit,
       this.store.now(),
     );
+    if (org !== this.store.org()) return undefined;
+    if (isBusy({ used, limit })) this.store.progress.pause("busy");
     return this.calls();
   }
 
@@ -274,16 +308,20 @@ export class SalesforceAllowance {
    */
   applyAgain(): string[] {
     const now = this.store.now();
+    const since = this.get<number>("appliedAgain");
+    // Each time it counts them all.
+    if (since !== undefined && now >= since && now - since < AGAIN_MS) return [];
     const good = "missing = 0 AND given IS NOT NULL AND version = applied";
     const [{ n } = { n: 0 }] = this.sql.exec<{ n: number }>(
       `SELECT COUNT(*) AS n FROM sf_spaces WHERE ${good}`,
     );
-    const since = this.get<number>("appliedAgain");
     if (since === undefined || n === 0) {
       this.set("appliedAgain", now);
       return [];
     }
-    const passed = Math.min(now - since, DAY);
+    // The clock may have gone back.
+    const passed = Math.min(Math.max(now - since, 0), DAY);
+    if (passed === 0) this.set("appliedAgain", now);
     const some = Math.floor((n * passed) / DAY);
     if (some === 0) return [];
     // What is left of the time counts for the next.
@@ -338,11 +376,36 @@ export class SalesforceAllowance {
       .map((o) => ({ ...o, custom: o.custom === 1, offered: o.offered === 1 }));
   }
 
+  /** How many records the chosen objects have, as they were counted for that choice. */
+  saveCounts(counts: Record<string, number>): void {
+    this.set("counts", counts);
+  }
+
+  counts(): Record<string, number> {
+    return this.get<Record<string, number>>("counts") ?? {};
+  }
+
   // ---- Called by the store ----------------------------------------------------
 
-  /** Another org was chosen. The calls stay: they were made. */
+  /** The call that asked whose a connection is was made to this org. */
+  learnedOrg(org: string): void {
+    const some = this.sql.exec<{ part: number }>(
+      "SELECT part FROM sf_calls WHERE org = '' AND kind = 'other' AND calls > 0 ORDER BY part DESC",
+    );
+    if (some.length === 0) return;
+    this.takeBack("other", "");
+    this.sql.exec(
+      `INSERT INTO sf_calls (part, org, kind, calls) VALUES (?, ?, 'other', 1)
+       ON CONFLICT (part, org, kind) DO UPDATE SET calls = calls + 1`,
+      some[0]!.part,
+      org,
+    );
+  }
+
+  /** Another org was chosen. The calls stay, and what each org said of its own: they were made. */
   restart(): void {
-    for (const table of ["sf_usage", "sf_offered"]) this.sql.exec(`DELETE FROM ${table}`);
+    this.sql.exec("DELETE FROM sf_offered");
     this.set("listAgain", undefined);
+    this.set("counts", undefined);
   }
 }

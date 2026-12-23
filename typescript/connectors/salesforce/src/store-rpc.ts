@@ -43,6 +43,8 @@ const PROGRESS: Record<Exclude<keyof SalesforceProgress, ProgressHooks>, true> =
   round: true,
   endRound: true,
   roundTook: true,
+  needs: true,
+  sizes: true,
   nextTurns: true,
   described: true,
   savePage: true,
@@ -102,6 +104,8 @@ const ALLOWANCE: Record<Exclude<keyof SalesforceAllowance, AllowanceHooks>, true
   listIsOld: true,
   saveList: true,
   list: true,
+  saveCounts: true,
+  counts: true,
 };
 
 /** Every method a caller may name; a record, so that leaving one out does not compile. */
@@ -134,6 +138,9 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   check: true,
   beginPlacing: true,
   endPlacing: true,
+  passed: true,
+  beginPass: true,
+  endPass: true,
   owedPlacings: true,
   lots: true,
   inLot: true,
@@ -149,6 +156,7 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   forget: true,
   spaces: true,
   schemaSpaces: true,
+  placedObjects: true,
   unusedSchemaSpaces: true,
   addSpace: true,
   setReaders: true,

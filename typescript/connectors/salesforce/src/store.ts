@@ -43,6 +43,14 @@ const CHECK = 2;
 /** Every value of flags but 0: listed, SQLite seeks past the many records in no space. */
 const FLAGGED = `${CHANGED}, ${CHECK}, ${CHANGED | CHECK}`;
 
+/** Whether a column is another after an update, for a trigger. */
+const isOther = (...columns: string[]) =>
+  columns.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(" OR ");
+/** After such a change the object is to be gone through again. */
+const passAgain = (name: string, on: string, row: "OLD" | "NEW" = "NEW") =>
+  `CREATE TRIGGER IF NOT EXISTS sf_again_${name} AFTER ${on}
+   BEGIN DELETE FROM sf_passes WHERE object = ${row}.object; END`;
+
 /** By copies: spaces come first in it, and the mark of a view sorts before any space's id. */
 const IN_A_SPACE = "copies > '0'";
 const IN_NO_SPACE = "copies < '0'";
@@ -139,6 +147,11 @@ const SCHEMA = [
     again INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE INDEX IF NOT EXISTS sf_spaces_object ON sf_spaces (object)`,
+  // Few are in these. Each tick asks for them, more than once.
+  `CREATE INDEX IF NOT EXISTS sf_spaces_apply ON sf_spaces (version) WHERE version > applied`,
+  `CREATE INDEX IF NOT EXISTS sf_spaces_missing ON sf_spaces (missing, id)`,
+  `CREATE INDEX IF NOT EXISTS sf_spaces_empty ON sf_spaces (id) WHERE records = 0 AND schema = 0`,
+  `CREATE INDEX IF NOT EXISTS sf_spaces_schema ON sf_spaces (object) WHERE schema = 1`,
   // Objects of which a full placement began and did not finish.
   `CREATE TABLE IF NOT EXISTS sf_owed_placings (object TEXT PRIMARY KEY)`,
   // Copies that failed by themselves: how often they did, and when to try again. A row stays until
@@ -151,6 +164,27 @@ const SCHEMA = [
     until INTEGER NOT NULL,
     PRIMARY KEY (object, id, view)
   ) WITHOUT ROWID`,
+  // Objects that a placement went through, of which nothing changed since: another would find the
+  // same, and has to read all of an object's lots for that. left: 'nothing', or 'calls' when it did
+  // all that needs no call to Salesforce; null while it goes on.
+  `CREATE TABLE IF NOT EXISTS sf_passes (object TEXT PRIMARY KEY, left TEXT) WITHOUT ROWID`,
+  // Triggers, as no change may be missed: what someone lost would wait until the next. A record
+  // that is only listed concerns no placement yet.
+  passAgain("record", `INSERT ON sf_records WHEN NEW.flags <> 0 OR NEW.target <> ''`),
+  passAgain(
+    "change",
+    `UPDATE OF stamp, target, copies, flags ON sf_records
+       WHEN ${isOther("stamp", "target", "copies", "flags")}`,
+  ),
+  passAgain("space", "INSERT ON sf_spaces"),
+  passAgain(
+    "readers",
+    `UPDATE OF view, readers, records, version, applied, given, missing ON sf_spaces
+       WHEN ${isOther("view", "readers", "records", "version", "applied", "given", "missing")}`,
+  ),
+  passAgain("viewer", "INSERT ON sf_slot_views"),
+  passAgain("gone", "DELETE ON sf_slot_views", "OLD"),
+  passAgain("view", `UPDATE OF hash ON sf_slot_views WHEN ${isOther("hash")}`),
 ];
 
 const ORG = "salesforceOrg";
@@ -825,13 +859,45 @@ export class SalesforceStore {
    */
   beginPlacing(object: string, full: boolean): boolean {
     this.retryLeftOut(object);
-    if (full) this.sql.exec("INSERT OR IGNORE INTO sf_owed_placings (object) VALUES (?)", object);
+    if (full) {
+      this.sql.exec("INSERT OR IGNORE INTO sf_owed_placings (object) VALUES (?)", object);
+      this.sql.exec("DELETE FROM sf_passes WHERE object = ?", object);
+    }
     return full || this.owedPlacings().includes(object);
   }
 
   /** A full placement did all there was to do. */
   endPlacing(object: string): void {
     this.sql.exec("DELETE FROM sf_owed_placings WHERE object = ?", object);
+  }
+
+  /**
+   * What an earlier placement left that went through all, if nothing changed since: "nothing", or
+   * only what needs "calls" to Salesforce. Another would find the same.
+   */
+  passed(object: string): "nothing" | "calls" | undefined {
+    const [pass] = this.sql.exec<{ left: "nothing" | "calls" | null }>(
+      "SELECT left FROM sf_passes WHERE object = ?",
+      object,
+    );
+    if (pass?.left !== "nothing") return pass?.left ?? undefined;
+    // The time of a copy that was left out may have come.
+    const due = this.sql.exec(
+      "SELECT 1 FROM sf_left_out WHERE object = ? AND until <= ? LIMIT 1",
+      object,
+      this.now(),
+    );
+    return due.length > 0 ? undefined : "nothing";
+  }
+
+  /** Before a placement reads anything of the object: a change from now on is one it may not see. */
+  beginPass(object: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO sf_passes (object, left) VALUES (?, NULL)", object);
+  }
+
+  /** It went through all; unless something changed meanwhile, another need not. */
+  endPass(object: string, left: "nothing" | "calls"): void {
+    this.sql.exec("UPDATE sf_passes SET left = ? WHERE object = ?", left, object);
   }
 
   /** The objects that are owed a full placement. */
@@ -1185,14 +1251,34 @@ export class SalesforceStore {
 
   /** The spaces of object records: made with "schema", at most one a view. */
   schemaSpaces(object?: string): Space[] {
-    return this.allSpaces(object).filter((s) => s.schema);
+    return this.sql
+      .exec<SpaceRow>(
+        `SELECT ${SPACE} FROM sf_spaces WHERE schema = 1 AND missing <> ${DYING}
+           ${object === undefined ? "" : "AND object = ?"} ORDER BY id`,
+        ...(object === undefined ? [] : [object]),
+      )
+      .map(spaceIn);
+  }
+
+  /** The objects that have spaces, of any kind, also those we are deleting. Each is sought. */
+  placedObjects(): string[] {
+    const objects: string[] = [];
+    for (let last = ""; ; ) {
+      const [next] = this.sql.exec<{ object: string }>(
+        "SELECT object FROM sf_spaces WHERE object > ? ORDER BY object LIMIT 1",
+        last,
+      );
+      if (!next) return objects;
+      objects.push((last = next.object));
+    }
   }
 
   /** Those whose view no connection has any more: to be deleted, then dropSpaces. */
   unusedSchemaSpaces(limit: number): Space[] {
     return this.sql
       .exec<SpaceRow>(
-        `SELECT ${SPACE} FROM sf_spaces s WHERE schema = 1 AND NOT EXISTS
+        `SELECT ${SPACE} FROM sf_spaces s INDEXED BY sf_spaces_schema
+         WHERE schema = 1 AND NOT EXISTS
            (SELECT 1 FROM sf_slot_views v WHERE v.object = s.object AND v.hash = s.view)
          ORDER BY id LIMIT ?`,
         limit,
@@ -1433,7 +1519,8 @@ export class SalesforceStore {
    * its records any more, nor of what was listed.
    */
   forgetObject(object: string): void {
-    for (const table of ["sf_records", "sf_spaces", "sf_owed_placings", "sf_left_out"]) {
+    const tables = ["sf_records", "sf_spaces", "sf_owed_placings", "sf_left_out", "sf_passes"];
+    for (const table of tables) {
       this.sql.exec(`DELETE FROM ${table} WHERE object = ?`, object);
     }
   }

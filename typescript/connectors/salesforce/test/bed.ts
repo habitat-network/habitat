@@ -48,7 +48,8 @@ const READS = new Set<keyof AsyncSalesforceStore>([
   ...(["usersToRead", "people", "nextEdited"] as const),
   ...(["lastPoll", "polledTo", "pollErrors", "bestSlot"] as const),
   ...(["polledAt", "roundTook", "states", "widest", "calls", "pollTime", "wanted"] as const),
-  ...(["inTurn", "listIsOld", "list"] as const),
+  ...(["inTurn", "listIsOld", "list", "needs", "sizes", "counts"] as const),
+  ...(["passed", "beginPass", "endPass", "placedObjects"] as const),
 ]);
 
 export interface Trouble {

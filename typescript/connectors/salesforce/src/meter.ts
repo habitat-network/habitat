@@ -5,22 +5,29 @@
 
 import type { SharedSources } from "@habitat-network/connector-sdk";
 
-import { PACE_MS, type CallKind, type Calls, type Counts } from "./allowance.ts";
+import { isBusy, PACE_MS, type CallKind, type Calls, type Counts } from "./allowance.ts";
 import { notSent, usageOf } from "./source.ts";
 import type { AsyncSalesforceStore } from "./store-rpc.ts";
 
 /** Of the allowance, what is left to polls and their checks while a round needs the rest. */
 export const POLLS = 1 / 4;
-/** Nothing is asked while the whole org has used so much of its calls. */
-const ORG_USED = 0.9;
 /**
- * That is only learned from answers. So one call is made after so long, to see whether it is over.
+ * Of what is left to a round, the part for fetching records while there is something to list too; the
+ * listings have the rest. What people read lasts 24 hours from when they listed it. So a load must
+ * not take the calls from the listings, however much there is to fetch: rounds of 12 hours, the
+ * longest that chooseObjects lets through, take 18 beside it. But it is to come to its end, too.
+ */
+const FETCHES = 1 / 3;
+/** Calls a day for an admin's choice of objects that are beyond the allowance. */
+const FOR_CHOICES = 50;
+/**
+ * That the org is busy is only learned from answers. So one call is made after so long, to see
+ * whether it is over.
  */
 const ASK_AGAIN_MS = 15 * 60_000;
 
 /** Whether the org has used so much of its calls that we stop. */
-export const orgIsBusy = ({ usage }: Calls): boolean =>
-  usage !== undefined && usage.used >= ORG_USED * usage.limit;
+export const orgIsBusy = ({ usage }: Calls): boolean => usage !== undefined && isBusy(usage);
 
 const DAY_MS = 24 * 60 * 60_000;
 /**
@@ -33,13 +40,17 @@ const isOverPart = ({ day, recent, allowed }: Calls, part: number, of: (c: Count
 
 /** Whether rounds have used their part, which is what polls leave them. */
 export const roundsUsedUp = (calls: Calls): boolean =>
-  isOverPart(calls, 1 - POLLS, (c) => c.round + c.other);
+  isOverPart(calls, 1 - POLLS, (c) => c.round + c.fetch + c.other);
+const listsUsedUp = (calls: Calls): boolean =>
+  isOverPart(calls, (1 - POLLS) * (1 - FETCHES), (c) => c.round);
+const fetchesUsedUp = (calls: Calls): boolean =>
+  isOverPart(calls, (1 - POLLS) * FETCHES, (c) => c.fetch);
 const pollsUsedUp = (calls: Calls): boolean => isOverPart(calls, POLLS, (c) => c.poll);
-export const allUsedUp = (calls: Calls): boolean =>
-  isOverPart(calls, 1, (c) => c.poll + c.round + c.other);
+const sum = (c: Counts) =>
+  c.poll + c.round + c.fetch + c.other + Math.max(c.choice - FOR_CHOICES, 0);
+export const allUsedUp = (calls: Calls): boolean => isOverPart(calls, 1, sum);
 /** Not spread: of these there are few, and someone waits for them. */
-const dayUsedUp = ({ day, allowed }: Calls): boolean =>
-  day.poll + day.round + day.other + 1 > allowed;
+const dayUsedUp = ({ day, allowed }: Calls): boolean => sum(day) + 1 > allowed;
 
 export class Meter {
   private readonly store: AsyncSalesforceStore;
@@ -54,6 +65,12 @@ export class Meter {
   private hasAsked = false;
   /** A round is under way or due. */
   needsRound = false;
+  /** There is something to list, or will be soon. */
+  needsLists = false;
+  /** There are records to fetch. */
+  needsFetches = false;
+  /** Someone's listing is about to grow too old: nothing is fetched. */
+  isLate = false;
   /** Nothing more is to be asked, as the org waits, say. */
   isStopped = false;
   /** A poll or check was refused a call, as those had their part of the allowance. */
@@ -76,12 +93,19 @@ export class Meter {
   private hasRoom(kind: CallKind): boolean {
     const { known } = this;
     if (orgIsBusy(known)) {
+      if (kind === "choice") return false;
       const isOld = this.now() - known.usage!.at >= ASK_AGAIN_MS;
       if (!isOld || this.hasAsked) return false;
     }
+    if (kind === "choice") return known.day.choice < FOR_CHOICES || !dayUsedUp(known);
     if (kind === "other") return !dayUsedUp(known);
     if (allUsedUp(known)) return false;
-    if (kind === "round") return !roundsUsedUp(known);
+    if (kind === "round") {
+      return !roundsUsedUp(known) && (!this.needsFetches || this.isLate || !listsUsedUp(known));
+    }
+    if (kind === "fetch") {
+      return !this.isLate && !roundsUsedUp(known) && (!this.needsLists || !fetchesUsedUp(known));
+    }
     return !this.needsRound || !pollsUsedUp(known);
   }
 
@@ -101,6 +125,8 @@ export class Meter {
     const most = (a: Counts, b: Counts): Counts => ({
       poll: Math.max(a.poll, b.poll),
       round: Math.max(a.round, b.round),
+      fetch: Math.max(a.fetch, b.fetch),
+      choice: Math.max(a.choice, b.choice),
       other: Math.max(a.other, b.other),
     });
     const { day, recent } = this.known;
@@ -124,14 +150,14 @@ export class Meter {
           // Before anything is awaited: the next of several at once asks more() right after this.
           this.count(kind, 1);
           if (orgIsBusy(this.known)) this.hasAsked = true;
-          this.heard(await this.store.callSent(kind));
+          this.heard(await this.store.callSent(kind, id));
           let res: Response;
           try {
             res = await send(path, init);
           } catch (err) {
             if (notSent(err)) {
               this.count(kind, -1);
-              await this.store.callRefused(kind);
+              await this.store.callRefused(kind, id);
             }
             throw err;
           }

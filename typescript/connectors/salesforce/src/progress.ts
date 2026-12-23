@@ -12,8 +12,9 @@
 // The 24 hours that readers last are counted on a clock of our own: `completed` and `fresh` are times
 // on it. It counts only while the connector runs and pear answers, and stands still in a pause, so
 // that an outage of ours, or of the whole org, takes nothing from anyone. One connection that fails
-// is no reason for that: its member could keep what they read by it. Everything else is on the real
-// clock.
+// is no reason for that: its member could keep what they read by it. While we ask nothing as the org
+// has used 90% of its calls, it stands still too, but for a day at most: some orgs are always so, and
+// what someone lost there would stay readable for good. Everything else is on the real clock.
 
 import type { Did, Sql } from "@habitat-network/connector-sdk";
 
@@ -28,11 +29,13 @@ const FIRST = 1;
 const AT_ONCE = 2;
 
 const SCHEMA = [
-  // Our clock: it says `time`, and did at `seen`.
+  // Our clock: it says `time`, and did at `seen`. stood: since when it stands still as the org has
+  // used most of its calls, now or before, if nothing was listed in between.
   `CREATE TABLE IF NOT EXISTS sf_clock (
     id INTEGER PRIMARY KEY,
     time INTEGER NOT NULL,
-    seen INTEGER NOT NULL
+    seen INTEGER NOT NULL,
+    stood INTEGER
   )`,
   `CREATE TABLE IF NOT EXISTS sf_pauses (reason TEXT PRIMARY KEY)`,
   // The last round. number: goes up with each. took: how long the last one took that finished.
@@ -128,6 +131,12 @@ const HOUR = 60 * MINUTE;
 const PER_CALL = 5;
 /** How long a connection's readers of an object last after it was listed to its end. */
 const READERS_LAST_MS = 24 * HOUR;
+/** From this age on a listing is to be made anew before anything else. */
+const LATE_MS = 18 * HOUR;
+/** How long our clock stands still in a row while the org has used most of its calls. */
+const STANDS_MS = 24 * HOUR;
+/** A listing that needs this part of all calls that its connection's listings need is not to wait. */
+const LONG = 0.9;
 /** A listing nobody went on with for so long says too little of now: it begins anew. */
 const CURSOR_LASTS_MS = 6 * HOUR;
 /** A listing holds what others gained back for so long at most. */
@@ -161,9 +170,9 @@ export const REFUSED_MS = 5 * MINUTE;
 
 /**
  * Why readers do not grow old for now: pear lets us use no connection, or does not answer, or every
- * connection is told to wait.
+ * connection is told to wait, or we wait ourselves, as the org has used most of its calls.
  */
-export type Pause = "notAuthorized" | "pear" | "limit";
+export type Pause = "notAuthorized" | "pear" | "limit" | "busy";
 
 export type Turn =
   | { slot: number; ask: string[] }
@@ -204,6 +213,9 @@ interface Row {
   again: number | null;
   gained: string | null;
   alone: number;
+  completed: number | null;
+  counted: number;
+  reach: number | null;
 }
 
 type Placing = {
@@ -215,7 +227,24 @@ type Placing = {
 };
 
 const ROW = `object, slot, ask, state, after, moved, restarted, failed, urgent, described, soon,
-  idle, again, gained, alone`;
+  idle, again, gained, alone, completed, counted, reach`;
+
+/** Whether someone reads by a listing from before `from`. */
+const isLate = (r: Row, from: number) =>
+  r.reach !== null && r.completed !== null && r.completed <= from;
+
+/** Those of a connection's listings that need nearly as many calls still as all of them do. */
+function longOf(rows: Row[], counts: Record<string, number>): Set<Row> {
+  const left = new Map(
+    rows.map((r) => {
+      const all = r.reach ?? counts[r.object] ?? 0;
+      return [r, Math.max(all - (r.after === null ? 0 : r.counted), 0)];
+    }),
+  );
+  const sum = [...left.values()].reduce((a, b) => a + b, 0);
+  const calls = Math.max(sum / PER_CALL, ...left.values());
+  return new Set(rows.filter((r) => left.get(r)! > 0 && left.get(r)! >= LONG * calls));
+}
 
 export class SalesforceProgress {
   private readonly sql: Sql;
@@ -233,6 +262,7 @@ export class SalesforceProgress {
   pause(reason: Pause): void {
     this.count();
     this.sql.exec("INSERT OR IGNORE INTO sf_pauses (reason) VALUES (?)", reason);
+    if (reason === "busy") this.sql.exec("UPDATE sf_clock SET stood = IFNULL(stood, seen)");
   }
 
   resume(reason: Pause): void {
@@ -255,13 +285,20 @@ export class SalesforceProgress {
   /** Counts the time since the last call, but not in a pause, and little of an outage. */
   private count(): void {
     const now = this.store.now();
-    const [c] = this.sql.exec<{ seen: number }>("SELECT seen FROM sf_clock");
-    const ms = Math.min(Math.max(now - (c?.seen ?? now), 0), GAP_MS);
+    const [c] = this.sql.exec<{ seen: number; stood: number | null }>(
+      "SELECT seen, stood FROM sf_clock",
+    );
+    const paused = this.paused();
+    let from = c?.seen ?? now;
+    if (paused.includes("busy")) from = Math.max(from, (c?.stood ?? from) + STANDS_MS);
+    const stands = paused.some((reason) => reason !== "busy");
+    const ms = stands ? 0 : Math.min(Math.max(now - from, 0), GAP_MS);
     this.sql.exec(
       `INSERT INTO sf_clock (id, time, seen) VALUES (1, 0, ?)
-       ON CONFLICT (id) DO UPDATE SET time = time + ?, seen = excluded.seen`,
+       ON CONFLICT (id) DO UPDATE SET time = time + ?, seen = excluded.seen,
+         stood = MIN(stood, excluded.seen)`,
       now,
-      this.paused().length === 0 ? ms : 0,
+      ms,
     );
   }
 
@@ -332,6 +369,7 @@ export class SalesforceProgress {
       slot,
     );
     this.store.learn(slot, about);
+    this.store.schedule.learnedOrg(about.org);
     const now = this.store.connections().find((c) => c.id === had.id && c.member === had.member)!;
     // tries stay: that userinfo answers does not say that the API does.
     this.sql.exec(
@@ -414,6 +452,14 @@ export class SalesforceProgress {
       .slice(0, most);
   }
 
+  /** The most records of each object that any connection listed. */
+  sizes(): Record<string, number> {
+    const rows = this.sql.exec<{ object: string; n: number }>(
+      "SELECT object, MAX(IFNULL(reach, counted)) AS n FROM sf_listings GROUP BY object",
+    );
+    return Object.fromEntries(rows.map((r) => [r.object, r.n]));
+  }
+
   /** Whether the whole org waits, so that there is nobody to ask now. */
   resting(): boolean {
     return this.paused().includes("limit") && this.ready().size === 0;
@@ -484,8 +530,25 @@ export class SalesforceProgress {
   }
 
   /**
+   * What the round's calls are needed for. lists: something is to be listed now. late: a listing by
+   * which someone reads is about to grow too old, and can be made anew. fetches: records are to be
+   * placed.
+   */
+  needs(): { lists: boolean; late: boolean; fetches: boolean } {
+    const open = this.open();
+    const from = this.active() - LATE_MS;
+    const placing = "SELECT 1 FROM sf_placings WHERE lost = 1 OR edited = 1 OR error IS NOT NULL";
+    return {
+      lists: open.length > 0,
+      late: open.some((r) => isLate(r, from)),
+      fetches: this.store.owedPlacings().length > 0 || this.sql.exec(placing).length > 0,
+    };
+  }
+
+  /**
    * One call's worth for each of up to `most` connections, those first that have something urgent,
-   * then those whose last turn is the longest ago.
+   * then those with a listing that is about to grow too old, then those whose last turn is the
+   * longest ago.
    */
   nextTurns(most: number): Turn[] {
     this.settleGained();
@@ -495,20 +558,30 @@ export class SalesforceProgress {
       bySlot.set(row.slot, [...(bySlot.get(row.slot) ?? []), row]);
     }
     const inTurn = this.byTurn([...bySlot.keys()]);
-    const isUrgent = (rows: Row[]) => (rows.some((r) => r.urgent > 0) ? 0 : 1);
+    const old = this.active() - LATE_MS;
+    const rank = (rows: Row[]) =>
+      rows.some((r) => r.urgent > 0) ? 0 : rows.some((r) => isLate(r, old)) ? 1 : 2;
+    const counts = this.store.schedule.counts();
     const slots = [...bySlot]
       .sort(
         ([a, some], [b, others]) =>
-          isUrgent(some) - isUrgent(others) || inTurn.indexOf(a) - inTurn.indexOf(b),
+          rank(some) - rank(others) || inTurn.indexOf(a) - inTurn.indexOf(b),
       )
       .slice(0, most);
     return slots.flatMap(([slot, rows]): Turn[] => {
       this.tookTurn(slot);
-      // By object in one order for all, so that one after the other is done with by everyone.
+      // By object in one order for all, so that one after the other is done with by everyone. But
+      // first what was listed too long ago; and one that takes as many calls as all the rest: a call
+      // has one page of it, so were it begun later, it would be listed alone in the end.
+      const long = longOf(rows, counts);
+      const age = (r: Row) => (isLate(r, old) ? r.completed! : Infinity);
       rows.sort(
         (a, b) =>
           b.urgent - a.urgent ||
           b.ask - a.ask ||
+          (age(a) === age(b) ? 0 : age(a) - age(b)) ||
+          Number(long.has(b)) - Number(long.has(a)) ||
+          Number(b.after !== null) - Number(a.after !== null) ||
           chosen.indexOf(a.object) - chosen.indexOf(b.object),
       );
       const some = rows.filter((r) => r.ask === rows[0]!.ask).slice(0, PER_CALL);
@@ -641,6 +714,8 @@ export class SalesforceProgress {
     const lost = this.store.page(slot, object, range, rows, asked?.at);
     this.store.edits.heard(object, slot);
     if (lost > 0) this.lose(object);
+    // The one call that looks whether the org is busy still finds it so still: see callSent.
+    if (!this.paused().includes("busy")) this.sql.exec("UPDATE sf_clock SET stood = NULL");
     const before = after === undefined ? "0" : "counted";
     this.update(object, slot, `counted = ${before} + ?`, rows.length);
     if (done) {
@@ -717,9 +792,9 @@ export class SalesforceProgress {
    * is done with it, or failed it; call finishObject. The others' placing did not finish, or was
    * not begun, of records that were edited (nextEdited). None while
    * a connection whose view of the object changed has yet to list it: until then we do not know what
-   * they lost, and would show it to them in their new view.
+   * they lost, and would show it to them in their new view. With "gains", only such an object.
    */
-  nextPlacing(): { object: string; gains: boolean } | undefined {
+  nextPlacing(only?: "gains"): { object: string; gains: boolean } | undefined {
     const held = new Set(this.held());
     const listed = new Set(this.open().map((r) => r.object));
     const owed = new Set(this.store.owedPlacings());
@@ -734,7 +809,7 @@ export class SalesforceProgress {
         const gains = fresh !== null && (!listed.has(object) || fresh <= tooLong);
         // What failed may be its object records, which are not owed: all else is in place then.
         const unfinished = owed.has(object) || !!edited || error !== null;
-        const again = unfinished && (tried === null || now - tried >= PLACE_AGAIN_MS);
+        const again = !only && unfinished && (tried === null || now - tried >= PLACE_AGAIN_MS);
         return gains || again ? [{ object, gains, tried: tried ?? -1 }] : [];
       })
       .sort((a, b) => a.tried - b.tried)
@@ -967,6 +1042,8 @@ export class SalesforceProgress {
       this.sql.exec(`DELETE FROM ${table}`);
     }
     this.store.edits.restart();
+    this.resume("busy");
+    this.sql.exec("UPDATE sf_clock SET stood = NULL");
     const spaces = [...this.store.spaces(), ...this.store.schemaSpaces()];
     for (const object of new Set(spaces.map((s) => s.object))) {
       this.lose(object);
@@ -1076,6 +1153,8 @@ export class SalesforceProgress {
       .filter((l) => counting.includes(l.slot));
     if (known.length > 0 && known.every((l) => l.limited === 1)) this.pause("limit");
     else this.resume("limit");
+    // Nobody is left by whom it could be seen that this is over.
+    if (known.length === 0) this.resume("busy");
   }
 
   /** Salesforce answered it: whatever ended it is over. */

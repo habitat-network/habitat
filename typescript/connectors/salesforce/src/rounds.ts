@@ -40,26 +40,32 @@ const FETCHES = 5;
 
 /**
  * One call's worth for each of up to `parallel` connections, then what that lost, then one object
- * that is ready to be placed. True when there is nothing more to do now: the round is over, or no
- * calls are left, or what is left waits, for a connection to be asked again, say; store.round()
- * tells which. Throws when every connection is told to wait, or none may be used. Until one may be
- * asked again it still takes away what people lost, and does nothing else.
+ * that is ready to be placed. `placing` is the run for that, as fetching records may have calls of
+ * its own: a round must not wait for all of them, or its listings would grow too old.
+ *
+ * True when there is nothing more to do now: the round is over, or no calls are left, or what is left
+ * waits, for a connection to be asked again, say; store.round() tells which. Throws when every
+ * connection is told to wait, or none may be used. Until one may be asked again it still takes away
+ * what people lost, and does nothing else.
  *
  * It asks run.more() before each call and looks at the time in between, but a call that began runs
  * to its end, as does a batch of placeObject's.
  */
-export async function roundStep(run: Run, parallel: number): Promise<boolean> {
+export async function roundStep(run: Run, parallel: number, placing = run): Promise<boolean> {
   try {
-    return await step(run, parallel);
+    return await step(run, parallel, placing);
   } catch (err) {
     await pauseFor(run, err);
     throw err;
   }
 }
 
-async function step(all: Run, parallel: number): Promise<boolean> {
+async function step(all: Run, parallel: number, placing: Run): Promise<boolean> {
   const { ctx, store } = all;
-  const run = (await store.resting()) ? { ...all, more: () => false } : all;
+  const rests = await store.resting();
+  const quiet = (some: Run) => ({ ...some, more: () => false });
+  const run = rests ? quiet(all) : all;
+  const fetches = rests ? quiet(placing) : placing;
   if (await store.expire()) await applyOwed(run);
   let asked = false;
   let limited: RetryAfter | undefined;
@@ -70,20 +76,23 @@ async function step(all: Run, parallel: number): Promise<boolean> {
     if (!(err instanceof RetryAfter)) throw err;
     limited = err;
   }
-  await placeLosses(limited ? { ...run, more: () => false } : run);
+  await placeLosses(limited ? quiet(fetches) : fetches);
   if (limited) throw limited;
   if (isOver(run)) return false;
-  if (!run.more()) return true;
 
-  const next = await store.nextPlacing();
+  // Also when no record can be fetched now: the round ends only after that, and the next is to come.
+  const next = await store.nextPlacing(fetches.more() ? undefined : "gains");
   if (next) {
     if (next.gains) await store.finishObject(next.object);
     await store.trying(next.object);
-    const { done, error } = await place(run, next.object);
+    const { done, error } = await place(fetches, next.object);
     await store.tried(next.object, error, done);
     return false;
   }
   if (asked) return false;
+  if (!run.more()) return true;
+  const round = await store.round();
+  if (!round || round.finishedAt !== undefined) return true;
   if (await readUsers(run)) return false;
   // Also for members who joined since, or whose email changed.
   if (await store.endRound()) await matchUsers(ctx);

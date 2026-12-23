@@ -69,6 +69,42 @@ describe("whose turn it is", () => {
     ]);
   });
 
+  it("lists first what is about to grow too old, and by whom", () => {
+    const w = setup(["a", "b"], ["A", "B", "C"]);
+    const round = () => {
+      w.progress.beginRound();
+      for (const slot of [0, 1]) for (const o of ["A", "B", "C"]) see(w, slot, FULL, o);
+    };
+    const list = (slot: number, ...objects: string[]) => {
+      for (const o of objects) w.progress.savePage(slot, o, undefined, [rec(1)], true);
+    };
+    round();
+    list(1, "B");
+    w.pass(HOUR);
+    list(1, "C");
+    w.pass(9 * HOUR);
+    list(0, "A", "B", "C");
+    list(1, "A");
+    w.pass(9 * HOUR);
+    round();
+    const late = { slot: 1, list: ["B", "C", "A"].map((object) => ({ object })) };
+    // Whoever's turn it is.
+    for (const _ of [1, 2]) expect(w.progress.nextTurns(1)).toEqual([late]);
+  });
+
+  it("lists first what is begun, but before that what takes as long as all the rest", () => {
+    const objects = ["A", "B", "C", "D", "E", "F", "G"];
+    const listed = (counts: Record<string, number>) => {
+      const w = setup(["a"], objects);
+      w.store.schedule.saveCounts({ ...Object.fromEntries(objects.map((o) => [o, 10])), ...counts });
+      for (const o of objects) see(w, 0, FULL, o);
+      w.progress.savePage(0, "F", undefined, [rec(1)], false);
+      return w.progress.nextTurns(1).flatMap((t) => ("list" in t ? t.list : [])).map((l) => l.object);
+    };
+    expect(listed({})).toEqual(["F", "A", "B", "C", "D"]);
+    expect(listed({ G: 20 })).toEqual(["G", "F", "A", "B", "C"]);
+  });
+
   it("goes round the connections, some at a time", () => {
     const { progress } = setup(["a", "b", "c"]);
     const slots = () => progress.nextTurns(2).map((t) => t.slot);

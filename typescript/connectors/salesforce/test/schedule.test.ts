@@ -209,6 +209,39 @@ describe("a tick", () => {
     expect(bed.h.state.acquireLease("tick", "third", 1)).toBe(false);
   });
 
+  it("goes on with nothing once its lease has run out, though it is free again", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 4, "anna", "ben");
+    await bed.tick();
+    bed.clock += 20 * MINUTE;
+    bed.sf.edit(ids[0]!, { Amount: 100 });
+    bed.clock += MINUTE;
+    // One call takes 11 minutes, in which two others run. The last has work left, and queues it.
+    let once = true;
+    let queued: SalesforceBody[] = [];
+    through(bed, (_, send) => async (path, init) => {
+      const res = await send(path, init);
+      if (!once) return res;
+      once = false;
+      bed.clock += 11 * MINUTE;
+      await alone(bed);
+      bed.limits.calls = 1;
+      await alone(bed, { t: "tick", due: true }, MINUTE);
+      bed.limits.calls = undefined;
+      queued = content(bed);
+      bed.log.length = 0;
+      return res;
+    });
+    await alone(bed);
+    expect(queued).toHaveLength(1);
+    expect(bed.log).toEqual([]);
+    expect(content(bed)).toEqual(queued);
+    // It is good still.
+    bed.sf.requests.length = 0;
+    await alone(bed, next(bed));
+    expect(bed.sf.requests.length).toBeGreaterThan(0);
+  });
+
   it("that is killed keeps others out for 10 minutes, and no longer", async () => {
     const bed = setup("anna", "ben");
     const ids = records(bed, 3, "anna", "ben");
@@ -491,6 +524,31 @@ describe("the allowance", () => {
     expect(mostInADay(at)).toBeLessThanOrEqual(1000);
   }, 30_000);
 
+  it("holds polls to a quarter also while more records are to be fetched than a tick can", async () => {
+    const polls = async (owed: boolean) => {
+      const bed = setup("anna");
+      records(bed, 60, "anna");
+      await bed.tick();
+      // Five hours ago, a third of all.
+      bed.store.schedule.sawUsage("c-anna", { used: 0, limit: 5000 });
+      const add = "INSERT INTO sf_calls (part, org, kind, calls) VALUES (?, ?, 'poll', 330)";
+      bed.sql.exec(add, bed.clock - 5 * HOUR, bed.sf.org.id);
+      if (owed) {
+        bed.sql.exec("UPDATE sf_records SET copies = copies || '*', flags = 1 WHERE copies <> ''");
+        bed.store.beginPlacing(OPP, true);
+      }
+      bed.sf.requests.length = 0;
+      bed.sf.usage.limit = 5000;
+      bed.limits.batch = 1;
+      slow(bed, 15 * SECOND);
+      await bed.tick(QUARTER);
+      expect(bed.store.owedPlacings()).toEqual(owed ? [OPP] : []);
+      return kinds(bed).filter((k) => k === "poll").length;
+    };
+    expect(await polls(false)).toBeGreaterThan(0);
+    expect(await polls(true)).toBe(0);
+  });
+
   it("stops while the org has used 90% of its calls", async () => {
     const bed = setup("anna", "ben");
     const ids = records(bed, 6, "anna", "ben");
@@ -540,7 +598,7 @@ describe("the allowance", () => {
     bed.shared("anna", "ben", "cat");
     const ids = records(bed, 9, "anna", "ben");
     const counted = async () => (await status(bed.remote)).calls.today;
-    const made = () => bed.sf.requests.length + other.requests.length;
+    const made = () => bed.sf.requests.length;
     bed.clock += MINUTE;
     await bed.tick();
     expect(await counted()).toBe(made());
@@ -550,7 +608,7 @@ describe("the allowance", () => {
     expect(await counted()).toBe(made());
     await chooseObjects(await runFor(bed.options, bed.h.context("content")), [OPP, "Account"]);
     expect(await counted()).toBe(made());
-    // The other org's limit is not ours.
+    // The other org's limit is not ours, nor are the calls to it.
     expect((await status(bed.remote)).calls.allowed).toBe(20_000);
     // Pear passes these on to nobody.
     bed.signedOut.add("ben");
@@ -573,6 +631,149 @@ describe("the allowance", () => {
     bed.revive();
     expect([sent, atSending]).toEqual([1, 1]);
     expect((await status(bed.remote)).calls.today).toBe(1);
+  });
+});
+
+describe("the calls of an org", () => {
+  /** Anna's connection is to one org, and ben's to another. */
+  function two() {
+    const bed = setup("anna", "ben");
+    const other = new FakeSalesforce({
+      org: { id: "00D000000000009AAA", name: "Other" },
+      now: () => bed.clock,
+      sameSecond: true,
+    });
+    other.addUser({ name: "ben", email: "ben@example.com" });
+    const theirs = other.addRecord(OPP, { Name: "theirs" });
+    other.share(theirs, other.userByEmail("ben@example.com")!.id, true);
+    bed.elsewhere.set("ben", other);
+    return { bed, other, theirs };
+  }
+
+  it("do not count against another that is chosen", async () => {
+    const { bed, other, theirs } = two();
+    // More than there may be before a limit is known.
+    records(bed, 300, "anna");
+    await bed.tick();
+    expect(bed.store.schedule.calls().day.round).toBeGreaterThan(100);
+    bed.store.setOrg(other.org.id);
+    await bed.tick(5 * MINUTE);
+    expect(bed.reads("ben", theirs)).toHaveLength(1);
+    expect(await status(bed.remote)).toMatchObject({ calls: { allowed: 20_000 } });
+    expect((await status(bed.remote)).calls.today).toBeLessThan(20);
+    // Those of the first are not forgotten when it is chosen again.
+    bed.store.setOrg(bed.sf.org.id);
+    expect(bed.store.schedule.calls().day.round).toBeGreaterThan(100);
+  });
+
+  it("go by its own limit from the first answer on, though more were made than are let through", async () => {
+    const { bed, other, theirs } = two();
+    records(bed, 6, "anna");
+    await bed.tick();
+    bed.store.setOrg(other.org.id);
+    bed.sql.exec("DELETE FROM sf_usage");
+    // Say, of connections that ended again and again.
+    for (let i = 0; i < 150; i++) bed.store.schedule.callSent("other", "c-ben");
+    for (let i = 0; i < 24; i++) await bed.tick(5 * MINUTE);
+    expect(bed.reads("ben", theirs)).toHaveLength(1);
+  });
+
+  it("go on though another org has used all of its own", async () => {
+    const { bed, other } = two();
+    await bed.tick();
+    expect(bed.store.org()).not.toBe(other.org.id);
+    bed.store.schedule.sawUsage("c-ben", { used: 100, limit: 100 });
+    expect(bed.store.progress.paused()).toEqual([]);
+    expect(bed.store.schedule.calls().allowed).toBe(20_000);
+  });
+
+  it("are at most 100 an hour before its limit is known", async () => {
+    const names = Array.from({ length: 75 }, (_, i) => `m${i}`);
+    const bed = setup(...names);
+    bed.store.setOrg(null);
+    await bed.tick();
+    expect(bed.sf.requests.length).toBeLessThanOrEqual(100);
+    await bed.tick(5 * MINUTE);
+    expect(bed.sf.requests.length).toBeLessThanOrEqual(100);
+    await bed.tick(75 * MINUTE);
+    expect(bed.store.connections().filter((c) => c.org)).toHaveLength(75);
+  });
+});
+
+describe("while the org has used 90% of its calls", () => {
+  /** The org's own use goes on so for these hours; ticks every quarter. */
+  const busy = (bed: Bed, n: number, each: () => void = () => {}) =>
+    hours(bed, n, () => {
+      bed.sf.usage.used = 95_000;
+      each();
+    });
+  async function read(): Promise<{ bed: Bed; ids: string[] }> {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 160, "anna", "ben");
+    for (let i = 0; i < 4; i++) await bed.tick(MINUTE);
+    bed.sf.usage.used = 95_000;
+    return { bed, ids };
+  }
+
+  it("nobody's listing grows old for a day, and then it does", async () => {
+    const { bed, ids } = await read();
+    bed.sf.requests.length = 0;
+    await busy(bed, 46);
+    expect(reads(bed, "ben", ids)).toHaveLength(160);
+    expect((await status(bed.remote)).paused).toBe("salesforceLimit");
+    // An org that is always so would keep what someone lost readable for good.
+    await busy(bed, 4);
+    expect(reads(bed, "ben", ids)).toEqual([]);
+    // Though the one call that looks whether it is over was for a listing now and then.
+    expect(kinds(bed)).toContain("page");
+    expect((await status(bed.remote)).paused).toBe("salesforceLimit");
+  });
+
+  it("a day begins anew once listings got through", async () => {
+    const { bed, ids } = await read();
+    await busy(bed, 20);
+    bed.sf.usage.used = 10;
+    await hours(bed, 1);
+    bed.sf.usage.used = 95_000;
+    await busy(bed, 40);
+    expect(reads(bed, "ben", ids)).toHaveLength(160);
+  });
+
+  it("is over with the next call, or tick, after one that heard so", async () => {
+    const { bed } = await read();
+    const { schedule, progress } = bed.store;
+    const heard = () => {
+      schedule.sawUsage("c-anna", { used: 95_000, limit: 100_000 });
+      schedule.sawUsage("c-anna", { used: 10, limit: 100_000 });
+      // The call that heard it was sent before.
+      expect(progress.paused()).toEqual(["busy"]);
+    };
+    heard();
+    schedule.callSent("round", "c-anna");
+    expect(progress.paused()).toEqual([]);
+    // This tick has nothing to ask.
+    await bed.tick(MINUTE);
+    bed.sf.requests.length = 0;
+    heard();
+    await bed.tick(MINUTE);
+    expect(bed.sf.requests).toEqual([]);
+    expect(progress.paused()).toEqual([]);
+  });
+
+  it("is over when there is no connection left, by which it could be seen", async () => {
+    const { bed } = await read();
+    bed.store.schedule.sawUsage("c-anna", bed.sf.usage);
+    bed.shared();
+    await bed.tick(QUARTER);
+    expect(bed.store.progress.paused()).toEqual([]);
+  });
+
+  it("the day is no longer when the clock goes back", async () => {
+    const { bed, ids } = await read();
+    await busy(bed, 1);
+    bed.clock -= 100 * HOUR;
+    await busy(bed, 52);
+    expect(reads(bed, "ben", ids)).toEqual([]);
   });
 });
 
@@ -872,6 +1073,23 @@ describe("the readers that pear has", () => {
     expect(Math.max(...steps)).toBe(1);
     expectSound(bed);
   }, 30_000);
+
+  it("are not all given again at once when the clock goes back", async () => {
+    const bed = setup("anna");
+    const objects = things(bed, 10);
+    bed.store.setObjects(objects);
+    for (const o of objects) bed.record(o, { Name: "a" }, "anna");
+    bed.clock += MINUTE;
+    await bed.tick();
+    await bed.tick(MINUTE);
+    const { schedule } = bed.store;
+    schedule.applyAgain();
+    bed.clock -= 100 * HOUR;
+    expect(schedule.applyAgain()).toEqual([]);
+    // And they go on from there.
+    bed.clock += 12 * HOUR;
+    expect(schedule.applyAgain().length).toBeGreaterThan(5);
+  });
 });
 
 /** Answers counts by what `count` says for a member and object; undefined: as the fake does. */
@@ -909,6 +1127,119 @@ const refusal = async (bed: Bed, names: string[]) => {
   expect(err).toBeInstanceOf(ChoiceRefused);
   return err as ChoiceRefused;
 };
+
+describe("an idle tick", () => {
+  /** What it asks of the records' table, from its second one on. */
+  async function asked(n: number, change: (bed: Bed) => Promise<void> | void) {
+    const bed = setup("anna", "ben");
+    bed.store.setObjects([OPP, "User"]);
+    records(bed, n, "anna", "ben");
+    await bed.tick();
+    await change(bed);
+    for (let i = 0; i < 3; i++) await bed.tick(MINUTE);
+    const { exec } = bed.sql;
+    const seen: string[] = [];
+    bed.sql.exec = ((q: string, ...params: never[]) => {
+      seen.push(q.replace(/\s+/g, " ").trim());
+      return exec.call(bed.sql, q, ...params);
+    }) as typeof exec;
+    await bed.tick(MINUTE);
+    return { bed, seen };
+  }
+  /** But for those that seek the ones to be checked, and there are none. */
+  const ofRecords = (seen: string[]) =>
+    seen.filter((q) => /sf_records|sf_people/.test(q) && !/flags <> 0 AND flags >= 2/.test(q));
+
+  it("reads no records when all is done", async () => {
+    const { bed, seen } = await asked(20, () => {});
+    expect(bed.store.owedPlacings()).toEqual([]);
+    expect(ofRecords(seen)).toEqual([]);
+  });
+
+  it("reads no records while a first load waits for calls", async () => {
+    const { bed, seen } = await asked(40, (b) => {
+      // As if all were to be written again, and no call were left.
+      b.store.schedule.sawUsage("c-anna", { used: 0, limit: 10 });
+      b.sql.exec("UPDATE sf_records SET copies = copies || '*', flags = 1 WHERE copies <> ''");
+      b.store.beginPlacing(OPP, true);
+    });
+    expect(bed.store.owedPlacings()).toEqual([OPP]);
+    expect(ofRecords(seen)).toEqual([]);
+  });
+
+  it("still takes at once what someone loses then, and lets in who needs no copy", async () => {
+    const { bed } = await asked(40, (b) => {
+      b.store.schedule.sawUsage("c-anna", { used: 0, limit: 10 });
+      b.sql.exec("UPDATE sf_records SET copies = copies || '*', flags = 1 WHERE copies <> ''");
+      b.store.beginPlacing(OPP, true);
+    });
+    const [first] = bed.store.spaces(OPP);
+    expect(first!.records).toBe(40);
+    const slot = bed.slotOf("ben");
+    bed.store.page(slot, OPP, {}, []);
+    bed.store.progress.lose(OPP);
+    await bed.tick(MINUTE);
+    const left = bed.copies().filter((c) => c.value.Amount !== undefined);
+    expect(left.filter((c) => c.readers.includes(did("ben")))).toEqual([]);
+    expect(left.filter((c) => c.readers.includes(did("anna")))).toHaveLength(40);
+  });
+
+  it("counts the spaces no more than each quarter of an hour", async () => {
+    const { seen } = await asked(6, () => {});
+    expect(seen.filter((q) => /COUNT.* FROM sf_spaces/.test(q))).toEqual([]);
+  });
+
+  it("goes through an object again after any change that a placement goes by", async () => {
+    const { bed } = await asked(6, () => {});
+    const { store, sql } = bed;
+    const changes = [
+      `INSERT INTO sf_records (object, id, stamp, listed, target, asked, copies, flags)
+       VALUES ('${OPP}', 'x', '', '', '', '', '', 1)`,
+      ...["stamp = 'x'", "target = 'x'", "copies = 'x'", "flags = 2"].map(
+        (set) => `UPDATE sf_records SET ${set}`,
+      ),
+      `INSERT INTO sf_spaces (id, key, object, view, schema) VALUES (999, 'x', '${OPP}', '', 0)`,
+      ...["view = 'x'", "readers = 'x'", "records = records + 1", "version = version + 1"].map(
+        (set) => `UPDATE sf_spaces SET ${set}`,
+      ),
+      ...["applied = applied + 1", "given = NULL", "missing = 1"].map(
+        (set) => `UPDATE sf_spaces SET ${set}`,
+      ),
+      `INSERT INTO sf_slot_views (object, slot, hash) VALUES ('${OPP}', 9, 'x')`,
+      "UPDATE sf_slot_views SET hash = NULL",
+      "DELETE FROM sf_slot_views",
+    ];
+    const pass = () => {
+      store.beginPass(OPP);
+      store.endPass(OPP, "nothing");
+      expect(store.passed(OPP)).toBe("nothing");
+    };
+    pass();
+    // Only seen again: the next listing's end takes it over.
+    sql.exec("UPDATE sf_records SET listed = 'x'");
+    expect(store.passed(OPP)).toBe("nothing");
+    for (const change of changes) {
+      pass();
+      sql.exec(change);
+      expect(store.passed(OPP), change).toBeUndefined();
+    }
+    pass();
+    store.forgetObject(OPP);
+    expect(store.passed(OPP)).toBeUndefined();
+  });
+
+  it("goes through no spaces to find those that wait for something", async () => {
+    const { bed, seen } = await asked(6, () => {});
+    const scans = [...new Set(seen)]
+      .filter((q) => /^SELECT/.test(q) && /sf_spaces/.test(q))
+      .filter((q) => {
+        const holes = Array.from({ length: (q.match(/\?/g) ?? []).length }, () => "[]");
+        const plan = bed.sql.exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${q}`, ...holes);
+        return plan.some(({ detail }) => /^SCAN (sf_spaces|s)\b(?!.*USING.*INDEX)/.test(detail));
+      });
+    expect(scans).toEqual([]);
+  });
+});
 
 describe("a choice of objects", () => {
   const many = (n: number) => Array.from({ length: n }, (_, i) => `m${i}`);
@@ -991,15 +1322,75 @@ describe("a choice of objects", () => {
     expect(bed.store.objects()).toEqual(["Account", "Quote"]);
   });
 
-  it("is refused when the day's calls are used up", async () => {
+  it("tells the first round how long each takes, so that it begins with the longest", async () => {
+    const bed = known(["anna"]);
+    const names = things(bed, 3);
+    for (let i = 0; i < 9; i++) bed.record(names[2]!, { Name: "a" }, "anna");
+    await choose(bed, names);
+    const [turn] = await (async () => {
+      bed.store.progress.beginRound();
+      for (const t of bed.store.progress.nextTurns(1)) {
+        for (const o of "ask" in t ? t.ask! : []) {
+          const view = { hash: "x", fields: ["Id", "SystemModstamp"], dropped: [] };
+          const fields = view.fields.map((name) => ({ name, type: "string" }));
+          bed.store.progress.described(t.slot, o, view, { name: o, fields } as never);
+        }
+      }
+      return bed.store.progress.nextTurns(1);
+    })();
+    expect(turn).toMatchObject({ list: [names[2], names[0], names[1]].map((object) => ({ object })) });
+  });
+
+  /** All calls of the day are made. */
+  function short(names: string[]) {
     const bed = known(["anna"], 500);
+    bed.store.setObjects(names);
     bed.store.schedule.sawUsage("c-anna", { used: 0, limit: 500 });
-    for (let i = 0; i < 99; i++) bed.store.schedule.callSent("round");
+    for (let i = 0; i < 100; i++) bed.store.schedule.callSent("round", "c-anna");
     bed.sf.requests.length = 0;
+    return bed;
+  }
+
+  it("may use 50 calls a day beyond the share, and is refused when those are used up", async () => {
+    const bed = short([OPP]);
+    for (let i = 0; i < 50; i++) await choose(bed, [i % 2 ? "Contact" : "Account"]);
+    expect(bed.sf.requests).toHaveLength(50);
+    expect(bed.store.objects()).toEqual(["Contact"]);
+    await expect(choose(bed, ["Account"])).rejects.toThrow();
+    expect(bed.sf.requests).toHaveLength(50);
+    expect(bed.store.objects()).toEqual(["Contact"]);
+    // They take none from rounds and polls, nor from the next day.
+    expect(bed.store.schedule.calls().day.round).toBe(100);
+    bed.clock += DAY + HOUR;
     await choose(bed, ["Account"]);
-    await expect(choose(bed, ["Contact"])).rejects.toThrow();
-    expect(bed.sf.requests).toHaveLength(1);
-    expect(bed.store.objects()).toEqual(["Account"]);
+  });
+
+  it("asks nothing while the org has used 90% of its calls", async () => {
+    const bed = short([OPP]);
+    bed.store.schedule.sawUsage("c-anna", { used: 450, limit: 500 });
+    bed.clock += HOUR;
+    await expect(choose(bed, ["Account"])).rejects.toThrow();
+    expect(bed.sf.requests).toEqual([]);
+  });
+
+  it("of fewer objects, or the same, needs no calls", async () => {
+    const bed = short([OPP, "Account", "Contact"]);
+    bed.store.schedule.sawUsage("c-anna", { used: 499, limit: 500 });
+    await choose(bed, ["Contact", OPP, "Account"]);
+    expect((await choose(bed, [OPP, "Account"])).counts).toEqual({ Opportunity: 0, Account: 0 });
+    expect(bed.store.objects()).toEqual([OPP, "Account"]);
+    await expect(choose(bed, [OPP, "Contact"])).rejects.toThrow();
+    // Also one that nobody may choose any more.
+    bed.store.schedule.saveList([
+      { name: OPP, label: "x", custom: false, queryable: false },
+      { name: "Account", label: "x", custom: false, queryable: true },
+    ]);
+    const { hours: took, counts } = await choose(bed, [OPP]);
+    expect(took).toBeCloseTo(1 / 3.125, 2);
+    expect(counts).toEqual({ Opportunity: 0 });
+    expect(await choose(bed, [])).toEqual({ hours: 0, counts: {} });
+    expect(bed.store.objects()).toEqual([]);
+    expect(bed.sf.requests).toEqual([]);
   });
 });
 
@@ -1039,7 +1430,7 @@ describe("the status", () => {
     expect(tookMs).toBeGreaterThan(0);
     expect(got.polledAt).toBeGreaterThanOrEqual(began + QUARTER);
     expect(got.calls).toEqual({
-      today: bed.sf.requests.length + bed.troubled.length + other.requests.length,
+      today: bed.sf.requests.length + bed.troubled.length,
       allowed: 20_000,
     });
     expect(got.paused).toBeUndefined();
