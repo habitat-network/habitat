@@ -13,8 +13,9 @@
 // on it. It counts only while the connector runs and pear answers, and stands still in a pause, so
 // that an outage of ours, or of the whole org, takes nothing from anyone. One connection that fails
 // is no reason for that: its member could keep what they read by it. While we ask nothing as the org
-// has used 90% of its calls, it stands still too, but for a day at most: some orgs are always so, and
-// what someone lost there would stay readable for good. Everything else is on the real clock.
+// has used 90% of its calls, it stands still too, but only for a day, which it gets back as it runs:
+// some orgs are always so, or nearly, and what someone lost there would stay readable for good. This
+// way that ends after 72 hours of ticks at most. Everything else is on the real clock.
 
 import type { Did, Sql } from "@habitat-network/connector-sdk";
 
@@ -29,13 +30,13 @@ const FIRST = 1;
 const AT_ONCE = 2;
 
 const SCHEMA = [
-  // Our clock: it says `time`, and did at `seen`. stood: since when it stands still as the org has
-  // used most of its calls, now or before, if nothing was listed in between.
+  // Our clock: it says `time`, and did at `seen`. stood: how much is used of the time that it may
+  // stand still while the org has used most of its calls.
   `CREATE TABLE IF NOT EXISTS sf_clock (
     id INTEGER PRIMARY KEY,
     time INTEGER NOT NULL,
     seen INTEGER NOT NULL,
-    stood INTEGER
+    stood INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS sf_pauses (reason TEXT PRIMARY KEY)`,
   // The last round. number: goes up with each. took: how long the last one took that finished.
@@ -133,7 +134,7 @@ const PER_CALL = 5;
 const READERS_LAST_MS = 24 * HOUR;
 /** From this age on a listing is to be made anew before anything else. */
 const LATE_MS = 18 * HOUR;
-/** How long our clock stands still in a row while the org has used most of its calls. */
+/** How long our clock may stand still, until it ran again, while the org has used 90%. */
 const STANDS_MS = 24 * HOUR;
 /** A listing that needs this part of all calls that its connection's listings need is not to wait. */
 const LONG = 0.9;
@@ -262,7 +263,6 @@ export class SalesforceProgress {
   pause(reason: Pause): void {
     this.count();
     this.sql.exec("INSERT OR IGNORE INTO sf_pauses (reason) VALUES (?)", reason);
-    if (reason === "busy") this.sql.exec("UPDATE sf_clock SET stood = IFNULL(stood, seen)");
   }
 
   resume(reason: Pause): void {
@@ -282,23 +282,34 @@ export class SalesforceProgress {
     return this.sql.exec<{ time: number }>("SELECT time FROM sf_clock")[0]?.time ?? 0;
   }
 
-  /** Counts the time since the last call, but not in a pause, and little of an outage. */
+  /**
+   * Counts the time since the last call, but not in a pause, and little of an outage. By the time
+   * alone: whether something was listed says nothing, as a minute in which the org is not busy is
+   * enough for that, and with one a day our clock would hardly go on.
+   */
   private count(): void {
     const now = this.store.now();
-    const [c] = this.sql.exec<{ seen: number; stood: number | null }>(
+    const [c] = this.sql.exec<{ seen: number; stood: number }>(
       "SELECT seen, stood FROM sf_clock",
     );
     const paused = this.paused();
-    let from = c?.seen ?? now;
-    if (paused.includes("busy")) from = Math.max(from, (c?.stood ?? from) + STANDS_MS);
-    const stands = paused.some((reason) => reason !== "busy");
-    const ms = stands ? 0 : Math.min(Math.max(now - from, 0), GAP_MS);
+    const passed = Math.min(Math.max(now - (c?.seen ?? now), 0), GAP_MS);
+    let { ms, stood } = { ms: 0, stood: c?.stood ?? 0 };
+    if (paused.length === 0) {
+      ms = passed;
+      stood = Math.max(stood - passed, 0);
+    } else if (paused.every((reason) => reason === "busy")) {
+      const stands = Math.min(passed, STANDS_MS - stood);
+      ms = passed - stands;
+      stood += stands;
+    }
     this.sql.exec(
       `INSERT INTO sf_clock (id, time, seen) VALUES (1, 0, ?)
        ON CONFLICT (id) DO UPDATE SET time = time + ?, seen = excluded.seen,
-         stood = MIN(stood, excluded.seen)`,
+         stood = ?`,
       now,
       ms,
+      stood,
     );
   }
 
@@ -714,8 +725,6 @@ export class SalesforceProgress {
     const lost = this.store.page(slot, object, range, rows, asked?.at);
     this.store.edits.heard(object, slot);
     if (lost > 0) this.lose(object);
-    // The one call that looks whether the org is busy still finds it so still: see callSent.
-    if (!this.paused().includes("busy")) this.sql.exec("UPDATE sf_clock SET stood = NULL");
     const before = after === undefined ? "0" : "counted";
     this.update(object, slot, `counted = ${before} + ?`, rows.length);
     if (done) {
@@ -1043,7 +1052,6 @@ export class SalesforceProgress {
     }
     this.store.edits.restart();
     this.resume("busy");
-    this.sql.exec("UPDATE sf_clock SET stood = NULL");
     const spaces = [...this.store.spaces(), ...this.store.schemaSpaces()];
     for (const object of new Set(spaces.map((s) => s.object))) {
       this.lose(object);

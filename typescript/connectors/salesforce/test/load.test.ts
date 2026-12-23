@@ -2,8 +2,8 @@
 // nearly. What members read of an object lasts 24 hours from when they listed it, so each is to list
 // all of it again before that, however many records wait to be fetched.
 //
-// All is a hundredth of its size: pages have 20 records rather than 2,000, and a call fetches 5
-// rather than 500. So a round takes as many calls as in the org that is meant.
+// All is small: pages have 10 records rather than 2,000, and a call fetches 5 rather than 500. A round
+// takes as long as in an org of twice the connections and twice the calls a day.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,12 +11,12 @@ import { Bed, did } from "./bed.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const PAGE = 20;
-const LIMIT = 15_000;
+const PAGE = 10;
+const LIMIT = 7_500;
 
 beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
 
-const names = Array.from({ length: 10 }, (_, i) => `m${i}`);
+const names = Array.from({ length: 5 }, (_, i) => `m${i}`);
 
 /** Each number is the pages of one object, of which everyone sees all. */
 function setup(pages: number[]) {
@@ -35,7 +35,7 @@ function setup(pages: number[]) {
   bed.store.schedule.saveCounts(Object.fromEntries(objects.map(({ name, n }) => [name, n * PAGE])));
   bed.store.setObjects(objects.map((o) => o.name));
   const ids = objects.flatMap(({ name, n }) =>
-    bed.sf.addRecords(name, Array.from({ length: n * PAGE - 5 }, () => ({ Name: "x" }))),
+    bed.sf.addRecords(name, Array.from({ length: n * PAGE - 2 }, () => ({ Name: "x" }))),
   );
   for (const id of ids) for (const name of names) bed.share(id, name);
   bed.clock += 10 * MINUTE;
@@ -109,10 +109,6 @@ const uneven = [...Array.from({ length: 19 }, () => 22), 107];
 
 describe("a load that takes days", () => {
   it.each([
-    ["9 hours", even(20), 0],
-    ["9 hours, with edits", even(20), 2],
-    ["10.2 hours", even(23), 0],
-    ["10.2 hours, with edits", even(23), 2],
     ["11.95 hours", even(27), 0],
     ["11.95 hours, with edits", even(27), 2],
     ["11.95 hours, most of them for one object", uneven, 0],

@@ -729,14 +729,17 @@ describe("while the org has used 90% of its calls", () => {
     expect((await status(bed.remote)).paused).toBe("salesforceLimit");
   });
 
-  it("a day begins anew once listings got through", async () => {
+  it("a free hour gives back an hour of that day, not all, though listings got through", async () => {
     const { bed, ids } = await read();
     await busy(bed, 20);
     bed.sf.usage.used = 10;
     await hours(bed, 1);
     bed.sf.usage.used = 95_000;
-    await busy(bed, 40);
+    // They were listed anew: five hours are left of the day, and the listing lasts 24 beside.
+    await busy(bed, 27);
     expect(reads(bed, "ben", ids)).toHaveLength(160);
+    await busy(bed, 4);
+    expect(reads(bed, "ben", ids)).toEqual([]);
   });
 
   it("is over with the next call, or tick, after one that heard so", async () => {
