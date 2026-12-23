@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -74,6 +75,17 @@ func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) (bool, error) {
 		return false, err
 	}
 	return hasAccount(accounts, did), nil
+}
+
+// stillSignedIn is isSignedIn for a step that refuses anyone it can't
+// vouch for.
+func (o *OAuthServer) stillSignedIn(r *web.Request, did syntax.DID) bool {
+	signedIn, err := o.isSignedIn(r, did)
+	if err != nil {
+		slog.WarnContext(r.Context(), "check sign-in", "error", err)
+		return false
+	}
+	return signedIn
 }
 
 // hasAccount reports whether did is one of accounts.
@@ -299,7 +311,7 @@ type signOutForm struct {
 }
 
 // sessionSignOut ends one person's sign-in to this browser, or everyone's.
-// Ending the last one ends the session, though the browser keeps its ID.
+// Ending the last one ends the session.
 func (o *OAuthServer) sessionSignOut(r *web.Request) *web.Response {
 	ctx := r.Context()
 	browser, err := browserOf(r)
@@ -333,11 +345,7 @@ func (o *OAuthServer) sessionSignOut(r *web.Request) *web.Response {
 		o.metrics.sessionSignOut(ctx)
 	}
 	if everyone {
-		// Invalidate, then put back only the browser ID: nothing else of the
-		// session outlives the sign-ins, and a flow this browser started, such
-		// as a connection at a vendor, can still say where to go.
 		r.Session().Invalidate()
-		r.Session().Put(browserKey, browser)
 		return res.WithCookie(o.loginHint.clear())
 	}
 	if remembered, ok := o.loginHint.read(r.Request); ok && remembered.DID == did {

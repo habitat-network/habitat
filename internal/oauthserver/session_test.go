@@ -708,8 +708,7 @@ func signOut(b *testBrowser, returnPath string, did syntax.DID) landing {
 }
 
 // requireSignedOut checks res ended every sign-in of the browser that was
-// browser with session cookie session. The browser keeps its ID, so that what
-// it started can still say where to go.
+// browser with session cookie session.
 func (f *sessionFixture) requireSignedOut(
 	t *testing.T, b *testBrowser, res landing, browser BrowserID, session string,
 ) {
@@ -719,7 +718,7 @@ func (f *sessionFixture) requireSignedOut(
 	require.NotNil(t, hint)
 	require.Negative(t, hint.MaxAge)
 	require.Empty(t, f.probe(t, b))
-	require.Equal(t, browser, f.browser)
+	require.NotEqual(t, browser, f.browser)
 	require.Empty(t, signedInDIDs(t, f.o.storage, browser, f.now))
 }
 
@@ -882,4 +881,44 @@ func TestSessionSignInWrongAccount(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, callback.status, callback.body)
 	require.Empty(t, callback.header.Get("Location"))
 	require.Empty(t, f.probe(t, b))
+}
+
+// msgNotSignedIn is what consent answers when nothing proves who is approving.
+const msgNotSignedIn = "complete sign-in before approving access"
+
+// requireConsentRefused requires that b can neither see nor approve the
+// request waiting at consent.
+func (f *sessionFixture) requireConsentRefused(t *testing.T, b *testBrowser, consent landing) {
+	t.Helper()
+	requireError(b, consent.url.RequestURI(), http.StatusUnauthorized, msgNotSignedIn)
+	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	require.Equal(t, http.StatusUnauthorized, done.status, done.body)
+	require.Empty(t, f.app.callbacks)
+}
+
+func TestConsentRefusedAfterSignOut(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	consent := f.signInAs(t, b, didA)
+	f.now = f.now.Add(time.Minute)
+	f.signInAs(t, b, didB)
+
+	b.post(sessionSignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
+	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
+
+	f.requireConsentRefused(t, b, consent)
+}
+
+func TestConsentRefusedAfterSignInExpires(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	start := f.now
+	consent := f.signInAs(t, b, didA)
+	f.now = start.Add(6 * time.Hour)
+	f.signInAs(t, b, didB)
+
+	f.now = start.Add(12*time.Hour + time.Second)
+	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
+
+	f.requireConsentRefused(t, b, consent)
 }

@@ -3,6 +3,7 @@
 package oauthserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -62,6 +63,9 @@ type loginProof struct {
 	Subject    syntax.DID `json:"s"`
 	Authorizer syntax.DID `json:"a,omitempty"`
 }
+
+// person is who proved who they are: a group's authorizer, else the subject.
+func (p loginProof) person() syntax.DID { return cmp.Or(p.Authorizer, p.Subject) }
 
 // EmailIdentityResolver resolves a work email typed as a login hint to the
 // identity provisioned for it (see identity.EmailResolver).
@@ -743,13 +747,14 @@ func (o *OAuthServer) consent(r *web.Request) *web.Response {
 }
 
 // consentProof returns who signed in for requestKey in this browser, if they
-// still may approve it. A non-nil response means stop.
+// are still signed in and may approve it. A non-nil response means stop.
 func (o *OAuthServer) consentProof(
 	r *web.Request, browser BrowserID, requestKey string, requester fosite.AuthorizeRequester,
 ) (loginProof, *web.Response) {
 	ctx := r.Context()
 	proof, ok := o.flows.proof(ctx, requestKey, browser)
-	if !ok || proof.Subject == "" {
+	// The proof outlasts their sign-in, so that is checked too.
+	if !ok || proof.Subject == "" || !o.stillSignedIn(r, proof.person()) {
 		return loginProof{}, web.Abortf(
 			http.StatusUnauthorized,
 			"complete sign-in before approving access",

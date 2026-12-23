@@ -433,11 +433,7 @@ func (o *OAuthServer) completePageConnection(
 ) (credentials.Connection, returnCode) {
 	ctx := r.Context()
 	person := page.Person
-	signedIn, err := o.isSignedIn(r, person)
-	if err != nil {
-		slog.WarnContext(ctx, "check sign-in for connect callback", "error", err)
-	}
-	if err != nil || !signedIn {
+	if !o.stillSignedIn(r, person) {
 		return credentials.Connection{}, returnExpired
 	}
 	query := r.URL.Query()

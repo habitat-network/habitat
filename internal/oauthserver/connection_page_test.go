@@ -774,6 +774,8 @@ func TestConnectPageCallbackStarterSignedOut(t *testing.T) {
 	require.Empty(t, f.creds.st.completes)
 }
 
+// Signing out everyone drops the browser ID, and with it what the browser had
+// in progress.
 func TestConnectPageCallbackSoleStarterSignedOut(t *testing.T) {
 	for name, did := range map[string]string{"one": didA.String(), "everyone": ""} {
 		t.Run(name, func(t *testing.T) {
@@ -783,7 +785,7 @@ func TestConnectPageCallbackSoleStarterSignedOut(t *testing.T) {
 			b.post(sessionSignOutPath, url.Values{"did": {did}, "return": {"/"}})
 			require.Empty(t, f.probe(t, b))
 
-			f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
+			requireError(b, vendorCallback, http.StatusBadRequest, msgRequestExpired)
 			require.Empty(t, f.creds.st.completes)
 		})
 	}
