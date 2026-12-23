@@ -371,6 +371,7 @@ describe("users and profiles", () => {
       callsAccess: { permissionLevel: "own", teamLeadIds: [lead] },
       coachingAccess: { permissionLevel: "something-new", teamLeadIds: [] },
       insightsAccess: { permissionLevel: "all", teamLeadIds: [] },
+      coaching: false,
       userIds: [lead, gone],
     });
     const client = new GongClient(gong.source());
@@ -381,6 +382,9 @@ describe("users and profiles", () => {
       {
         id,
         workspace: west,
+        coaching: false,
+        teamStats: true,
+        activity: true,
         access: {
           calls: { level: "own", teamLeadIds: [lead] },
           coaching: { level: "something-new", teamLeadIds: [] },

@@ -78,8 +78,15 @@ export interface GongUser {
   [field: string]: unknown;
 }
 
-/** A permission profile's access settings; profileUsers says who has it. */
-export type GongProfile = Omit<Profile, "userIds">;
+/**
+ * A permission profile's access settings, and the switches, as Gong sends them, for the pages those
+ * settings are for. profileUsers says who has it.
+ */
+export type GongProfile = Omit<Profile, "userIds"> & {
+  coaching?: unknown;
+  teamStats?: unknown;
+  activity?: unknown;
+};
 
 export interface GongCall {
   metaData: {
@@ -225,6 +232,9 @@ export class GongClient {
     return items.map((profile) => ({
       id: profile.id,
       workspace,
+      coaching: profile.coaching,
+      teamStats: profile.teamStats,
+      activity: profile.activity,
       access: {
         calls: accessOf(profile.callsAccess),
         coaching: accessOf(profile.coachingAccess),
