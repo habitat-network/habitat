@@ -167,6 +167,8 @@ const REFRESH_LEAST = 25;
 const REFRESH_AT = "((rowid * 53399 % 86400) * 1000)";
 /** Keys in one JSON parameter: under 2 MB. */
 const KEYS_PART = 10_000;
+/** So long after Gong refused scorecards up to a day to come, they are asked for so again. */
+const TO_TODAY_MS = 30 * DAY;
 /** A change of readers takes pear a few minutes; longer, something is wrong. */
 const STALE_LONG_MS = 15 * MINUTE;
 
@@ -733,28 +735,31 @@ export class GongStore {
   }
 
   /** Scorecards of the calls that started in the range, less those the pass saw. */
-  unseenScorecards(pass: string, range: Range, limit: number): { id: string; call: string }[] {
-    return this.sql.exec<{ id: string; call: string }>(
-      `SELECT DISTINCT id, parent AS call FROM gong_locations l
-       WHERE collection = ?
-         AND parent IN (SELECT id FROM gong_calls WHERE started >= ? AND started < ?)
-         AND NOT EXISTS (SELECT 1 FROM gong_seen s WHERE s.pass = ? AND s.id = l.id)
-       ORDER BY id LIMIT ?`,
-      SCORECARD,
-      msOf(range.from),
-      msOf(range.to),
-      pass,
-      limit,
-    );
+  unseenScorecards(pass: string, range: Range, limit: number): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT id FROM gong_locations l
+         WHERE collection = ?
+           AND parent IN (SELECT id FROM gong_calls WHERE started >= ? AND started < ?)
+           AND NOT EXISTS (SELECT 1 FROM gong_seen s WHERE s.pass = ? AND s.id = l.id)
+         ORDER BY id LIMIT ?`,
+        SCORECARD,
+        msOf(range.from),
+        msOf(range.to),
+        pass,
+        limit,
+      )
+      .map((r) => r.id);
   }
 
-  /** Whether Gong refused to list scorecards up to a day to come. */
+  /** Whether Gong lately refused to list scorecards up to a day to come. */
   scorecardsToToday(): boolean {
-    return this.counter("scorecardsToToday") !== undefined;
+    const refusedAt = this.counter("scorecardsToTodayAt");
+    return refusedAt !== undefined && this.now() < refusedAt + TO_TODAY_MS;
   }
 
   setScorecardsToToday(): void {
-    this.setCounter("scorecardsToToday", 1);
+    this.setCounter("scorecardsToTodayAt", this.now());
   }
 
   idsIn(key: string, collection: string): string[] {

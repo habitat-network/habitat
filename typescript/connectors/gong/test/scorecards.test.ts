@@ -471,7 +471,7 @@ describe("the sweep", () => {
     },
   );
 
-  it("has one back at once that it missed as the pages shifted", async () => {
+  it("has one back in the next round that it missed as the pages shifted", async () => {
     const t = await paged();
     let shifted = false;
     t.onRequest((path, body) => {
@@ -480,13 +480,11 @@ describe("the sweep", () => {
       // The first page had it, so the third is on none now.
       t.gong.scorecards.shift();
     });
-    let missed = false;
-    t.onPoint((when, what) => {
-      if (when === "after" && what === "deleted") missed ||= !t.held().includes(t.ids[3]!);
-    });
     await t.run(scorecardsPass);
-    expect(missed).toBe(true);
-    expect(t.held()).toEqual(t.left);
+    expect(t.held()).toEqual(t.left.filter((id) => id !== t.ids[3]));
+    // No day was listed again for it.
+    expect(t.listed().filter((q) => q.startsWith(WINDOW))).toEqual([WINDOW, `${WINDOW} +`]);
+    expect(t.store.owedDays()).toEqual([]);
     await t.nextDay();
     expect(t.held()).toEqual(t.left.slice(1));
   });
@@ -507,10 +505,6 @@ describe("the sweep", () => {
       "call 12-03 12-12",
       "call 12-03 12-12 +",
       "call 12-03 12-12 +",
-      // The day of the one that was not in it, once more.
-      "call 12-09 12-12",
-      "call 12-09 12-12 +",
-      "call 12-09 12-12 +",
       "call 11-29 12-05",
     ]);
     expect(t.held()).toEqual(t.left);
@@ -593,6 +587,28 @@ describe("a Gong that refuses days to come", () => {
     await t.nextDay();
     expect(t.held()).toEqual([fresh]);
     expect(t.refused()).toBe(1);
+  });
+
+  it("is asked for days to come again after 30 days, in case it takes them now", async () => {
+    const t = await strict();
+    t.call({ started: ago(1) });
+    await t.run(recentPass, scorecardsPass);
+    expect(t.refused()).toBe(1);
+    t.wait(29 * DAY);
+    await t.run(scorecardsPass);
+    expect(t.refused()).toBe(1);
+    t.wait(DAY);
+    await t.run(scorecardsPass);
+    // Refused still: left for 30 days more.
+    expect(t.refused()).toBe(2);
+    await t.nextDay();
+    expect(t.refused()).toBe(2);
+    t.gong.refusesFutureScorecards = false;
+    t.wait(30 * DAY);
+    t.listed();
+    await t.run(scorecardsPass);
+    // It is the 19th: not only up to its today any more.
+    expect(t.listed()[0]).toBe("review 02-12 02-21");
   });
 
   it("is asked for a day that is over when all calls are of one that is not", async () => {

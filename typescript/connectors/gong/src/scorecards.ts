@@ -157,7 +157,8 @@ function doneTo({ to }: Range, until: string): string {
  * Asks for the listing's next page. refused: it can't be had, if not by another listing.
  *
  * Gong refuses statistics up to a day to come, and does not say whether it does scorecards. Should
- * it, the store remembers that, and they are asked for up to the earliest today of any time zone.
+ * it, the store remembers that for a month, and they are asked for up to the earliest today of any
+ * time zone.
  */
 async function ask(
   { client, store, now }: PassRun,
@@ -214,10 +215,9 @@ async function sweep(run: PassRun, at: At, today: string): Promise<Step> {
     const range = { from, to: doneTo(window, window.until!) };
     const gone = await store.unseenScorecards(NAME, range, UNSEEN);
     if (gone.length === 0) return save(after());
-    // While one listing gave its pages, some may have moved from one not read yet to one that was:
-    // so the days are listed once more, and those that are there after all come back at once.
-    if (pages > 1) await store.oweDays(gone.map((card) => card.call), 0);
-    await removeAll(ctx, store, SCORECARD, gone.map((card) => card.id));
+    // While the listing gave its pages, one may have moved from a page not read yet to one that was.
+    // It is still in Gong, and comes back in the next round.
+    await removeAll(ctx, store, SCORECARD, gone);
     return save(state);
   }
   if (run.left <= RESERVE) return { done: true, next: at };
