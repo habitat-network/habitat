@@ -75,6 +75,7 @@ const credentialFailure = (
   return new CredentialError({
     space,
     reason,
+    error: failure.error,
     message: `${failure.error}: ${failure.message}`,
   });
 };
