@@ -708,7 +708,8 @@ func signOut(b *testBrowser, returnPath string, did syntax.DID) landing {
 }
 
 // requireSignedOut checks res ended every sign-in of the browser that was
-// browser with session cookie session.
+// browser with session cookie session. The browser keeps its ID, so that what
+// it started can still say where to go.
 func (f *sessionFixture) requireSignedOut(
 	t *testing.T, b *testBrowser, res landing, browser BrowserID, session string,
 ) {
@@ -718,7 +719,7 @@ func (f *sessionFixture) requireSignedOut(
 	require.NotNil(t, hint)
 	require.Negative(t, hint.MaxAge)
 	require.Empty(t, f.probe(t, b))
-	require.NotEqual(t, browser, f.browser)
+	require.Equal(t, browser, f.browser)
 	require.Empty(t, signedInDIDs(t, f.o.storage, browser, f.now))
 }
 

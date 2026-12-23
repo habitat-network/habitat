@@ -31,8 +31,9 @@ const (
 // Any other org is one pear has never heard of.
 type pageGroups struct {
 	fakeGroups
-	members  map[syntax.DID]bool
-	aboutErr error
+	members   map[syntax.DID]bool
+	aboutErr  error
+	manageErr error
 }
 
 func (g pageGroups) IsMember(_ context.Context, org, actor syntax.DID) (bool, error) {
@@ -47,7 +48,7 @@ func (g pageGroups) AllowsCredential(
 	_ context.Context, org, actor syntax.DID, _, _ string, action scope.CredentialAction,
 ) (bool, error) {
 	manage, ok := g.members[actor]
-	return org == testGroup && ok && (manage || action != scope.CredentialManage), nil
+	return org == testGroup && ok && (manage || action != scope.CredentialManage), g.manageErr
 }
 
 func (g pageGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
@@ -771,6 +772,86 @@ func TestConnectPageCallbackStarterSignedOut(t *testing.T) {
 
 	f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
 	require.Empty(t, f.creds.st.completes)
+}
+
+func TestConnectPageCallbackSoleStarterSignedOut(t *testing.T) {
+	for name, did := range map[string]string{"one": didA.String(), "everyone": ""} {
+		t.Run(name, func(t *testing.T) {
+			f := newConnectFixture(t)
+			b := f.signedIn(t, didA)
+			f.startRedirect(t, b, f.slackReturning())
+			b.post(sessionSignOutPath, url.Values{"did": {did}, "return": {"/"}})
+			require.Empty(t, f.probe(t, b))
+
+			f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
+			require.Empty(t, f.creds.st.completes)
+		})
+	}
+}
+
+func TestConnectPageCallbackRechecksPermission(t *testing.T) {
+	for name, tc := range map[string]struct {
+		owner  string
+		change func(*connectFixture)
+		code   returnCode
+	}{
+		"lost manage": {"org", func(f *connectFixture) { f.groups.members[didA] = false }, returnDenied},
+		"left org":    {"org", func(f *connectFixture) { delete(f.groups.members, didA) }, returnDenied},
+		"left org, own connection": {
+			"member", func(f *connectFixture) { delete(f.groups.members, didA) }, returnDenied,
+		},
+		"manage unknown": {
+			"org",
+			func(f *connectFixture) { f.groups.manageErr = errors.New("policy store is down") },
+			returnFailed,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConnectFixture(t)
+			b := f.signedIn(t, didA)
+			f.startRedirect(t, b, f.slackReturning()+"&owner="+tc.owner)
+			tc.change(f)
+			f.use()
+
+			f.requireSentBack(t, b.step(vendorCallback), errorCode(tc.code))
+			require.Empty(t, f.creds.st.completes)
+		})
+	}
+}
+
+func TestConnectPageCallbackDeniedWithoutReturn(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, link())
+	f.groups.members[didA] = false
+	f.use()
+
+	requireError(b, vendorCallback, http.StatusBadRequest, msgConnectDenied)
+	require.Empty(t, f.creds.st.completes)
+}
+
+func TestConnectPageRedirectNameTaken(t *testing.T) {
+	f := newConnectFixture(t)
+	taken := conn(testGroup, "c1", string(openaiID))
+	taken.Name = "work"
+	f.creds.conns = []credentials.Connection{taken}
+	f.creds.st.startURL = slackAuthURL
+	f.use()
+	b := f.signedIn(t, didA)
+
+	posted := b.inertiaPostJSON(f.slackReturning(), connectPageForm{Name: "work"})
+
+	back := requireRedirect(t, posted)
+	require.Equal(t,
+		connectPagePath+"?"+linkQuery(t, f.slackReturning(), didA), back.RequestURI())
+	b.visit(back.String()).
+		AssertInertia("connections/connect").
+		AssertProp("error", msgNameTaken).
+		AssertProp("name", "work")
+	require.Empty(t, f.creds.st.starts)
+
+	// Names are the owner's: the org's don't take up a member's own.
+	f.startRedirect(t, b, link("owner", "member"))
 }
 
 func TestConnectPageCallbackReload(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.laravel.com/inertia"
@@ -138,6 +139,15 @@ func (o *OAuthServer) memberOrg(
 	return org, nil
 }
 
+// mayManage reports whether person may manage org's own connections of
+// provider.
+func (o *OAuthServer) mayManage(
+	ctx context.Context, org, person syntax.DID, provider credentials.ProviderID,
+) (bool, error) {
+	return o.groups.AllowsCredential(
+		ctx, org, person, string(provider), "", scope.CredentialManage)
+}
+
 // requireOwner refuses unless the person may connect for the owner the link
 // names. Any member may connect their own account.
 func (o *OAuthServer) requireOwner(ctx context.Context, t connectTarget) *web.Response {
@@ -145,8 +155,7 @@ func (o *OAuthServer) requireOwner(ctx context.Context, t connectTarget) *web.Re
 	case ownerMember:
 		return nil
 	case ownerOrg:
-		manage, err := o.groups.AllowsCredential(
-			ctx, t.Org, t.Person, string(t.Provider.ID), "", scope.CredentialManage)
+		manage, err := o.mayManage(ctx, t.Org, t.Person, t.Provider.ID)
 		if err != nil {
 			return web.Abortf(http.StatusInternalServerError, "failed to check manage: %w", err)
 		}
@@ -324,6 +333,18 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 	}
 	switch t.Option.Kind {
 	case credentials.ConnectRedirect:
+		// The store finds a taken name only when the vendor returns, too late
+		// to pick another, so it is looked for first.
+		if t.Reconnect == "" {
+			taken, err := o.nameTaken(r.Context(), t.Org, t.member(), in.Name)
+			if err != nil {
+				return web.Abortf(
+					http.StatusInternalServerError, "failed to list connections: %w", err)
+			}
+			if taken {
+				return o.connectPageFailed(r, t, page, form, credentials.ErrNameTaken)
+			}
+		}
 		return o.startPageRedirect(r, t, in, form.Values)
 	case credentials.ConnectForm:
 	default:
@@ -334,6 +355,20 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 		return o.connectPageFailed(r, t, page, form, err)
 	}
 	return o.finish(t.ReturnTo, conn, "")
+}
+
+// nameTaken reports whether one of member's connections in org is called
+// name; member "" means the org's own.
+func (o *OAuthServer) nameTaken(
+	ctx context.Context, org, member syntax.DID, name string,
+) (bool, error) {
+	conns, err := o.credentials.ListConnections(ctx, org, member)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(conns, func(c credentials.Connection) bool {
+		return c.Name == name
+	}), nil
 }
 
 // startPageRedirect sends the member to the provider to connect what t asks
@@ -380,7 +415,7 @@ func (o *OAuthServer) connectPageCallback(
 		}
 		return donePage(msgConnected)
 	}
-	conn, code := o.completePageConnection(r, page.Person, state)
+	conn, code := o.completePageConnection(r, credentials.ProviderID(flow.Provider), *page, state)
 	// finishURL is "" when the visit ends on a page of pear's.
 	result := finishURL(page.ReturnTo, conn.ID, conn.Provider, code)
 	if err := o.flows.setCredentialResult(r.Context(), browser, state, result); err != nil {
@@ -390,12 +425,14 @@ func (o *OAuthServer) connectPageCallback(
 	return o.finish(page.ReturnTo, conn, code)
 }
 
-// completePageConnection completes, for person, the connection the provider's
-// redirect r is for. A non-empty code says why there is none.
+// completePageConnection completes the connection of provider that the
+// provider's redirect r is for, as the person who started page. A non-empty
+// code says why there is none.
 func (o *OAuthServer) completePageConnection(
-	r *web.Request, person syntax.DID, state string,
+	r *web.Request, provider credentials.ProviderID, page pageFlow, state string,
 ) (credentials.Connection, returnCode) {
 	ctx := r.Context()
+	person := page.Person
 	signedIn, err := o.isSignedIn(r, person)
 	if err != nil {
 		slog.WarnContext(ctx, "check sign-in for connect callback", "error", err)
@@ -411,6 +448,10 @@ func (o *OAuthServer) completePageConnection(
 		}
 		return credentials.Connection{}, returnFailed
 	}
+	// The person may have lost the right since they left for the provider.
+	if code := o.stillMayConnect(ctx, provider, page); code != "" {
+		return credentials.Connection{}, code
+	}
 	conn, err := o.credentials.CompleteConnection(ctx, person, state, query)
 	if err != nil {
 		// The error may quote the callback, whose code is a secret.
@@ -419,6 +460,26 @@ func (o *OAuthServer) completePageConnection(
 		return credentials.Connection{}, returnFailed
 	}
 	return conn, ""
+}
+
+// stillMayConnect runs the page's membership and role checks again for a
+// connection of provider started as page says. A non-empty code refuses.
+func (o *OAuthServer) stillMayConnect(
+	ctx context.Context, provider credentials.ProviderID, page pageFlow,
+) returnCode {
+	allowed, err := o.groups.IsMember(ctx, page.Org, page.Person)
+	if err == nil && allowed && page.Owner == ownerOrg {
+		allowed, err = o.mayManage(ctx, page.Org, page.Person, provider)
+	}
+	switch {
+	case err != nil:
+		slog.WarnContext(ctx, "recheck permission for connect callback",
+			"org", page.Org, "error", err)
+		return returnFailed
+	case !allowed:
+		return returnDenied
+	}
+	return ""
 }
 
 // connectPageFailed sends the member back to page with what went wrong and

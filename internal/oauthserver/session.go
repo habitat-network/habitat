@@ -299,7 +299,7 @@ type signOutForm struct {
 }
 
 // sessionSignOut ends one person's sign-in to this browser, or everyone's.
-// Ending the last one ends the session.
+// Ending the last one ends the session, though the browser keeps its ID.
 func (o *OAuthServer) sessionSignOut(r *web.Request) *web.Response {
 	ctx := r.Context()
 	browser, err := browserOf(r)
@@ -333,7 +333,11 @@ func (o *OAuthServer) sessionSignOut(r *web.Request) *web.Response {
 		o.metrics.sessionSignOut(ctx)
 	}
 	if everyone {
+		// Invalidate, then put back only the browser ID: nothing else of the
+		// session outlives the sign-ins, and a flow this browser started, such
+		// as a connection at a vendor, can still say where to go.
 		r.Session().Invalidate()
+		r.Session().Put(browserKey, browser)
 		return res.WithCookie(o.loginHint.clear())
 	}
 	if remembered, ok := o.loginHint.read(r.Request); ok && remembered.DID == did {
