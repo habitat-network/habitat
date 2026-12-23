@@ -9,6 +9,10 @@
 // Some faults last for days: a connection that is told to wait or fails, one to another org too, an
 // outage of pear, and ticks that do not come.
 //
+// The ticks are the schedule's: whole ones, that may make a few calls only, or have a few seconds, or
+// find that the org has used its calls, and so stop anywhere; the cron's, or one that another tick
+// queued, which may come late, twice, or never; and sometimes two at once.
+//
 // Beside what World checks: a member loses a record only if Salesforce no longer shows it to them,
 // or their connection or its view ended, or did not answer when it was asked about the record, but
 // others did; an edit that a poll saw is soon read by everyone whom Salesforce shows it and whose
@@ -22,6 +26,7 @@ import { expect, it } from "vitest";
 import { ConnectionUnavailable, PearError } from "@habitat-network/connector-sdk";
 
 import { bits } from "../src/bits.ts";
+import type { SalesforceBody } from "../src/handlers.ts";
 import {
   checkStep,
   pollStep,
@@ -34,7 +39,7 @@ import "./quiet.ts";
 import { did } from "./bed.ts";
 import { SalesforceClient } from "../src/source.ts";
 import { FakeSalesforce } from "../src/testing/fake-salesforce.ts";
-import { HIDEABLE, lateKey, NAMES, namesOf, OPP, versionOf, World } from "./world.ts";
+import { HIDEABLE, lateKey, NAMES, namesOf, OPP, random, versionOf, World } from "./world.ts";
 
 // More of them: BLOCKS=60 SEEDS=10 npx vitest run test/rounds-random
 const BLOCKS = Number(process.env.BLOCKS ?? 3);
@@ -85,11 +90,17 @@ class Rounds extends World {
   private swing?: { field: string; shown: boolean };
   /** What polls found, as "<record> <stamp>". */
   private readonly polled = new Set<string>();
+  /** For what the ticks may do: apart from r, so that a seed that found something stays the same. */
+  private readonly s: ReturnType<typeof random>;
+  /** Ticks that stopped as they had made their calls. */
+  static cut = 0;
   /** Edits that a poll saw, and of which it was checked who reads them. */
   static followed = 0;
 
-  constructor(seed: number) {
+  /** With `small`, most ticks have less than they want. */
+  constructor(seed: number, private readonly small = true) {
     super(seed, true);
+    this.s = random(seed + 1_000_000);
     const { bed, r } = this;
     bed.sf.pageSize = 1 + r.below(3);
     if (r.chance(0.3)) {
@@ -455,10 +466,49 @@ class Rounds extends World {
     });
   }
 
-  private async ownTick(): Promise<void> {
+  private async ownTick(body: SalesforceBody = { t: "tick" }): Promise<void> {
     const ctx = this.bed.hooked(this.bed.h.context("content"));
-    await this.bed.connector.handleContent(ctx, { t: "tick" });
+    await this.bed.connector.handleContent(ctx, body);
   }
+
+  /** What the next ticks may do; without `small` as much as the connector lets them. */
+  private setLimits(small: boolean): void {
+    const { s } = this;
+    const { limits, sf } = this.bed;
+    const isSome = small && s.chance(0.8);
+    limits.calls = isSome ? 1 + s.below(12) : undefined;
+    limits.ms = isSome ? s.pick([undefined, 1000, 60_000]) : undefined;
+    limits.batch = isSome ? 1 + s.below(3) : undefined;
+    sf.usage.limit = isSome ? s.pick([100_000, 5000, 1000]) : 100_000;
+    sf.usage.used = isSome ? s.below(sf.usage.limit) : 0;
+  }
+
+  /** The cron's tick, or one of those that ticks queued, or two at once. */
+  private async someTicks(at: string): Promise<void> {
+    const { bed, s } = this;
+    this.setLimits(this.small);
+    const queue = bed.h.queues.content;
+    const next = (): SalesforceBody => {
+      if (queue.length === 0 || s.chance(0.4)) {
+        return s.chance(0.2) ? { t: "tick", due: true } : { t: "tick" };
+      }
+      const i = s.below(queue.length);
+      const { body } = queue[i]!;
+      // Queues deliver at least once.
+      if (s.chance(0.8)) queue.splice(i, 1);
+      return body as SalesforceBody;
+    };
+    const from = bed.sf.requests.length;
+    const isTwo = this.small && s.chance(0.15);
+    const ticks = Array.from({ length: isTwo ? 2 : 1 }, () => this.ownTick(next()));
+    const ends = await Promise.allSettled(ticks);
+    const made = bed.sf.requests.length - from;
+    const most = (bed.limits.calls ?? 150) * ticks.length;
+    if (made > most) this.wrong ??= `${at}: ${made} calls in ticks that may make ${most}`;
+    if (made === most) Rounds.cut++;
+    for (const end of ends) if (end.status === "rejected") throw end.reason;
+  }
+  private wrong?: string;
 
   private async tick(run: Run, steps: number): Promise<void> {
     const { bed, r } = this;
@@ -526,10 +576,13 @@ class Rounds extends World {
     this.visible = new Map(viewers.map((slot) => [slot, this.seenBy(slot)]));
     const isOwn = !this.swing?.shown && r.chance(0.7);
     const work = isOwn
-      ? () => this.ownTick()
+      ? () => this.someTicks(at)
       : () => this.tick(this.limitedRun(), 1 + r.below(16));
-    const ok = await this.risk(work, at);
-    if (isOwn) this.checkPause(at);
+    let crashed = false;
+    const ok = await this.risk(() => work().finally(() => (crashed = bed.dead)), at);
+    if (this.wrong) throw new Error(this.wrong);
+    // An answer that came right before a crash was heard by us, but not by the store.
+    if (isOwn && !crashed) this.checkPause(at);
     if (ok) await this.rest(at);
     this.checkNothingTaken(before, viewers, at);
     if (ok) this.checkAge(at);
@@ -555,7 +608,9 @@ class Rounds extends World {
   private checkPause(at: string): void {
     if (!this.bed.store.progress.paused().includes("limit")) return;
     const known = new Set(
-      this.bed.sql.exec<{ slot: number }>("SELECT slot FROM sf_links WHERE known = 1").map((l) => l.slot),
+      this.bed.sql
+        .exec<{ slot: number }>("SELECT slot FROM sf_links WHERE known = 1")
+        .map((l) => l.slot),
     );
     for (const { slot, counts } of this.bed.store.connections()) {
       if (!counts || !known.has(slot) || this.waits.has(this.nameOf(slot))) continue;
@@ -581,6 +636,8 @@ class Rounds extends World {
     const { bed, r } = this;
     this.sick = this.refusing = this.bad = undefined;
     this.isBusy = false;
+    this.setLimits(false);
+    bed.h.queues.content.length = 0;
     this.arm();
     (bed.sf as unknown as { faults: unknown[] }).faults.length = 0;
     bed.signedOut.clear();
@@ -692,11 +749,12 @@ it.each(Array.from({ length: BLOCKS }, (_, i) => i))(
   async (block) => {
     const seeds = Array.from({ length: SEEDS }, (_, i) => FIRST + block * SEEDS + i);
     for (const seed of block === 0 ? [...FOUND, ...seeds] : seeds) {
-      const world = new Rounds(seed);
+      const world = new Rounds(seed, !FOUND.includes(seed));
       for (let n = 0; n < STEPS; n++) await world.step(`seed ${seed}, step ${n}`);
       await world.quiet(`seed ${seed}`);
       world.checkAll(`seed ${seed}`);
     }
     expect(Rounds.followed).toBeGreaterThan(0);
+    expect(Rounds.cut).toBeGreaterThan(0);
   },
 );

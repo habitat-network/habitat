@@ -193,7 +193,8 @@ describe("the whole org", () => {
         const failed = await days(bed, 72 * HOUR, () => {
           expect(reads(bed, last!, ids)).toEqual([0, 1, 2, 3, 4, 5]);
         });
-        expect(failed).toBeGreaterThan(0);
+        // The next tick of the cron asks again, not one more of each that found nobody to ask.
+        expect(failed).toBe(0);
         expect(bed.store.progress.paused()).toEqual(["limit"]);
         bed.trouble.clear();
         await days(bed, 3 * HOUR);
@@ -235,6 +236,25 @@ describe("the whole org", () => {
       await bed.tick(QUARTER);
       expect(bed.store.progress.paused()).toEqual([]);
     }
+  });
+
+  it("does not stand still once a poll is answered, though the object is refused", async () => {
+    const bed = setup("anna", "ben");
+    records(bed, 2, "anna", "ben");
+    await bed.tick();
+    for (const n of ["anna", "ben"]) bed.trouble.set(n, { ...LIMIT, match: /composite/ });
+    await bed.tick(HOUR);
+    expect(bed.store.progress.paused()).toEqual(["limit"]);
+    bed.trouble.clear();
+    for (const n of ["anna", "ben"]) {
+      const refused = [{ errorCode: "INVALID_TYPE", message: "by the test" }];
+      bed.sf.failNext(bed.user(n), /ORDER BY SystemModstamp/, 400, refused);
+    }
+    // No other question comes after that.
+    bed.limits.calls = 1;
+    bed.clock += QUARTER;
+    await bed.connector.handleContent(bed.hooked(bed.h.context("content")), { t: "tick" });
+    expect(bed.store.progress.paused()).toEqual([]);
   });
 
   it("does not stand still for one who waits while another answers now and then", async () => {

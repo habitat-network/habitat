@@ -1962,6 +1962,25 @@ describe("object records", () => {
   });
 });
 
+describe("a placement that is cut short while no calls are left", () => {
+  it("is gone on with, so that records everyone lost are deleted", async () => {
+    const bed = await setup("anna", "ben");
+    const ids = [1, 2, 3, 4].map((n) => bed.record(OPP, { Amount: n }, "anna", "ben"));
+    await settle(bed);
+    for (const id of ids.slice(0, 2)) for (const name of ["anna", "ben"]) bed.share(id, name, false);
+    await bed.listAll(OPP);
+    const bens = () => ids.filter((id) => bed.reads("ben", id).length > 0);
+    const more = () => false;
+    expect(await placeObject(bed.run({ more, until: bed.clock - 1 }), OPP, "changed")).toBe(false);
+    await bed.drain();
+    // Its time was over before it came to them.
+    expect(bens()).toEqual(ids);
+    await placeObject(bed.run({ more }), OPP, "changed");
+    await bed.drain();
+    expect(bens()).toEqual(ids.slice(2));
+  });
+});
+
 describe("an object no longer chosen", () => {
   it("is removed, spaces and all, and no other object", async () => {
     const bed = await setup("anna");
@@ -2159,10 +2178,13 @@ describe("the handlers", () => {
     bed.sf.requests.length = 0;
     bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain(1);
-    expect(bed.h.failures).toMatchObject([{ error: { name: "RateLimited" } }]);
+    expect(bed.h.failures).toEqual([]);
+    expect(bed.store.progress.paused()).toEqual(["limit"]);
     expect(bed.sf.requests).toHaveLength(1);
     expect([bed.reads("ben", one!), bed.reads("ben", two!)]).toEqual([[], []]);
+    // The cron's next one goes on.
     bed.clock += 15 * 60_000;
+    bed.h.enqueue("content", { t: "tick" });
     await bed.h.drain();
     expect([bed.reads("anna", one!).length, bed.reads("anna", two!).length]).toEqual([1, 1]);
   });

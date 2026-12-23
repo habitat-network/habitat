@@ -78,6 +78,8 @@ async function takePoll(run: Run, { slot, at, objects }: Poll, got: Got): Promis
     for (const { object } of objects) await store.pollFailed(slot, object, reasonOf(got.err));
     return;
   }
+  // Also when it refuses each object.
+  await store.unlimited(slot);
   for (const [i, { object, since }] of objects.entries()) {
     const page = got[i]!;
     if ("rows" in page && (page.done || page.rows.length > 0)) {

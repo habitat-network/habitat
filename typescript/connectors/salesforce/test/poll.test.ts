@@ -206,6 +206,32 @@ describe("a poll", () => {
     expect(ids.map((x) => amounts(bed, "anna", x)[0])).toEqual([0, 1, 2, 3, 4, 5]);
   });
 
+  it("takes the objects by turn, so that long backlogs hold up no other", async () => {
+    const bed = setup("anna");
+    const objects = Array.from({ length: 7 }, (_, i) => `Thing${i}__c`);
+    for (const name of objects) {
+      bed.sf.addObject({ name, fields: [{ name: "Name", type: "string" }] });
+    }
+    bed.store.setObjects(objects);
+    await listed(bed);
+    bed.sf.pageSize = 2;
+    for (const o of objects) {
+      const many = Array.from({ length: o < "Thing5" ? 9 : 1 }, () => ({ Name: "x" }));
+      for (const id of bed.sf.addRecords(o, many)) bed.share(id, "anna");
+    }
+    bed.clock += MINUTE;
+    bed.store.edits.beginPoll();
+    const asked = async () => {
+      const from = bed.sf.requests.length;
+      await pollStep(bed.run());
+      const all = bed.sf.requests.slice(from).flatMap((r) => r.soql.filter(isPoll));
+      return objects.filter((o) => all.some((q) => q.includes(`FROM ${o} `)));
+    };
+    expect(await asked()).toEqual(objects.slice(0, 5));
+    expect(await asked()).toEqual([...objects.slice(0, 3), ...objects.slice(5)]);
+    expect(await asked()).toEqual(objects.slice(0, 5));
+  });
+
   it("goes through the connection that listed the most", async () => {
     const bed = setup("anna", "ben", "cat");
     deals(bed, 2, "anna");

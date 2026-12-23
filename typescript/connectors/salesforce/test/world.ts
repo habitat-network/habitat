@@ -27,7 +27,7 @@ export const HIDEABLE = ["Amount", "Description", "LastViewedDate"];
 const NOT_MIRRORED = ["LastViewedDate", "LastReferencedDate"];
 
 /** mulberry32 */
-function random(seed: number) {
+export function random(seed: number) {
   let a = seed * 7919 + 1;
   const next = () => {
     a = (a + 0x6d2b79f5) | 0;

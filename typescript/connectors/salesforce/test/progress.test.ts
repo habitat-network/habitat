@@ -6,6 +6,7 @@ import { memorySql } from "@habitat-network/connector-testkit";
 import { bits } from "../src/bits.ts";
 import type { Describe, View } from "../src/objects.ts";
 import type { Listed } from "../src/source.ts";
+import type { Pause } from "../src/progress.ts";
 import { callStore } from "../src/store-rpc.ts";
 import { SalesforceStore } from "../src/store.ts";
 
@@ -56,6 +57,123 @@ const see = ({ progress }: World, slot: number, view: View | null, o = OBJ) =>
 const hashOf = (store: SalesforceStore, slot: number) =>
   store.views(OBJ).find((v) => bits.has(v.slots, slot))?.hash;
 
+describe("the clock while the org has used 90% of its calls", () => {
+  const STEP = 5 * 60_000;
+  /** Someone has listed A to its end; B is listed whenever the org lets us. */
+  function reader() {
+    const w = setup(["a"], ["A", "B"]);
+    for (const o of ["A", "B"]) see(w, 0, FULL, o);
+    w.progress.savePage(0, "A", undefined, [rec(1)], true);
+    let steps = 0;
+    /** Ticks for so many hours. */
+    const go = (hours: number, isBusy: boolean, other?: Pause) => {
+      if (isBusy) w.progress.pause("busy");
+      else w.progress.resume("busy");
+      for (const end = steps + (hours * HOUR) / STEP; steps < end; steps++) {
+        // Again each time, as some of what is called here ends it.
+        if (other) w.progress.pause(other);
+        else if (!isBusy) {
+          w.progress.beginRound();
+          see(w, 0, FULL, "B");
+          w.progress.savePage(0, "B", undefined, [rec(1)], true);
+        }
+        w.clock.now += STEP;
+        share(w.store, "a");
+        w.progress.expire();
+      }
+    };
+    const isRead = () => w.store.views("A").length > 0;
+    /** After how many hours of ticks they read A no more. free: by the number of the step. */
+    const lasts = (free: (step: number) => boolean) => {
+      while (isRead() && steps < 2000) go(STEP / HOUR, !free(steps));
+      return +((steps * STEP) / HOUR).toFixed(2);
+    };
+    return { ...w, go, isRead, lasts };
+  }
+
+  it("stands still for a day, however short the times are in which it has not", () => {
+    // A listing lasts 24 hours beside that.
+    expect(reader().lasts(() => false)).toBe(48);
+    // 10 minutes a day give back 10 each time, and 30 minutes twice a day 30.
+    expect(reader().lasts((i) => i % 288 >= 286)).toBe(48.33);
+    expect(reader().lasts((i) => i % 144 >= 138)).toBe(50);
+  });
+
+  it("gets back what it ran, so that half the time makes twice the hours", () => {
+    expect(reader().lasts((i) => i % 24 >= 12)).toBe(48);
+    expect(reader().lasts((i) => i % 288 >= 144)).toBe(48);
+  });
+
+  it("stands still no more than 48 hours in all, and has a day at most to do so", () => {
+    const { go, isRead } = reader();
+    go(24, true);
+    go(23, false);
+    go(23, true);
+    expect(isRead()).toBe(true);
+    go(1, true);
+    expect(isRead()).toBe(false);
+    // What it ran before is not saved up.
+    const early = reader();
+    early.go(20, false);
+    early.go(27.9, true);
+    expect(early.isRead()).toBe(true);
+    early.go(0.1, true);
+    expect(early.isRead()).toBe(false);
+  });
+
+  it("gets nothing back for what it ran while the org had", () => {
+    const { go, isRead, progress } = reader();
+    go(34, true);
+    progress.resume("busy");
+    go(13.9, true);
+    expect(isRead()).toBe(true);
+    go(0.1, true);
+    expect(isRead()).toBe(false);
+  });
+
+  it("gets nothing back when another org is chosen", () => {
+    const { go, sql, store } = reader();
+    go(10, true);
+    const used = () => sql.exec("SELECT stood FROM sf_clock")[0];
+    store.setOrg("00D000000000009AAA");
+    expect(used()).toEqual({ stood: 10 * HOUR });
+  });
+
+  it("neither uses nor gets back any of the day in another pause", () => {
+    for (const reason of ["limit", "pear", "notAuthorized"] as const) {
+      const { go, isRead, progress } = reader();
+      go(10, true);
+      go(30, true, reason);
+      go(30, false, reason);
+      progress.resume(reason);
+      go(37.9, true);
+      expect(isRead(), reason).toBe(true);
+      go(0.1, true);
+      expect(isRead(), reason).toBe(false);
+    }
+  });
+
+  it("goes on from there when the real clock goes back, or no tick comes for long", () => {
+    for (const ms of [-100 * HOUR, 0]) {
+      const { go, isRead, clock } = reader();
+      go(10, true);
+      clock.now += ms;
+      go(37.9, true);
+      expect(isRead()).toBe(true);
+      go(0.1, true);
+      expect(isRead()).toBe(false);
+    }
+    // Of an outage an hour counts.
+    const { go, isRead, clock } = reader();
+    go(10, true);
+    clock.now += 100 * HOUR;
+    go(36.9, true);
+    expect(isRead()).toBe(true);
+    go(0.2, true);
+    expect(isRead()).toBe(false);
+  });
+});
+
 describe("whose turn it is", () => {
   it("describes everything first, then lists, at most five objects a call", () => {
     const objects = ["A", "B", "C", "D", "E", "F"];
@@ -67,6 +185,42 @@ describe("whose turn it is", () => {
     expect(w.progress.nextTurns(4)).toEqual([
       { slot: 0, list: ["A", "B", "C", "D", "E"].map((object) => ({ object })) },
     ]);
+  });
+
+  it("lists first what is about to grow too old, and by whom", () => {
+    const w = setup(["a", "b"], ["A", "B", "C"]);
+    const round = () => {
+      w.progress.beginRound();
+      for (const slot of [0, 1]) for (const o of ["A", "B", "C"]) see(w, slot, FULL, o);
+    };
+    const list = (slot: number, ...objects: string[]) => {
+      for (const o of objects) w.progress.savePage(slot, o, undefined, [rec(1)], true);
+    };
+    round();
+    list(1, "B");
+    w.pass(HOUR);
+    list(1, "C");
+    w.pass(9 * HOUR);
+    list(0, "A", "B", "C");
+    list(1, "A");
+    w.pass(9 * HOUR);
+    round();
+    const late = { slot: 1, list: ["B", "C", "A"].map((object) => ({ object })) };
+    // Whoever's turn it is.
+    for (const _ of [1, 2]) expect(w.progress.nextTurns(1)).toEqual([late]);
+  });
+
+  it("lists first what is begun, but before that what takes as long as all the rest", () => {
+    const objects = ["A", "B", "C", "D", "E", "F", "G"];
+    const listed = (counts: Record<string, number>) => {
+      const w = setup(["a"], objects);
+      w.store.schedule.saveCounts({ ...Object.fromEntries(objects.map((o) => [o, 10])), ...counts });
+      for (const o of objects) see(w, 0, FULL, o);
+      w.progress.savePage(0, "F", undefined, [rec(1)], false);
+      return w.progress.nextTurns(1).flatMap((t) => ("list" in t ? t.list : [])).map((l) => l.object);
+    };
+    expect(listed({})).toEqual(["F", "A", "B", "C", "D"]);
+    expect(listed({ G: 20 })).toEqual(["G", "F", "A", "B", "C"]);
   });
 
   it("goes round the connections, some at a time", () => {

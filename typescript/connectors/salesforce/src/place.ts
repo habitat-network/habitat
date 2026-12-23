@@ -1086,16 +1086,27 @@ class Placement {
  * a later step, not at once: it may wait for readers to be applied. Throws, once everything else is
  * done, when pear refused something, a limit was reached, or no connection may be used.
  *
+ * With "changed", an object that nothing changed of since it was gone through is left alone.
+ *
  * What people lose is taken from them whatever more() says, as that needs no call to Salesforce;
  * only the run's time bounds it.
  */
 export async function placeObject(run: Run, object: string, only?: "changed"): Promise<boolean> {
+  const { store } = run;
+  if (only === "changed") {
+    const left = await store.passed(object);
+    if (left === "nothing") return true;
+    if (left === "calls" && !run.more()) return false;
+  }
   const errors: unknown[] = [];
   let done: boolean | "again" = "again";
   for (let pass = 0; done === "again" && pass < MAX_PASSES; pass++) {
-    const full = await run.store.beginPlacing(object, only !== "changed");
+    const full = await store.beginPlacing(object, only !== "changed");
+    await store.beginPass(object);
     done = await new Placement(run, object, errors).carryOut(full);
   }
   if (errors.length > 0) throw errors[0];
+  if (done === true) await store.endPass(object, "nothing");
+  else if (!done && !run.more() && !isOver(run)) await store.endPass(object, "calls");
   return done === true;
 }
