@@ -68,7 +68,8 @@ func (s *store) putAccount(
 	})
 }
 
-// listAccounts returns browser's unexpired rows, newest AuthenticatedAt first.
+// listAccounts returns browser's unexpired rows, newest AuthenticatedAt first,
+// and no more than maxSignedIn: racing sign-ins can leave one over.
 func (s *store) listAccounts(
 	ctx context.Context, browser BrowserID, now time.Time,
 ) ([]browserAccount, error) {
@@ -76,6 +77,7 @@ func (s *store) listAccounts(
 	if err := s.db.WithContext(ctx).
 		Where("browser_id = ? AND expires_at > ?", browser, now.UTC()).
 		Order("authenticated_at DESC").
+		Limit(maxSignedIn).
 		Find(&accounts).Error; err != nil {
 		return nil, fmt.Errorf("list accounts: %w", err)
 	}

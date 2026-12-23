@@ -26,7 +26,7 @@
 - A bad `return_to` is never an error and never followed.
 - Error pages for a non-member and for an unknown org are byte-identical in message: `msgNoSuchOrg = "We couldn't find that organization, or you are not a member of it."`
 - Return codes on `return_to`: `cancelled`, `denied`, `expired`, `failed`. Success adds `connection=<id>` and `provider=<id>`. No message text.
-- Every page the kernel serves sends `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`.
+- Every page the kernel serves sends `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: same-origin`.
 - Every GET changes nothing. Every check on GET runs again on POST.
 - Go conventions in `.claude/rules/go-conventions.md`: typedefs over raw strings, `errors.New` sentinels, no `context.WithValue`, no type assertions, handle or return errors.
 - Go tests use the package's existing `webtest` browser (`testBrowser`, `newBrowserFixture` in `internal/oauthserver/browser_test.go`) and fakes (`fakeGroups`, `fakeCredentials`). Never skip or disable a test.
@@ -35,7 +35,7 @@
 
 ## Review Focus
 
-1. **A tab open on consent when another tab signs in.** The first tab's next POST gets the kernel's "page expired" once, then works after reload, and its flow records are still readable. Test in Task 2 (`TestFlowSurvivesSignInInSecondTab`).
+1. **A tab open on consent when another tab signs in.** The first tab's next POST still works from a browser that sends `Sec-Fetch-Site: same-origin`, for which the kernel skips the CSRF token; without it the POST gets a 403 with `X-Csrf-Error: token-mismatch` once, then works after reload. Its flow records are still readable. Test in Task 2 (`TestFlowSurvivesSignInInSecondTab`).
 2. **`login_hint` that is a handle or email, not a DID.** `pickAccount` must resolve it with `resolveLoginHint` before comparing; an unresolvable hint counts as no hint, not an error. Test in Task 3 (`TestPickAccount`).
 3. **`return_to` with the right origin but userinfo, a fragment, or existing `connection`/`error` query keys.** Userinfo is refused (dropped); the fragment is kept; pear's keys replace any the app sent. Test in Task 5 (`TestValidReturn`).
 4. **Double submit of the connect form.** The second POST of a form provider hits `ErrNameTaken` on the same name and must show the page again with that message, not a 500. Test in Task 7 (`TestConnectPageFormNameTaken`).
@@ -185,7 +185,8 @@ func TestFlowSurvivesSignInSameTab(t *testing.T)
 // authorize request A reaches consent (signIn ran); POST /oauth/consent succeeds.
 func TestFlowSurvivesSignInInSecondTab(t *testing.T)
 // start request A to consent; run a full sign-in for request B in the same
-// client; A's consent POST with its stale CSRF token gets 419; after
+// client; A's consent POST with its stale CSRF token and no
+// Sec-Fetch-Site: same-origin gets 403 (X-Csrf-Error: token-mismatch); after
 // re-visiting A's consent page the POST succeeds.
 func TestSignedInExpiresAfterTwelveHoursEach(t *testing.T)
 // A signs in at t0, B at t0+6h. At t0+12h1s: accounts == [B]; browserOf
@@ -277,7 +278,7 @@ func TestSessionSignInBadReturn(t *testing.T)     // return=//evil.example lands
 func TestSessionSignOut(t *testing.T)             // no did: session cookie changes, accounts empty, the browser's rows deleted, hint cookie cleared (MaxAge<0), browserOf changed
 func TestSessionSignOutOne(t *testing.T)          // did=A of [A,B]: accounts == [B], browserOf unchanged, a consent in progress still completes; hint cookie kept when it names B, cleared when it names A
 func TestSessionSignOutLast(t *testing.T)         // did=A of [A]: same as signing everyone out
-func TestSessionSignOutNeedsCSRF(t *testing.T)    // POST without token → 419
+func TestSessionSignOutNeedsCSRF(t *testing.T)    // POST without token → 403
 ```
 
 - [ ] **Step 2: Run** — FAIL.
@@ -299,9 +300,9 @@ func TestSessionSignOutNeedsCSRF(t *testing.T)    // POST without token → 419
 
 ```go
 func TestEveryPageSendsSecurityHeaders(t *testing.T)
-// a 200 page, a 303 redirect, a web.Abortf 400 and a CSRF 419 each carry
+// a 200 page, a 303 redirect, a web.Abortf 400 and a CSRF 403 each carry
 //   Content-Security-Policy: frame-ancestors 'none'
-//   Referrer-Policy: no-referrer
+//   Referrer-Policy: same-origin
 func TestSessionCookieIsHostPrefixed(t *testing.T)
 // Set-Cookie name is "__Host-pear_session", Path=/, Secure, HttpOnly, no Domain.
 ```
@@ -492,7 +493,7 @@ func TestConnectPageFormErrorKeepsNonSecretValues(t *testing.T)
 // "sk-123" appears in no response body of the whole exchange; non-secret value kept.
 func TestConnectPageFormNameTaken(t *testing.T)           // second identical POST → page again with the name message, 200 not 500
 func TestConnectPageSubmitRechecksManage(t *testing.T)    // hand-built POST, owner=org, no manage → 403, store not called
-func TestConnectPageSubmitNeedsCSRF(t *testing.T)         // 419
+func TestConnectPageSubmitNeedsCSRF(t *testing.T)         // 403
 func TestConnectPageSubmitAnonymous(t *testing.T)         // 303 to sign-in, store not called
 func TestConnectPageSubmitActsAsPagePerson(t *testing.T)  // A and B signed in; page shown for A, then B signs in again (newest); POST → Actor == A
 func TestConnectPageSubmitAfterPersonSignedOut(t *testing.T) // page shown for A; A signs out, B remains; POST → 303 sign-in for A, store not called
@@ -634,7 +635,7 @@ func TestClientPageShowsClientIDNotSecret(t *testing.T)   // body contains the c
 func TestClientPageSave(t *testing.T)                     // PutClient called with App, ClientID, Secrets, Actor == person
 func TestClientPageEmptySecretKeepsStored(t *testing.T)   // NewClient.Secrets empty
 func TestClientPageChangeIDWhileInUse(t *testing.T)       // ErrClientInUse → page again with inUse names
-func TestClientPageSubmitRechecks(t *testing.T)           // hand-built POST without manage → 403; without CSRF → 419
+func TestClientPageSubmitRechecks(t *testing.T)           // hand-built POST without manage → 403; without CSRF → 403
 func TestClientPageNoClientForm(t *testing.T)             // provider without ClientForm → 404
 func TestConnectPageNotSetUpLinksToClientPage(t *testing.T) // only for a member who may use it
 ```

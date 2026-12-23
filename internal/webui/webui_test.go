@@ -299,7 +299,9 @@ func TestNewRequiresSessions(t *testing.T) {
 }
 
 // Every response the Kernel writes for a routed path must refuse framing and
-// send no referrer, including those it builds outside the route's middleware.
+// send no referrer to other sites, including those it builds outside the
+// route's middleware. Pear's own forms need theirs: a validation error
+// redirects back to it.
 func TestEveryPageSendsSecurityHeaders(t *testing.T) {
 	u := newTestUI(t, Options{PublicDir: builtPublicDir(t), Routes: func(rt *routing.Router) {
 		testRoutes(rt)
@@ -330,7 +332,7 @@ func TestEveryPageSendsSecurityHeaders(t *testing.T) {
 
 			require.Equal(t, c.status, res.Code)
 			require.Equal(t, "frame-ancestors 'none'", res.Header().Get("Content-Security-Policy"))
-			require.Equal(t, "no-referrer", res.Header().Get("Referrer-Policy"))
+			require.Equal(t, "same-origin", res.Header().Get("Referrer-Policy"))
 		})
 	}
 }

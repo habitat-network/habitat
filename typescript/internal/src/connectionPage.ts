@@ -11,7 +11,8 @@ export interface ConnectionLink {
   reconnect?: string;
   // Where pear sends the member afterwards. Pear ignores it unless the org
   // already uses this app and it shares an origin with one of the app's
-  // redirect URIs.
+  // redirect URIs. It must also be https (or http on loopback) and have no
+  // userinfo.
   returnTo: string;
 }
 

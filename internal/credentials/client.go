@@ -43,7 +43,8 @@ type NewClient struct {
 	Name     string // "" for a vendor app's one client
 	ClientID string
 	// Secrets are laid over the stored ones on update: a secret that is absent
-	// or empty here keeps its stored value.
+	// or empty here keeps its stored value, but only while ClientID is
+	// unchanged. A new ID drops the stored secrets.
 	Secrets map[string]string
 	Config  Params
 	// Actor is who makes the change, for the audit event.

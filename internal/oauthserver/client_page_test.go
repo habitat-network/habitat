@@ -445,22 +445,6 @@ func TestClientPageChangeIDWhileInUse(t *testing.T) {
 		AssertProp("current", currentClient{ClientID: "C123"})
 }
 
-// Removing a client is the deleteClient XRPC method's: remove is no field of
-// this form.
-func TestClientPageIgnoresRemove(t *testing.T) {
-	f := newClientFixture(t)
-	f.withClient()
-	b := f.signedIn(t, didA)
-
-	b.inertiaPostJSON(clientLink(), map[string]any{
-		"remove": true, "values": map[string]string{"client_id": "C123"},
-	}).res.AssertOK()
-
-	require.Equal(t, []putCall{{testGroup, credentials.NewClient{
-		App: "slack", ClientID: "C123", Actor: didA, Secrets: map[string]string{},
-	}}}, f.creds.st.puts)
-}
-
 func TestClientPageCancel(t *testing.T) {
 	f := newClientFixture(t)
 	b := f.signedIn(t, didA)

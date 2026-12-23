@@ -412,7 +412,8 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 		// The store finds a taken name only when the vendor returns, too late
 		// to pick another, so it is looked for first.
 		if t.Reconnect == "" {
-			// The store refuses this too, but only once the vendor returns.
+			// The store refuses an empty name only once the vendor returns, and
+			// takes a blank one.
 			if strings.TrimSpace(in.Name) == "" {
 				return o.connectPageFailed(r, t, page, form, errNameRequired)
 			}
@@ -536,7 +537,7 @@ func (o *OAuthServer) completePageConnection(
 	if err != nil {
 		// The error may quote the callback, whose code is a secret.
 		slog.WarnContext(ctx, "complete connection from connection page",
-			"error", redact(err.Error(), map[string]string{"code": query.Get("code")}))
+			"error", redact(err.Error(), callbackSecrets(query)))
 		return credentials.Connection{}, returnFailed
 	}
 	return conn, ""
@@ -592,9 +593,9 @@ func (o *OAuthServer) finish(
 	}
 	switch code {
 	case "":
-		return donePage(msgConnected)
+		return donePage("Done", msgConnected)
 	case returnCancelled:
-		return donePage(msgCancelled)
+		return donePage("Cancelled", msgCancelled)
 	case returnDenied:
 		return web.Abortf(http.StatusBadRequest, msgConnectDenied)
 	case returnExpired:
@@ -605,8 +606,10 @@ func (o *OAuthServer) finish(
 }
 
 // donePage says how a visit with no app to return to ended.
-func donePage(message string) *web.Response {
-	return inertia.Render("connections/done", inertia.Props{"message": message})
+func donePage(heading, message string) *web.Response {
+	return inertia.Render("connections/done", inertia.Props{
+		"heading": heading, "message": message,
+	})
 }
 
 // orgName is how a page names org: its display name, else its handle.

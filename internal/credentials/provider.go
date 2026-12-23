@@ -137,7 +137,8 @@ type FormConnector interface {
 }
 
 // ClientForm lets an org enter its own client for the provider's app.
-// Providers sharing an app have equal ClientForms.
+// Providers sharing an app have ClientForms with equal Fields; compare those,
+// since == on a form that holds a slice panics.
 type ClientForm interface {
 	Fields() []Field
 	// Client builds the client from submitted values.

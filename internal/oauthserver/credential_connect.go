@@ -37,6 +37,9 @@ const submitFormPrefix = "credentials: submit form: "
 // the cause is not one the member can act on.
 const msgCredentialConnect = "We couldn't connect this account. Try again."
 
+// msgCantConnectHere refuses a connect that consent doesn't offer the member.
+const msgCantConnectHere = "this credential can't be connected here"
+
 // msgNameTaken is what a connect says when its name is in use.
 const msgNameTaken = "A connection with this name already exists."
 
@@ -117,7 +120,7 @@ func (o *OAuthServer) requireConnectable(
 	org, authorizer syntax.DID,
 	provider string,
 ) *web.Response {
-	refuse := web.Abortf(http.StatusForbidden, "this credential can't be connected here")
+	refuse := web.Abortf(http.StatusForbidden, msgCantConnectHere)
 	if o.credentials == nil {
 		return refuse
 	}
@@ -239,11 +242,13 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 		// connection, which they will find on their next sign-in.
 		if proof, ok := o.flows.proof(ctx, requestKey, browser); ok &&
 			o.stillSignedIn(r, proof.person()) &&
-			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil {
+			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil &&
+			o.requireManage(ctx, proof, provider) == nil {
 			if _, err := o.credentials.CompleteConnection(
 				ctx, proof.Authorizer, state, query,
 			); err != nil {
-				slog.WarnContext(ctx, "complete credential for expired request", "error", err)
+				slog.WarnContext(ctx, "complete credential for expired request",
+					"error", redact(err.Error(), callbackSecrets(query)))
 			}
 		}
 		return stop
@@ -252,10 +257,36 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
+	// The member may have lost manage since they left for the provider.
+	if stop := o.requireManage(ctx, proof, provider); stop != nil {
+		return stop
+	}
 	if _, err := o.credentials.CompleteConnection(ctx, proof.Authorizer, state, query); err != nil {
-		return o.credentialFailed(r, requestKey, provider, nil, err)
+		return o.credentialFailed(r, requestKey, provider, callbackSecrets(query), err)
 	}
 	return seeOther(pagePath(consentPath, requestKey))
+}
+
+// requireManage refuses unless the person who consents as proof says still
+// manages provider for the org, whose own connection a consent makes.
+func (o *OAuthServer) requireManage(
+	ctx context.Context, proof loginProof, provider string,
+) *web.Response {
+	manage, err := o.mayManage(
+		ctx, proof.Subject, proof.Authorizer, credentials.ProviderID(provider))
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to check manage: %w", err)
+	}
+	if !manage {
+		return web.Abortf(http.StatusForbidden, msgCantConnectHere)
+	}
+	return nil
+}
+
+// callbackSecrets are what of a provider's callback query no log may repeat,
+// for redact.
+func callbackSecrets(query url.Values) map[string]string {
+	return map[string]string{"code": query.Get("code")}
 }
 
 // credentialFailed sends the member back to consent with what went wrong.

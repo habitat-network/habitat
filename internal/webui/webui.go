@@ -6,11 +6,12 @@
 // the app scope would: the root view, the session store, and the Vite asset
 // tags and version. Handlers are registered through Options.Routes.
 //
-// Every response on a routed path forbids framing and sends no referrer.
+// Every response on a routed path forbids framing and sends no referrer to
+// other sites.
 //
 // Sessions are server-side: the browser holds only the __Host-pear_session
-// cookie (30 minutes idle) and the payload lives in the keyval namespace ui_sessions
-// (see KeyvalSessions). Sign-in flow state is not kept in the session; the
+// cookie (30 minutes idle) and the payload lives in the keyval namespace
+// ui_sessions (see KeyvalSessions). Sign-in flow state is not kept in the session; the
 // oauthserver package stores it per request in the keyval namespace
 // oauth_flows (10 minutes), so concurrent sign-ins in one browser don't
 // overwrite each other.
@@ -79,8 +80,8 @@ type UI struct {
 }
 
 // New builds the Kernel and the asset handler. It fails if opts.Sessions is
-// nil or the production build's manifest can't be read, so a missing build surfaces at startup
-// rather than on the first page load.
+// nil or the production build's manifest can't be read, so a missing build
+// surfaces at startup rather than on the first page load.
 func New(opts Options) (*UI, error) {
 	// A nil Store makes middleware.StartSession fall back to cookie sessions,
 	// which this Kernel doesn't configure, so every request would fail. Refuse
@@ -169,9 +170,11 @@ func kernelConfig() *config.Config {
 func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if u.routed[r.URL.Path] {
 		// frame-ancestors stops another site overlaying a page to steal
-		// clicks; no-referrer keeps a page's URL from the sites it links to.
+		// clicks. same-origin keeps a page's URL from the sites it links to,
+		// while pear's own forms still send the Referer that a validation
+		// error redirects back to.
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		u.kernel.ServeHTTP(w, r)
 		return
 	}

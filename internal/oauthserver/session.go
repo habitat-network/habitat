@@ -236,16 +236,23 @@ func (o *OAuthServer) sessionSignIn(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	did, err := o.resolveLoginHint(ctx, strings.TrimPrefix(strings.TrimSpace(form.Handle), "@"))
+	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
+	// refuse goes back to the form, prefilled with what was typed. web.Invalid
+	// would go to the Referer, which a browser may strip.
+	refuse := func(message string) *web.Response {
+		return web.Redirect(signInURL(safeReturn(form.Return), handle)).
+			WithError("handle", message)
+	}
+	did, err := o.resolveLoginHint(ctx, handle)
 	if err != nil || did == "" {
-		return web.Invalid("handle", "We couldn't find that account.")
+		return refuse("We couldn't find that account.")
 	}
 	isGroup, err := o.isGroupAccount(ctx, did)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to check group account: %w", err)
 	}
 	if isGroup {
-		return web.Invalid("handle", "Sign in as a person, not an organization.")
+		return refuse("Sign in as a person, not an organization.")
 	}
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
 	if err != nil {

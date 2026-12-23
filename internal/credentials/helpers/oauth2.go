@@ -60,7 +60,8 @@ func (f OAuth2ClientForm) Fields() []credentials.Field {
 }
 
 // Client trims every value and requires a client ID. An empty value is left
-// out of Secrets; a client with none keeps the secrets already stored.
+// out of Secrets; the secrets already stored are kept in its place only while
+// the client ID is unchanged.
 func (f OAuth2ClientForm) Client(values map[string]string) (credentials.Client, error) {
 	c := credentials.Client{Secrets: map[string]string{}}
 	for _, field := range f.Fields() {

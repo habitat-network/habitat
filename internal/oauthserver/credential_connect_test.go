@@ -466,3 +466,63 @@ func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
 		})
 	}
 }
+
+// An admin can lose manage between leaving for the provider and returning.
+func TestCredentialCallbackRechecksManage(t *testing.T) {
+	// started is a consent whose member has left to connect, and has since lost
+	// manage.
+	started := func(t *testing.T) (credentialConsent, *fakeConnectState) {
+		st := &fakeConnectState{startURL: "https://idp.example/auth?state=s1"}
+		c := newConnectConsent(t, true, st, redirectOption)
+		c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+		c.f.o.groups = fakeGroups{
+			held: []string{"atproto", connectScope}, member: testCreator,
+		}
+		return c, st
+	}
+
+	t.Run("at consent", func(t *testing.T) {
+		c, st := started(t)
+
+		res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+
+		require.Equal(t, http.StatusForbidden, res.status, res.body)
+		require.Contains(t, res.body, msgCantConnectHere)
+		require.Empty(t, st.completes)
+	})
+
+	t.Run("after the request expired", func(t *testing.T) {
+		c, st := started(t)
+		require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+
+		res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+
+		require.Equal(t, http.StatusBadRequest, res.status, res.body)
+		require.Contains(t, res.body, "This sign-in request expired.")
+		require.Empty(t, st.completes)
+	})
+}
+
+// A provider's error may quote the callback, whose code is a secret.
+func TestCredentialCallbackDoesNotLogTheCode(t *testing.T) {
+	for name, expired := range map[string]bool{"at consent": false, "request expired": true} {
+		t.Run(name, func(t *testing.T) {
+			st := &fakeConnectState{
+				startURL:    "https://idp.example/auth?state=s1",
+				completeErr: errors.New("exchange of code c0de-secret failed"),
+			}
+			c := newConnectConsent(t, true, st, redirectOption)
+			c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+			if expired {
+				require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+			}
+			logs := captureLogs(t)
+
+			c.b.step("/oauth/credential-callback?state=s1&code=c0de-secret")
+
+			require.Len(t, st.completes, 1)
+			require.Contains(t, logs.String(), "exchange of code")
+			require.NotContains(t, logs.String(), "c0de-secret")
+		})
+	}
+}

@@ -157,8 +157,10 @@ browser ID, so records survive the token changing at sign-in.
 - The browser ID is kept when the session ID is regenerated at sign-in, and
   gone when everyone is signed out, which ends any flow in progress in that
   browser. **(call)**
-- Regeneration also rotates the CSRF token, so a pear form already open in
-  another tab fails once with the kernel's "page expired" response and works
+- Regeneration also rotates the CSRF token. A browser that sends
+  `Sec-Fetch-Site: same-origin` is not asked for the token, so a pear form
+  already open in another tab still submits. Without that header the submit
+  fails once, with a 403 carrying `X-Csrf-Error: token-mismatch`, and works
   after a reload. Accepted. **(call)** The tabs share one cookie, so flows in
   other tabs keep their browser ID and continue.
 
@@ -244,8 +246,9 @@ required defence either way.
 
 Every page the kernel serves, consent and sign-in included, sends
 `Content-Security-Policy: frame-ancestors 'none'` and
-`Referrer-Policy: no-referrer`, so the pages cannot be framed and their URLs
-do not leak to vendors.
+`Referrer-Policy: same-origin`, so the pages cannot be framed and their URLs
+do not leak to vendors or apps. Pear's own forms still send a Referer, which
+a validation error redirects back to.
 
 ## The connection page
 
@@ -337,13 +340,17 @@ parameters and the form values.
     started it, org, owner, provider, and the validated `return_to`.
   - The callback carries no hint, so it completes the connection for the
     person the record names (`Store.CompleteConnection` already refuses a
-    different caller than the one who started), then finishes.
+    different caller than the one who started), then finishes. Consent's
+    callback and the page's both check, before completing, that the person is
+    still signed in and may still make the connection.
   - If that person is no longer signed in when the vendor redirects back
     (their 12-hour limit passed, or they signed out meanwhile), nothing is
     connected and the page finishes with `error=expired`, whoever else is
-    signed in. **(call)** The flow record is still
-    readable, because the browser ID outlives the account, so the member is
-    still sent to the validated `return_to`.
+    signed in. **(call)** While someone else keeps the browser signed in, the
+    flow record is still readable, because the browser ID outlives the
+    account, so the member is still sent to the validated `return_to`. If the
+    starter was the last person, signing out dropped the browser ID, and the
+    callback answers a fixed 400.
   - Reloading the callback after it was used goes to the same place the
     first visit did: the stored `return_to`, or "Done". It connects nothing
     twice.
@@ -391,7 +398,8 @@ type ClientForm interface {
 - `POST` calls `Store.PutClient`. A changed client ID while connections use
   the client is `ErrClientInUse`: the page says which connections to
   disconnect first. An empty secret keeps the stored one.
-- Removing the client is the `deleteClient` XRPC method, from the app.
+- The page does not offer removal: removing the client is the `deleteClient`
+  XRPC method, from the app.
 
 ## What apps do
 
@@ -470,4 +478,4 @@ Each step ships on its own.
   secret is never returned; changing the client ID while in use is refused;
   an empty secret keeps the old one.
 - Headers: every page carries `frame-ancestors 'none'` and
-  `Referrer-Policy: no-referrer`.
+  `Referrer-Policy: same-origin`.

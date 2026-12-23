@@ -50,9 +50,12 @@ func (s keyvalSessions) Write(
 		// session.Store's contract: a session that was there when the request
 		// started but has since been destroyed (such as by a concurrent
 		// sign-out) must stay destroyed. The read and the Put are not atomic,
-		// since keyval has no conditional update, but the window is one
-		// request's save, and losing that race only keeps a session the
-		// visitor already held.
+		// since keyval has no conditional update, so a request in flight while
+		// its session is destroyed can still save it again. After a sign-out
+		// that is harmless, since the sign-ins are deleted too. After the
+		// Regenerate of a sign-in, the old ID keeps the browser ID and so
+		// reads as signed in until it idles out. The window is one request's
+		// save.
 		var stored []byte
 		if err := s.kv.Get(ctx, id, &stored); err != nil {
 			if errors.Is(err, keyval.ErrNotFound) {

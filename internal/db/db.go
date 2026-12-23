@@ -42,6 +42,8 @@ func New(dsn string, opts ...utils.Opt[config]) (db *gorm.DB, err error) {
 				TranslateError: true,
 				// gorm's default logger, except that it leaves out query values,
 				// which can be secrets (session IDs, browser IDs, flow records).
+				// Raw queries read with .Scan() are not covered: gorm logs their
+				// values.
 				Logger: logger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), logger.Config{
 					SlowThreshold:        200 * time.Millisecond,
 					LogLevel:             logger.Warn,

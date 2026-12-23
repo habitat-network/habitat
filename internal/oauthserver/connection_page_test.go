@@ -402,11 +402,13 @@ func TestConnectPageDefaultName(t *testing.T) {
 func TestConnectPageGetChangesNothing(t *testing.T) {
 	f := newConnectFixture(t)
 	b := f.signedIn(t, didA)
+	signedIn := f.probe(t, b)
 
 	b.visit(link())
 	b.visit(link("provider", string(openaiID)))
 
 	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, signedIn, f.probe(t, b))
 }
 
 // formLink is a connection-page link for the form provider.
@@ -628,6 +630,7 @@ func TestConnectPageCancel(t *testing.T) {
 		url.Values{"error": {"cancelled"}})
 	b.inertiaPostJSON(formLink(), cancel).res.AssertOK().
 		AssertInertia("connections/done").
+		AssertProp("heading", "Cancelled").
 		AssertProp("message", "Cancelled. You can close this tab.")
 	require.Equal(t, fakeConnectState{}, *f.creds.st)
 }

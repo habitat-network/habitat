@@ -1,6 +1,7 @@
 package oauthserver
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -172,4 +173,21 @@ func TestPutAccountConcurrentPeople(t *testing.T) {
 		_, err := s.deleteAccount(t.Context(), testBrowserA, "")
 		require.NoError(t, err)
 	}
+}
+
+// Two sign-ins racing for the last place can leave one row too many.
+func TestListAccountsShowsNoMoreThanTheCap(t *testing.T) {
+	s := newAccountStore(t)
+	var want []syntax.DID
+	for i := range maxSignedIn + 1 {
+		did := syntax.DID(fmt.Sprintf("did:plc:person%d", i))
+		at := signInStart.Add(time.Duration(i) * time.Second)
+		require.NoError(t, s.db.Create(&browserAccount{
+			Browser: testBrowserA, DID: did,
+			AuthenticatedAt: at, ExpiresAt: at.Add(signedInLifetime),
+		}).Error)
+		want = append([]syntax.DID{did}, want...)
+	}
+
+	require.Equal(t, want[:maxSignedIn], signedInDIDs(t, s, testBrowserA, signInStart))
 }

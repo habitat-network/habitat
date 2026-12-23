@@ -688,6 +688,105 @@ func TestSessionSignInRefuses(t *testing.T) {
 	}
 }
 
+// formTab is a page open in a tab of a browser.
+type formTab struct {
+	b *testBrowser
+	// referer is what a browser sends from the page to pear, under the page's
+	// Referrer-Policy.
+	referer string
+}
+
+// asInertia makes req the request Inertia's XHR sends.
+func asInertia(req *http.Request) {
+	req.Header.Set("X-Inertia", "true")
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("Accept", "text/html, application/xhtml+xml")
+}
+
+// openTab loads u as a browser does: by an Inertia visit, or as a full page
+// load, which the session remembers as the previous page.
+func openTab(b *testBrowser, u string, inertiaVisit bool) formTab {
+	b.t.Helper()
+	req := b.newRequest(http.MethodGet, u, nil)
+	if inertiaVisit {
+		asInertia(req)
+	}
+	res := b.do(req, false)
+	require.Equal(b.t, http.StatusOK, res.status, res.body)
+	tab := formTab{b: b}
+	if res.header.Get("Referrer-Policy") != "no-referrer" {
+		tab.referer = b.abs(u)
+	}
+	return tab
+}
+
+// submitSignIn posts the tab's sign-in form, without following the answer.
+func (tab formTab) submitSignIn(returnPath, handle string) landing {
+	tab.b.t.Helper()
+	req := tab.b.newRequest(http.MethodPost, sessionSignInPath, url.Values{
+		"return": {returnPath}, "handle": {handle},
+	})
+	asInertia(req)
+	if tab.referer != "" {
+		req.Header.Set("Referer", tab.referer)
+	}
+	return tab.b.do(req, false)
+}
+
+// requireSignInRefused checks res went back to the sign-in form that returns
+// to returnPath, showing that handle wasn't found and keeping what was typed.
+func requireSignInRefused(b *testBrowser, res landing, returnPath, handle string) {
+	b.t.Helper()
+	require.Equal(b.t, http.StatusFound, res.status, res.body)
+	b.visit(res.header.Get("Location")).
+		AssertInertia("session/sign-in").
+		AssertProp("return", returnPath).
+		AssertProp("loginHint", handle).
+		AssertProp("errors", map[string]string{"handle": "We couldn't find that account."})
+}
+
+const unknownHandle = "nobody.example.com"
+
+// Signing out from a page lands on sign-in by an Inertia visit, which the
+// session doesn't remember, so only the Referer says where the form is.
+func TestSessionSignInErrorAfterSigningOut(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	page := link()
+	require.Equal(t, http.StatusSeeOther, signOut(b, page, didA).status)
+	signIn := redirectOf(t, inertiaGet(b, page))
+	require.Equal(t, sessionSignInPath, signIn.Path)
+
+	res := openTab(b, signIn.RequestURI(), true).submitSignIn(page, unknownHandle)
+
+	requireSignInRefused(b, res, page, unknownHandle)
+}
+
+// The session remembers the last page loaded, which is the other tab's.
+func TestSessionSignInErrorStaysInItsTab(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	first := openTab(b, signInURL("/ui/first", ""), false)
+	openTab(b, signInURL("/ui/second", ""), false)
+
+	res := first.submitSignIn("/ui/first", unknownHandle)
+
+	requireSignInRefused(b, res, "/ui/first", unknownHandle)
+}
+
+// Privacy extensions strip the Referer, so the form's URL is named.
+func TestSessionSignInErrorWithoutReferer(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	first := openTab(b, signInURL("/ui/first", ""), false)
+	openTab(b, signInURL("/ui/second", ""), false)
+	first.referer = ""
+
+	res := first.submitSignIn("/ui/first", unknownHandle)
+
+	requireSignInRefused(b, res, "/ui/first", unknownHandle)
+}
+
 func TestSessionSignInBadReturn(t *testing.T) {
 	f := newSessionFixture(t)
 	b := newTestBrowser(t, f.srv)

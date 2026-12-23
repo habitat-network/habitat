@@ -13,7 +13,12 @@ export default function ErrorView({
   // person who may do it.
   clientPage?: string;
 }) {
-  if (error.status === 404) {
+  // A 404 a handler explains says what wasn't found. Without one, pear sends
+  // the status phrase.
+  if (
+    error.status === 404 &&
+    (!error.message || error.message === "Not Found")
+  ) {
     return (
       <>
         <Head title="Page not found" />
