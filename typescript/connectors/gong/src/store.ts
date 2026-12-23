@@ -32,6 +32,7 @@ const SCHEMA = [
   // the space is missing or applied is behind that, in ms. applying: the generation of the last
   // apply begun, until it is known to have ended, those before it being done or refused by then.
   // The space is not deleted before: made again, it could get older readers from that apply.
+  // applied_at: when pear last took its readers, in ms.
   `CREATE TABLE IF NOT EXISTS gong_spaces (
     key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -48,6 +49,7 @@ const SCHEMA = [
     changed INTEGER NOT NULL DEFAULT 0,
     stale_at INTEGER NOT NULL DEFAULT 0,
     applying INTEGER NOT NULL DEFAULT 0,
+    applied_at INTEGER NOT NULL DEFAULT 0,
     empty INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS gong_spaces_kind ON gong_spaces (kind, key)`,
@@ -128,6 +130,19 @@ const TICK_LEASE = "tick";
 const TICK_LEASE_MS = 10 * MINUTE;
 /** An apply queued this long ago and not run is taken for lost. */
 const REQUEUE_MS = 10 * MINUTE;
+/**
+ * How many spaces one tick gives their readers again: all of them take 200 of the day's 288 ticks
+ * at most, but a small company's at least so many.
+ */
+const REFRESH_PART = 200;
+const REFRESH_LEAST = 25;
+/**
+ * The time of day at which a space is given its readers again, in ms: SQL. Times the day's golden
+ * section, in seconds, any run of rowids is spread evenly.
+ */
+const REFRESH_AT = "((rowid * 53399 % 86400) * 1000)";
+/** Keys in one JSON parameter: under 2 MB. */
+const KEYS_PART = 10_000;
 /** A change of readers takes pear a few minutes; longer, something is wrong. */
 const STALE_LONG_MS = 15 * MINUTE;
 
@@ -146,12 +161,17 @@ export interface PassRow {
   /** When its last run began, also one still going. */
   startedAt?: number;
   /** A run not finished: where it stopped, and the pass's mark when it began. */
-  run?: { mark: number; cursor: unknown; requests: number };
+  run?: { mark: number; cursor: unknown; requests: number; made: number };
   /** Of its last run that ended, with how long that took. */
   finishedAt?: number;
   tookMs?: number;
   /** How many of its requests the next run makes again; `run` counts its own likewise. */
   requests?: number;
+  /**
+   * The runs that ended on a UTC day, counted from 1970: how many, all requests they made, and
+   * those of the largest.
+   */
+  today?: { day: number; runs: number; made: number; most: number };
   /** Of its last step, if that failed: not to be run again before retryAt, unless marked since. */
   error?: string;
   retryAt?: number;
@@ -401,8 +421,10 @@ export class GongStore {
     this.applyEnded(key, gen);
     this.sql.exec("UPDATE gong_spaces SET missing = 0, ask_at = 0 WHERE key = ?", key);
     this.sql.exec(
-      "UPDATE gong_spaces SET applied = ?, stale_at = ? WHERE key = ? AND applied < ?",
+      `UPDATE gong_spaces SET applied = ?, stale_at = ?, applied_at = ?
+       WHERE key = ? AND applied < ?`,
       version,
+      this.now(),
       this.now(),
       key,
       version,
@@ -411,16 +433,39 @@ export class GongStore {
 
   /** Marks spaces to apply again, say because a Gong user was linked to a member. */
   touch(keys: string[]): void {
-    for (const key of keys) {
-      const version = this.nextVersion();
+    const version = this.nextVersion();
+    for (let at = 0; at < keys.length; at += KEYS_PART) {
       this.sql.exec(
-        `UPDATE gong_spaces SET stale_at = ${STALE_SINCE}, version = ?, changed = ? WHERE key = ?`,
+        `UPDATE gong_spaces SET stale_at = ${STALE_SINCE}, version = ?, changed = ?
+         WHERE key IN (SELECT value FROM json_each(?))`,
         this.now(),
         version,
         version,
-        key,
+        JSON.stringify(keys.slice(at, at + KEYS_PART)),
       );
     }
+  }
+
+  /**
+   * Marks some spaces to apply again though nothing changed, so that each is once a day, at a time
+   * of its own. A request to pear that seemed to fail may have landed after a newer one, and left
+   * readers from before with nothing owed. They are no reason to hold records back: `changed` stays.
+   */
+  refreshReaders(): void {
+    if (this.pausedUntil("pear") !== undefined) return;
+    const [now, version] = [this.now(), this.nextVersion()];
+    this.sql.exec(
+      `UPDATE gong_spaces SET version = ? WHERE key IN (
+         SELECT key FROM gong_spaces
+         WHERE version = applied AND missing = 0 AND empty = 0
+           AND applied_at < ? - (? - ${REFRESH_AT}) % ${DAY}
+         ORDER BY applied_at, key
+         LIMIT (SELECT max(${REFRESH_LEAST}, count(*) / ${REFRESH_PART}) FROM gong_spaces)
+       )`,
+      version,
+      now,
+      now,
+    );
   }
 
   private applyEnded(key: string, gen: number): void {
@@ -442,7 +487,7 @@ export class GongStore {
   toApply(limit: number): string[] {
     return this.sql
       .exec<{ key: string }>(
-        "SELECT key FROM gong_spaces WHERE version > applied ORDER BY version LIMIT ?",
+        "SELECT key FROM gong_spaces WHERE version > applied ORDER BY version, key LIMIT ?",
         limit,
       )
       .map((r) => r.key);
@@ -459,7 +504,7 @@ export class GongStore {
       `SELECT key, version FROM gong_spaces
        WHERE (version > applied AND queued < version)
          OR ((version > applied OR (empty = 1 AND applying > 0)) AND queued_at NOT BETWEEN ? AND ?)
-       ORDER BY version`,
+       ORDER BY version, key`,
       now - REQUEUE_MS + 1,
       now,
     );
@@ -479,8 +524,7 @@ export class GongStore {
 
   /**
    * Spaces with no record in them; never a coverage space, which others read through, nor one
-   * marked missing: pear would not say whether it deleted it. Nor one
-   * during an apply: see applying.
+   * marked missing: pear would not say whether it deleted it. Nor one during an apply: see applying.
    */
   emptySpaces(limit: number): string[] {
     return this.sql
@@ -1105,6 +1149,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   beginApply: true,
   applied: true,
   touch: true,
+  refreshReaders: true,
   toApply: true,
   toQueue: true,
   queued: true,

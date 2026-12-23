@@ -116,6 +116,22 @@ describe("readers", () => {
     expect(store.readers("stats/none")).toBeUndefined();
   });
 
+  it("are marked by one change of links in one go, however many the spaces", () => {
+    const { store, state } = setup();
+    const keys = Array.from({ length: 300 }, (_, i) => `stats/${i}`);
+    store.addSpaces(keys.map((key) => ({ ...row(key, ["1"]), spec: stats(key.slice(6)) })));
+    for (const key of keys) store.applied(key, store.beginApply(key)!);
+    state.setIdentities({ 1: A });
+    const marked = store.toQueue();
+    expect(marked.map((r) => r.key).sort()).toEqual([...keys].sort());
+    expect(new Set(marked.map((r) => r.version)).size).toBe(1);
+    // Once for the change.
+    applyAll(store);
+    const left = store.toQueue().map((r) => r.key);
+    expect(left).toHaveLength(200);
+    expect(store.staleSpaces()).toEqual([...left].sort());
+  });
+
   it("ignores readers for a space that is not there", () => {
     const { store } = setup();
     store.setReaders([row("stats/none", ["1"])]);
@@ -251,6 +267,70 @@ describe("spaces", () => {
     store.markMissing("stats/1", store.beginApply("stats/1")!.gen);
     add();
     expect(store.emptySpaces(10)).toEqual(["stats/1"]);
+  });
+
+  describe("a day after pear was given them", () => {
+    const MINUTE = 60_000;
+    const DAY = 24 * 60 * MINUTE;
+
+    /** So many spaces, all applied at once; run gives what each tick of a time marks again. */
+    function applied(count: number) {
+      let now = Date.parse("2026-12-20T12:00:00Z");
+      const { store } = setup(() => now);
+      const keys = Array.from({ length: count }, (_, i) => `coverage/1:${i}`);
+      store.addSpaces(keys.map((key) => ({ ...row(key, ["1"]), spec: coverage(key.slice(11)) })));
+      const apply = () => {
+        const marked = store.toQueue().map((r) => r.key);
+        for (const key of marked) store.applied(key, store.beginApply(key)!);
+        return marked;
+      };
+      expect(apply()).toHaveLength(count);
+      const run = (ms: number) => {
+        const ticks: string[][] = [];
+        for (const end = now + ms; now < end; ) {
+          now += 5 * MINUTE;
+          store.refreshReaders();
+          expect(store.staleSpaces()).toEqual([]);
+          ticks.push(apply());
+        }
+        return ticks;
+      };
+      return { store, keys, run, wait: (ms: number) => (now += ms) };
+    }
+
+    it("are to be given again, each space once and a few at a tick", () => {
+      const { keys, run } = applied(2000);
+      for (let day = 0; day < 3; day++) {
+        const ticks = run(DAY);
+        // Each at its own time of day, so never longer than a day apart.
+        expect(ticks.flat().sort()).toEqual([...keys].sort());
+        expect(Math.max(...ticks.map((t) => t.length))).toBeLessThanOrEqual(10);
+      }
+    });
+
+    it("are not all given at once after a time without ticks", () => {
+      const few = applied(60);
+      few.wait(3 * DAY);
+      const ticks = few.run(20 * MINUTE).map((t) => t.length);
+      expect(ticks.slice(0, 2)).toEqual([25, 25]);
+      // One or two more, whose own time came meanwhile.
+      expect(ticks[2]! + ticks[3]!).toBeLessThan(13);
+      const many = applied(6000);
+      many.wait(3 * DAY);
+      expect(many.run(10 * MINUTE).map((t) => t.length)).toEqual([30, 30]);
+    });
+
+    it("are left while pear limits requests, and in a space it says is missing", () => {
+      const { store, keys, wait } = applied(3);
+      wait(3 * DAY);
+      store.pauseUntil(store.now() + MINUTE, "pear");
+      store.refreshReaders();
+      expect(store.toApply(10)).toEqual([]);
+      wait(MINUTE);
+      store.markMissing(keys[0]!);
+      store.refreshReaders();
+      expect(store.toApply(10).sort()).toEqual(keys.slice(1));
+    });
   });
 
   it("never drops a coverage space", () => {

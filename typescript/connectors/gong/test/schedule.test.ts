@@ -412,14 +412,17 @@ describe("the allowance", () => {
   }, 60_000);
 
   it("finishes a users pass it began, past its share, and begins none after", async () => {
-    const t = setup({ people: { share: 3, requests: 10 }, recent: { requests: 1 } });
+    const people = { share: 3, requests: 10, everyMs: HOUR };
+    const t = setup({ people, recent: { requests: 1 } });
     await t.tick();
     expect(t.requestedAt).toHaveLength(11);
     expect(t.pass("people")!.finishedAt).toBeDefined();
     await t.tick(["people"]);
+    t.wait(HOUR);
+    await t.tick();
     expect(t.requestedAt).toHaveLength(11);
     expect(t.pass("people")!.error).toBeUndefined();
-    t.wait(12 * HOUR);
+    t.wait(11 * HOUR);
     await t.tick();
     expect(t.requestedAt).toHaveLength(21);
   });
@@ -887,9 +890,9 @@ describe("a pass that needs much of its share", () => {
 
   it.each([
     // [requests a pass, runs of the ten asked for, the longest gap in minutes]
-    [16, 10, 157],
-    [40, 7, 905],
-    [80, 3, 905],
+    [16, 4, 72],
+    [40, 2, 152],
+    [80, 1, 303],
   ])("at %i requests, asked for ten times: %i run at once", async (requests, runs, gap) => {
     const t = setup({ people: { everyMs: HOUR, share: 400, requests, spread: true } });
     await t.cron(12 * HOUR);
@@ -905,9 +908,9 @@ describe("a pass that needs much of its share", () => {
     }
     expect(atOnce).toBe(runs);
     expect(t.ranAt.length - before).toBe(runs);
-    expect(t.pass("people")!.noRequestsLeft).toBe(runs < 10 ? true : undefined);
+    // At least half the share, less one run, is left for the rest of the day.
+    expect(t.store.spent().people).toBeLessThan(200 + requests);
     await t.cron(DAY);
-    // Once the share is gone, only midnight brings more.
     expect(longestGap(t, "people", midnight)).toBeLessThanOrEqual(gap);
     const days = [midnight, midnight + DAY].map(
       (from) => t.requestedAt.filter((at) => at >= from && at < from + DAY).length,
@@ -943,6 +946,21 @@ describe("a pass that needs much of its share", () => {
     const t = setup({ recent: { everyMs: HOUR, share: 200, spread: true, run } });
     await t.cron(6 * HOUR);
     expect(runs).toBe(6);
+  });
+
+  it("runs evenly to the end of the day when it reads as many calls by id each time", async () => {
+    const run = async ({ client }: PassRun): Promise<Step> => {
+      for (let i = 0; i < 8; i++) await client.calls({ from: iso(-DAY), to: iso(0) }, false);
+      for (let i = 0; i < 8; i++) await client.callsById(["1"], true);
+      t.ranAt.push({ name: "recent", at: t.now() });
+      return { done: true };
+    };
+    const t = setup({ recent: { everyMs: 15 * MINUTE, share: 800, spread: true, run } });
+    await t.cron(12 * HOUR);
+    const midnight = t.now();
+    await t.cron(DAY);
+    // 16 requests of 800: every 29 minutes, at the cron's next tick.
+    expect(longestGap(t, "recent", midnight)).toBeLessThanOrEqual(32);
   });
 
   it("lasts the day too when every run fails", async () => {
@@ -1523,6 +1541,24 @@ describe("applies that overlap a change of readers", () => {
     const held = [...t.h.pear.spaces.values()].filter((s) => s.type.endsWith(".calls"));
     expect(held.filter((s) => s.records.size === 0)).toEqual([]);
   }, 60_000);
+});
+
+describe("readers pear has though it was given newer ones", () => {
+  it("are put right within a day, and hold nothing back meanwhile", async () => {
+    const t = await synced();
+    const uri = spaceOf(t.h.group, "coverage/W1:r1");
+    const right = t.h.pear.effectiveReaders(uri);
+    // A request thought to have failed reached pear after the one that followed it.
+    await t.h.pear.forLane("access").setMembers(uri, ["all", "m1", "r1", "r2"].map(did));
+    expect(t.h.pear.effectiveReaders(uri)).not.toEqual(right);
+    let ticks = 0;
+    await t.cron(DAY, () => {
+      expect(t.store.staleSpaces()).toEqual([]);
+      if (t.h.pear.effectiveReaders(uri).length > right.length) ticks++;
+    });
+    expect(ticks).toBeGreaterThan(0);
+    expect(t.h.pear.effectiveReaders(uri)).toEqual(right);
+  });
 });
 
 describe("a member unlinked", () => {

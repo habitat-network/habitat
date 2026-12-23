@@ -128,11 +128,20 @@ export async function tick(
 ): Promise<void> {
   const store = o.store(ctx);
   // Before the lease: if another tick has it, that one runs them, or the next does.
-  for (const name of now) await store.makeDue(name);
+  for (const name of now) {
+    // Asked for again and again, it would have no requests left by which to see, before midnight,
+    // that someone lost their access.
+    if (name === "people") {
+      const pass = (o.passes ?? PASSES).find((p) => p.name === name);
+      if (pass && ((await store.spent())[name] ?? 0) >= pass.share / 2) continue;
+    }
+    await store.makeDue(name);
+  }
   if (now.length > 0) await store.retryRefused();
   const id = await store.beginTick();
   if (id === undefined) return;
   try {
+    await store.refreshReaders();
     await queueApply(ctx, store);
     await runDue(o, ctx, store, id);
   } catch (err) {
@@ -230,7 +239,7 @@ async function runDue(
     const row = rows.get(name)!;
     const mark = marks[name] ?? 0;
     const now = clock();
-    const { startedAt = now, run = { mark, requests: 0 } } = row.run ? row : {};
+    const { startedAt = now, run = { mark, requests: 0, made: 0 } } = row.run ? row : {};
     const before = { requests, repeated };
     let step: Step;
     try {
@@ -268,14 +277,16 @@ async function runDue(
     }
     const { lost } = row;
     const used = run.requests + repeated - before.repeated;
+    const made = run.made + requests - before.requests;
     if ("done" in step) {
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;
-      await save(name, { startedAt, finishedAt, tookMs, requests: used, lost }, run.mark);
+      const today = withRun(row.today, Math.floor(finishedAt / DAY), made);
+      await save(name, { startedAt, finishedAt, tookMs, requests: used, today, lost }, run.mark);
     } else {
-      const { finishedAt, tookMs, requests: last } = row;
-      const going = { mark: run.mark, cursor: step.cursor, requests: used };
-      await save(name, { startedAt, finishedAt, tookMs, requests: last, lost, run: going });
+      const { finishedAt, tookMs, requests: last, today } = row;
+      const going = { mark: run.mark, cursor: step.cursor, requests: used, made };
+      await save(name, { startedAt, finishedAt, tookMs, requests: last, today, lost, run: going });
     }
     // Now, not as the tick ends: until pear has them, some records are held back.
     if (name === "people") await queueApply(outer, store);
@@ -300,6 +311,22 @@ function isDue(
 /** The time between runs of so many requests, if they are to last the day. */
 const evenly = (requests: number, share: number) => (DAY * requests) / share;
 
+/** The day's runs with one more, that made so many requests. */
+function withRun(today: PassRow["today"], day: number, made: number): PassRow["today"] {
+  const { runs, made: before, most } =
+    today?.day === day ? today : { runs: 0, made: 0, most: 0 };
+  return { day, runs: runs + 1, made: before + made, most: Math.max(most, made) };
+}
+
+/**
+ * What a run costs today, those for the content of calls included, on average. Without the largest:
+ * one that had much to read, say the first, would put the next ones off for hours.
+ */
+function averageOf({ requests = 0, today }: PassRow, now: number): number {
+  if (today?.day !== Math.floor(now / DAY) || today.runs < 2) return requests;
+  return Math.max(requests, (today.made - today.most) / (today.runs - 1));
+}
+
 /** From one start of the pass to the next. spent: its requests today. */
 function intervalOf(pass: ScheduledPass, row: PassRow, now: number, spent: number): number {
   const { everyMs, share, spread } = pass;
@@ -307,7 +334,8 @@ function intervalOf(pass: ScheduledPass, row: PassRow, now: number, spent: numbe
   if (!spread || requests === 0) return everyMs;
   // What is left today is spread over the rest of it: runs asked for may have used much.
   const untilMidnight = DAY - (now % DAY);
-  const rest = spent < share ? (untilMidnight * requests) / (share - spent) : Infinity;
+  const run = averageOf(row, now);
+  const rest = spent < share ? (untilMidnight * run) / (share - spent) : Infinity;
   return Math.max(everyMs, evenly(requests, share), rest);
 }
 
