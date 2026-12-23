@@ -114,6 +114,8 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     ]),
   );
   const ctx = { ...content, pear } as unknown as GroupContext<"content">;
+  /** What passes said, as they ended, that they could not read. */
+  const unread: string[] = [];
   /** Where each pass's last step stopped, as the schedule keeps it. */
   const cursors = new Map<Pass, unknown>();
   const goOn = (pass: Pass, cursor: unknown) =>
@@ -156,6 +158,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
         throw err;
       }
       const done = "done" in step;
+      if ("done" in step && step.error) unread.push(step.error);
       goOn(pass, "done" in step ? step.next : step.cursor);
       await t.apply();
       return done;
@@ -173,6 +176,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
         while (!(await t.run(pass).then(() => true, (e: Error) => void errors.push(e.message)))) {
           expect(errors.length).toBeLessThan(20);
         }
+        errors.push(...unread.splice(0));
       }
       return errors;
     },

@@ -11,6 +11,9 @@ import { addProfile, company, DAY, did, dids, setup as start, warnings } from ".
 const FLOWS = "/v2/flows";
 const STEPS = "/v2/flows/steps";
 const TASKS = "/v2/tasks";
+const TRACKERS = "/v2/settings/trackers";
+const SCORECARDS = "/v2/settings/scorecards";
+const OUTCOMES = "/v2/call-outcomes";
 const EVERYONE = dids("m1", "r1", "r2", "vp");
 
 type T = Awaited<ReturnType<typeof setup>>;
@@ -41,6 +44,16 @@ async function setup(gong: FakeGong = twoWorkspaces()) {
     engage(...users: string[]) {
       for (const user of gong.users) user.engage = users.includes(user.id);
     },
+    /** More users, without Gong Engage, with a profile in the first workspace. */
+    async addWithout(count: number) {
+      const ids = Array.from({ length: count }, (_, i) => `u${i + 10}`);
+      for (const id of ids) {
+        t.gong.addUser({ id, emailAddress: `${id}@example.com`, engage: false });
+      }
+      addProfile(t.gong, "own", ids);
+      await t.run(peoplePass);
+      return ids;
+    },
     link: (...users: string[]) =>
       t.h.state.setIdentities(Object.fromEntries(users.map((user) => [user, did(user)]))),
   };
@@ -60,11 +73,11 @@ function settle(gong: FakeGong) {
 /** Each list: its path, what holds its items in the fake, and one kind of record from it. */
 const LISTS = [
   ["workspaces", "/v2/workspaces", (g: FakeGong) => g.workspaces, "workspace", "W2"],
-  ["trackers", "/v2/settings/trackers", (g: FakeGong) => g.settings.keywordTrackers, "keywordTracker", "k1"],
-  ["AI trackers", "/v2/settings/trackers", (g: FakeGong) => g.settings.aiTrackers, "aiTracker", "a1"],
-  ["scorecards", "/v2/settings/scorecards", (g: FakeGong) => g.settings.scorecards, "scorecard", "s1"],
+  ["trackers", TRACKERS, (g: FakeGong) => g.settings.keywordTrackers, "keywordTracker", "k1"],
+  ["AI trackers", TRACKERS, (g: FakeGong) => g.settings.aiTrackers, "aiTracker", "a1"],
+  ["scorecards", SCORECARDS, (g: FakeGong) => g.settings.scorecards, "scorecard", "s1"],
   ["briefs", "/v2/settings/briefs", (g: FakeGong) => g.settings.briefs, "briefType", "b1"],
-  ["outcomes", "/v2/call-outcomes", (g: FakeGong) => g.settings.outcomes, "callOutcome", "Connected"],
+  ["outcomes", OUTCOMES, (g: FakeGong) => g.settings.outcomes, "callOutcome", "Connected"],
   ["users", "/v2/users", (g: FakeGong) => g.users, "user", "r2"],
   ["flows", FLOWS, (g: FakeGong) => g.flows, "flow", "f1"],
 ] as const;
@@ -240,7 +253,8 @@ describe("what Gong no longer lists", () => {
       settle(t.gong);
       await t.run(catalogPass);
       const before = t.held(kind);
-      for (const [, , all] of LISTS) all(t.gong).splice(0);
+      // Asked for by id, a flow that Gong no longer has would rightly go.
+      for (const [, its, all] of LISTS) if (its !== FLOWS || path !== FLOWS) all(t.gong).splice(0);
       t.onRequest((asked) => (asked === path ? answer() : undefined));
       t.engage();
       const errors = await t.nextDay();
@@ -524,8 +538,71 @@ describe("whom flows are listed as", () => {
     t.gong.addFlow({ workspaceId: "W2" });
     await t.run(catalogPass);
     const asked = t.asked(FLOWS).map((q) => `${q.flowOwnerEmail.split("@")[0]} ${q.workspaceId}`);
-    expect(asked).toEqual(["m1 W1", "r1 W2"]);
+    expect(asked.sort()).toEqual(["m1 W1", "r1 W2"]);
     expect(t.held("flow")).toHaveLength(1);
+  });
+
+  it("is found in a workspace though another has only users without Engage", async () => {
+    const t = await setup();
+    await t.addWithout(75);
+    t.engage("r2");
+    t.gong.profiles.find((p) => p.userIds.includes("r2"))!.userIds = [];
+    await t.run(peoplePass, peoplePass);
+    const id = t.gong.addFlow({ workspaceId: "W2" });
+    await t.run(catalogPass);
+    expect(t.listers().length).toBeLessThanOrEqual(11);
+    expect(t.held("flow")).toEqual([id]);
+    // Known now, whatever the others use up. And it is no longer the company's.
+    Object.assign(t.gong.flows[0]!, { visibility: "Personal", owner: "r2@example.com" });
+    await t.nextDay();
+    expect(t.listers()[0]).toBe("r2");
+    expect(t.held("flow")).toEqual([]);
+  });
+
+  it("is looked for in all of many workspaces within some days", async () => {
+    const gong = company();
+    for (let i = 10; i < 32; i++) {
+      gong.addWorkspace({ id: `X${i}`, name: "More" });
+      const users = Array.from({ length: 20 }, (_, n) => `x${i}-${n + 10}`);
+      for (const id of users) {
+        gong.addUser({ id, emailAddress: `${id}@example.com`, engage: false });
+      }
+      addProfile(gong, "own", users, `X${i}`);
+    }
+    const t = await setup(gong);
+    t.engage();
+    const asked = new Set<string>();
+    for (let day = 0; day < 23; day++) {
+      await t.nextDay();
+      const lists = t.asked(FLOWS);
+      expect(lists).toHaveLength(10);
+      for (const { workspaceId } of lists) asked.add(workspaceId);
+    }
+    expect(asked.size).toBe(23);
+  });
+
+  it("is still the same after Gong once refused the address", async () => {
+    const t = await setup(company());
+    t.engage("r2");
+    await t.run(catalogPass);
+    let refused = 0;
+    t.onRequest((path) => (path === FLOWS && refused++ === 0 ? refusal(400) : undefined));
+    await t.nextDay();
+    await t.addWithout(5);
+    t.listers();
+    await t.nextDay();
+    expect(t.listers()).toEqual(["r2"]);
+  });
+
+  it("is not asked without end when Gong refuses all who have Engage", async () => {
+    const t = await setup();
+    const more = await t.addWithout(20);
+    for (const user of ["m1", "r1", "r2", "vp", ...more]) t.store.setEngage(user, true);
+    t.onRequest((path) => (path === FLOWS ? refusal(400) : undefined));
+    let asked = 0;
+    t.onPoint((when, what) => void (when === "before" && what === FLOWS && asked++));
+    expect(await t.runOn(catalogPass)).toEqual([]);
+    expect(asked).toBeLessThanOrEqual(6);
   });
 
   it("is another the next day when Gong refuses the address", async () => {
@@ -541,8 +618,177 @@ describe("whom flows are listed as", () => {
   });
 });
 
+describe("flows of a workspace without anyone to list them as", () => {
+  async function lost(count = 1) {
+    const t = await setup();
+    const ids = Array.from({ length: count }, () => t.gong.addFlow({ workspaceId: "W2" }));
+    const other = t.gong.addFlow({});
+    await t.run(catalogPass);
+    expect(t.held("flow")).toEqual([...ids, other]);
+    // r1 and r2 are in both. Now nobody of the second has it.
+    t.engage("vp", "m1");
+    t.asked(FLOWS);
+    return { ...t, ids, other };
+  }
+
+  it("are asked for by id, 20 at a time, and go once not the company's or gone", async () => {
+    const t = await lost(25);
+    t.gong.flows[0]!.visibility = "Personal";
+    t.gong.flows[1]!.visibility = undefined!;
+    t.gong.flows.splice(2, 1);
+    let steps = 0;
+    t.onPoint((when, what) => void (when === "before" && what === STEPS && steps++));
+    expect(await t.nextDay()).toEqual([]);
+    expect(t.held("flow")).toEqual([...t.ids.slice(3), t.other]);
+    // One for the other workspace, two here, and one more as Gong names the one that is gone.
+    expect(steps).toBe(4);
+  });
+
+  it.each(FAILURES)("stay after %s", async (_, answer, reported) => {
+    const t = await lost();
+    t.onRequest((path, body) => {
+      if (path === STEPS && body.flowIds.includes(t.ids[0])) return answer();
+    });
+    const errors = await t.nextDay();
+    // Gong's words for an id it does not have.
+    if (answer().status === 404) expect(t.held("flow")).toEqual([t.other]);
+    else expect(t.held("flow")).toEqual([...t.ids, t.other]);
+    expect(errors).toHaveLength(reported ? 2 : 0);
+  });
+});
+
+it("a flow asked for by id whose answer is too large stays", async () => {
+  const t = await setup();
+  const id = t.gong.addFlow({});
+  await t.run(catalogPass);
+  t.engage();
+  t.onPoint((when, what) => {
+    if (what === STEPS) t.gong.responseLimit = when === "before" ? 5 : Infinity;
+  });
+  expect(await t.nextDay()).toEqual([]);
+  expect(t.held("flow")).toEqual([id]);
+  expect(warnings.length).toBeGreaterThan(0);
+});
+
+describe("a company that gave up Gong Engage", () => {
+  async function ended() {
+    const t = await setup();
+    const flows = [t.gong.addFlow({}), t.gong.addFlow({ workspaceId: "W2" })];
+    const task = t.gong.addTask({ userId: "r1" });
+    await t.run(catalogPass, tasksPass);
+    t.engage();
+    let refusing = true;
+    let steps = 0;
+    t.onRequest((path) => {
+      if (path !== STEPS) return;
+      steps++;
+      if (refusing) return refusal(403);
+    });
+    return { ...t, flows, task, refuse: (on: boolean) => (refusing = on), steps: () => steps };
+  }
+
+  it("loses its flows and tasks on the second day Gong says so, at a request a day", async () => {
+    const t = await ended();
+    await t.nextDay();
+    expect(t.steps()).toBe(1);
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+    // Not twice on one day.
+    await t.run(catalogPass);
+    expect(t.steps()).toBe(1);
+    expect(t.held("flow")).toEqual(t.flows);
+    const before = t.steps();
+    await t.nextDay();
+    expect(t.steps()).toBe(before + 1);
+    expect([t.held("flow"), t.held("task")]).toEqual([[], []]);
+    await t.nextDay();
+    expect(t.steps()).toBe(before + 1);
+
+    t.engage("m1", "r1");
+    t.refuse(false);
+    for (let day = 0; day < 8; day++) {
+      await t.nextDay();
+      await t.run(tasksPass);
+    }
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+  });
+
+  it.each(["steps", "tasks", "flows"])("keeps them when %s were answered since", async (what) => {
+    const t = await ended();
+    await t.nextDay();
+    if (what === "steps") {
+      t.refuse(false);
+      await t.nextDay();
+      t.refuse(true);
+    } else if (what === "tasks") t.store.setEngage("r1", true);
+    else {
+      t.refuse(false);
+      t.engage("vp");
+      t.store.setEngage("vp", true);
+      await t.nextDay();
+      t.refuse(true);
+      t.engage();
+    }
+    await t.nextDay();
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+    await t.nextDay();
+    expect(t.held("flow")).toEqual([]);
+  });
+
+  it("keeps them when a run told so on one day ends on the next", async () => {
+    const t = await ended();
+    t.wait(DAY);
+    let stopped = false;
+    t.onPoint((when, what) => {
+      if (stopped || when !== "before" || what !== "companyRefused") return;
+      stopped = true;
+      throw new Error("crash");
+    });
+    await expect(t.run(catalogPass)).rejects.toThrow("crash");
+    t.wait(DAY);
+    await t.run(catalogPass);
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+  });
+
+  it("keeps them when Gong first said so while someone could still list flows", async () => {
+    const t = await ended();
+    // In the first workspace only, and there Gong gives their steps.
+    let all = false;
+    t.onRequest((path, body) => {
+      if (path === STEPS && (all || body.flowIds.includes(t.flows[1]))) return refusal(403);
+    });
+    t.engage("vp");
+    for (const user of ["m1", "r1", "r2"]) t.store.setEngage(user, false);
+    await t.nextDay();
+    all = true;
+    t.engage();
+    await t.nextDay();
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+  });
+
+  it("keeps the rest when a task is answered while they are taken out", async () => {
+    const t = await ended();
+    await t.nextDay();
+    t.wait(DAY);
+    let steps = 0;
+    while (t.held("flow").length > 0) {
+      await t.step(catalogPass);
+      expect(++steps).toBeLessThan(50);
+    }
+    t.store.setEngage("r1", true);
+    await t.run(catalogPass);
+    expect(t.held("task")).toEqual([t.task]);
+  });
+
+  it("keeps them while someone can list flows", async () => {
+    const t = await ended();
+    t.engage("m1");
+    for (let day = 0; day < 4; day++) await t.nextDay();
+    expect([t.held("flow"), t.held("task")]).toEqual([t.flows, [t.task]]);
+  });
+});
+
 describe("tasks", () => {
-  it("are asked for linked, active users only, where they have a profile, and theirs alone", async () => {
+  it("are asked for linked, active users where they have a profile, and theirs alone", async () => {
     const gong = twoWorkspaces();
     gong.addUser({ id: "left", emailAddress: "left@example.com", active: false });
     const t = await setup(gong);
@@ -656,7 +902,8 @@ describe("tasks", () => {
     t.onRequest(() => {});
     t.taskLists();
     await t.run(tasksPass);
-    expect(t.taskLists()).toEqual(["r1 W1", "r2 W1", "vp W1"]);
+    // It is still the first, as the one that holds some.
+    expect(t.taskLists()).toEqual(["r1 W1", "m1 W1", "r2 W1", "vp W1"]);
     expect(t.held("task")).toEqual([]);
   });
 
@@ -671,6 +918,18 @@ describe("tasks", () => {
       await t.nextDay(tasksPass);
       expect(t.of("task", id), `${userId} ${workspaceId}`).toEqual(dids(userId!));
     }
+  });
+
+  it("follow their user to another member", async () => {
+    const t = await setup(company());
+    const id = t.gong.addTask({ userId: "r1" });
+    await t.run(tasksPass);
+    t.h.state.setIdentities({ m1: did("m1"), r1: did("someone") });
+    t.store.toQueue();
+    await t.apply();
+    expect(t.of("task", id)).toEqual(dids("someone"));
+    await t.nextDay(tasksPass);
+    expect(t.of("task", id)).toEqual(dids("someone"));
   });
 
   it("are not shown to whom they were asked for when they name someone else", async () => {
@@ -730,16 +989,16 @@ describe("tasks", () => {
     expect(t.held("task")).toEqual([]);
     t.link("m1", "r1", "r2", "vp");
     await t.run(tasksPass);
-    expect(t.taskLists()).toEqual(["r1 W1", "r2 W1", "vp W1"]);
+    expect(t.taskLists()).toEqual(["r1 W1", "r2 W1", "vp W1", "m1 W1"]);
     expect(t.of("task", id)).toEqual(dids("r1"));
   });
 
   it("held back are not marked as read: they are the first of the next run", async () => {
     const t = await setup(company());
-    t.gong.addTask({ userId: "r1" });
+    for (const userId of ["m1", "r1", "r2", "vp"]) t.gong.addTask({ userId });
     await t.run(tasksPass);
     const added = t.gong.addTask({ userId: "r1" });
-    const { key } = t.store.spaces("tasks")[0]!;
+    const { key } = t.store.spaces("tasks").find((s) => s.key === "tasks/r1")!;
     t.onPoint((_, what) => {
       if (what === TASKS) t.store.touch([key]);
     });
@@ -763,10 +1022,134 @@ describe("tasks", () => {
     t.wait(DAY);
     t.link("a", "m1", "r1", "r2", "vp");
     await t.run(tasksPass);
-    expect(t.taskLists()).toEqual(["r2 W1", "vp W1"]);
+    expect(t.taskLists()).toEqual(["r2 W1", "vp W1", "m1 W1", "r1 W1"]);
+    await t.run(tasksPass);
+    expect(t.taskLists()).toEqual([]);
     t.wait(DAY);
     await t.run(tasksPass);
     expect(t.taskLists()).toEqual(["m1 W1", "r1 W1", "r2 W1", "vp W1"]);
+  });
+
+  it("are asked for two in three times where there are some, while any of those is due", async () => {
+    const t = await setup(company());
+    const more = await t.addWithout(8);
+    t.engage(...more, "m1", "r1", "r2", "vp");
+    const holding = more.slice(3);
+    t.link("vp", ...more);
+    for (const userId of holding) t.gong.addTask({ userId });
+    await t.run(tasksPass);
+    t.taskLists();
+    const kinds = () =>
+      t.taskLists().map((list) => (holding.includes(list.split(" ")[0]!) ? "T" : "-")).join("");
+    t.wait(DAY);
+    t.allow(4);
+    await t.run(tasksPass);
+    expect(kinds()).toBe("TT-T");
+    // It goes on where it was: one more with tasks is to come before one of the others.
+    t.wait(DAY);
+    t.allow(100);
+    await t.run(tasksPass);
+    expect(kinds()).toBe("T-TT-TT--");
+  });
+
+  it("leave whom they were taken from, however many have no Engage", async () => {
+    const t = await setup(company());
+    await t.addWithout(40);
+    t.link("r1", "r2", "vp", "m1", ...t.gong.users.map((u) => u.id));
+    const id = t.gong.addTask({ userId: "r1" });
+    const day = async () => {
+      t.allow(4);
+      await t.run(tasksPass);
+      t.wait(DAY);
+    };
+    for (let i = 0; !t.of("task", id)?.length; i++) {
+      expect(i).toBeLessThan(12);
+      await day();
+    }
+    // Past the week after which all the others are to be asked again.
+    for (let i = 0; i < 12; i++) await day();
+    t.gong.tasks[0]!.userId = "r2";
+    await day();
+    expect(t.of("task", id)).not.toEqual(dids("r1"));
+    for (let i = 0; i < 12; i++) await day();
+    expect(t.of("task", id)).toEqual(dids("r2"));
+  });
+
+  it("are asked for last of a user refused lately, also where they never were", async () => {
+    const t = await setup();
+    t.link("m1", "r1", "vp");
+    t.engage("m1", "vp");
+    await t.run(tasksPass);
+    expect(t.taskLists()).toEqual(["m1 W1", "r1 W1", "vp W1"]);
+    t.wait(7 * DAY);
+    // Not first for its second workspace, where nothing was ever asked.
+    await t.run(tasksPass);
+    expect(t.taskLists()).toEqual(["m1 W1", "r1 W1", "vp W1"]);
+  });
+
+  it("go when their user was refused for 30 days, and come back with Engage", async () => {
+    const t = await setup(company());
+    t.link("r1", "m1");
+    const id = t.gong.addTask({ userId: "r1" });
+    await t.run(tasksPass);
+    const daysUntilGone = async () => {
+      for (let day = 0; ; day++) {
+        await t.nextDay(tasksPass);
+        if (t.held("task").length === 0) return day;
+        expect(day).toBeLessThan(60);
+      }
+    };
+    t.engage("m1");
+    for (let day = 0; day < 25; day++) await t.nextDay(tasksPass);
+    // Any answer but a refusal, and the 30 days begin again.
+    t.engage("m1", "r1");
+    for (let day = 0; day < 8; day++) await t.nextDay(tasksPass);
+    t.engage("m1");
+    expect(await daysUntilGone()).toBe(30);
+    t.engage("m1", "r1");
+    for (let day = 0; day < 8; day++) await t.nextDay(tasksPass);
+    expect(t.of("task", id)).toEqual(dids("r1"));
+
+    // An error neither begins the 30 days nor ends them.
+    t.onRequest((_, body) => (body?.filter?.userId === "r1" ? refusal(500) : undefined));
+    for (let day = 0; day < 40; day++) await t.nextDay(tasksPass);
+    expect(t.held("task")).toEqual([id]);
+    t.onRequest(() => {});
+    t.engage("m1");
+    await t.nextDay(tasksPass);
+    t.onRequest((_, body) => (body?.filter?.userId === "r1" ? refusal(500) : undefined));
+    expect(await daysUntilGone()).toBe(29);
+  });
+
+  it("are read of all but those that fail, and what failed is said until it works", async () => {
+    const t = await setup(company());
+    let failing = ["m1", "vp"];
+    t.onRequest((_, body) => (failing.includes(body?.filter?.userId) ? refusal(500) : undefined));
+    const id = t.gong.addTask({ userId: "r1" });
+    // Without a stop: nothing is thrown.
+    await t.run(tasksPass);
+    expect(t.held("task")).toEqual([id]);
+    for (let day = 0; day < 2; day++) {
+      expect((await t.nextDay(tasksPass)).at(-1)).toContain(`${TASKS}: HTTP 500`);
+      // Nor is it forgotten by a run that has nothing to ask.
+      expect(await t.runOn(tasksPass)).toEqual([expect.stringContaining("HTTP 500")]);
+    }
+    failing = [];
+    expect(await t.nextDay(tasksPass)).toEqual([]);
+  });
+
+  it("are asked for no more for now after 5 failures in a row", async () => {
+    const t = await setup(company());
+    const more = await t.addWithout(10);
+    t.link(...more);
+    let asked = 0;
+    t.onRequest(() => (asked++, refusal(500)));
+    await expect(t.run(tasksPass)).rejects.toThrow("HTTP 500");
+    expect(asked).toBe(5);
+    t.onRequest(() => {});
+    // The others first, and the same ones only the next day.
+    expect(await t.runOn(tasksPass)).toEqual([expect.stringContaining("HTTP 500")]);
+    expect(t.taskLists()).toEqual(more.slice(5).map((user) => `${user} W1`));
   });
 
   it("leave out one too large for pear, and say so", async () => {

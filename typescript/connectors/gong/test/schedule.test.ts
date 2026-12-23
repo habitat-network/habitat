@@ -306,6 +306,30 @@ describe("a tick", () => {
     expect(t.pass("recent")!.tookMs).toBeGreaterThanOrEqual(HOUR);
   });
 
+  it("says what a run left unread until one ends that did not, and does not wait", async () => {
+    let unread: string | undefined = "trackers: HTTP 500";
+    const run = async ({ cursor }: PassRun): Promise<Step> =>
+      cursor ? { done: true, error: unread } : { cursor: 1 };
+    const t = setup({ recent: { everyMs: HOUR, run } });
+    let between: string | undefined;
+    t.onStore((method) => {
+      if (method === "savePass") between = t.pass("recent")?.error;
+    });
+    await t.tick();
+    expect(t.pass("recent")).toMatchObject({ error: "trackers: HTTP 500", tookMs: 0 });
+    const { finishedAt } = t.pass("recent")!;
+    t.wait(HOUR);
+    await t.tick();
+    // Also while the next run was on its way.
+    expect(between).toBe("trackers: HTTP 500");
+    expect(t.pass("recent")!.finishedAt).toBeGreaterThan(finishedAt!);
+    expect(t.pass("recent")!.error).toBe("trackers: HTTP 500");
+    unread = undefined;
+    t.wait(HOUR);
+    await t.tick();
+    expect(t.pass("recent")!.error).toBeUndefined();
+  });
+
   it("stops a tick after 40 requests", async () => {
     const t = setup({ recent: { steps: 100, requests: 1 } });
     await t.tick();
@@ -906,7 +930,7 @@ describe("with the real passes", () => {
       ["stats", 1440, 350],
       ["coaching", 1440, 350],
       ["scorecards", 15, 350],
-      ["tasks", 1440, 300],
+      ["tasks", 60, 300],
       ["all", 1440, 600],
       ["backfill", Infinity, 2000],
     ]);

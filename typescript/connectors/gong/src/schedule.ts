@@ -93,8 +93,9 @@ export const PASSES: readonly ScheduledPass[] = [
   { name: "coaching", everyMs: DAY, ...REPORTS, run: coachingPass },
   // Often, for calls that moved. Its sweep takes what is left.
   { name: "scorecards", everyMs: 15 * MINUTE, ...REPORTS, run: scorecardsPass },
-  // A request for each linked user and workspace. With more of them, a round takes several days.
-  { name: "tasks", everyMs: DAY, share: 300, run: tasksPass },
+  // A request for each linked user and workspace, once a day at most, whenever it is due. With more
+  // of them, a round takes several days.
+  { name: "tasks", everyMs: HOUR, share: 300, run: tasksPass },
   { name: "all", everyMs: DAY, share: 600, run: allPass },
   { name: "backfill", everyMs: Infinity, share: 2000, run: backfillPass },
 ];
@@ -111,6 +112,8 @@ const MAX_TICK_MS = 5 * MINUTE;
 const EARLY_MS = 4 * MINUTE;
 /** How long a pass that failed is left. */
 const RETRY_MS = HOUR;
+/** Characters of an error kept for status. */
+const MAX_ERROR = 300;
 /** The pause when pear limits requests, as it names none: over by the cron's next tick. */
 const PEAR_PAUSE_MS = 4 * MINUTE;
 /** The lease is renewed once this old; it lasts 10 minutes. */
@@ -281,7 +284,7 @@ async function runDue(
         return;
       }
       if (isRateLimit(err)) return store.pauseUntil(clock() + PEAR_PAUSE_MS, "pear");
-      const error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+      const error = (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR);
       const refused = isRefusal(err);
       const at = clock();
       const made = requests - before.requests;
@@ -311,12 +314,15 @@ async function runDue(
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;
       const today = withRun(row.today, Math.floor(finishedAt / DAY), made);
-      const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next: step.next };
+      const { next } = step;
+      const unread = step.error?.slice(0, MAX_ERROR);
+      const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next, unread };
       await save(name, ended, run.mark);
     } else {
-      const { finishedAt, tookMs, requests: last, today } = row;
+      const { finishedAt, tookMs, today, unread } = row;
+      const kept = { finishedAt, tookMs, requests: row.requests, today, unread, lost };
       const going = { mark: run.mark, cursor: step.cursor, requests: used, made };
-      await save(name, { startedAt, finishedAt, tookMs, requests: last, today, lost, run: going });
+      await save(name, { ...kept, startedAt, run: going });
     }
     // Now, not as the tick ends: until pear has them, some records are held back.
     if (name === "people") await queueApply(outer, store);

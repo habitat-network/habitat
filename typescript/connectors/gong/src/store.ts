@@ -137,19 +137,25 @@ const SCHEMA = [
     last_day INTEGER NOT NULL,
     PRIMARY KEY (pass, month)
   )`,
-  // When a user's tasks in a workspace were last read, in ms.
+  // A user's tasks in a workspace: when they were last asked for, and when that last came to an
+  // end, in ms. That is earlier when some were held back, and 0 when it never did. error: how the
+  // last request failed.
   `CREATE TABLE IF NOT EXISTS gong_task_lists (
     user TEXT NOT NULL,
     workspace TEXT NOT NULL,
+    asked_at INTEGER NOT NULL,
     read_at INTEGER NOT NULL,
+    error TEXT,
     PRIMARY KEY (user, workspace)
   )`,
   // Whether a user has Gong Engage, by Gong's last answer about them, which was at `at`, in ms;
-  // null when that did not tell.
+  // null when that did not tell. refused_since: when Gong first said they lack it, if it has said
+  // nothing else since.
   `CREATE TABLE IF NOT EXISTS gong_engage (
     user TEXT PRIMARY KEY,
     has INTEGER,
-    at INTEGER NOT NULL
+    at INTEGER NOT NULL,
+    refused_since INTEGER
   )`,
 ];
 
@@ -162,6 +168,9 @@ const PEOPLE_PART = 1_000_000;
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+
+/** The counter with the day Gong first said that the company has no Gong Engage. */
+const COMPANY_REFUSED = "companyRefusedOn";
 
 /** The group's lease a tick runs under, and how long it lasts unless renewed. */
 const TICK_LEASE = "tick";
@@ -214,6 +223,8 @@ export interface PassRow {
    * those of the largest.
    */
   today?: { day: number; runs: number; made: number; most: number };
+  /** What its last run that ended could not read, though it did end. */
+  unread?: string;
   /** Of its last step, if that failed: not to be run again before retryAt, unless marked since. */
   error?: string;
   retryAt?: number;
@@ -262,8 +273,18 @@ export interface Copy {
 export interface TaskList {
   user: string;
   workspace: string;
-  /** In ms. */
+  askedAt: number;
+  /** The same, but for one of which some were held back. */
   readAt: number;
+  error: string | null;
+}
+
+/** What Gong told of whether a user has Gong Engage; see gong_engage. */
+export interface Engage {
+  user: string;
+  has: boolean | null;
+  at: number;
+  refusedSince: number | null;
 }
 
 /** A call Gong was seen to have. */
@@ -745,6 +766,17 @@ export class GongStore {
     );
   }
 
+  /** The parents that records of a collection are placed with. */
+  parentsOf(collection: string): string[] {
+    return this.sql
+      .exec<{ parent: string }>(
+        `SELECT DISTINCT parent FROM gong_locations
+         WHERE collection = ? AND parent IS NOT NULL ORDER BY parent`,
+        collection,
+      )
+      .map((r) => r.parent);
+  }
+
   /** The records of a collection placed with one of these parents. */
   childrenOf(collection: string, parents: string[]): string[] {
     return this.sql
@@ -1129,18 +1161,27 @@ export class GongStore {
 
   // ---- Gong Engage --------------------------------------------------------
 
-  /** Whose tasks were read, where, and when last. */
+  /** Whose tasks were asked for, where, and when last. */
   taskLists(): TaskList[] {
-    return this.sql.exec<TaskList>("SELECT user, workspace, read_at AS readAt FROM gong_task_lists");
+    return this.sql.exec<TaskList>(
+      `SELECT user, workspace, asked_at AS askedAt, read_at AS readAt, error FROM gong_task_lists`,
+    );
   }
 
-  readTasks(user: string, workspace: string): void {
+  /** held: some of them could not be written yet. */
+  askedTasks(user: string, workspace: string, how: { held?: boolean; error?: string } = {}): void {
+    const now = this.now();
     this.sql.exec(
-      `INSERT INTO gong_task_lists (user, workspace, read_at) VALUES (?, ?, ?)
-       ON CONFLICT (user, workspace) DO UPDATE SET read_at = excluded.read_at`,
+      `INSERT INTO gong_task_lists (user, workspace, asked_at, read_at, error)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (user, workspace) DO UPDATE SET
+         asked_at = excluded.asked_at, read_at = max(read_at, excluded.read_at),
+         error = excluded.error`,
       user,
       workspace,
-      this.now(),
+      now,
+      how.held ? 0 : now,
+      how.error ?? null,
     );
   }
 
@@ -1156,21 +1197,48 @@ export class GongStore {
   }
 
   /** What Gong's answers last told of who has Gong Engage. */
-  engage(): { user: string; has: boolean | null; at: number }[] {
+  engage(): Engage[] {
     return this.sql
-      .exec<{ user: string; has: number | null; at: number }>("SELECT user, has, at FROM gong_engage")
-      .map(({ user, has, at }) => ({ user, has: has === null ? null : has === 1, at }));
+      .exec<Omit<Engage, "has"> & { has: number | null }>(
+        "SELECT user, has, at, refused_since AS refusedSince FROM gong_engage",
+      )
+      .map((row) => ({ ...row, has: row.has === null ? null : row.has === 1 }));
   }
 
-  /** has: null when Gong's answer did not tell. */
+  /** has: null when Gong's answer did not tell: what it told before still holds. */
   setEngage(user: string, has: boolean | null): void {
+    const now = this.now();
     this.sql.exec(
-      `INSERT INTO gong_engage (user, has, at) VALUES (?, ?, ?)
-       ON CONFLICT (user) DO UPDATE SET has = excluded.has, at = excluded.at`,
+      `INSERT INTO gong_engage (user, has, at, refused_since) VALUES (?, ?, ?, ?)
+       ON CONFLICT (user) DO UPDATE SET
+         has = coalesce(excluded.has, has), at = excluded.at,
+         refused_since = CASE excluded.has
+           WHEN 1 THEN NULL
+           ELSE coalesce(refused_since, excluded.refused_since)
+         END`,
       user,
       has === null ? null : Number(has),
-      this.now(),
+      now,
+      has === false ? now : null,
     );
+    if (has) this.companyHasEngage();
+  }
+
+  /** The day, counted from 1970, Gong first said that the company lacks it, if it still does. */
+  companyRefusedOn(): number | undefined {
+    return this.counter(COMPANY_REFUSED);
+  }
+
+  /** Gong said on this day that the company lacks it. True if it did on an earlier day too. */
+  companyRefused(day: number): boolean {
+    const first = this.companyRefusedOn();
+    if (first === undefined) this.setCounter(COMPANY_REFUSED, day);
+    return first !== undefined && first < day;
+  }
+
+  /** Gong gave an answer that only a company with it gets. */
+  companyHasEngage(): void {
+    this.sql.exec("DELETE FROM gong_counters WHERE name = ?", COMPANY_REFUSED);
   }
 
   // ---- Passes -------------------------------------------------------------
@@ -1323,7 +1391,7 @@ export class GongStore {
     const without = new Set(spending.filter((r) => r.left <= 0).map((r) => r.pass));
     const names = new Set([...this.passNames(), ...without]);
     const passes = [...names].map((name): GongStatus["passes"][number] => {
-      const { finishedAt, tookMs, error } = this.pass(name);
+      const { finishedAt, tookMs, unread, error = unread } = this.pass(name);
       return {
         name,
         ...(finishedAt !== undefined && { finishedAt, tookMs }),
@@ -1446,6 +1514,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   wrote: true,
   willDelete: true,
   deleted: true,
+  parentsOf: true,
   childrenOf: true,
   strays: true,
   unseenScorecards: true,
@@ -1480,10 +1549,13 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   fixedMonths: true,
   refusedMonth: true,
   taskLists: true,
-  readTasks: true,
+  askedTasks: true,
   forgetTaskLists: true,
   engage: true,
   setEngage: true,
+  companyRefusedOn: true,
+  companyRefused: true,
+  companyHasEngage: true,
   makeDue: true,
   due: true,
   beginTick: true,
