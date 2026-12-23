@@ -257,8 +257,10 @@ describe("the listing by review", () => {
     t.allow(30);
     await t.nextDay();
     expect(t.held()).toEqual([id]);
+    expect(t.short()).toBe(true);
     t.allow(100);
     await t.nextDay();
+    expect(t.short()).toBe(false);
     expect(t.held()).toEqual([]);
   });
 

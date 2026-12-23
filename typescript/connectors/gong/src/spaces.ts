@@ -231,8 +231,13 @@ export const isRefusal = (err: unknown) =>
   err instanceof ConnectionUnavailable ||
   (err instanceof PearError && (err.status === 401 || err.error === "NotAuthorized"));
 
-/** Something in what was sent is not as pear wants it. Not any 400: a missing space is one too. */
-const isInvalid = (err: unknown) => err instanceof PearError && err.error === "InvalidRequest";
+/**
+ * Pear says a record is invalid, in the words of its applyWrites and putRecord. Any other failure
+ * may pass, InvalidRequest included: a record left out for it would be marked as read, and lost.
+ */
+const isInvalid = (err: unknown) =>
+  err instanceof PearError &&
+  /^InvalidRequest: (writes\[\d+\]: )?invalid record: /.test(err.message);
 
 /**
  * Runs each, though others fail, then throws the first failure: one space pear refuses must not
@@ -390,11 +395,9 @@ export async function createMissing(
  *
  * One too large for pear is not written, and returned as `refused`: it still leaves a space it no
  * longer belongs in, but an earlier copy in the right space stays, unless it is not known what that
- * holds: it could never be written again, and would be read for ever. So is one that pear refuses,
- * also by itself, and that loses any copy. Else no pass would get past it, to the calls after it
- * that were made private. But if pear refused all of several, the fault is hardly in each of them:
- * then it fails, and nothing is deleted. Those it refused before, while it took others, don't
- * count: once the others are written, they are all that is sent.
+ * holds: it could never be written again, and would be read for ever. So is one that pear says is
+ * invalid, and that loses any copy. Else no pass would get past it, to the calls after it that were
+ * made private.
  *
  * Nothing is written into a space that someone may still read who should not. What was to go there
  * is returned as `held`: it is neither written nor to be marked as read, so that a later run does
@@ -468,7 +471,6 @@ export async function placeAll(
   const writes: Write[] = [];
   const missing: string[] = [];
   const bad: Stored[] = [];
-  let refusal: unknown;
   const toWrite = planned.filter((w) => !heldKeys.has(w.row.key));
   spaces: for (const [key, inSpace] of groupBy(toWrite, (w) => w.row.key)) {
     const parts = batches(inSpace, PUT_BATCH, (w) => w.bytes);
@@ -485,13 +487,12 @@ export async function placeAll(
         );
       } catch (err) {
         if (isInvalid(err)) {
-          // Pear wrote none of them, and does not say which it is about.
+          // Pear wrote none of them, and names only the first that is invalid.
           if (part.length > 1) parts.unshift(...part.map((w) => [w]));
           else {
             const { row } = part[0]!;
             bad.push({ ...row, parent: row.parent ?? null, hash: null });
           }
-          refusal = err;
           continue;
         }
         // Deleted by someone else, or refused: the next tick asks for it again.
@@ -503,15 +504,10 @@ export async function placeAll(
       writes.push(...part);
     }
   }
-  if (bad.length > 1 && writes.length === 0 && missing.length === 0) {
-    if ((await store.countNotRefused(bad.map(named))) > 1) throw refusal;
-  }
   for (const { collection, key, rkey } of bad) {
-    console.warn("gong connector: pear refused a record", { collection, key, rkey });
+    console.warn("gong connector: pear refuses an invalid record", { collection, key, rkey });
   }
   refused.push(...bad.map(named));
-  // Before the others are known to be written, which would leave these alone after a crash.
-  if (bad.length > 0) await store.refuse(bad.map(named));
   const wrote = writes
     // An earlier batch of a space that then went missing went with it.
     .filter((w) => !missing.includes(w.row.key))

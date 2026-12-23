@@ -344,10 +344,10 @@ async function runDue(
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;
       const today = withRun(row.today, Math.floor(finishedAt / DAY), made);
-      const { next } = step;
+      const { next, noRequestsLeft } = step;
       const unread = step.error?.slice(0, MAX_ERROR);
       const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next, unread };
-      await save(name, { ...ended, ...turn }, run.mark);
+      await save(name, { ...ended, ...turn, noRequestsLeft }, run.mark);
       // Now, not in an hour: the first sync is over once they found nothing left.
       if (pass.firstSync && !repeats(pass)) {
         for (const other of firstSync.filter(repeats)) await store.makeDue(other.name);

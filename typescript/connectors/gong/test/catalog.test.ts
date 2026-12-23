@@ -1144,11 +1144,17 @@ describe("tasks", () => {
     t.allow(4);
     await t.run(tasksPass);
     expect(kinds()).toBe("TT-T");
+    expect(t.short()).toBe(true);
     // It goes on where it was: one more with tasks is to come before one of the others.
     t.wait(DAY);
     t.allow(100);
     await t.run(tasksPass);
     expect(kinds()).toBe("T-TT-TT--");
+    expect(t.short()).toBe(false);
+    // Without requests, but with nothing to ask for either.
+    t.allow(0);
+    await t.run(tasksPass);
+    expect(t.short()).toBe(false);
   });
 
   it("leave whom they were taken from, however many have no Engage", async () => {

@@ -485,8 +485,10 @@ export async function tasksPass(run: PassRun): Promise<Step> {
   const mine = (await store.firstSyncOpen())
     ? new Map([...lists].filter(([name]) => asked.has(name)))
     : lists;
-  const next = run.left > 0 ? await nextTasks(run, mine, asked, told, at.turn) : undefined;
-  if (!next) return { done: true, next: { ...at, failing: 0 } satisfies Round, error };
+  const next = await nextTasks(run, mine, asked, told, at.turn);
+  const done = { done: true, next: { ...at, failing: 0 } satisfies Round, error } as const;
+  if (!next) return done;
+  if (run.left <= 0) return { ...done, noRequestsLeft: true };
   const message = await readList(run, rules, next, asked.get(next[0])?.error);
   return goOn({ ...at, turn: (at.turn + 1) % 3 }, message, failed);
 }

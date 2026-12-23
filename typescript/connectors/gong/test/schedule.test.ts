@@ -229,6 +229,24 @@ describe("a tick", () => {
     expect(t.steps().slice(0, 2)).toEqual(["recent 3", "recent 4"]);
   });
 
+  it("says so of a pass that stops by itself with more to read, until midnight", async () => {
+    let more = true;
+    const run = async (): Promise<Step> => ({ done: true, ...(more && { noRequestsLeft: true }) });
+    const t = setup({ tasks: { everyMs: HOUR, run } });
+    await t.tick();
+    expect(t.pass("tasks")!.noRequestsLeft).toBe(true);
+    t.wait(HOUR);
+    more = false;
+    await t.tick();
+    expect(t.pass("tasks")!.noRequestsLeft).toBeUndefined();
+    t.wait(HOUR);
+    more = true;
+    await t.tick();
+    expect(t.pass("tasks")!.noRequestsLeft).toBe(true);
+    t.wait(11 * HOUR);
+    expect(t.pass("tasks")!.noRequestsLeft).toBeUndefined();
+  });
+
   it("stops passes that share a pool once they used it up together", async () => {
     const pool = { pool: "reports", share: 5 };
     let left: number[] = [];

@@ -28,9 +28,12 @@ export interface PassRun {
 }
 /**
  * next: the cursor the next run begins with. error: what the run could not read, though it is over;
- * it is reported until a run ends without one.
+ * it is reported until a run ends without one. noRequestsLeft: it stopped by itself, though there
+ * is more to read, as it has too few requests left today.
  */
-export type Step = { done: true; next?: unknown; error?: string } | { cursor: unknown };
+export type Step =
+  | { done: true; next?: unknown; error?: string; noRequestsLeft?: true }
+  | { cursor: unknown };
 
 /** Part of a pass failed and was passed over. It is reported, and the pass goes on from `cursor`. */
 export class WentOn extends Error {

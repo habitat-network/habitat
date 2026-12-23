@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ConnectionUnavailable, RateLimited } from "@habitat-network/connector-sdk";
+import { ConnectionUnavailable, PearError, RateLimited } from "@habitat-network/connector-sdk";
 
 import { Rules } from "../src/access.ts";
 import { allPass, backfillPass, monthPass, recentPass } from "../src/calls.ts";
@@ -36,7 +36,6 @@ const READS = new Set<string>([
   "emptySpaces",
   "missingSpaces",
   "locations",
-  "countNotRefused",
   "childrenOf",
   "idsIn",
   "call",
@@ -1170,4 +1169,39 @@ it("goes on past a call that pear refuses, to what is private or gone since", as
   expect(t.record(good).metaData.title).toBe("New");
   expect(t.readers(hidden)).toEqual(dids("r1"));
   expect(t.where(gone)).toEqual([]);
+});
+
+it("goes on past a page of only calls that pear refuses", async () => {
+  const t = await setup();
+  t.gong.pageSize = 2;
+  const call = (days: number) => t.gong.addCall({ started: ago(days), primaryUserId: "r1" });
+  const ids = [call(1.6), call(1.2), call(0.8), call(0.4)];
+  t.refuse(...ids.slice(0, 2));
+  await t.run(recentPass);
+  expect(ids.map((id) => t.where(id).length)).toEqual([0, 0, 1, 1]);
+});
+
+it.each([
+  ["a new call", recentPass, [1], 1],
+  ["a call 20 days old", backfillPass, [20], 1],
+  ["three calls, and two puts fail", recentPass, [1.5, 1, 0.5], 2],
+] as const)("loses nothing when pear can't read what it got: %s", async (_, pass, days, fail) => {
+  const t = await setup();
+  const ids = days.map((day) =>
+    t.gong.addCall({ started: ago(day), primaryUserId: "r1", transcript: "hello" }),
+  );
+  let puts = 0;
+  t.onPoint((when, what) => {
+    if (when !== "before" || what !== "putRecords" || puts++ >= fail) return;
+    throw new PearError(400, "InvalidRequest", "decode request body");
+  });
+  for (let i = 0; i < fail; i++) {
+    await expect(t.run(pass)).rejects.toThrow("decode request body");
+    t.wait(HOUR);
+  }
+  await t.run(pass);
+  for (const id of ids) {
+    expect(t.where(id), id).toHaveLength(1);
+    expect(t.where(id, TRANSCRIPT), id).toEqual(t.where(id));
+  }
 });

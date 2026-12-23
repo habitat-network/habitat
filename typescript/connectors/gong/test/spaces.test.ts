@@ -90,7 +90,8 @@ function setup() {
   const bad = new Set<string>();
   const { putRecords } = base.pear;
   base.pear.putRecords = async (space, records) => {
-    if (records.some((r) => bad.has(r.rkey))) throw new PearError(400, "InvalidRequest", "bad");
+    const at = records.findIndex((r) => bad.has(r.rkey));
+    if (at >= 0) throw new PearError(400, "InvalidRequest", `writes[${at}]: invalid record: bad`);
     return putRecords(space, records);
   };
   const hooked = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
@@ -516,55 +517,47 @@ describe("placeAll", () => {
       expect(await t.written()).toEqual(["a"]);
     });
 
-    it("fails, and deletes nothing, if all were refused, in whichever space", async () => {
+    it("goes on though all are refused, in whichever space", async () => {
       const t = await three();
       for (const id of ["a", "b", "d"]) t.bad.add(id);
-      await expect(t.place(v2("a"), v2("b"), v2("d", y))).rejects.toThrow("InvalidRequest: bad");
-      expect(t.pear.calls.map((c) => c.method)).not.toContain("deleteRecords");
-      for (const id of ids) expect(t.copies(id)).toHaveLength(1);
+      const out = await t.place(v2("a"), v2("b"), v2("d", y));
+      expect(out.refused.map((r) => r.id)).toEqual(["a", "b", "d"]);
+      for (const id of ["a", "b", "d"]) expect(t.copies(id)).toEqual([]);
+      expect(t.copies("c")).toHaveLength(1);
     });
 
-    it("leaves several out again that are all it sends once the others are there", async () => {
+    it("knows it by pear's words for one put by itself too", async () => {
       const t = await three();
-      t.bad.add("b").add("c");
-      const items = ids.map((id) => v2(id));
-      const refused = ["b", "c"].map((id) => ({ collection: CALL, id }));
-      expect((await t.place(...items)).refused).toEqual(refused);
-      expect((await t.place(...items)).refused).toEqual(refused);
-      // Of one that was written since, it is not known any more.
-      t.bad.clear();
-      await t.place(...items);
-      expect(await t.written()).toEqual(ids);
-      t.bad.add("b").add("c");
-      const changed = ["b", "c"].map((id) => call(id, x, { id, v: 3 }));
-      await expect(t.place(...changed)).rejects.toThrow("InvalidRequest: bad");
+      t.setHook((when, what) => {
+        if (when !== "before" || what !== "putRecords") return;
+        throw new PearError(400, "InvalidRequest", "invalid record: bad");
+      });
+      expect((await t.place(v2("a"))).refused).toHaveLength(1);
     });
 
-    it("knows them also after a crash at any later point", async () => {
-      for (const at of ["wrote", "deleteRecords", "deleted"]) {
-        const t = await three();
-        t.bad.add("b").add("c");
-        t.setHook((when, what) => {
-          if (when === "after" && what === at) throw new Error("crash");
-        });
-        const items = ids.map((id) => v2(id));
-        await expect(t.place(...items)).rejects.toThrow("crash");
-        t.setHook(() => {});
-        expect((await t.place(...items)).refused, at).toHaveLength(2);
-        for (const id of ["b", "c"]) expect(t.copies(id), at).toEqual([]);
-      }
-    });
-
-    it("tries nothing one by one that failed in another way", async () => {
+    it.each([
+      ["InvalidSwap", undefined],
+      ["InvalidRequest", undefined],
+      ["InvalidRequest", "decode request body"],
+      ["InvalidRequest", "writes[0]: invalid rkey: bad"],
+      ["InvalidRequest", "failed to parse space uri: invalid record: bad"],
+      ["Other", "invalid record: bad"],
+    ])("fails, and deletes nothing, when pear says %s: %s", async (error, message) => {
       const t = await three();
       let puts = 0;
       t.setHook((when, what) => {
         if (when !== "before" || what !== "putRecords") return;
         puts++;
-        throw new PearError(400, "InvalidSwap");
+        throw new PearError(400, error, message);
       });
-      await expect(t.place(...ids.map((id) => v2(id)))).rejects.toThrow("InvalidSwap");
-      expect(puts).toBe(1);
+      for (const sent of [[v2("a")], ids.map((id) => v2(id))]) {
+        await expect(t.place(...sent)).rejects.toThrow(error);
+      }
+      expect(puts).toBe(2);
+      for (const id of ids) expect(t.copies(id)).toHaveLength(1);
+      t.setHook(() => {});
+      await t.place(...ids.map((id) => v2(id)));
+      expect(await t.written()).toEqual(ids);
     });
 
     it("takes the copy out in the next run after a crash before its deletion", async () => {

@@ -222,7 +222,7 @@ async function sweep(run: PassRun, at: At, today: string): Promise<Step> {
   };
 
   if (window.listed) return save((await removeUnseen(window.until!)) ? state : after());
-  if (run.left <= RESERVE) return { done: true, next: at };
+  if (run.left <= RESERVE) return { done: true, next: at, noRequestsLeft: true };
 
   // What was seen before this listing began does not count.
   if (!page) await store.beginWindow(NAME);

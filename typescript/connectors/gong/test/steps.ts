@@ -115,7 +115,8 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
   const bad = new Set<string>();
   const { putRecords } = content.pear;
   content.pear.putRecords = async (space, records) => {
-    if (records.some((r) => bad.has(r.rkey))) throw new PearError(400, "InvalidRequest", "bad");
+    const at = records.findIndex((r) => bad.has(r.rkey));
+    if (at >= 0) throw new PearError(400, "InvalidRequest", `writes[${at}]: invalid record: bad`);
     return putRecords(space, records);
   };
   const pear = Object.fromEntries(
@@ -126,6 +127,8 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     ]),
   );
   const ctx = { ...content, pear } as unknown as GroupContext<"content">;
+  /** Whether the pass that ended last had more to read than requests. */
+  let short = false;
   /** What passes said, as they ended, that they could not read. */
   const unread: string[] = [];
   /** Where each pass's last step stopped, as the schedule keeps it. */
@@ -149,6 +152,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     },
     /** From now on, pear refuses these records, and with one all that is put at once. */
     refuse: (...rkeys: string[]) => void rkeys.forEach((rkey) => bad.add(rkey)),
+    short: () => short,
     now: () => now,
     wait: (ms: number) => (now += ms),
     /** From now on the pass has so many requests left. */
@@ -187,6 +191,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
         throw err;
       }
       const done = "done" in step;
+      if ("done" in step) short = step.noRequestsLeft === true;
       if ("done" in step && step.error) unread.push(step.error);
       goOn(pass, "done" in step ? step.next : step.cursor);
       await t.apply();
