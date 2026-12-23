@@ -4,8 +4,11 @@ import {
   BACKFILL_COOLDOWN_MS,
   BACKFILL_MAX_GROUPS,
 } from "@habitat-network/connector-sdk";
+import { poll, syncNow } from "@habitat-network/connector-gong";
+import { gong } from "@/server/connectors/gong";
 import {
   hostConnector,
+  HOSTED,
   type HostDef,
   type Work,
 } from "@/server/connectors/host";
@@ -197,6 +200,17 @@ describe("start", () => {
   it("sets no source for a connector reading with members' connections", async () => {
     await hostConnector(def()).start(env, ORG, undefined);
     expect(calls.some((c) => c.startsWith("setSetting"))).toBe(false);
+    expect(calls.at(-1)).toBe("enqueue access crawl");
+  });
+
+  it("enqueues the connector's own work for a start in place of its crawl", async () => {
+    const hosted = hostConnector(
+      def({ onStart: () => [{ lane: "content", body: { step: "now" } }] }),
+    );
+    await hosted.start(env, ORG, "conn1");
+    expect(calls.at(-1)).toBe("enqueue content now");
+    expect(sent).toHaveLength(1);
+    await hosted.crawlGroups(env);
     expect(calls.at(-1)).toBe("enqueue access crawl");
   });
 
@@ -477,5 +491,45 @@ describe("crons", () => {
       def({ poll: () => [{ lane: "content", body: { step: "poll" } }] }),
     ).pollGroups(env);
     expect(calls).toEqual(["enqueue content poll"]);
+  });
+});
+
+describe("Gong", () => {
+  const gongEnv = {
+    GONG_CONNECTOR: namespace(groupOf),
+    GONG_CONNECTOR_REGISTRY: namespace(() => registry),
+    GONG_CONNECTOR_ACCESS: queue("access"),
+    GONG_CONNECTOR_CONTENT: queue("content"),
+  } as unknown as Env;
+  const work = () => sent.map(({ lane, body }) => ({ lane, body }) as unknown);
+
+  it("is polled on the short cron", async () => {
+    registered.add(ORG);
+    await gong.pollGroups(gongEnv);
+    expect(work()).toEqual(poll());
+  });
+
+  it("syncs at once when an admin connects it, or connects it again", async () => {
+    await gong.start(gongEnv, ORG, "conn1");
+    // One tick, that also runs what failed while the connection didn't work.
+    expect(work()).toEqual(
+      expect.arrayContaining([
+        ...syncNow(),
+        { lane: "access", body: { t: "identities.match" } },
+        { lane: "access", body: { t: "identities.access" } },
+      ]),
+    );
+    expect(sent).toHaveLength(3);
+  });
+
+  it("takes work from its own two queues", async () => {
+    for (const lane of ["access", "content"]) {
+      const batch = { queue: `connector-gong-${lane}`, messages: [] } as never;
+      expect(await gong.handleQueue(batch, gongEnv)).toBe(true);
+    }
+  });
+
+  it("is among the connectors the entry serves", async () => {
+    expect(await HOSTED.gong()).toBe(gong);
   });
 });

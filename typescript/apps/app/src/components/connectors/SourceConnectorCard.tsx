@@ -29,7 +29,7 @@ export function SourceConnectorCard({
   onLink,
   actions,
 }: {
-  source: "slack" | "github" | "drive";
+  source: "slack" | "github" | "drive" | "gong";
   org: string;
   labels: SourceConnectorLabels;
   view: SourceConnectorView;

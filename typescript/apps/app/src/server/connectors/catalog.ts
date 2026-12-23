@@ -12,7 +12,8 @@
 // pear refuses a sign-in that names a provider it doesn't offer, and the
 // reference connector's fake source exists only in the e2e test bed.
 
-export type ConnectorId = "slack" | "github" | "drive" | "notion" | "reference";
+export type ConnectorId =
+  "slack" | "github" | "drive" | "notion" | "gong" | "reference";
 
 // Action is a credential action a connector uses: proxy calls to the
 // source, verify the source's webhooks.
@@ -59,6 +60,13 @@ const CATALOG: readonly ConnectorSpec[] = [
     // all pear lets an app do with a member's connection.
     actions: ["proxy"],
     memberConnections: true,
+  },
+  {
+    id: "gong",
+    name: "Gong",
+    provider: "gong.io",
+    // Polled: Gong sends the app no webhooks to verify.
+    actions: ["proxy"],
   },
   {
     id: "reference",

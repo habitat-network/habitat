@@ -57,6 +57,11 @@ export interface HostDef<B> {
   queueNames: readonly [access: string, content: string];
   /** Work for a group's first crawl, and for the long cron's. */
   crawlStart(): Work<B>[];
+  /**
+   * Work for when an admin connects the group, or connects it again; default
+   * crawlStart.
+   */
+  onStart?(): Work<B>[];
   /** Whether the long cron crawls every group; default true. */
   periodicCrawl?: boolean;
   /** Work for the short cron; omit for none. */
@@ -210,7 +215,7 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
       }
       await registryOf(env).addGroup(org);
       await refreshWebhookAccount(env, org);
-      await enqueue(env, org, def.crawlStart());
+      await enqueue(env, org, (def.onStart ?? def.crawlStart)());
     },
 
     isWebhook(url) {
@@ -325,4 +330,5 @@ export const HOSTED: Record<ConnectorId, () => Promise<Hosted<unknown>>> = {
   github: async () => (await import("./github")).github,
   drive: async () => (await import("./drive")).drive,
   notion: async () => (await import("./notion")).notion,
+  gong: async () => (await import("./gong")).gong,
 };
