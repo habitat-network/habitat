@@ -491,3 +491,17 @@ describe("source failures", () => {
     expect(h.pear.records(space(ws.ch.general!), MESSAGE_COLLECTION).has(ws.msg.g1!)).toBe(true);
   });
 });
+
+describe("a change of links that reaches many spaces", () => {
+  it("restages 1,000 spaces in 10 sends", async () => {
+    const ws = await seedWorkspace();
+    const h = await harness(ws);
+    for (let i = 0; i < 1_000; i++) h.state.stageReaders(`C${1_000 + i}`, ["U77"]);
+    const [set] = identitiesSet({ U77: ALICE });
+    await referenceConnector.handleAccess(h.context("access"), set!.body);
+    expect(h.queues.access).toHaveLength(1_000);
+    expect(h.queues.access[7]!.body).toEqual({ t: "channel.apply", channel: "C1007" });
+    // And one for publishing the links.
+    expect(h.sends).toBe(11);
+  });
+});

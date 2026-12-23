@@ -277,7 +277,7 @@ export function identitiesMatch(): Work[] {
  * a changed id get readers from the staged list, without a GitHub read.
  */
 export function identitiesSet(map: Record<string, Did>): Work[] {
-  return [{ lane: "access", body: { t: "identities.set", map } }];
+  return [{ lane: "access", body: { t: "identities.set", map, at: Date.now() } }];
 }
 
 /**
@@ -361,13 +361,13 @@ const identities = createIdentities({
     linkableUsers(await accountUsers(ctx, await sourceFor(ctx))),
   // A changed mapping changes the readers of every repository and team staged for it.
   restage: async (ctx, changed) => {
+    const bodies: AccessBody[] = [];
     for (const key of await ctx.state.stagedSpaces(changed)) {
       const [kind, id] = key.split(":");
-      if (kind === "repo")
-        await ctx.enqueue("access", { t: "repo.apply", repo: Number(id) });
-      if (kind === "team")
-        await ctx.enqueue("access", { t: "team.apply", team: Number(id) });
+      if (kind === "repo") bodies.push({ t: "repo.apply", repo: Number(id) });
+      if (kind === "team") bodies.push({ t: "team.apply", team: Number(id) });
     }
+    await ctx.enqueueAll("access", bodies);
   },
 });
 export const identitiesSpace = identities.space;

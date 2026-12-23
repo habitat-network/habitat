@@ -293,7 +293,11 @@ export function createNotionConnector(opts: NotionConnectorOptions): Connector<N
     const sync = String(await ctx.state.nextGeneration(SYNC_GENERATION));
     const connections = memberConnections(await opts.sources(ctx).connections());
     // Each connection stands for its member: the identities a reader may be.
-    await ctx.state.setIdentities(Object.fromEntries(connections.map((c) => [c.id, c.member])));
+    const owed = await ctx.state.setIdentities(
+      Object.fromEntries(connections.map((c) => [c.id, c.member])),
+    );
+    // Nothing is staged for them: each sync works its readers out itself.
+    await ctx.state.clearRestage(owed);
     await ctx.state.batch([
       ["remember", SYNCS_SCOPE, sync],
       ["rememberAll", pendingScope(sync), connections.map((c) => c.id)],

@@ -78,11 +78,27 @@ export class Rules {
     return this.covers(user, user, workspace, "calls");
   }
 
+  isActive(user: string): boolean {
+    return this.persons.get(user)?.active ?? false;
+  }
+
+  /** Active users with any profile in the workspace, or in any workspace for null, sorted. */
+  withProfile(workspace: string | null): string[] {
+    const listed =
+      workspace === null ? [...this.profiles.values()] : [this.profiles.get(workspace)];
+    const users = new Set(listed.flatMap((profiles) => [...(profiles?.keys() ?? [])]));
+    return [...users].filter((user) => this.isActive(user)).sort();
+  }
+
   /** Every manager above the user, nearest first; a cycle ends the walk. */
   managersAbove(user: string): string[] {
     return [...(this.above.get(user) ?? [])];
   }
 
+  /**
+   * The workspaces where any profile lists the user, one of level "none" included. Empty for a user
+   * in no profile: nothing is known about them, so never read that as "covered everywhere".
+   */
   workspacesOf(user: string): string[] {
     const workspaces = [...this.profiles].filter(([, users]) => users.has(user));
     return workspaces.map(([workspace]) => workspace).sort();
@@ -98,7 +114,8 @@ export class Rules {
       case "all":
         return true;
       case "managers-team":
-        byLevel = subject === id || (!!managerId && under(managerId));
+        // Recorded as their own manager, they have none: their "team" would be their reports.
+        byLevel = subject === id || (!!managerId && managerId !== id && under(managerId));
         break;
       case "report-to-them":
         byLevel = subject === id || under(id);

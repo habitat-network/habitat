@@ -98,6 +98,24 @@ describe("who may see whose calls", () => {
     expect(rules.managersAbove("m1")).toEqual(["r1"]);
   });
 
+  it("ends at a circle further up the reporting line", () => {
+    const managers = { d: "a", a: "b", b: "a" };
+    const rules = company([profile(["a", "b", "d"], access("report-to-them"))], { managers });
+    expect(rules.managersAbove("d")).toEqual(["a", "b"]);
+    const seen = (viewer: string) =>
+      Object.keys(managers).filter((subject) => rules.covers(viewer, subject, "W1", "calls"));
+    expect(seen("a")).toEqual(["d", "a", "b"]);
+    expect(seen("b")).toEqual(["d", "a", "b"]);
+    expect(seen("d")).toEqual(["d"]);
+  });
+
+  it("shows someone recorded as their own manager only themself with managers-team", () => {
+    const rules = company([profile(["m1"], access("managers-team"))], {
+      managers: { ...MANAGERS, m1: "m1" },
+    });
+    expect(seenBy(rules, "m1")).toEqual(["m1"]);
+  });
+
   it("lists the managers above a user, nearest first", () => {
     const rules = company([]);
     expect(rules.managersAbove("r1")).toEqual(["m1", "vp", "ceo"]);

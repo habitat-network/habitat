@@ -1409,3 +1409,16 @@ describe("Slack failures", () => {
     expect(await anon.json()).toEqual({ ok: false, error: "not_authed" });
   });
 });
+
+describe("a change of links that reaches many spaces", () => {
+  it("restages 1,000 spaces in 10 sends", async () => {
+    const h = await harness(seedWorkspace());
+    for (let i = 0; i < 1_000; i++) h.state.stageReaders(`C${1_000 + i}`, ["U77"]);
+    const [set] = identitiesSet({ U77: ALICE });
+    await slackConnector.handleAccess(h.context("access"), set!.body);
+    expect(h.queues.access).toHaveLength(1_000);
+    expect(h.queues.access[7]!.body).toEqual({ t: "channel.apply", channel: "C1007" });
+    // And one for publishing the links.
+    expect(h.sends).toBe(11);
+  });
+});

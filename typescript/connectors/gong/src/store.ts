@@ -1,0 +1,481 @@
+// GongStore: the connector's own tables, beside GroupState's in the group's database. They hold who
+// should read each space, and which space each record is in. Tables are prefixed gong_.
+//
+// A Durable Object binds at most 100 parameters a statement and holds at most 2 MB in a row, so
+// lists go in as one JSON parameter or a row at a time, and the people are split over rows.
+
+import type { Did, GroupState, Sql } from "@habitat-network/connector-sdk";
+
+import type { People } from "./access.ts";
+import type { Spec } from "./spaces.ts";
+
+const SCHEMA = [
+  // The last People read, as JSON split over rows.
+  `CREATE TABLE IF NOT EXISTS gong_people (
+    part INTEGER PRIMARY KEY,
+    json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS gong_counters (
+    name TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+  )`,
+  // users (Gong ids) and through (coverage space keys) are who should read the space; version is
+  // when that last changed, and applied the version pear is known to have. given: pear may have
+  // some readers for it, whatever applied says. missing: pear said it has no such space, which it
+  // also says while the group's session is denied. empty: no record is or may be in it, so it can
+  // be deleted. A coverage space never holds any and is never empty.
+  `CREATE TABLE IF NOT EXISTS gong_spaces (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    users TEXT NOT NULL,
+    through TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    applied INTEGER NOT NULL DEFAULT 0,
+    given INTEGER NOT NULL DEFAULT 0,
+    missing INTEGER NOT NULL DEFAULT 0,
+    empty INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS gong_spaces_kind ON gong_spaces (kind, key)`,
+  `CREATE INDEX IF NOT EXISTS gong_spaces_to_apply ON gong_spaces (version)
+     WHERE version > applied`,
+  `CREATE INDEX IF NOT EXISTS gong_spaces_missing ON gong_spaces (key) WHERE missing = 1`,
+  `CREATE INDEX IF NOT EXISTS gong_spaces_empty ON gong_spaces (key) WHERE empty = 1`,
+  // Every space a record may be in. hash is of the value there; null while that is not known,
+  // because a write or a deletion began and is not known to have ended.
+  `CREATE TABLE IF NOT EXISTS gong_locations (
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    rkey TEXT NOT NULL,
+    hash TEXT,
+    parent TEXT,
+    PRIMARY KEY (collection, id, key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS gong_locations_key ON gong_locations (key, collection)`,
+  `CREATE INDEX IF NOT EXISTS gong_locations_parent ON gong_locations (collection, parent)
+     WHERE parent IS NOT NULL`,
+];
+
+/** Characters of the people's JSON in one row: under 2 MB, as the JSON is made ASCII first. */
+const PEOPLE_PART = 1_000_000;
+
+/** Who should read a space: Gong user ids, and coverage spaces whose readers do too. */
+export interface ReadersRow {
+  key: string;
+  users: string[];
+  through: string[];
+}
+
+/** A space a record is in, or may be in. */
+export interface Location {
+  id: string;
+  key: string;
+  rkey: string;
+  /** Null when what is there is not known: write it again. */
+  hash: string | null;
+}
+
+/** One record in one space. */
+export interface Copy {
+  collection: string;
+  id: string;
+  key: string;
+}
+
+/** The same ids give the same text, whatever their order. */
+const idList = (ids: string[]) => JSON.stringify([...new Set(ids)].sort());
+
+export class GongStore {
+  private readonly sql: Sql;
+  private readonly state: GroupState;
+  /** The clock, for what is timed. */
+  readonly now: () => number;
+
+  constructor(sql: Sql, state: GroupState, now: () => number = Date.now) {
+    this.sql = sql;
+    this.state = state;
+    this.now = now;
+    for (const stmt of SCHEMA) this.sql.exec(stmt);
+  }
+
+  // ---- People -------------------------------------------------------------
+
+  people(): People | undefined {
+    const parts = this.sql.exec<{ json: string }>("SELECT json FROM gong_people ORDER BY part");
+    if (parts.length === 0) return undefined;
+    return JSON.parse(parts.map((p) => p.json).join("")) as People;
+  }
+
+  /** Also owes the readers of every space: they were worked out from the people before. */
+  setPeople(p: People): void {
+    this.sql.exec(
+      `INSERT INTO gong_counters (name, value) VALUES ('recompute', 1)
+       ON CONFLICT (name) DO UPDATE SET value = 1`,
+    );
+    const json = JSON.stringify(p).replace(
+      /[^\x00-\x7f]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
+    this.sql.exec("DELETE FROM gong_people");
+    for (let at = 0; at < json.length; at += PEOPLE_PART) {
+      this.sql.exec(
+        "INSERT INTO gong_people (part, json) VALUES (?, ?)",
+        at,
+        json.slice(at, at + PEOPLE_PART),
+      );
+    }
+  }
+
+  /** Whether the people changed and not every space has had its readers worked out since. */
+  recomputeOwed(): boolean {
+    return this.sql.exec("SELECT 1 FROM gong_counters WHERE name = 'recompute'").length > 0;
+  }
+
+  /** Every space's readers are those the people give it. */
+  recomputed(): void {
+    this.sql.exec("DELETE FROM gong_counters WHERE name = 'recompute'");
+  }
+
+  /**
+   * Whether someone who should no longer read a space may still: readers are owed, or pear has
+   * older ones than the store. Write no content then, or they could read what is new. A space
+   * counts from when pear is first asked to give it readers, as an apply that failed, or is not
+   * known to have ended, may have given some. Before that nobody reads it.
+   */
+  waiting(): boolean {
+    const older = "SELECT 1 FROM gong_spaces WHERE version > applied AND given = 1 LIMIT 1";
+    return this.recomputeOwed() || this.sql.exec(older).length > 0;
+  }
+
+  // ---- Spaces and their readers -------------------------------------------
+
+  /**
+   * Records spaces that are in pear, and marks them to apply. One already here is marked again, and
+   * is no longer missing; if it was, pear may have had it all along, with readers.
+   */
+  addSpaces(rows: (ReadersRow & { spec: Spec })[]): void {
+    for (const { key, spec, users, through } of rows) {
+      this.sql.exec(
+        `INSERT INTO gong_spaces (key, kind, spec, users, through, version, empty)
+         VALUES (?, ?, ?, ?, ?, ?,
+           ? <> 'coverage' AND NOT EXISTS (SELECT 1 FROM gong_locations l WHERE l.key = ?))
+         ON CONFLICT (key) DO UPDATE SET
+           users = excluded.users, through = excluded.through, version = excluded.version,
+           given = max(given, missing), missing = 0`,
+        key,
+        spec.kind,
+        JSON.stringify(spec),
+        idList(users),
+        idList(through),
+        this.nextVersion(),
+        spec.kind,
+        key,
+      );
+      this.state.stageReaders(key, users);
+    }
+  }
+
+  /** Sets who should read each space; only those that differ are marked to apply. */
+  setReaders(rows: ReadersRow[]): void {
+    for (const { key, users, through } of rows) {
+      const [had] = this.sql.exec<{ users: string; through: string }>(
+        "SELECT users, through FROM gong_spaces WHERE key = ?",
+        key,
+      );
+      const [u, t] = [idList(users), idList(through)];
+      if (!had || (had.users === u && had.through === t)) continue;
+      this.sql.exec(
+        "UPDATE gong_spaces SET users = ?, through = ?, version = ? WHERE key = ?",
+        u,
+        t,
+        this.nextVersion(),
+        key,
+      );
+      this.state.stageReaders(key, users);
+    }
+  }
+
+  /** Spaces of one kind in key order, after the key `after`. */
+  spaces(kind: Spec["kind"], after = "", limit = 500): { key: string; spec: Spec }[] {
+    return this.sql
+      .exec<{ key: string; spec: string }>(
+        "SELECT key, spec FROM gong_spaces WHERE kind = ? AND key > ? ORDER BY key LIMIT ?",
+        kind,
+        after,
+        limit,
+      )
+      .map((r) => ({ key: r.key, spec: JSON.parse(r.spec) as Spec }));
+  }
+
+  /**
+   * Which of these exist in pear for certain. One marked missing is left out, and so is an empty
+   * one: a crash may have come between deleting it in pear and dropping it here.
+   */
+  knownSpaces(keys: string[]): string[] {
+    return this.sql
+      .exec<{ key: string }>(
+        `SELECT key FROM gong_spaces
+         WHERE empty = 0 AND missing = 0 AND key IN (SELECT value FROM json_each(?)) ORDER BY key`,
+        JSON.stringify(keys),
+      )
+      .map((r) => r.key);
+  }
+
+  /** The members who should read the space, and the coverage spaces it reads through. */
+  readers(key: string): { version: number; users: Did[]; through: string[] } | undefined {
+    const [row] = this.sql.exec<{ version: number; through: string }>(
+      "SELECT version, through FROM gong_spaces WHERE key = ?",
+      key,
+    );
+    if (!row) return undefined;
+    return {
+      version: row.version,
+      users: this.state.stagedReaders(key) ?? [],
+      through: JSON.parse(row.through) as string[],
+    };
+  }
+
+  /** Before asking pear to give the space readers: from now on it may have some. */
+  willGive(key: string): void {
+    this.sql.exec("UPDATE gong_spaces SET given = 1 WHERE key = ?", key);
+  }
+
+  /** Pear has the readers of this version, so also the space. A change since stays to apply. */
+  applied(key: string, version: number): void {
+    this.sql.exec("UPDATE gong_spaces SET missing = 0 WHERE key = ?", key);
+    this.sql.exec(
+      "UPDATE gong_spaces SET applied = ? WHERE key = ? AND applied < ?",
+      version,
+      key,
+      version,
+    );
+  }
+
+  /** Marks spaces to apply again, say because a Gong user was linked to a member. */
+  touch(keys: string[]): void {
+    for (const key of keys) {
+      this.sql.exec("UPDATE gong_spaces SET version = ? WHERE key = ?", this.nextVersion(), key);
+    }
+  }
+
+  /** Spaces whose readers pear may not have, longest waiting first. */
+  toApply(limit: number): string[] {
+    return this.sql
+      .exec<{ key: string }>(
+        "SELECT key FROM gong_spaces WHERE version > applied ORDER BY version LIMIT ?",
+        limit,
+      )
+      .map((r) => r.key);
+  }
+
+  /**
+   * Spaces with no record in them; never a coverage space, which others read through, nor one
+   * marked missing: pear would not say whether it deleted it.
+   */
+  emptySpaces(limit: number): string[] {
+    return this.sql
+      .exec<{ key: string }>(
+        "SELECT key FROM gong_spaces WHERE empty = 1 AND missing = 0 ORDER BY key LIMIT ?",
+        limit,
+      )
+      .map((r) => r.key);
+  }
+
+  /** Forgets spaces deleted in pear. One that is not empty stays. */
+  dropSpaces(keys: string[]): void {
+    for (const key of keys) {
+      const dropped = this.sql.exec(
+        "DELETE FROM gong_spaces WHERE key = ? AND empty = 1 RETURNING key",
+        key,
+      );
+      if (dropped.length > 0) this.state.dropStaged(key);
+    }
+  }
+
+  /**
+   * Pear said it has no such space. Someone may have deleted it, with its records, so those are to
+   * be written again. Or the group's session was denied, and the space is there with its old
+   * readers: so it stays here, and a change of readers stays owed, until it is asked for again.
+   */
+  markMissing(key: string): void {
+    this.sql.exec("UPDATE gong_spaces SET missing = 1 WHERE key = ?", key);
+    this.sql.exec("UPDATE gong_locations SET hash = NULL WHERE key = ?", key);
+  }
+
+  /** The spaces marked missing, of every kind. */
+  missingSpaces(): { key: string; spec: Spec }[] {
+    return this.sql
+      .exec<{ key: string; spec: string }>(
+        "SELECT key, spec FROM gong_spaces WHERE missing = 1 ORDER BY key",
+      )
+      .map((r) => ({ key: r.key, spec: JSON.parse(r.spec) as Spec }));
+  }
+
+  // ---- Where records are --------------------------------------------------
+
+  /** Every space each record may be in. */
+  locations(collection: string, ids: string[]): Location[] {
+    return this.sql.exec<Location>(
+      `SELECT id, key, rkey, hash FROM gong_locations
+       WHERE collection = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id, key`,
+      collection,
+      JSON.stringify(ids),
+    );
+  }
+
+  /** Before writing: the record may be in the space from now on, its value there not known. */
+  willWrite(rows: (Copy & { rkey: string; parent?: string })[]): void {
+    for (const { collection, id, rkey, key, parent } of rows) {
+      this.sql.exec(
+        `INSERT INTO gong_locations (collection, id, key, rkey, parent) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (collection, id, key) DO UPDATE SET
+           rkey = excluded.rkey, parent = excluded.parent, hash = NULL`,
+        collection,
+        id,
+        key,
+        rkey,
+        parent ?? null,
+      );
+    }
+    this.sql.exec(
+      "UPDATE gong_spaces SET empty = 0 WHERE key IN (SELECT value FROM json_each(?))",
+      JSON.stringify([...new Set(rows.map((r) => r.key))]),
+    );
+  }
+
+  wrote(rows: (Copy & { hash: string })[]): void {
+    for (const { collection, id, key, hash } of rows) {
+      this.sql.exec(
+        "UPDATE gong_locations SET hash = ? WHERE collection = ? AND id = ? AND key = ?",
+        hash,
+        collection,
+        id,
+        key,
+      );
+    }
+  }
+
+  /**
+   * Before deleting: the record may be gone from the space from now on. Without this, a crash after
+   * the deletion would leave its hash, and a record placed there again would not be written.
+   */
+  willDelete(rows: Copy[]): void {
+    for (const { collection, id, key } of rows) {
+      this.sql.exec(
+        "UPDATE gong_locations SET hash = NULL WHERE collection = ? AND id = ? AND key = ?",
+        collection,
+        id,
+        key,
+      );
+    }
+  }
+
+  deleted(rows: Copy[]): void {
+    for (const { collection, id, key } of rows) {
+      this.sql.exec(
+        "DELETE FROM gong_locations WHERE collection = ? AND id = ? AND key = ?",
+        collection,
+        id,
+        key,
+      );
+    }
+    this.sql.exec(
+      `UPDATE gong_spaces SET empty = 1
+       WHERE key IN (SELECT value FROM json_each(?)) AND kind <> 'coverage'
+         AND NOT EXISTS (SELECT 1 FROM gong_locations l WHERE l.key = gong_spaces.key)`,
+      JSON.stringify([...new Set(rows.map((r) => r.key))]),
+    );
+  }
+
+  /** The records of a collection placed with one of these parents. */
+  childrenOf(collection: string, parents: string[]): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        `SELECT DISTINCT id FROM gong_locations
+         WHERE collection = ? AND parent IN (SELECT value FROM json_each(?)) ORDER BY id`,
+        collection,
+        JSON.stringify(parents),
+      )
+      .map((r) => r.id);
+  }
+
+  idsIn(key: string, collection: string): string[] {
+    return this.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM gong_locations WHERE key = ? AND collection = ? ORDER BY id",
+        key,
+        collection,
+      )
+      .map((r) => r.id);
+  }
+
+  /**
+   * Counts over all spaces, never per space: a space deleted and made again must not get a version
+   * that an apply still running for the old one would report as applied.
+   */
+  private nextVersion(): number {
+    return this.sql.exec<{ value: number }>(
+      `INSERT INTO gong_counters (name, value) VALUES ('version', 1)
+       ON CONFLICT (name) DO UPDATE SET value = value + 1 RETURNING value`,
+    )[0]!.value;
+  }
+}
+
+type StoreMethods = Omit<GongStore, "now">;
+
+/** GongStore as seen across Durable Object RPC. */
+export type AsyncGongStore = {
+  [M in keyof StoreMethods]: (
+    ...args: Parameters<StoreMethods[M]>
+  ) => Promise<ReturnType<StoreMethods[M]>>;
+};
+
+/** Every method a caller may name; a record, so that leaving one out does not compile. */
+const METHODS: Record<keyof AsyncGongStore, true> = {
+  people: true,
+  setPeople: true,
+  recomputeOwed: true,
+  recomputed: true,
+  waiting: true,
+  addSpaces: true,
+  setReaders: true,
+  spaces: true,
+  knownSpaces: true,
+  readers: true,
+  willGive: true,
+  applied: true,
+  touch: true,
+  toApply: true,
+  emptySpaces: true,
+  dropSpaces: true,
+  markMissing: true,
+  missingSpaces: true,
+  locations: true,
+  willWrite: true,
+  wrote: true,
+  willDelete: true,
+  deleted: true,
+  childrenOf: true,
+  idsIn: true,
+};
+
+/** Runs one method by name; a name that is not a store method is refused. */
+export function callStore(store: GongStore, method: string, args: unknown[]): unknown {
+  if (!Object.hasOwn(METHODS, method)) throw new TypeError(`GongStore has no method ${method}`);
+  return (store[method as keyof AsyncGongStore] as (...a: unknown[]) => unknown).apply(store, args);
+}
+
+/** An AsyncGongStore that sends each call, by name, through `call`. */
+export function storeVia(
+  call: (method: string, args: unknown[]) => Promise<unknown>,
+): AsyncGongStore {
+  return Object.fromEntries(
+    Object.keys(METHODS).map((m) => [m, (...args: unknown[]) => call(m, args)]),
+  ) as unknown as AsyncGongStore;
+}
+
+/** Wraps a GongStore as an AsyncGongStore (tests, and in-process use). */
+export function asyncGongStore(store: GongStore): AsyncGongStore {
+  return storeVia(async (method, args) => callStore(store, method, args));
+}
