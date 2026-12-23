@@ -8,7 +8,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
 )
 
 // browserAccount is one person signed in to one browser.
@@ -29,21 +28,6 @@ const (
 	maxSignedIn = 5
 )
 
-// unvaluedLogger logs statements with placeholders in place of their values.
-type unvaluedLogger struct{ logger.Interface }
-
-// ParamsFilter implements [gorm.ParamsFilter].
-func (unvaluedLogger) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
-	return sql, nil
-}
-
-// accountsDB is the database for browser_accounts queries. They bind the
-// BrowserID, which must never be logged, and gorm otherwise logs a slow or
-// failed statement with its values filled in.
-func (s *store) accountsDB(ctx context.Context) *gorm.DB {
-	return s.db.Session(&gorm.Session{Context: ctx, Logger: unvaluedLogger{s.db.Logger}})
-}
-
 // Times are stored and compared in UTC: SQLite compares them as text.
 
 // putAccount signs did in to browser at now, or renews them, in one
@@ -53,7 +37,7 @@ func (s *store) putAccount(
 	ctx context.Context, browser BrowserID, did syntax.DID, now time.Time,
 ) error {
 	now = now.UTC()
-	return s.accountsDB(ctx).Transaction(func(tx *gorm.DB) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "browser_id"}, {Name: "did"}},
 			DoUpdates: clause.AssignmentColumns([]string{"authenticated_at", "expires_at"}),
@@ -89,7 +73,7 @@ func (s *store) listAccounts(
 	ctx context.Context, browser BrowserID, now time.Time,
 ) ([]browserAccount, error) {
 	var accounts []browserAccount
-	if err := s.accountsDB(ctx).
+	if err := s.db.WithContext(ctx).
 		Where("browser_id = ? AND expires_at > ?", browser, now.UTC()).
 		Order("authenticated_at DESC").
 		Find(&accounts).Error; err != nil {
@@ -103,7 +87,7 @@ func (s *store) listAccounts(
 func (s *store) deleteAccount(
 	ctx context.Context, browser BrowserID, did syntax.DID,
 ) (int64, error) {
-	query := s.accountsDB(ctx).Where("browser_id = ?", browser)
+	query := s.db.WithContext(ctx).Where("browser_id = ?", browser)
 	if did != "" {
 		query = query.Where("did = ?", did)
 	}
