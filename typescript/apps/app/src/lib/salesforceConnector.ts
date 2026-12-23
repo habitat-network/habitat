@@ -14,11 +14,18 @@ const MAX_HOURS = 12;
 
 export const PICK_ORG = "Pick which Salesforce organization to mirror.";
 
+// What the page says when the connector itself could not be asked. Members
+// see it too, so why that is stays in the log.
+export const NOT_READ =
+  "Habitat can't tell now how the Salesforce connector is doing. Reload the page in a while.";
+
 const PAUSED: Record<NonNullable<SalesforceStatus["paused"]>, string> = {
   notAuthorized:
     "An admin needs to authorize the connectors again. Nothing has been removed.",
   budget:
     "Waiting: Habitat's share of Salesforce API calls is used up for now.",
+  salesforceBusy:
+    "Waiting: Salesforce asks Habitat to wait. It goes on by itself.",
   salesforceLimit:
     "Waiting: your organization has used most of its daily Salesforce API calls, and Habitat leaves the rest to other tools. " +
     "Access that can't be checked for a day or two is taken away until it can be.",
@@ -44,31 +51,34 @@ export function salesforceProgress(
   ];
 }
 
-function stateOf({ round, polledAt }: SalesforceStatus, now: number): string[] {
+function stateOf(status: SalesforceStatus, now: number): string[] {
+  const { objects, isLoading, round, polledAt } = status;
+  if (!objects.some((o) => o.chosen)) {
+    return ["Nothing is mirrored until you choose objects and save them."];
+  }
   if (!round) return ["The first load starts within a few minutes."];
-  const isRunning = round.finishedAt === undefined;
-  if (round.number === 1 && isRunning) {
+  if (isLoading) {
     return [
-      "The first load is under way. It may take a few days, and people see records as they arrive.",
+      "Records are still being loaded. It may take a few days, and people see them as they arrive.",
     ];
   }
+  const isRunning = round.finishedAt === undefined;
   const lines =
     polledAt === undefined
       ? []
       : [`Changes were last looked for ${spanOf(now - polledAt)} ago.`];
   const words = (ms: number) => spanOf(ms, 2 * DAY);
   const tooLong = `and should take ${MAX_HOURS} at most. Pick fewer objects.`;
-  const runs = isRunning ? now - round.startedAt : 0;
+  // Beside a load a round is slow, whatever is chosen.
+  const runs = isRunning && !round.loads ? now - round.startedAt : 0;
   if (runs > MAX_HOURS * HOUR) {
     lines.push(
       `Checking who can see what has been under way for ${words(runs)}, ${tooLong}`,
     );
     return lines;
   }
-  // The first round's time is that of the first load, not of a check.
   const { tookMs } = round;
-  const isOfLoad = round.number - (isRunning ? 1 : 0) <= 1;
-  if (tookMs !== undefined && !isOfLoad) {
+  if (tookMs !== undefined) {
     const took = `Checking who can see what took ${words(tookMs)} last time`;
     lines.push(tookMs > MAX_HOURS * HOUR ? `${took}, ${tooLong}` : `${took}.`);
   }
@@ -127,13 +137,16 @@ const codeOf = ({ error }: ConnectionState) =>
   error && error !== "Unknown" ? ` (${error})` : "";
 
 // ownLine tells a member how their own connection does, and what to do.
-export function ownLine(own: ConnectionState): string {
+// isLoading: many of the records are still to come.
+export function ownLine(own: ConnectionState, isLoading = false): string {
   if (lacksApi(own)) {
     return "Your Salesforce profile does not allow API access. Ask your Salesforce admin for the “API Enabled” permission.";
   }
   switch (own.state) {
     case "reading":
-      return "Habitat reads with your Salesforce. You see the records and fields that Salesforce shows you.";
+      return isLoading
+        ? "Habitat reads with your Salesforce. Records are still arriving: once they are here, you see those that Salesforce shows you."
+        : "Habitat reads with your Salesforce. You see the records and fields that Salesforce shows you.";
     case "waiting":
       return "Habitat is waiting to read with your Salesforce.";
     case "otherOrg":
@@ -190,10 +203,63 @@ export function sortObjects(
   );
 }
 
-// takesLine says how long a round takes with the chosen objects. hours is 0
-// while Salesforce has not said how many calls the org may make.
-export function takesLine(hours: number): string | undefined {
-  if (hours === 0) return undefined;
+interface OrgView {
+  id: string;
+  name: string;
+  sandbox: boolean;
+  members: number;
+}
+
+// orgChange is what picking an org on the page does: whether to ask first,
+// as another's records go, and what is sent. Undefined when it is no change.
+export function orgChange(
+  view: { org: string | null; orgs: OrgView[] },
+  picked: string | undefined,
+) {
+  const next = view.orgs.find((o) => o.id === picked && o.id !== view.org);
+  if (!next) return undefined;
+  return {
+    next,
+    asks: view.org !== null,
+    send: { id: next.id, replaces: view.org },
+  };
+}
+
+// The boxes that were ticked or unticked and not saved yet, by name, and
+// the Salesforce org that the page showed then.
+export interface BegunChoice {
+  org: string;
+  on: Record<string, boolean>;
+}
+
+// objectsChange is the choice of objects as the page shows it: what is
+// ticked, what of the saved ones is not any more, whether to ask first, as
+// records go, and what is sent. What was begun for another org is left out.
+export function objectsChange(
+  view: { org: string; objects: SalesforceObjectView[] },
+  begun: BegunChoice | undefined,
+) {
+  const on = begun?.org === view.org ? begun.on : {};
+  const isOn = (o: SalesforceObjectView) => on[o.name] ?? o.chosen;
+  const chosen = view.objects.filter(isOn);
+  const removed = view.objects.filter((o) => o.chosen && !isOn(o));
+  return {
+    chosen,
+    removed,
+    isChanged: view.objects.some((o) => isOn(o) !== o.chosen),
+    asks: removed.length > 0,
+    send: {
+      mirrored: view.org,
+      objects: chosen.map((o) => o.name),
+      removes: removed.map((o) => o.name),
+    },
+  };
+}
+
+// takesLine says how long a round takes with the chosen objects. hours is
+// null while that is not known.
+export function takesLine(hours: number | null): string | undefined {
+  if (hours === null || hours === 0) return undefined;
   const whole = Math.round(hours);
   const time =
     whole === 0
@@ -217,5 +283,11 @@ export function refusalLine(
       return `Salesforce could not count the records of ${objects.join(", ")}. Leave them out, or try again later.`;
     case "notOffered":
       return `These can't be mirrored: ${objects.join(", ")}.`;
+    case "changed":
+      return "Someone else changed what is mirrored meanwhile. Check it as it is now, and save again.";
   }
 }
+
+// defaultsLine says why nothing is mirrored though an org was picked.
+export const defaultsLine = (why: string) =>
+  `The usual objects were not chosen for you, so nothing is mirrored yet. ${why}`;

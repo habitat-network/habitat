@@ -35,7 +35,9 @@ import {
   trimTrailingSlashes,
 } from "internal/oauthClient";
 import {
+  defaultsLine,
   memberLabel,
+  NOT_READ,
   ownConnection,
   PICK_ORG,
   refusalLine,
@@ -131,6 +133,8 @@ export interface SalesforceConnectorView {
   available: boolean;
   // Whether the connector runs in the group.
   connected: boolean;
+  // Why the connector's state is not known: then the rest says nothing of it.
+  error: string | null;
   // May the caller pick what is mirrored.
   canConfigure: boolean;
   // The caller's own Salesforce connections in this org.
@@ -138,6 +142,8 @@ export interface SalesforceConnectorView {
   myConnectionsError: string | null;
   // How the caller's shared connection does in the connector.
   own: ConnectionState | null;
+  // Whether many records are still to be loaded.
+  isLoading: boolean;
   // Pear's connection page, to connect the caller's Salesforce and share it.
   connectUrl: string;
   // The same, signing in where sandboxes do.
@@ -209,10 +215,12 @@ export const salesforceView = Effect.fn("salesforceView")(function* (
     ),
     available: false,
     connected: false,
+    error: null,
     canConfigure: groupCapabilities(org, access).configureConnectors,
     myConnections: [],
     myConnectionsError: null,
     own: null,
+    isLoading: false,
     connectUrl: connectUrl(),
     connectSandboxUrl: connectUrl("test.salesforce.com"),
     admin: null,
@@ -220,9 +228,6 @@ export const salesforceView = Effect.fn("salesforceView")(function* (
   if (!view.enabled) return view;
   view.available = yield* memberCanConnect(did, org, SALESFORCE_PROVIDER).pipe(
     Effect.orElseSucceed(() => false),
-  );
-  view.connected = yield* reach("reading the connector", () =>
-    salesforce.running(env, org),
   );
   yield* myConnections(did, org, SALESFORCE_PROVIDER).pipe(
     Effect.map((mine) => {
@@ -234,17 +239,63 @@ export const salesforceView = Effect.fn("salesforceView")(function* (
       }),
     ),
   );
-  if (view.connected) {
+  // Members see this beside Notion's: it is not to take the page down, nor
+  // to tell them what is wrong inside.
+  yield* Effect.gen(function* () {
+    view.connected = yield* reach("reading the connector", () =>
+      salesforce.running(env, org),
+    );
+    if (!view.connected) return;
     const status = yield* readingStatus(env, org);
     view.own = ownConnection(status.connections, did);
+    view.isLoading = status.isLoading;
     if (view.canConfigure) view.admin = adminView(status);
-  }
+  }).pipe(
+    Effect.catchTag("BadRequest", (e) => {
+      view.error = NOT_READ;
+      return Effect.logError("couldn't read the Salesforce connector", {
+        org,
+        error: e.message,
+      });
+    }),
+  );
   return view;
 });
 
-// chooseSalesforceOrg picks the Salesforce org to mirror. replaces is the
-// one the admin saw as mirrored: another's records go, so an admin whose
-// page is old is not to replace what they were not asked about.
+const changed = () => new BadRequest({ message: refusalLine("changed", []) });
+
+// choosing has the connector choose the objects, in place of what was seen
+// as chosen. It counts records first, with calls to Salesforce.
+const choosing = (
+  env: Env,
+  org: DidString,
+  names: readonly string[],
+  seen: Parameters<typeof chooseObjects>[2],
+) =>
+  Effect.tryPromise({
+    try: async () => {
+      const ctx = workerContext(
+        env.SALESFORCE_CONNECTOR,
+        queuesOf(env),
+      )({ group: org, lane: "content", body: {} }) as GroupContext<"content">;
+      return chooseObjects(await runFor(optionsOf(env), ctx), [...names], seen);
+    },
+    catch: (err) => err,
+  }).pipe(
+    Effect.tapError((err) =>
+      Effect.logWarning("a choice of Salesforce objects was not saved", {
+        org,
+        error: messageOf(err),
+      }),
+    ),
+  );
+
+// chooseSalesforceOrg picks the Salesforce org to mirror, and then the
+// default objects, which are checked as any choice is. refused says why
+// those were not chosen: nothing is mirrored then until the admin chooses.
+// replaces is the org the admin saw as mirrored: another's records go, so
+// an admin whose page is old is not to replace what they were not asked
+// about.
 export const chooseSalesforceOrg = Effect.fn("chooseSalesforceOrg")(function* (
   did: DidString,
   org: DidString,
@@ -265,16 +316,29 @@ export const chooseSalesforceOrg = Effect.fn("chooseSalesforceOrg")(function* (
         "No shared connection belongs to that Salesforce organization any more.",
     });
   }
-  if ((status.org ?? null) !== replaces) {
-    return yield* new BadRequest({
-      message:
-        "Someone picked another organization meanwhile. Reload the page before you change it.",
-    });
-  }
-  yield* reach("saving", () => salesforceStore(env, org).setOrg(id));
+  const isPicked = yield* reach("saving", () =>
+    salesforceStore(env, org).pickOrg(id, replaces),
+  );
+  if (!isPicked) return yield* changed();
   yield* Effect.logInfo("picked the Salesforce org to mirror", { org, id });
+  // Also now: nobody is to read the last org's records while this counts.
   yield* tickSoon(env, org);
-  return {};
+  const refused = yield* choosing(env, org, DEFAULT_OBJECTS, {
+    org: id,
+    objects: [],
+  }).pipe(
+    Effect.as(null),
+    Effect.catch((err) =>
+      Effect.succeed(
+        // Someone else chose already, and that stands.
+        err instanceof ChoiceRefused && err.reason === "changed"
+          ? null
+          : defaultsLine(refusalOf(err, new Map())),
+      ),
+    ),
+  );
+  yield* tickSoon(env, org);
+  return { refused };
 });
 
 // refusalOf is why a choice was not saved, for the page. Salesforce's own
@@ -288,12 +352,13 @@ const refusalOf = (err: unknown, labels: Map<string, string>) => {
 };
 
 // chooseSalesforceObjects chooses the objects to mirror, or fails and
-// changes nothing. removes is those whose records the admin agreed to
-// remove.
+// changes nothing. mirrored is the Salesforce org that the page showed, and
+// removes the objects whose records the admin agreed to remove.
 export const chooseSalesforceObjects = Effect.fn("chooseSalesforceObjects")(
   function* (
     did: DidString,
     org: DidString,
+    mirrored: string,
     names: readonly string[],
     removes: readonly string[],
   ) {
@@ -308,6 +373,7 @@ export const chooseSalesforceObjects = Effect.fn("chooseSalesforceObjects")(
     if (status.org === undefined) {
       return yield* new BadRequest({ message: PICK_ORG });
     }
+    if (status.org !== mirrored) return yield* changed();
     const labels = new Map(status.objects.map((o) => [o.name, o.label]));
     const others = names.filter((name) => !labels.has(name));
     if (others.length > 0) {
@@ -319,32 +385,19 @@ export const chooseSalesforceObjects = Effect.fn("chooseSalesforceObjects")(
       (o) => o.chosen && !names.includes(o.name),
     );
     if (goes.some((o) => !removes.includes(o.name))) {
-      return yield* new BadRequest({
-        message:
-          "Someone chose other objects meanwhile. Reload the page before you change them.",
-      });
+      return yield* changed();
     }
-    const ctx = workerContext(
-      env.SALESFORCE_CONNECTOR,
-      queuesOf(env),
-    )({ group: org, lane: "content", body: {} }) as GroupContext<"content">;
-    const { hours } = yield* Effect.tryPromise({
-      try: async () =>
-        chooseObjects(await runFor(optionsOf(env), ctx), [...names]),
-      catch: (err) => err,
+    // What was checked here is what the connector replaces, or nothing.
+    const { hours } = yield* choosing(env, org, names, {
+      org: mirrored,
+      objects: status.objects.flatMap((o) => (o.chosen ? [o.name] : [])),
     }).pipe(
-      Effect.tapError((err) =>
-        Effect.logWarning("a choice of Salesforce objects was not saved", {
-          org,
-          error: messageOf(err),
-        }),
-      ),
       Effect.mapError(
         (err) => new BadRequest({ message: refusalOf(err, labels) }),
       ),
     );
     yield* tickSoon(env, org);
-    return { hours };
+    return { hours: hours ?? null };
   },
 );
 

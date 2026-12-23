@@ -32,7 +32,8 @@ export const setMySalesforceShared = createServerFn({ method: "POST" })
   );
 
 // setSalesforceOrg picks the org to mirror; replaces is the one mirrored
-// until now, whose records are removed.
+// until now, whose records are removed. refused is why the default objects
+// were not chosen with it.
 export const setSalesforceOrg = createServerFn({ method: "POST" })
   .validator(
     orgInput({
@@ -47,11 +48,13 @@ export const setSalesforceOrg = createServerFn({ method: "POST" })
     }),
   );
 
-// setSalesforceObjects chooses the objects to mirror; removes is those of
-// them until now whose records are removed.
+// setSalesforceObjects chooses the objects to mirror of the org that the
+// page shows as mirrored; removes is those of them until now whose records
+// are removed.
 export const setSalesforceObjects = createServerFn({ method: "POST" })
   .validator(
     orgInput({
+      mirrored: Schema.String,
       objects: Schema.Array(Schema.String),
       removes: Schema.Array(Schema.String),
     }),
@@ -62,6 +65,7 @@ export const setSalesforceObjects = createServerFn({ method: "POST" })
       return yield* mod.chooseSalesforceObjects(
         did,
         org,
+        data.mirrored,
         data.objects,
         data.removes,
       );

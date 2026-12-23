@@ -12,6 +12,9 @@ import {
   memberLabel,
   orgLabel,
   ownConnection,
+  defaultsLine,
+  objectsChange,
+  orgChange,
   ownLine,
   PICK_ORG,
   refusalLine,
@@ -42,10 +45,11 @@ const NOW = Date.parse("2026-12-20T12:00:00Z");
 const status = (over: Partial<SalesforceStatus> = {}): SalesforceStatus => ({
   orgs: [{ id: "00D1", name: "Acme", sandbox: false, members: 2 }],
   org: "00D1",
-  objects: [],
+  objects: [{ name: "Case", label: "Case", custom: false, chosen: true }],
   connections: [],
+  isLoading: false,
   round: {
-    number: 5,
+    loads: false,
     startedAt: NOW - 50 * MINUTE,
     finishedAt: NOW - 20 * MINUTE,
     tookMs: 30 * MINUTE,
@@ -60,8 +64,8 @@ const progress = (over: Partial<SalesforceStatus> = {}) =>
 const LOOKED = "Changes were last looked for 5 minutes ago.";
 const CALLS =
   "Habitat made 1,234 of the 20,000 Salesforce API calls it may make in 24 hours.";
-const FIRST_LOAD =
-  "The first load is under way. It may take a few days, and people see records as they arrive.";
+const LOADING =
+  "Records are still being loaded. It may take a few days, and people see them as they arrive.";
 
 describe("salesforceProgress", () => {
   it("says when changes were looked for, how long a round took, and the calls", () => {
@@ -77,27 +81,43 @@ describe("salesforceProgress", () => {
     expect(PICK_ORG).toBe("Pick which Salesforce organization to mirror.");
   });
 
-  it("says that the first load takes long, and never advises then", () => {
+  it("says that nothing is mirrored before objects are chosen", () => {
+    const objects = [
+      { name: "Case", label: "Case", custom: false, chosen: false },
+    ];
     const calls = { today: 0, allowed: 0 };
-    expect(progress({ calls, round: undefined })).toEqual([
-      "The first load starts within a few minutes.",
+    expect(progress({ calls, objects, round: undefined })).toEqual([
+      "Nothing is mirrored until you choose objects and save them.",
     ]);
-    const round = { number: 1, startedAt: NOW - 2 * DAY };
-    expect(progress({ calls, round })).toEqual([FIRST_LOAD]);
   });
 
-  it("does not take the first load for how long a round takes", () => {
-    const tookMs = 60 * HOUR;
-    const done = { number: 1, startedAt: NOW - tookMs, finishedAt: NOW };
-    expect(progress({ round: { ...done, tookMs } })).toEqual([LOOKED, CALLS]);
-    // The second one runs, and the time is still the first one's.
-    const second = { number: 2, startedAt: NOW - HOUR, tookMs };
-    expect(progress({ round: second })).toEqual([LOOKED, CALLS]);
+  it("says that a load takes long, and never advises then", () => {
+    const calls = { today: 0, allowed: 0 };
+    expect(progress({ calls, round: undefined, isLoading: true })).toEqual([
+      "The first load starts within a few minutes.",
+    ]);
+    // Of the org, or of an object that was added when all else was there.
+    const round = { loads: true, startedAt: NOW - 2 * DAY };
+    expect(progress({ calls, round, isLoading: true })).toEqual([LOADING]);
+    const ended = { ...round, finishedAt: NOW - DAY };
+    expect(progress({ calls, round: ended, isLoading: true })).toEqual([
+      LOADING,
+    ]);
+  });
+
+  it("does not advise for a round in which some records were loaded", () => {
+    const round = { loads: true, startedAt: NOW - 20 * HOUR };
+    expect(progress({ round })).toEqual([LOOKED, CALLS]);
+    // The connector gives no time of such a round once it ended.
+    expect(progress({ round: { ...round, finishedAt: NOW } })).toEqual([
+      LOOKED,
+      CALLS,
+    ]);
   });
 
   it("advises fewer objects when the last round took over 12 hours", () => {
     const round = (tookMs: number) => ({
-      number: 3,
+      loads: false,
       startedAt: NOW - tookMs,
       finishedAt: NOW,
       tookMs,
@@ -107,13 +127,17 @@ describe("salesforceProgress", () => {
     expect(progress({ round: round(14.5 * HOUR) })).toContain(line);
     expect(progress({ round: round(12 * HOUR) }).join()).not.toMatch(/fewer/);
     // Also while the next one runs.
-    const next = { number: 4, startedAt: NOW - HOUR, tookMs: 14.5 * HOUR };
+    const next = {
+      loads: false,
+      startedAt: NOW - HOUR,
+      tookMs: 14.5 * HOUR,
+    };
     expect(progress({ round: next })).toContain(line);
   });
 
   it("advises it too when a round has been under way for longer than that", () => {
     const round = {
-      number: 4,
+      loads: false,
       startedAt: NOW - 30 * HOUR,
       tookMs: 14 * HOUR,
     };
@@ -134,10 +158,18 @@ describe("salesforceProgress", () => {
     expect(progress({ paused: "salesforceLimit" })).toContain(
       "Waiting: your organization has used most of its daily Salesforce API calls, and Habitat leaves the rest to other tools. Access that can't be checked for a day or two is taken away until it can be.",
     );
-    // Also during the first load, which waits for its share again and again.
-    const round = { number: 1, startedAt: NOW - HOUR };
-    expect(progress({ paused: "budget", round })[0]).toBe(FIRST_LOAD);
-    expect(progress({ paused: "budget", round })).toHaveLength(3);
+    // Not that the calls are used up: nobody knows that.
+    expect(progress({ paused: "salesforceBusy" })).toContain(
+      "Waiting: Salesforce asks Habitat to wait. It goes on by itself.",
+    );
+    // Also during a load, which waits for its share again and again.
+    const loading = {
+      paused: "budget",
+      isLoading: true,
+      round: { loads: true, startedAt: NOW - HOUR },
+    } as const;
+    expect(progress(loading)[0]).toBe(LOADING);
+    expect(progress(loading)).toHaveLength(3);
   });
 
   it("names the objects that had errors, but not hundreds of them", () => {
@@ -179,6 +211,16 @@ describe("a member's own connection", () => {
     // The older one ended, and the new one takes over.
     expect(own(failed, {})?.state).toBe("waiting");
     expect(own(other, failed)).toEqual(failed);
+  });
+
+  it("does not promise them records that have yet to arrive", () => {
+    const reading = { state: "reading" } as const;
+    expect(ownLine(reading, false)).toBe(
+      "Habitat reads with your Salesforce. You see the records and fields that Salesforce shows you.",
+    );
+    expect(ownLine(reading, true)).toBe(
+      "Habitat reads with your Salesforce. Records are still arriving: once they are here, you see those that Salesforce shows you.",
+    );
   });
 
   it("is told what to do about it", () => {
@@ -229,6 +271,8 @@ describe("the choice of objects", () => {
     expect(takesLine(0.2)).toBe(
       "Checking who can see what takes less than an hour with these objects.",
     );
+    expect(takesLine(null)).toBeUndefined();
+    // Of no objects.
     expect(takesLine(0)).toBeUndefined();
   });
 
@@ -243,6 +287,12 @@ describe("the choice of objects", () => {
     );
     expect(refusalLine("notOffered", ["FeedItem"])).toBe(
       "These can't be mirrored: FeedItem.",
+    );
+    expect(refusalLine("changed", [])).toBe(
+      "Someone else changed what is mirrored meanwhile. Check it as it is now, and save again.",
+    );
+    expect(defaultsLine(refusalLine("tooLong", [], 15))).toBe(
+      "The usual objects were not chosen for you, so nothing is mirrored yet. These objects would take about 15 hours to check each time. Pick fewer: the limit is 12.",
     );
   });
 
@@ -279,6 +329,82 @@ describe("the choice of objects", () => {
   });
 });
 
+// What the card asks before it sends a choice, and what it sends.
+describe("a change of the choice", () => {
+  const acme = { id: "00D1", name: "Acme", sandbox: false, members: 2 };
+  const copy = { id: "00D2", name: "Acme", sandbox: true, members: 1 };
+  const orgs = [acme, copy];
+
+  it("of the org asks before another's records go, and not for the first", () => {
+    expect(orgChange({ org: null, orgs }, undefined)).toBeUndefined();
+    expect(orgChange({ org: "00D1", orgs }, "00D1")).toBeUndefined();
+    expect(orgChange({ org: null, orgs }, "00D2")).toEqual({
+      next: copy,
+      asks: false,
+      send: { id: "00D2", replaces: null },
+    });
+    expect(orgChange({ org: "00D1", orgs }, "00D2")).toEqual({
+      next: copy,
+      asks: true,
+      send: { id: "00D2", replaces: "00D1" },
+    });
+    // Its last connection went since.
+    expect(orgChange({ org: "00D1", orgs: [acme] }, "00D2")).toBeUndefined();
+  });
+
+  const object = (name: string, chosen: boolean) => ({
+    ...{ name, label: `The ${name}`, custom: false, standard: false },
+    chosen,
+  });
+  const view = {
+    org: "00D1",
+    objects: [
+      object("Case", true),
+      object("Lead", true),
+      object("Asset", false),
+    ],
+  };
+
+  it("of objects asks when some go, and names the org and all that go", () => {
+    const { asks, removed, isChanged, send } = objectsChange(view, {
+      org: "00D1",
+      on: { Lead: false, Asset: true },
+    });
+    expect(asks).toBe(true);
+    expect(isChanged).toBe(true);
+    expect(removed.map((o) => o.label)).toEqual(["The Lead"]);
+    expect(send).toEqual({
+      mirrored: "00D1",
+      objects: ["Case", "Asset"],
+      removes: ["Lead"],
+    });
+  });
+
+  it("of objects does not ask when some are only added", () => {
+    const change = objectsChange(view, { org: "00D1", on: { Asset: true } });
+    expect(change).toMatchObject({ asks: false, isChanged: true });
+    expect(change.send).toEqual({
+      mirrored: "00D1",
+      objects: ["Case", "Lead", "Asset"],
+      removes: [],
+    });
+  });
+
+  it("of objects is none when a box is ticked back, or was for another org", () => {
+    for (const begun of [
+      undefined,
+      { org: "00D1", on: { Lead: true, Asset: false } },
+      { org: "00D2", on: { Lead: false, Asset: true } },
+    ]) {
+      expect(objectsChange(view, begun)).toMatchObject({
+        asks: false,
+        isChanged: false,
+        send: { objects: ["Case", "Lead"], removes: [] },
+      });
+    }
+  });
+});
+
 describe("returnFrom", () => {
   it("is for the connector whose provider the answer names", () => {
     const made = { connection: "c1", provider: "salesforce.com" };
@@ -306,6 +432,9 @@ describe("returnFrom", () => {
 const ADMIN = "did:plc:admin" as DidString;
 const MEMBER = "did:plc:member" as DidString;
 const OTHER = "did:plc:other" as DidString;
+// Acme's, and the org's that the member's own connection is to.
+const ORG_ID = "00D000000000001EAA";
+const ELSEWHERE = "00D000000000009AAA";
 
 // The server functions' bodies, over the connector's own Durable Objects.
 // Only requests to Salesforce are answered here, by the package's fake.
@@ -314,7 +443,11 @@ describe("the Salesforce connector's server functions", () => {
   afterEach(() => void vi.restoreAllMocks());
 
   let groups = 0;
-  async function setup({ running = true, mine = [] as object[] } = {}) {
+  async function setup({
+    running = true,
+    mine = [] as object[],
+    broken = undefined as string | undefined,
+  } = {}) {
     const org = `did:plc:salesforce${++groups}` as DidString;
     if (running) await salesforce.registryOf(env as Env).addGroup(org);
     const sf = new FakeSalesforce({ org: { name: "Acme" } });
@@ -394,6 +527,13 @@ describe("the Salesforce connector's server functions", () => {
         SALESFORCE_CONNECTOR: namespace,
         SALESFORCE_CONNECTOR_ACCESS: queue,
         SALESFORCE_CONNECTOR_CONTENT: queue,
+        ...(broken && {
+          [broken]: {
+            idFromName: () => {
+              throw new Error("secret of the object's storage");
+            },
+          },
+        }),
       } as unknown as Env),
     );
     const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -413,7 +553,7 @@ describe("the Salesforce connector's server functions", () => {
     };
     const store = salesforceStore(env as Env, org);
     // The admin's connection is to Acme, and the member's to another org.
-    const elsewhere = "00D000000000009AAA";
+    const elsewhere = ELSEWHERE;
     await store.syncLinks([
       { id: "c-admin", member: ADMIN, account: "admin@acme.example" },
       { id: "c-member", member: MEMBER, account: "member@else.example" },
@@ -498,6 +638,7 @@ describe("the Salesforce connector's server functions", () => {
     expect(view.canConfigure).toBe(false);
     expect(view.admin).toBeNull();
     expect(view.own).toEqual({ state: "otherOrg" });
+    expect(view.isLoading).toBe(true);
     const text = JSON.stringify(view);
     for (const secret of [
       ...["Acme", "Elsewhere", elsewhere, "Invoice", "Account"],
@@ -562,7 +703,7 @@ describe("the Salesforce connector's server functions", () => {
     const { org, sf, store, elsewhere, sent, failure } = await chosen();
     for (const effect of [
       chooseSalesforceOrg(MEMBER, org, elsewhere, sf.org.id),
-      chooseSalesforceObjects(MEMBER, org, [], ["Account", "Case"]),
+      chooseSalesforceObjects(MEMBER, org, ORG_ID, [], ["Account", "Case"]),
       syncSalesforce(MEMBER, org),
     ]) {
       expect(await failure(effect)).toBeInstanceOf(Forbidden);
@@ -576,7 +717,7 @@ describe("the Salesforce connector's server functions", () => {
     const { org, sf, store, failure } = await setup({ running: false });
     for (const effect of [
       chooseSalesforceOrg(ADMIN, org, sf.org.id, null),
-      chooseSalesforceObjects(ADMIN, org, [], [...DEFAULT_OBJECTS]),
+      chooseSalesforceObjects(ADMIN, org, ORG_ID, [], [...DEFAULT_OBJECTS]),
       syncSalesforce(ADMIN, org),
     ]) {
       expect(await failure(effect)).toBeInstanceOf(BadRequest);
@@ -594,8 +735,159 @@ describe("the Salesforce connector's server functions", () => {
     expect(sent).toEqual([]);
     await value(chooseSalesforceOrg(ADMIN, org, sf.org.id, null));
     expect(await store.org()).toBe(sf.org.id);
-    expect(sent).toEqual([{ t: "tick" }]);
+    // At once, as the last org's readers are to go, and for the objects.
+    expect(sent).toEqual([{ t: "tick" }, { t: "tick" }]);
   });
+
+  it("start with the default objects, once they are counted", async () => {
+    const { org, sf, store, value, requests } = await setup();
+    expect(sf.org.id).toBe(ORG_ID);
+    expect(
+      await value(chooseSalesforceOrg(ADMIN, org, sf.org.id, null)),
+    ).toEqual({ refused: null });
+    expect(requests()).toBeGreaterThan(0);
+    expect(await store.objects()).toEqual([...DEFAULT_OBJECTS]);
+  });
+
+  it("mirror nothing while the default objects take too long, and say why", async () => {
+    const { org, sf, store, value } = await setup();
+    sf.usage.limit = 10;
+    const { refused } = await value(
+      chooseSalesforceOrg(ADMIN, org, sf.org.id, null),
+    );
+    expect(refused).toMatch(
+      /^The usual objects were not chosen for you, so nothing is mirrored yet\. These objects would take about \d+ hours/,
+    );
+    expect(await store.org()).toBe(sf.org.id);
+    expect(await store.objects()).toEqual([]);
+    // They are offered, and not ticked; and some of them can be saved.
+    const { admin } = await value(salesforceView(ADMIN, org));
+    expect(admin?.objects.map((o) => o.name).sort()).toEqual(
+      [...DEFAULT_OBJECTS].sort(),
+    );
+    expect(admin?.objects.filter((o) => o.chosen)).toEqual([]);
+    expect(admin?.progress[0]).toMatch(/^Nothing is mirrored until/);
+    sf.usage.limit = 100_000;
+    await value(chooseSalesforceObjects(ADMIN, org, ORG_ID, ["Account"], []));
+    expect(await store.objects()).toEqual(["Account"]);
+  });
+
+  it("mirror nothing when the default objects cannot be counted, or the request dies", async () => {
+    const { org, sf, store, value } = await setup();
+    sf.failNext("admin@acme.example", /composite/, 500, "SECRET");
+    const { refused } = await value(
+      chooseSalesforceOrg(ADMIN, org, sf.org.id, null),
+    );
+    expect(refused).toBe(
+      "The usual objects were not chosen for you, so nothing is mirrored yet. The records could not be counted now. Try again later.",
+    );
+    expect(await store.objects()).toEqual([]);
+    // As after a request that died: the org is picked, and the admin goes on.
+    await value(chooseSalesforceObjects(ADMIN, org, ORG_ID, ["Account"], []));
+    expect(await store.objects()).toEqual(["Account"]);
+  });
+
+  it("pick one org when two admins pick at once", async () => {
+    const { org, sf, store, elsewhere, value } = await setup();
+    const results = await Promise.allSettled(
+      [sf.org.id, elsewhere].map((id) =>
+        value(chooseSalesforceOrg(ADMIN, org, id, null)),
+      ),
+    );
+    const saved = results.flatMap((r, i) =>
+      r.status === "fulfilled" ? [[sf.org.id, elsewhere][i]] : [],
+    );
+    expect(saved).toEqual([await store.org()]);
+  });
+
+  /** Runs once, while the first records are counted. */
+  function whileCounting(sf: FakeSalesforce, run: () => Promise<unknown>) {
+    const source = sf.source.bind(sf);
+    let isDone = false;
+    vi.spyOn(sf, "source").mockImplementation((who) => {
+      const send = source(who);
+      return async (path, init) => {
+        if (!isDone && /composite/.test(path)) {
+          isDone = true;
+          await run();
+        }
+        return send(path, init);
+      };
+    });
+  }
+  const CHANGED = refusalLine("changed", []);
+
+  it("do not undo what another admin saves while records are counted", async () => {
+    const { org, sf, store, value, failure } = await chosen();
+    whileCounting(sf, () =>
+      value(
+        chooseSalesforceObjects(
+          ADMIN,
+          org,
+          ORG_ID,
+          ["Account", "Case", "Asset"],
+          [],
+        ),
+      ),
+    );
+    const err = await failure(
+      chooseSalesforceObjects(
+        ADMIN,
+        org,
+        ORG_ID,
+        ["Account", "Case", "Lead"],
+        [],
+      ),
+    );
+    expect(err?.message).toBe(CHANGED);
+    expect(await store.objects()).toEqual(["Account", "Case", "Asset"]);
+  });
+
+  it("do not save a choice for an org picked while records are counted", async () => {
+    const { org, sf, store, elsewhere, value, failure } = await chosen();
+    whileCounting(sf, () =>
+      value(chooseSalesforceOrg(ADMIN, org, elsewhere, sf.org.id)),
+    );
+    const err = await failure(
+      chooseSalesforceObjects(
+        ADMIN,
+        org,
+        ORG_ID,
+        ["Account", "Lead"],
+        ["Case"],
+      ),
+    );
+    expect(err).toBeInstanceOf(BadRequest);
+    expect(await store.org()).toBe(elsewhere);
+    // What the new org starts with.
+    expect(await store.objects()).toEqual([...DEFAULT_OBJECTS]);
+  });
+
+  it("do not take objects from an org that the page does not show", async () => {
+    const { org, store, elsewhere, failure } = await chosen();
+    await store.setOrg(elsewhere);
+    await store.setObjects(["Account", "Case"]);
+    const err = await failure(
+      chooseSalesforceObjects(ADMIN, org, ORG_ID, ["Account"], ["Case"]),
+    );
+    expect(err?.message).toBe(CHANGED);
+    expect(await store.objects()).toEqual(["Account", "Case"]);
+  });
+
+  it.each(["SALESFORCE_CONNECTOR", "SALESFORCE_CONNECTOR_REGISTRY"])(
+    "show the page though the connector's %s fails, and not why",
+    async (broken) => {
+      const { org, value } = await setup({ broken });
+      for (const did of [MEMBER, ADMIN]) {
+        const view = await value(salesforceView(did, org));
+        expect(view.error).toBe(
+          "Habitat can't tell now how the Salesforce connector is doing. Reload the page in a while.",
+        );
+        expect(view.available).toBe(true);
+        expect(JSON.stringify(view)).not.toContain("secret");
+      }
+    },
+  );
 
   it("replace only the org that the admin was asked about", async () => {
     const { org, sf, store, elsewhere, failure, value } = await chosen();
@@ -615,7 +907,13 @@ describe("the Salesforce connector's server functions", () => {
       Array.from({ length: 3 }, (_, i) => ({ Name: `lead ${i}` })),
     );
     const { hours } = await value(
-      chooseSalesforceObjects(ADMIN, org, ["Account", "Case", "Lead"], []),
+      chooseSalesforceObjects(
+        ADMIN,
+        org,
+        ORG_ID,
+        ["Account", "Case", "Lead"],
+        [],
+      ),
     );
     expect(hours).toBeGreaterThan(0);
     expect(hours).toBeLessThan(1);
@@ -630,7 +928,13 @@ describe("the Salesforce connector's server functions", () => {
     sf.usage.limit = 10;
     sf.usage.used = 0;
     const err = await failure(
-      chooseSalesforceObjects(ADMIN, org, ["Account", "Case", "Lead"], []),
+      chooseSalesforceObjects(
+        ADMIN,
+        org,
+        ORG_ID,
+        ["Account", "Case", "Lead"],
+        [],
+      ),
     );
     expect(err).toBeInstanceOf(BadRequest);
     expect(err?.message).toMatch(
@@ -644,7 +948,13 @@ describe("the Salesforce connector's server functions", () => {
     const { org, store, failure, requests } = await chosen();
     for (const name of ["AccountHistory", "Nope__c", "x' OR"]) {
       const err = await failure(
-        chooseSalesforceObjects(ADMIN, org, ["Account", "Case", name], []),
+        chooseSalesforceObjects(
+          ADMIN,
+          org,
+          ORG_ID,
+          ["Account", "Case", name],
+          [],
+        ),
       );
       expect(err).toBeInstanceOf(BadRequest);
       expect(err?.message).toBe(`These can't be mirrored: ${name}.`);
@@ -658,7 +968,13 @@ describe("the Salesforce connector's server functions", () => {
     const secret = "00Dxx!TOKEN at https://acme.my.salesforce.com";
     sf.failNext("admin@acme.example", /composite/, 500, secret);
     const err = await failure(
-      chooseSalesforceObjects(ADMIN, org, ["Account", "Case", "Lead"], []),
+      chooseSalesforceObjects(
+        ADMIN,
+        org,
+        ORG_ID,
+        ["Account", "Case", "Lead"],
+        [],
+      ),
     );
     expect(err?.message).toBe(
       "The records could not be counted now. Try again later.",
@@ -670,14 +986,16 @@ describe("the Salesforce connector's server functions", () => {
     const { org, store, value, failure, requests } = await chosen();
     // Case was added since this page was read.
     const err = await failure(
-      chooseSalesforceObjects(ADMIN, org, ["Account"], []),
+      chooseSalesforceObjects(ADMIN, org, ORG_ID, ["Account"], []),
     );
     expect(err).toBeInstanceOf(BadRequest);
     expect(await store.objects()).toEqual(["Account", "Case"]);
-    // The limit is not known yet.
+    // Nothing was counted.
     expect(
-      await value(chooseSalesforceObjects(ADMIN, org, ["Account"], ["Case"])),
-    ).toEqual({ hours: 0 });
+      await value(
+        chooseSalesforceObjects(ADMIN, org, ORG_ID, ["Account"], ["Case"]),
+      ),
+    ).toEqual({ hours: null });
     expect(await store.objects()).toEqual(["Account"]);
     expect(requests()).toBe(0);
   });
@@ -685,7 +1003,7 @@ describe("the Salesforce connector's server functions", () => {
   it("need an org before objects are chosen", async () => {
     const { org, failure } = await setup();
     const err = await failure(
-      chooseSalesforceObjects(ADMIN, org, [...DEFAULT_OBJECTS], []),
+      chooseSalesforceObjects(ADMIN, org, ORG_ID, [...DEFAULT_OBJECTS], []),
     );
     expect(err).toBeInstanceOf(BadRequest);
     expect(err?.message).toBe(PICK_ORG);

@@ -134,9 +134,11 @@ call), and the 15-minute checks take up to 10,000 a day. In an Enterprise org wi
 - the first load also fetches the records and runs over the first day.
 
 The object picker estimates a round from record counts, and refuses a choice
-whose rounds would take over 12 hours. **(call)** That is the size limit of
-this version: for 100 members, somewhere between 300,000 and 1.5 million
-records, by the same spread.
+whose rounds would take over 12 hours. **(call)** The default objects are
+checked the same way when an org is picked: if they take longer, or cannot be
+counted, nothing is mirrored until the admin chooses. The limit is the size
+limit of this version: for 100 members, somewhere between 300,000 and 1.5
+million records, by the same spread.
 
 **Losing access.**
 

@@ -21,10 +21,13 @@ import { ShareConnection } from "@/components/connectors/ShareConnection";
 import { useConnectReturn } from "@/components/connectors/useConnectReturn";
 import type { ConnectReturn } from "@/lib/connectReturn";
 import {
+  objectsChange,
+  orgChange,
   orgLabel,
   ownLine,
   PICK_ORG,
   takesLine,
+  type BegunChoice,
 } from "@/lib/salesforceConnector";
 import { salesforceConnectorQuery } from "@/lib/queries/connectors";
 import { membersQuery } from "@/lib/queries/members";
@@ -67,14 +70,21 @@ export function SalesforceConnector({
     <section className="flex flex-col gap-6" data-testid="salesforce-connector">
       <div className="flex items-center gap-2">
         <h2 className="text-lg font-medium">Salesforce</h2>
-        <Badge
-          variant={data.connected ? "default" : "outline"}
-          data-testid="salesforce-status"
-        >
-          {data.connected ? "Running" : "Not running"}
-        </Badge>
+        {!data.error && (
+          <Badge
+            variant={data.connected ? "default" : "outline"}
+            data-testid="salesforce-status"
+          >
+            {data.connected ? "Running" : "Not running"}
+          </Badge>
+        )}
       </div>
-      {!data.connected && (
+      {data.error && (
+        <p className="text-destructive text-sm" data-testid="salesforce-error">
+          {data.error}
+        </p>
+      )}
+      {!data.connected && !data.error && (
         <p
           className="text-muted-foreground text-sm"
           data-testid="salesforce-next-step"
@@ -95,7 +105,7 @@ export function SalesforceConnector({
               <li key={line}>{line}</li>
             ))}
           </ul>
-          <SyncNow org={org} />
+          {admin.objects.some((o) => o.chosen) && <SyncNow org={org} />}
         </div>
       )}
       <MySalesforce org={org} view={data} />
@@ -103,8 +113,10 @@ export function SalesforceConnector({
         <>
           <MirroredOrg org={org} view={admin} />
           {admin.org !== null && (
-            // Another org has other objects: a choice begun is of no use.
-            <MirroredObjects key={admin.org} org={org} view={admin} />
+            <MirroredObjects
+              org={org}
+              view={{ org: admin.org, objects: admin.objects }}
+            />
           )}
           <SalesforceMembers org={org} members={admin.members} />
         </>
@@ -145,7 +157,7 @@ function MySalesforce({
           data-testid="salesforce-own"
           data-state={own.state}
         >
-          {ownLine(own)}
+          {ownLine(own, view.isLoading)}
         </p>
       )}
       {mine.map((c) => (
@@ -272,17 +284,22 @@ function MirroredOrg({
   const [picked, setPicked] = useState<string>();
   const [asking, setAsking] = useState(false);
   const save = useMutation({
-    mutationFn: (id: string) =>
-      setSalesforceOrg({ data: { org, id, replaces: view.org } }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
+    mutationFn: (data: { id: string; replaces: string | null }) =>
+      setSalesforceOrg({ data: { org, ...data } }),
+    onSuccess: () => setPicked(undefined),
+    // Also after a refusal: that may be as the page is old.
+    onSettled: () =>
+      queryClient.invalidateQueries({
         queryKey: ["connectors", "salesforce", org],
-      });
-      setPicked(undefined);
-    },
+      }),
   });
   const current = view.orgs.find((o) => o.id === view.org);
-  const next = view.orgs.find((o) => o.id === picked && o.id !== view.org);
+  const change = orgChange(view, picked);
+  const next = change?.next;
+  // Until objects are chosen after all.
+  const refused = view.objects.some((o) => o.chosen)
+    ? null
+    : save.data?.refused;
   return (
     <div className="flex flex-col gap-3" data-testid="salesforce-org">
       <h3 className="font-medium">Salesforce organization</h3>
@@ -295,7 +312,8 @@ function MirroredOrg({
       )}
       {view.org !== null && !current && (
         <p className="text-sm">
-          Nobody shares a connection to the organization mirrored here any more.
+          When Habitat last looked, there was no connection it can use to the
+          organization mirrored here.
         </p>
       )}
       <ul className="flex flex-col gap-1 text-sm">
@@ -323,15 +341,24 @@ function MirroredOrg({
         ))}
       </ul>
       <Refused error={save.error} />
-      {(next || save.isPending) && (
+      {refused && (
+        <p
+          role="alert"
+          className="text-destructive text-sm"
+          data-testid="salesforce-defaults-refused"
+        >
+          {refused}
+        </p>
+      )}
+      {(change || save.isPending) && (
         <div>
           <Button
             disabled={save.isPending}
             onClick={() =>
-              view.org === null ? save.mutate(next!.id) : setAsking(true)
+              change!.asks ? setAsking(true) : save.mutate(change!.send)
             }
           >
-            Mirror this organization
+            {save.isPending ? "Counting records…" : "Mirror this organization"}
           </Button>
         </div>
       )}
@@ -340,7 +367,7 @@ function MirroredOrg({
         onOpenChange={setAsking}
         title={`Mirror ${next && orgLabel(next)} instead?`}
         action="Remove and mirror"
-        onConfirm={() => next && save.mutate(next.id)}
+        onConfirm={() => change && save.mutate(change.send)}
       >
         All records of{" "}
         {current ? orgLabel(current) : "the organization mirrored now"} will be
@@ -356,33 +383,27 @@ function MirroredObjects({
   view,
 }: {
   org: string;
-  view: SalesforceAdminView;
+  view: { org: string; objects: SalesforceAdminView["objects"] };
 }) {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
-  // What was ticked or unticked since the last save, by name.
-  const [changes, setChanges] = useState<Record<string, boolean>>({});
+  const [begun, setBegun] = useState<BegunChoice>();
   const [asking, setAsking] = useState(false);
-  const isOn = (o: { name: string; chosen: boolean }) =>
-    changes[o.name] ?? o.chosen;
-  const chosen = view.objects.filter(isOn);
-  const removed = view.objects.filter((o) => o.chosen && !isOn(o));
-  const isChanged = view.objects.some((o) => isOn(o) !== o.chosen);
+  const { chosen, removed, isChanged, asks, send } = objectsChange(view, begun);
+  const isOn = new Set(send.objects);
+  const reload = () =>
+    queryClient.invalidateQueries({
+      queryKey: ["connectors", "salesforce", org],
+    });
   const save = useMutation({
-    mutationFn: () =>
-      setSalesforceObjects({
-        data: {
-          org,
-          objects: chosen.map((o) => o.name),
-          removes: removed.map((o) => o.name),
-        },
-      }),
+    mutationFn: () => setSalesforceObjects({ data: { org, ...send } }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["connectors", "salesforce", org],
-      });
-      setChanges({});
+      // First, or the boxes would show the last choice for a moment.
+      await reload();
+      setBegun(undefined);
     },
+    // That may be as the page is old. What was ticked stays, on top of it.
+    onError: reload,
   });
   const wanted = search.trim().toLowerCase();
   const found = view.objects.filter(
@@ -409,12 +430,15 @@ function MirroredObjects({
               <input
                 type="checkbox"
                 value={o.name}
-                checked={isOn(o)}
+                checked={isOn.has(o.name)}
                 disabled={save.isPending}
                 onChange={(e) => {
                   const on = e.target.checked;
                   save.reset();
-                  setChanges((c) => ({ ...c, [o.name]: on }));
+                  setBegun((b) => ({
+                    org: view.org,
+                    on: { ...(b?.org === view.org && b.on), [o.name]: on },
+                  }));
                 }}
               />
               <span>{o.label}</span>
@@ -444,7 +468,7 @@ function MirroredObjects({
       <div className="flex items-center gap-3">
         <Button
           disabled={!isChanged || save.isPending}
-          onClick={() => (removed.length > 0 ? setAsking(true) : save.mutate())}
+          onClick={() => (asks ? setAsking(true) : save.mutate())}
         >
           {save.isPending ? "Counting records…" : "Save objects"}
         </Button>
