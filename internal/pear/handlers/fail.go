@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -20,11 +21,16 @@ import (
 //	credential missing or refused               as [authnhttp.WriteError] answers
 //	space missing, deleted or hosted elsewhere  400 SpaceNotFound
 //	space credential for another space          401 Unauthorized
+//	group session refused in its group's space  403 NotAuthorized
 //	denied                                      400 SpaceNotFound
 //	anything else                               500 ServerError
 //
 // In particular a caller the space does not admit is told the space is not there, and a
 // lookup that failed is a server error, never a denial.
+//
+// A group session refused in its own group's space is told that instead, because it
+// takes SpaceNotFound to mean the space was deleted and what it held is gone. The
+// answer is the same for a space that never existed, so it gives nothing away.
 func Fail(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
 	switch {
@@ -36,6 +42,12 @@ func Fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.WriteSpaceNotFound(ctx, w, err)
 	case errors.Is(err, authn.ErrCredentialMismatch):
 		httpx.WriteUnauthorized(ctx, w, "space credential mismatch", nil)
+	case errors.Is(err, authn.ErrSessionRefused):
+		slog.WarnContext(ctx, "group session refused", "err", err)
+		// Not err's own text, which can depend on whether the space exists.
+		httpx.WriteError(
+			ctx, w, "NotAuthorized", authn.ErrSessionRefused.Error(), http.StatusForbidden,
+		)
 	case errors.Is(err, authn.ErrDenied):
 		httpx.WriteSpaceNotFound(ctx, w, err)
 	default:

@@ -20,7 +20,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Full-text search over the records in the permissioned spaces the caller can read, most relevant first. Searches one org at a time: the spaces the org owns that the caller can read. Callable with OAuth, service auth, or a space credential; a space credential can only search its own space. */
-const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["SpaceNotFound"]);
+const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["SpaceNotFound","NotAuthorized"]);
 
 export { main };
 

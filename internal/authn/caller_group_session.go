@@ -60,7 +60,7 @@ func (c GroupSession) permissions(
 	space habitat_syntax.SpaceURI,
 ) (scope.Set, error) {
 	if c.Group == "" || c.Authorizer == "" || c.Authorizer == c.Group {
-		return scope.Set{}, denied("the group session names no member who authorized it")
+		return scope.Set{}, c.refused(space, "the group session names no member who authorized it")
 	}
 	held, err := access.groups.SessionPermissions(ctx, c.Group, c.Authorizer, c.Scopes, space)
 	if err != nil {
@@ -69,10 +69,21 @@ func (c GroupSession) permissions(
 	return held, nil
 }
 
+// refused is a denial that comes from the session's token and authorizer
+// alone: [ErrSessionRefused] when space is one of its group's, and a plain
+// [ErrDenied] for another authority's space or a question about no space.
+func (c GroupSession) refused(space habitat_syntax.SpaceURI, format string, args ...any) error {
+	if c.Group == "" || space.SpaceAuthority() != c.Group {
+		return denied(format, args...)
+	}
+	return fmt.Errorf("%w: %s", ErrSessionRefused, fmt.Sprintf(format, args...))
+}
+
 // insufficient is the denial of a session whose token and authorizer do not
-// together allow what.
-func (c GroupSession) insufficient(what string) error {
-	return denied(
+// together allow what, in space if the question is about one.
+func (c GroupSession) insufficient(space habitat_syntax.SpaceURI, what string) error {
+	return c.refused(
+		space,
 		"the session's scopes and the current roles of %s do not both allow %s",
 		c.Authorizer, what,
 	)
@@ -89,7 +100,7 @@ func (c GroupSession) ReadSpace(ctx context.Context, space habitat_syntax.SpaceU
 		return err
 	}
 	if held.ReadAccess(space) != scope.ReadAll {
-		return c.insufficient("reading the space")
+		return c.insufficient(space, "reading the space")
 	}
 	return access.policy(ctx, c.Group, space, spacepolicy.ActionRead)
 }
@@ -106,7 +117,7 @@ func (c GroupSession) DelegateRead(ctx context.Context, space habitat_syntax.Spa
 		return err
 	}
 	if held.ReadAccess(space) != scope.ReadAll {
-		return c.insufficient("reading the space")
+		return c.insufficient(space, "reading the space")
 	}
 	return nil
 }
@@ -165,7 +176,7 @@ func (c GroupSession) WriteRepo(
 		return err
 	}
 	if !held.WritesIn(space) {
-		return c.insufficient("writing in the space")
+		return c.insufficient(space, "writing in the space")
 	}
 	return access.writePolicy(ctx, c.Group, space)
 }
@@ -190,7 +201,7 @@ func (c GroupSession) RemoveFromRepo(
 		return err
 	}
 	if !held.WritesIn(space) {
-		return c.insufficient("deleting from the space")
+		return c.insufficient(space, "deleting from the space")
 	}
 	return nil
 }
@@ -215,7 +226,7 @@ func (c GroupSession) ManageSpace(
 			return denied("a group session creates spaces only under its group")
 		}
 		if !held.AllowsManage(space, scope.ActionCreate) {
-			return c.insufficient("creating the space")
+			return c.insufficient(space, "creating the space")
 		}
 		return nil
 	}
@@ -224,7 +235,7 @@ func (c GroupSession) ManageSpace(
 		return denied("unknown space operation")
 	}
 	if !rule.allowedBy(held, space) {
-		return c.insufficient(op.String() + " on the space")
+		return c.insufficient(space, op.String()+" on the space")
 	}
 	return access.policy(ctx, c.Group, space, rule.action)
 }
@@ -257,7 +268,7 @@ func (c GroupSession) HoldAccess(
 		allowed = held.WritesIn(space)
 	}
 	if !allowed {
-		return c.insufficient("holding " + string(a) + " on the space")
+		return c.insufficient(space, "holding "+string(a)+" on the space")
 	}
 	return access.holdsAccess(ctx, c.Group, space, a)
 }
@@ -293,7 +304,7 @@ func (c GroupSession) GroupMethod(
 		return err
 	}
 	if !held.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any}) {
-		return c.insufficient("calling " + method.String())
+		return c.insufficient("", "calling "+method.String())
 	}
 	return nil
 }
@@ -316,7 +327,7 @@ func (c GroupSession) MintServiceAuth(ctx context.Context, aud string, lxm synta
 		return err
 	}
 	if !held.Allows(rpcTo(aud, lxm)) {
-		return c.insufficient("calling " + rpcName(aud, lxm))
+		return c.insufficient("", "calling "+rpcName(aud, lxm))
 	}
 	return nil
 }
