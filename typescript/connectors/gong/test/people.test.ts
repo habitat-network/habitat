@@ -3,9 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   MEMBER_EMAIL_COLLECTION,
   METADATA_SPACE_TYPE,
+  PearError,
   RateLimited,
   type AccessPear,
+  type Connector,
   type Did,
+  type GroupContext,
+  type Lane,
 } from "@habitat-network/connector-sdk";
 import { Harness, memorySql } from "@habitat-network/connector-testkit";
 
@@ -81,7 +85,23 @@ function setup(order: Order = {}, gong = company()) {
     onStore(method, args);
     return callStore(store, method, structuredClone(args));
   });
-  const connector = createGongConnector({ store: () => asyncStore });
+  /** Makes each of the connector's pear calls. */
+  type OnPear = (method: string, args: unknown[], run: () => Promise<unknown>) => Promise<unknown>;
+  let onPear: OnPear = (_, __, run) => run();
+  const hooked = <L extends Lane>(ctx: GroupContext<L>): GroupContext<L> => {
+    const wrap = ([name, f]: [string, unknown]) => [
+      name,
+      (...args: unknown[]) =>
+        onPear(name, args, () => (f as (...a: unknown[]) => Promise<unknown>)(...args)),
+    ];
+    const pear = Object.fromEntries(Object.entries(ctx.pear).map(wrap));
+    return { ...ctx, pear: pear as unknown as GroupContext<L>["pear"] };
+  };
+  const inner = createGongConnector({ store: () => asyncStore });
+  const connector: Connector<GongBody> = {
+    handleContent: (ctx, body) => inner.handleContent(hooked(ctx), body),
+    handleAccess: (ctx, body) => inner.handleAccess(hooked(ctx), body),
+  };
   const h = new Harness<GongBody>(connector, {
     ...order,
     sql,
@@ -104,6 +124,8 @@ function setup(order: Order = {}, gong = company()) {
     readers,
     onRequest: (f: typeof onRequest) => (onRequest = f),
     onStore: (f: typeof onStore) => (onStore = f),
+    onPear: (f: OnPear) => (onPear = f),
+    uri: async (spec: Spec) => spaceOf(h.group, await spaceKey(spec)),
     user: (id: string) => gong.users.find((u) => u.id === id)!,
     profile: (id: string) => gong.profiles.find((p) => p.id === id)!,
     /** Runs a tick and all it queues. */
@@ -343,20 +365,112 @@ describe.each(ORDERS)("readers, %s", (_, order) => {
     await t.expectApplied();
   });
 
-  it("makes a lost coverage space again, though no call changes", async () => {
-    const t = setup(order);
+  it("still revokes in a live space that was refused as missing for a while", async () => {
+    // Pear answers SpaceNotFound for every space while the group's session is denied.
+    for (const spec of [coverage("r1"), stats("r2"), calls(["r1", "r2"], true)]) {
+      const t = setup(order);
+      await t.tick();
+      await t.place(...EVERY_KIND);
+      const [uri, before] = [await t.uri(spec), await t.readers(spec)];
+      const space = t.h.pear.spaces.get(uri)!;
+      const records = space.records.size;
+      for (const profile of t.gong.profiles) Object.assign(profile, levels("none"));
+      t.h.pear.spaces.delete(uri);
+      await t.tick();
+      expect(t.store.waiting()).toBe(true);
+      expect(t.store.missingSpaces().map((s) => s.key)).toEqual([await spaceKey(spec)]);
+
+      t.h.pear.spaces.set(uri, space);
+      expect(await t.readers(spec)).toEqual(before);
+      await t.tick();
+      expect(await t.readers(spec)).toEqual([]);
+      expect(space.records.size).toBe(records);
+      expect(t.store.missingSpaces()).toEqual([]);
+      await t.expectApplied();
+    }
+  });
+
+  it("makes a deleted space again, though nothing is placed in it", async () => {
+    for (const spec of [coverage("r1"), stats("r2")]) {
+      const t = setup(order);
+      await t.tick();
+      await t.place(...EVERY_KIND);
+      const uri = await t.uri(spec);
+      const held = [...t.h.pear.spaces.get(uri)!.records.keys()];
+      await t.h.pear.deleteSpace(uri);
+      Object.assign(t.profile("P3"), levels("none"));
+      await t.tick();
+      expect(t.h.pear.spaces.has(uri)).toBe(false);
+      await t.tick();
+      expect(t.h.pear.spaces.has(uri)).toBe(true);
+      expect(await t.readers(spec)).not.toContain(did("all"));
+      expect(await t.readers(calls(["r1"]))).toEqual(dids("m1", "r1", "vp"));
+      await t.expectApplied();
+      await t.place(...EVERY_KIND);
+      expect([...t.h.pear.spaces.get(uri)!.records.keys()]).toEqual(held);
+    }
+  });
+});
+
+describe("a space pear refuses to make", () => {
+  it("holds up neither the readers of other kinds nor the other spaces", async () => {
+    const t = setup();
     await t.tick();
     await t.place(...EVERY_KIND);
-    const lost = await spaceKey(coverage("r1"));
-    await t.h.pear.deleteSpace(spaceOf(t.h.group, lost));
-    t.user("r1").managerId = "m2";
+    const [refused, other] = [coverage("r1"), stats("r2")];
+    const keys = [await spaceKey(refused), await spaceKey(other)];
+    for (const key of keys) t.store.markMissing(key);
+    await t.h.pear.deleteSpace(await t.uri(refused));
+    for (const profile of t.gong.profiles) Object.assign(profile, levels("none"));
+    const denied = new PearError(403, "NotAuthorized");
+    t.onPear(async (method, args, run) => {
+      if (method === "createClosedSpace" && `coverage/${args[1]}` === keys[0]) throw denied;
+      return run();
+    });
     await t.tick();
-    expect(t.h.failures).toEqual([]);
-    expect(t.store.knownSpaces([lost])).toEqual([]);
-    expect(t.store.waiting()).toBe(false);
+    expect(t.h.failures.splice(0).map((f) => f.error)).toEqual([denied]);
+    for (const spec of EVERY_KIND.slice(3, 7)) expect(await t.readers(spec)).toEqual([]);
+    expect(t.store.missingSpaces().map((s) => s.key)).toEqual([keys[0]]);
+    t.onPear((_, __, run) => run());
     await t.tick();
-    expect(await t.readers(calls(["r1"]))).toEqual(dids("all", "m2", "r1"));
     await t.expectApplied();
+  });
+});
+
+describe("a first apply not known to have ended", () => {
+  /** A space with no readers yet, whose first apply is queued. */
+  async function fresh() {
+    const t = setup();
+    await t.tick();
+    const id = "stats:r2";
+    const item = { collection: CALL, id, spec: stats("r2"), value: { id } };
+    const store = asyncGongStore(t.store);
+    await placeAll(t.h.context("content"), store, new Rules(t.store.people()!), [item]);
+    expect(t.store.waiting()).toBe(false);
+    t.h.enqueue("access", { t: "apply", keys: ["stats/r2"] });
+    return t;
+  }
+
+  it("keeps the store waiting when only saying so failed", async () => {
+    const t = await fresh();
+    t.onStore((method) => {
+      if (method === "applied") throw new Error("crash");
+    });
+    await t.h.drain();
+    expect(await t.readers(stats("r2"))).toEqual(dids("all", "m1", "r2", "vp"));
+    expect(t.store.waiting()).toBe(true);
+  });
+
+  it("keeps the store waiting when the write failed partway", async () => {
+    const t = await fresh();
+    t.onPear(async (method, args, run) => {
+      if (method !== "setMembers") return run();
+      t.h.pear.spaces.get(args[0] as string)!.members.add(did("all"));
+      throw new Error("cut off");
+    });
+    await t.h.drain();
+    expect(await t.readers(stats("r2"))).toEqual(dids("all"));
+    expect(t.store.waiting()).toBe(true);
   });
 });
 
@@ -565,8 +679,8 @@ describe("apply", () => {
     const keys = t.store.toApply(10);
     expect(keys).toEqual(["stats/r1", "stats/r2"]);
     const ctx = t.h.context("access");
-    const run = () =>
-      t.connector.handleAccess({ ...ctx, pear: { ...ctx.pear, ...pear } }, { t: "apply", keys });
+    const access = { ...ctx, pear: { ...ctx.pear, ...pear } };
+    const run = (of = keys) => t.connector.handleAccess(access, { t: "apply", keys: of });
     return { ...t, ctx, run };
   }
 
@@ -578,35 +692,34 @@ describe("apply", () => {
   });
 
   it("applies the rest when one space fails, and then fails", async () => {
-    const limited = new RateLimited(5);
+    const failed = new PearError(500, "ServerError");
     const t = await changed({
       setMembers: async (space, readers, guard) => {
-        if (space.endsWith("/r1")) throw limited;
+        if (space.endsWith("/r1")) throw failed;
         return t.ctx.pear.setMembers(space, readers, guard);
       },
     });
-    await expect(t.run()).rejects.toBe(limited);
+    await expect(t.run()).rejects.toBe(failed);
     expect(t.store.toApply(10)).toEqual(["stats/r1"]);
     expect(await t.readers(stats("r2"))).toEqual([]);
   });
 
-  it("does not forget a space made again while its apply found it missing", async () => {
-    const t = await changed({
-      setMembers: async (space, readers, guard) => {
-        const row = t.store.spaces("stats").find(({ key }) => space.endsWith(key.slice(6)))!;
-        const uri = spaceOf(t.h.group, row.key);
-        await t.h.pear.deleteSpace(uri);
-        try {
-          return await t.ctx.pear.setMembers(space, readers, guard);
-        } finally {
-          await t.h.pear.createClosedSpace(`${NS}.stats`, row.key.slice(6));
-          t.store.addSpaces([{ ...row, users: [], through: [] }]);
-        }
-      },
-    });
-    await t.run();
-    expect(t.store.toApply(10)).toEqual(["stats/r1", "stats/r2"]);
-  });
+  it.each([new RateLimited(5), new PearError(429, "RateLimitExceeded")])(
+    "asks pear for nothing more after %s, and fails with it",
+    async (limited) => {
+      const asked: string[] = [];
+      const errors = [new PearError(500, "ServerError"), limited];
+      const t = await changed({
+        setMembers: async (space) => {
+          asked.push(space);
+          throw errors[asked.length - 1];
+        },
+      });
+      t.store.addSpaces([{ key: "stats/r3", spec: stats("r3"), users: [], through: [] }]);
+      await expect(t.run(["stats/r1", "stats/r2", "stats/r3"])).rejects.toBe(limited);
+      expect(asked).toHaveLength(2);
+    },
+  );
 
   it("is queued for at most 25 spaces a message", async () => {
     const t = setup();

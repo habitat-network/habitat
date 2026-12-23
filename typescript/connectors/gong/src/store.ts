@@ -20,8 +20,10 @@ const SCHEMA = [
     value INTEGER NOT NULL
   )`,
   // users (Gong ids) and through (coverage space keys) are who should read the space; version is
-  // when that last changed, and applied the version pear was last given. empty: no record is or may
-  // be in it, so it can be deleted. A coverage space never holds any and is never empty.
+  // when that last changed, and applied the version pear is known to have. given: pear may have
+  // some readers for it, whatever applied says. missing: pear said it has no such space, which it
+  // also says while the group's session is denied. empty: no record is or may be in it, so it can
+  // be deleted. A coverage space never holds any and is never empty.
   `CREATE TABLE IF NOT EXISTS gong_spaces (
     key TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -30,11 +32,14 @@ const SCHEMA = [
     through TEXT NOT NULL,
     version INTEGER NOT NULL,
     applied INTEGER NOT NULL DEFAULT 0,
+    given INTEGER NOT NULL DEFAULT 0,
+    missing INTEGER NOT NULL DEFAULT 0,
     empty INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS gong_spaces_kind ON gong_spaces (kind, key)`,
   `CREATE INDEX IF NOT EXISTS gong_spaces_to_apply ON gong_spaces (version)
      WHERE version > applied`,
+  `CREATE INDEX IF NOT EXISTS gong_spaces_missing ON gong_spaces (key) WHERE missing = 1`,
   `CREATE INDEX IF NOT EXISTS gong_spaces_empty ON gong_spaces (key) WHERE empty = 1`,
   // Every space a record may be in. hash is of the value there; null while that is not known,
   // because a write or a deletion began and is not known to have ended.
@@ -134,17 +139,21 @@ export class GongStore {
 
   /**
    * Whether someone who should no longer read a space may still: readers are owed, or pear has
-   * older ones than the store. Write no content then, or they could read what is new. A space pear
-   * was never given readers for does not count, as nobody reads it.
+   * older ones than the store. Write no content then, or they could read what is new. A space
+   * counts from when pear is first asked to give it readers, as an apply that failed, or is not
+   * known to have ended, may have given some. Before that nobody reads it.
    */
   waiting(): boolean {
-    const older = "SELECT 1 FROM gong_spaces WHERE version > applied AND applied > 0 LIMIT 1";
+    const older = "SELECT 1 FROM gong_spaces WHERE version > applied AND given = 1 LIMIT 1";
     return this.recomputeOwed() || this.sql.exec(older).length > 0;
   }
 
   // ---- Spaces and their readers -------------------------------------------
 
-  /** Records spaces made in pear, and marks them to apply. One already here is marked again. */
+  /**
+   * Records spaces that are in pear, and marks them to apply. One already here is marked again, and
+   * is no longer missing; if it was, pear may have had it all along, with readers.
+   */
   addSpaces(rows: (ReadersRow & { spec: Spec })[]): void {
     for (const { key, spec, users, through } of rows) {
       this.sql.exec(
@@ -152,7 +161,8 @@ export class GongStore {
          VALUES (?, ?, ?, ?, ?, ?,
            ? <> 'coverage' AND NOT EXISTS (SELECT 1 FROM gong_locations l WHERE l.key = ?))
          ON CONFLICT (key) DO UPDATE SET
-           users = excluded.users, through = excluded.through, version = excluded.version`,
+           users = excluded.users, through = excluded.through, version = excluded.version,
+           given = max(given, missing), missing = 0`,
         key,
         spec.kind,
         JSON.stringify(spec),
@@ -199,14 +209,14 @@ export class GongStore {
   }
 
   /**
-   * Which of these exist in pear for certain. An empty space is left out: a crash may have come
-   * between deleting it in pear and dropping it here.
+   * Which of these exist in pear for certain. One marked missing is left out, and so is an empty
+   * one: a crash may have come between deleting it in pear and dropping it here.
    */
   knownSpaces(keys: string[]): string[] {
     return this.sql
       .exec<{ key: string }>(
         `SELECT key FROM gong_spaces
-         WHERE empty = 0 AND key IN (SELECT value FROM json_each(?)) ORDER BY key`,
+         WHERE empty = 0 AND missing = 0 AND key IN (SELECT value FROM json_each(?)) ORDER BY key`,
         JSON.stringify(keys),
       )
       .map((r) => r.key);
@@ -226,8 +236,14 @@ export class GongStore {
     };
   }
 
-  /** Pear has the readers of this version. A change since stays to apply. */
+  /** Before asking pear to give the space readers: from now on it may have some. */
+  willGive(key: string): void {
+    this.sql.exec("UPDATE gong_spaces SET given = 1 WHERE key = ?", key);
+  }
+
+  /** Pear has the readers of this version, so also the space. A change since stays to apply. */
   applied(key: string, version: number): void {
+    this.sql.exec("UPDATE gong_spaces SET missing = 0 WHERE key = ?", key);
     this.sql.exec(
       "UPDATE gong_spaces SET applied = ? WHERE key = ? AND applied < ?",
       version,
@@ -253,11 +269,14 @@ export class GongStore {
       .map((r) => r.key);
   }
 
-  /** Spaces with no record in them; never a coverage space, which others read through. */
+  /**
+   * Spaces with no record in them; never a coverage space, which others read through, nor one
+   * marked missing: pear would not say whether it deleted it.
+   */
   emptySpaces(limit: number): string[] {
     return this.sql
       .exec<{ key: string }>(
-        "SELECT key FROM gong_spaces WHERE empty = 1 ORDER BY key LIMIT ?",
+        "SELECT key FROM gong_spaces WHERE empty = 1 AND missing = 0 ORDER BY key LIMIT ?",
         limit,
       )
       .map((r) => r.key);
@@ -275,15 +294,22 @@ export class GongStore {
   }
 
   /**
-   * Forgets a space, a coverage space too, that pear turned out not to have: someone else deleted
-   * it, and what was in it. So the next placement makes it again and writes its records again.
-   * With a version, only if the space is still at it: a later one may be of a space made since.
+   * Pear said it has no such space. Someone may have deleted it, with its records, so those are to
+   * be written again. Or the group's session was denied, and the space is there with its old
+   * readers: so it stays here, and a change of readers stays owed, until it is asked for again.
    */
-  lost(key: string, version?: number): void {
-    if (version !== undefined && this.readers(key)?.version !== version) return;
-    this.sql.exec("DELETE FROM gong_spaces WHERE key = ?", key);
+  markMissing(key: string): void {
+    this.sql.exec("UPDATE gong_spaces SET missing = 1 WHERE key = ?", key);
     this.sql.exec("UPDATE gong_locations SET hash = NULL WHERE key = ?", key);
-    this.state.dropStaged(key);
+  }
+
+  /** The spaces marked missing, of every kind. */
+  missingSpaces(): { key: string; spec: Spec }[] {
+    return this.sql
+      .exec<{ key: string; spec: string }>(
+        "SELECT key, spec FROM gong_spaces WHERE missing = 1 ORDER BY key",
+      )
+      .map((r) => ({ key: r.key, spec: JSON.parse(r.spec) as Spec }));
   }
 
   // ---- Where records are --------------------------------------------------
@@ -417,12 +443,14 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   spaces: true,
   knownSpaces: true,
   readers: true,
+  willGive: true,
   applied: true,
   touch: true,
   toApply: true,
   emptySpaces: true,
   dropSpaces: true,
-  lost: true,
+  markMissing: true,
+  missingSpaces: true,
   locations: true,
   willWrite: true,
   wrote: true,

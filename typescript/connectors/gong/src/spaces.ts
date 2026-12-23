@@ -7,8 +7,10 @@
 
 import {
   isSpaceNotFound,
+  PearError,
   PUT_BATCH,
   recordKey,
+  RetryAfter,
   spaceUri,
   toRecordValue,
   withoutNulls,
@@ -52,7 +54,7 @@ export const IS_MEMBERSPACE: Record<Spec["kind"], boolean> = {
   coachings: false,
 };
 
-const NS = "network.habitat.connector.gong";
+export const NS = "network.habitat.connector.gong";
 export const spaceType = (kind: Spec["kind"]) => `${NS}.${kind}`;
 
 /** The space of a key spaceKey gave. */
@@ -211,6 +213,26 @@ export function batches<T>(
   return out;
 }
 
+const isRateLimit = (err: unknown) =>
+  err instanceof RetryAfter || (err instanceof PearError && err.status === 429);
+
+/**
+ * Runs each, though others fail, then throws the first failure: one space pear refuses must not
+ * keep the rest open. A rate limit is thrown at once, as pear should be asked for nothing more.
+ */
+export async function runAll<T>(items: readonly T[], run: (item: T) => Promise<void>) {
+  const errors: unknown[] = [];
+  for (const item of items) {
+    try {
+      await run(item);
+    } catch (err) {
+      if (isRateLimit(err)) throw err;
+      errors.push(err);
+    }
+  }
+  if (errors.length > 0) throw errors[0];
+}
+
 function groupBy<T>(items: readonly T[], of: (item: T) => string): Map<string, T[]> {
   const out = new Map<string, T[]>();
   for (const item of items) {
@@ -287,8 +309,8 @@ async function deleteEmptySpaces(
 }
 
 /**
- * Makes the spaces that do not exist, those they read through included, with no readers, and
- * records who should read them.
+ * Makes the spaces not known to exist, those they read through included, with no readers, and
+ * records who should read them. For one marked missing that turns out to be there, that is all.
  */
 export async function createMissing(
   ctx: GroupContext<"content">,
@@ -383,8 +405,8 @@ export async function placeAll(
           part.map((w) => w.put),
         );
       } catch (err) {
-        // Deleted by someone else: forgotten, so that a retry makes it again.
-        if (isSpaceNotFound(err)) await store.lost(key);
+        // Deleted by someone else, or refused: a retry asks for it again.
+        if (isSpaceNotFound(err)) await store.markMissing(key);
         throw err;
       }
     }

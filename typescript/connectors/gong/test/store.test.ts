@@ -26,7 +26,10 @@ function setup() {
 
 /** Applies what is listed, as the access lane does. */
 function applyAll(store: GongStore) {
-  for (const key of store.toApply(100)) store.applied(key, store.readers(key)!.version);
+  for (const key of store.toApply(100)) {
+    store.willGive(key);
+    store.applied(key, store.readers(key)!.version);
+  }
 }
 
 describe("people", () => {
@@ -169,36 +172,48 @@ describe("spaces", () => {
     expect(store.emptySpaces(10)).toEqual([]);
   });
 
-  it("forget one that is lost, and what its records held", () => {
+  it("keep one marked missing, readers and all, but not what its records held", () => {
     const { store, state } = setup();
-    const add = () => store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
+    const spec = stats("1");
+    const add = () => store.addSpaces([{ ...row("stats/1", ["1"]), spec }]);
     const at = { collection: CALL, id: "a", key: "stats/1" };
     add();
     store.willWrite([{ ...at, rkey: "a" }]);
     store.wrote([{ ...at, hash: "h" }]);
     applyAll(store);
-    store.lost("stats/1");
+    expect(store.missingSpaces()).toEqual([]);
+    store.markMissing("stats/1");
+    expect(store.missingSpaces()).toEqual([{ key: "stats/1", spec }]);
     expect(store.knownSpaces(["stats/1"])).toEqual([]);
-    expect(state.stagedSpaces(["1"])).toEqual([]);
+    expect(state.stagedSpaces(["1"])).toEqual(["stats/1"]);
     expect(store.locations(CALL, ["a"]).map((l) => l.hash)).toEqual([null]);
-    // Made again it is not empty, as the record may be written there next.
     add();
-    expect(store.emptySpaces(10)).toEqual([]);
+    expect(store.missingSpaces()).toEqual([]);
+    expect(store.knownSpaces(["stats/1"])).toEqual(["stats/1"]);
     expect(store.toApply(10)).toEqual(["stats/1"]);
-    store.addSpaces([{ ...row("coverage/1:2"), spec: coverage("2") }]);
-    store.lost("coverage/1:2");
-    expect(store.knownSpaces(["coverage/1:2"])).toEqual([]);
+    // Pear may have had it all along, with readers.
+    expect(store.waiting()).toBe(true);
   });
 
-  it("stay when they changed since the version that was found missing", () => {
+  it("leave a change owed when marked missing, and clear the mark once applied", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
-    const { version } = store.readers("stats/1")!;
+    applyAll(store);
     store.setReaders([row("stats/1", ["2"])]);
-    store.lost("stats/1", version);
-    expect(store.readers("stats/1")).toBeDefined();
-    store.lost("stats/1", store.readers("stats/1")!.version);
-    expect(store.readers("stats/1")).toBeUndefined();
+    store.markMissing("stats/1");
+    expect(store.toApply(10)).toEqual(["stats/1"]);
+    expect(store.waiting()).toBe(true);
+    applyAll(store);
+    expect(store.missingSpaces()).toEqual([]);
+    expect(store.waiting()).toBe(false);
+  });
+
+  it("do not count as empty while marked missing, as a deletion could be refused too", () => {
+    const { store } = setup();
+    store.addSpaces([{ ...row("stats/1"), spec: stats("1") }]);
+    expect(store.emptySpaces(10)).toEqual(["stats/1"]);
+    store.markMissing("stats/1");
+    expect(store.emptySpaces(10)).toEqual([]);
   });
 
   it("never drops a coverage space", () => {
@@ -224,11 +239,14 @@ describe("waiting", () => {
     expect(store.waiting()).toBe(true);
   });
 
-  it("is while a space that had readers applied has a newer change", () => {
+  it("is while a space pear may have given readers has a newer change", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
-    // Never applied: pear has no readers for it, so nobody reads too much.
+    // Pear was never asked to give it readers, so nobody reads it.
     expect(store.waiting()).toBe(false);
+    // Asked, but not known to have done it.
+    store.willGive("stats/1");
+    expect(store.waiting()).toBe(true);
     applyAll(store);
     expect(store.waiting()).toBe(false);
     store.setReaders([row("stats/1", ["2"])]);
@@ -237,8 +255,6 @@ describe("waiting", () => {
     expect(store.waiting()).toBe(false);
     store.touch(["stats/1"]);
     expect(store.waiting()).toBe(true);
-    store.lost("stats/1");
-    expect(store.waiting()).toBe(false);
   });
 });
 

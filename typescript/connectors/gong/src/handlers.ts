@@ -15,10 +15,9 @@ import {
 
 import { peoplePass, type Step } from "./people.ts";
 import { GongClient } from "./source.ts";
-import { batches, IS_MEMBERSPACE, spaceOf, type Spec } from "./spaces.ts";
+import { batches, IS_MEMBERSPACE, NS, runAll, spaceOf, type Spec } from "./spaces.ts";
 import type { AsyncGongStore } from "./store.ts";
 
-const NS = "network.habitat.connector.gong";
 export const IDENTITIES_SPACE_TYPE = `${NS}.identities`;
 export const IDENTITY_COLLECTION = `${NS}.identity`;
 
@@ -80,6 +79,7 @@ async function applyReaders(
   const { version, users, through } = readers;
   const space = spaceOf(ctx.group, key);
   const kind = key.slice(0, key.indexOf("/")) as Spec["kind"];
+  await store.willGive(key);
   let given: boolean;
   try {
     if (IS_MEMBERSPACE[kind]) {
@@ -90,7 +90,8 @@ async function applyReaders(
     }
   } catch (err) {
     if (!isSpaceNotFound(err)) throw err;
-    await store.lost(key, version);
+    // Perhaps only refused: the readers stay owed, and the people pass asks for the space again.
+    await store.markMissing(key);
     return;
   }
   // Refused, a newer apply claimed the space: it reports for itself, and may yet have failed.
@@ -132,16 +133,7 @@ export function createGongConnector(o: GongOptions): Connector<GongBody> {
 
   async function apply(ctx: GroupContext<"access">, keys: string[]): Promise<void> {
     const store = o.store(ctx);
-    const errors: unknown[] = [];
-    for (const key of keys) {
-      try {
-        await applyReaders(ctx, store, key);
-      } catch (err) {
-        // The other spaces must not stay open because of this one.
-        errors.push(err);
-      }
-    }
-    if (errors.length > 0) throw errors[0];
+    await runAll(keys, (key) => applyReaders(ctx, store, key));
   }
 
   return {

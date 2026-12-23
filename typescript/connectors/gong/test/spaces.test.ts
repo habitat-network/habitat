@@ -454,7 +454,28 @@ describe("placeAll", () => {
     expect(t.h.violations).toEqual([]);
   });
 
-  it("makes a lost coverage space again, though no call changed", async () => {
+  it("still owes the readers of a live space whose write was refused as missing", async () => {
+    const t = setup();
+    const spec = calls(["r1"], true);
+    await t.place(call("a", spec), call("b", spec));
+    const [key, uri] = [await spaceKey(spec), await t.uri(spec)];
+    const space = t.pear.spaces.get(uri)!;
+    t.pear.spaces.delete(uri);
+    const changed = [call("a", spec, { id: "a", v: 2 }), call("b", spec)];
+    await expect(t.place(...changed)).rejects.toThrow("SpaceNotFound");
+    expect(t.store.toApply(10)).toEqual([key]);
+
+    t.pear.spaces.set(uri, space);
+    await t.place(...changed);
+    // It was there all along, so for all the store can tell it has readers.
+    expect(t.store.waiting()).toBe(true);
+    await t.apply();
+    expect(t.store.waiting()).toBe(false);
+    expect(t.pear.effectiveReaders(uri)).toEqual([did("r1")]);
+    expect(t.pear.records(uri, CALL).get("a")).toMatchObject({ v: 2 });
+  });
+
+  it("makes a coverage space marked missing again, though no call changed", async () => {
     const t = setup();
     const spec = calls(["r1"]);
     await t.place(call("c", spec));
@@ -463,7 +484,7 @@ describe("placeAll", () => {
     await t.pear.deleteSpace(await t.uri(cover!));
     expect(t.pear.effectiveReaders(await t.uri(spec))).toEqual([]);
 
-    t.store.lost(await spaceKey(cover!));
+    t.store.markMissing(await spaceKey(cover!));
     await t.place(call("c", spec));
     expect(t.store.toApply(10)).toEqual([await spaceKey(cover!)]);
     await t.apply();

@@ -11,6 +11,7 @@ import {
   createMissing,
   desiredReaders,
   IS_MEMBERSPACE,
+  runAll,
   type Spec,
 } from "./spaces.ts";
 import type { AsyncGongStore, ReadersRow } from "./store.ts";
@@ -33,12 +34,16 @@ const SPACES_PAGE = 500;
 /** Reads the users and profiles, and sets every space's readers by them, all in one step. */
 export async function peoplePass({ ctx, store, client }: PassRun): Promise<Step> {
   // Left by a crash. First, as reading Gong may fail, and these readers are due already.
-  if (await store.recomputeOwed()) await recompute(ctx, store);
+  if (await store.recomputeOwed()) await recompute(store);
   const read = await readPeople(client);
   const missed = missedProfiles((await store.people())?.profiles ?? [], read.profiles);
-  await store.setPeople({ ...read, profiles: [...read.profiles, ...missed] });
-  await recompute(ctx, store);
+  const people = { ...read, profiles: [...read.profiles, ...missed] };
+  await store.setPeople(people);
+  await recompute(store);
   await ctx.enqueue("access", { t: "identities.match" } satisfies IdentityAccessBody);
+  // Here too, as nothing may ever be placed in them again. Last: pear may refuse one.
+  const rules = new Rules(people);
+  await runAll(await store.missingSpaces(), ({ spec }) => createMissing(ctx, store, rules, [spec]));
   return { done: true };
 }
 
@@ -132,7 +137,7 @@ function missedProfiles(last: Profile[], now: Profile[]): Profile[] {
 }
 
 /** Sets who should read each space by the stored people. Done again from the start if cut off. */
-async function recompute(ctx: GroupContext<"content">, store: AsyncGongStore): Promise<void> {
+async function recompute(store: AsyncGongStore): Promise<void> {
   const people = await store.people();
   if (!people) return;
   const rules = new Rules(people);
@@ -141,16 +146,12 @@ async function recompute(ctx: GroupContext<"content">, store: AsyncGongStore): P
     while (after !== undefined) {
       const page = await store.spaces(kind, after, SPACES_PAGE);
       const rows: ReadersRow[] = [];
-      const through: Spec[] = [];
       for (const { key, spec } of page) {
         // Read only through coverage spaces: who reads those changes, not which they are.
-        const coverage = coverageOf(spec);
-        if (coverage.length > 0) through.push(...coverage);
-        else rows.push({ key, ...(await desiredReaders(rules, spec)) });
+        if (coverageOf(spec).length > 0) continue;
+        rows.push({ key, ...(await desiredReaders(rules, spec)) });
       }
       for (const part of batches(rows)) await store.setReaders(part);
-      // One that pear lost comes back here, as its calls may not be placed again.
-      await createMissing(ctx, store, rules, through);
       after = page.length < SPACES_PAGE ? undefined : page.at(-1)!.key;
     }
   }
