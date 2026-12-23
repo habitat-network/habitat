@@ -9,13 +9,14 @@
 // describe, or the end of their connection.
 //
 // The limit of this: what a describe said holds until the next, in the next round at the latest. A
-// field hidden from a member in between is still copied for them, also in records that they list or
-// that change after it. A page and a describe are two calls, so asking more often makes this
-// shorter, but never nothing.
+// field hidden from a member in between is still copied for them, also in records that they list
+// after it; not in those that change, as then they are described anew (poll.ts). A page and a
+// describe are two calls, so asking more often makes this shorter, but never nothing.
 
 import { PearError, RetryAfter } from "@habitat-network/connector-sdk";
 
-import { applyOwed, hasEnded, matchUsers } from "./connections.ts";
+import { applyOwed, askEach, hasEnded, matchUsers } from "./connections.ts";
+import type { Question } from "./edits.ts";
 import { viewOf, type Describe } from "./objects.ts";
 import { placeObject } from "./place.ts";
 import type { Turn } from "./progress.ts";
@@ -78,7 +79,8 @@ async function step(all: Run, parallel: number): Promise<boolean> {
   if (next) {
     if (next.gains) await store.finishObject(next.object);
     await store.trying(next.object);
-    await store.tried(next.object, (await place(run, next.object)).error);
+    const { done, error } = await place(run, next.object);
+    await store.tried(next.object, error, done);
     return false;
   }
   if (asked) return false;
@@ -97,24 +99,15 @@ async function ask(run: Run, parallel: number): Promise<boolean> {
   const { store } = run;
   if (isOver(run) || !run.more()) return false;
   const turns = await store.nextTurns(parallel);
-  const calls: { turn: Turn; answer: Promise<Answer | { err: unknown }> }[] = [];
-  for (const [i, turn] of turns.entries()) {
-    if (i > 0 && !run.more()) break;
-    calls.push({ turn, answer: call(run, turn).catch((err: unknown) => ({ err })) });
-  }
-  // What the others answered is kept, whatever one says.
-  let halt: { err: unknown } | undefined;
-  let wait: RetryAfter | undefined;
-  for (const { turn, answer } of calls) {
-    const got = await answer;
-    if ("err" in got && (await toldToWait(run, turn.slot, got.err))) wait = got.err as RetryAfter;
-    else if ("err" in got && halts(got.err)) halt ??= got;
-    else await take(run, turn, got);
-  }
-  await applyOwed(run);
-  if (halt) throw halt.err;
-  if (wait && (await orgWaits(run))) throw wait;
-  return calls.length > 0;
+  if (turns.length === 0) return false;
+  const asked = await store.question();
+  await askEach<Turn, Answer>(
+    run,
+    turns,
+    (turn) => call(run, turn),
+    (turn, got) => take(run, turn, got, asked),
+  );
+  return true;
 }
 
 async function call(run: Run, turn: Turn): Promise<Answer> {
@@ -124,7 +117,12 @@ async function call(run: Run, turn: Turn): Promise<Answer> {
 }
 
 /** Stores what a connection answered. */
-async function take(run: Run, turn: Turn, got: Answer | { err: unknown }): Promise<void> {
+async function take(
+  run: Run,
+  turn: Turn,
+  got: Answer | { err: unknown },
+  asked: Question,
+): Promise<void> {
   const { store } = run;
   const { slot } = turn;
   if ("err" in got) {
@@ -139,7 +137,7 @@ async function take(run: Run, turn: Turn, got: Answer | { err: unknown }): Promi
   await store.unlimited(slot);
   if ("described" in got) {
     for (const [object, d] of Object.entries(got.described)) {
-      await takeDescribe(run, slot, object, d);
+      await takeDescribe(run, slot, object, d, asked);
     }
     return;
   }
@@ -147,7 +145,7 @@ async function take(run: Run, turn: Turn, got: Answer | { err: unknown }): Promi
   for (const [i, { object, after }] of turn.list.entries()) {
     const page = got.pages[i]!;
     if ("rows" in page) {
-      await store.savePage(slot, object, after, page.rows, page.done);
+      await store.savePage(slot, object, after, page.rows, page.done, asked);
       continue;
     }
     const err = "error" in page ? page.error : new Error("salesforce: not a listing's answer");
@@ -170,21 +168,21 @@ async function takeDescribe(
   slot: number,
   object: string,
   d: Describe | Error,
+  asked: Question,
 ): Promise<void> {
   if (d instanceof Error) {
-    if (noAccess(d)) await store.described(slot, object, null);
+    if (noAccess(d)) await store.described(slot, object, null, undefined, asked);
     else await store.failListing(slot, object, reasonOf(d));
     return;
   }
   const view = await viewOf(d);
-  if (view) await store.described(slot, object, view, d);
-  else await store.described(slot, object, null);
+  await store.described(slot, object, view ?? null, view && d, asked);
 }
 
 // ---- Placing -------------------------------------------------------------------
 
-/** Takes from people what the pages showed they lost. One object that fails stops no other. */
-async function placeLosses(run: Run): Promise<void> {
+/** Takes from people what pages and answers showed they lost. One object that fails stops no other. */
+export async function placeLosses(run: Run): Promise<void> {
   const { store } = run;
   for (const { object, held } of await store.lossesToPlace()) {
     if (isOver(run)) return;
@@ -197,7 +195,10 @@ async function placeLosses(run: Run): Promise<void> {
  * Places what of the object is known to need it, all of it if that is owed, and its object records.
  * What fails, or is not finished, stays owed, and comes again after the other objects.
  */
-async function place(run: Run, object: string): Promise<{ done: boolean; error: string | null }> {
+export async function place(
+  run: Run,
+  object: string,
+): Promise<{ done: boolean; error: string | null }> {
   let done = false;
   const works = [
     async () => void (done = await placeObject(run, object, "changed")),

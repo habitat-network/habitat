@@ -167,6 +167,10 @@ export async function viewOf(d: Describe): Promise<View | undefined> {
   return { hash, fields, dropped };
 }
 
+/** Whether the view has all fields of the other, and more. */
+export const hasMore = (now: View, had: View) =>
+  now.hash !== had.hash && had.fields.every((f) => now.fields.includes(f));
+
 function pick(from: Record<string, unknown>, names: string[]): Record<string, unknown> {
   return Object.fromEntries(names.filter((n) => n in from).map((n) => [n, from[n]]));
 }

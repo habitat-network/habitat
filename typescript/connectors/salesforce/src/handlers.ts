@@ -18,6 +18,7 @@ import {
 import { refreshConnections } from "./connections.ts";
 import { NS } from "./objects.ts";
 import { placeObject } from "./place.ts";
+import { checkStep, pollStep } from "./poll.ts";
 import { roundStep } from "./rounds.ts";
 import { isOver, pauseFor, queueApply, runAll, spaceOf, type Run } from "./run.ts";
 import { placeSchemas, removeObject } from "./schemas.ts";
@@ -53,6 +54,8 @@ export function identitiesSet(map: Record<string, Did>): Work[] {
 const TICK_MS = 2 * 60_000;
 /** From the start of one round to that of the next, at least. */
 const ROUND_MS = 60 * 60_000;
+/** The same for polls. */
+const POLL_MS = 15 * 60_000;
 /** Connections asked at once. */
 const PARALLEL = 4;
 
@@ -115,8 +118,9 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
   }
 
   /**
-   * Until there is a schedule, every tick runs the round as far as it gets, begins one when the last
-   * is an hour old, and places what is known to need it.
+   * Until there is a schedule, every tick begins a poll when the last is a quarter of an hour old, and
+   * a round when the last is an hour old. It takes steps of both in turns as far as it gets, and
+   * places what is known to need it.
    */
   async function tick(ctx: GroupContext<"content">): Promise<void> {
     let limited: RetryAfter | undefined;
@@ -138,10 +142,21 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
       resting = await store.resting();
       const last = await store.round();
       const isOld = !last || (last.finishedAt !== undefined && now() - last.startedAt >= ROUND_MS);
-      if (isOld && (await store.org()) !== undefined) await store.beginRound();
-      let over = false;
-      while (!over && !isOver(run)) {
-        await step(async () => (over = await roundStep(run, PARALLEL)));
+      const hasOrg = (await store.org()) !== undefined;
+      if (isOld && hasOrg) await store.beginRound();
+      if (hasOrg && now() - ((await store.lastPoll()) ?? -Infinity) >= POLL_MS) {
+        await store.beginPoll();
+      }
+      const steps = [pollStep, checkStep, (r: Run) => roundStep(r, PARALLEL)];
+      for (let over = false; !over && !isOver(run); ) {
+        over = true;
+        for (const next of steps) {
+          await step(async () => {
+            const wasOver = over;
+            over = false;
+            over = (await next(run)) && wasOver;
+          });
+        }
       }
       const chosen = await store.objects();
       const lists = [store.spaces(), store.dyingSpaces(), store.schemaSpaces()];
@@ -150,12 +165,12 @@ export function createSalesforceConnector(o: SalesforceOptions): Connector<Sales
       // Losses alone where someone's new view is to be listed first.
       const held = new Set(await store.held());
       const quiet: Run = { ...run, more: () => false };
-      const steps = [
+      const placings = [
         ...chosen.map((o) => () => placeObject(held.has(o) ? quiet : run, o, "changed")),
         ...chosen.map((object) => () => placeSchemas(run, object)),
         ...[...gone].map((object) => () => removeObject(run, object)),
       ];
-      await runAll(steps, step);
+      await runAll(placings, step);
       if (limited) throw limited;
     } finally {
       // Also when something fails: readers from before may still wait.

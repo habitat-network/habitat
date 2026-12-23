@@ -18,7 +18,8 @@ const FULL = viewWith("Amount", "Id", "SystemModstamp");
 const id = (n: number) => `001${String(n).padStart(12, "0")}AAA`;
 const rec = (n: number): Listed => ({ id: id(n), stamp: "2026-12-22T10:00:00.000+0000" });
 const HOUR = 3_600_000;
-const START = 1_000_000;
+// After the stamps of the records.
+const START = Date.UTC(2027, 0, 1);
 
 /** These members' connections are known, belong to the org, and are to list `objects`. */
 function setup(members: string[], objects = [OBJ]) {
@@ -463,6 +464,27 @@ describe("a field gained", () => {
     expect(w.store.spaces(OBJ)).toMatchObject([{ id: space.id, view: FULL.hash }]);
   });
 
+  it("does not count an older describe of one who is to be asked again", () => {
+    const w = setup(["a", "b", "c"]);
+    for (const slot of [0, 1, 2]) see(w, slot, LESS);
+    w.progress.beginRound();
+    see(w, 0, FULL);
+    see(w, 1, FULL);
+    // Something said that a sees something else by now.
+    w.progress.describeSoon(0, OBJ);
+    see(w, 2, FULL);
+    expect(hashOf(w.store, 0)).toBe(LESS.hash);
+    see(w, 0, LESS);
+    for (let i = 0; i < 3; i++) {
+      for (const t of w.progress.nextTurns(3)) if ("ask" in t) see(w, t.slot, t.slot ? FULL : LESS);
+    }
+    expect([0, 1, 2].map((slot) => hashOf(w.store, slot))).toEqual([
+      LESS.hash,
+      FULL.hash,
+      FULL.hash,
+    ]);
+  });
+
   it("splits the view when one does not gain it, or cannot be asked", () => {
     for (const other of ["same", "fails", "ends", "aside"]) {
       const w = setup(["a", "b"]);
@@ -488,6 +510,32 @@ describe("a field gained", () => {
     w.progress.beginRound();
     see(w, 0, LESS);
     expect(hashOf(w.store, 0)).toBe(LESS.hash);
+  });
+});
+
+describe("a member with two connections", () => {
+  const live = (account: string) => [
+    { id: "c-old", member: did("a"), account },
+    { id: "c-young", member: did("a"), account: "young" },
+  ];
+  const counting = (store: SalesforceStore) =>
+    store.connections().flatMap((c) => (c.counts ? [c.id] : []));
+
+  it("does not go back to one that signed in as someone else before it is known", () => {
+    for (const ended of [false, true]) {
+      const { store, progress } = setup([]);
+      for (const { slot, id: user } of progress.syncLinks(live("old"))) {
+        progress.learned(slot, { org: ORG, user });
+      }
+      expect(counting(store)).toEqual(["c-old"]);
+      if (ended) store.loseConnection(0);
+      // It is to be asked whose it is, at once, but Salesforce does not say.
+      expect(progress.syncLinks(live("other"))).toEqual([{ slot: 0, id: "c-old" }]);
+      progress.limited(0, 60);
+      expect(counting(store), `ended before: ${ended}`).toEqual(["c-young"]);
+      expect(progress.syncLinks(live("other"))).toEqual([]);
+      expect(counting(store)).toEqual(["c-young"]);
+    }
   });
 });
 

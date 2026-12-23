@@ -1,6 +1,7 @@
 // SalesforceStore: the connector's own tables, beside GroupState's in the group's database: the
 // connections, the field views, every known record with who reads it, and the spaces. Prefix sf_.
-// What is still to be asked of Salesforce, and how far that is, is in progress.ts.
+// What is still to be asked of Salesforce, and how far that is, is in progress.ts, and for edits
+// between rounds in edits.ts.
 //
 // A record has two sets of connections. `listed` are those that Salesforce last said can read the
 // version we know (`stamp`); `target` are those who should read it in Habitat. A loss leaves both
@@ -28,6 +29,7 @@ import type { Did, GroupState, Sql } from "@habitat-network/connector-sdk";
 
 import { bits, type Bits } from "./bits.ts";
 import { hasSlot, withoutSlot } from "./bits-sql.ts";
+import { isUnsettled, SalesforceEdits } from "./edits.ts";
 import { DEFAULT_OBJECTS, usedOf, type Describe, type View } from "./objects.ts";
 import type { Change, Lot, Space } from "./plan.ts";
 import { SalesforceProgress } from "./progress.ts";
@@ -252,6 +254,8 @@ export class SalesforceStore {
   readonly now: () => number;
   /** What is still to be asked of Salesforce. By RPC its methods are called like these. */
   readonly progress: SalesforceProgress;
+  /** What is still to be asked about edited records. The same. */
+  readonly edits: SalesforceEdits;
 
   constructor(sql: Sql, state: GroupState, now: () => number = Date.now) {
     this.sql = sql;
@@ -259,6 +263,7 @@ export class SalesforceStore {
     this.now = now;
     for (const stmt of SCHEMA) this.sql.exec(stmt);
     this.progress = new SalesforceProgress(sql, this);
+    this.edits = new SalesforceEdits(sql, this);
   }
 
   // ---- Settings -------------------------------------------------------------
@@ -543,12 +548,16 @@ export class SalesforceStore {
   /**
    * What a connection listed: all it can read with ids after `after` and up to `to`; without `to`,
    * to the end. A known record that is missing is one it no longer reads. Returns how many it lost.
+   * One that changed right before it was asked for, `at`, is to be checked, and counts for nobody
+   * yet: it may have changed again since, and look the same. A new one that no poll has come to yet
+   * is to be checked too: the poll would take it for known, and the others wait for a round.
    */
   page(
     slot: number,
     object: string,
     range: { after?: string; to?: string },
     rows: Listed[],
+    at = Infinity,
   ): number {
     if (!bits.has(this.viewers(object), slot)) return 0;
     this.worked(slot);
@@ -575,10 +584,15 @@ export class SalesforceStore {
     }
 
     const known = this.records(object, rows.map((r) => r.id));
+    const unpolled = this.edits.unpolledFrom(object);
     for (const { id, stamp } of rows) {
       const r = known.get(id);
-      if (!r) {
-        this.save(object, { ...blank(id), stamp, listed: bits.of([slot]) });
+      if (isUnsettled(stamp, at)) {
+        if (r && (r.stamp > stamp || (r.stamp === stamp && r.flags & CHECK))) continue;
+        this.save(object, toBeChecked(r ?? blank(id), stamp));
+      } else if (!r) {
+        const flags = stamp >= unpolled ? CHANGED | CHECK : 0;
+        this.save(object, { ...blank(id), stamp, listed: bits.of([slot]), flags });
       } else if (r.stamp === stamp) {
         if (bits.has(r.listed, slot)) continue;
         // Alone, not by save: a new member's first round does this to every record they see.
@@ -590,54 +604,114 @@ export class SalesforceStore {
         );
       } else if (r.stamp < stamp) {
         // '' is a record of an org chosen before: nobody listed an older version.
-        const wait = r.stamp === "" ? 0 : CHANGED | CHECK;
-        const listed = bits.of([slot]);
-        const copies = aged(r.copies);
-        this.save(object, { ...r, stamp, listed, asked: "", copies, flags: r.flags | wait });
+        const flags = r.stamp === "" ? r.flags : CHANGED | CHECK;
+        this.save(object, { ...toBeChecked(r, stamp), listed: bits.of([slot]), flags });
       }
     }
     return lost;
   }
 
+  /** Records that a poll found: of versions we do not know, everyone is to be asked. */
+  edited(object: string, rows: Listed[]): void {
+    const known = this.records(object, rows.map((r) => r.id));
+    for (const { id, stamp } of rows) {
+      const r = known.get(id) ?? blank(id);
+      if (r.stamp < stamp) this.save(object, toBeChecked(r, stamp));
+    }
+  }
+
   /**
    * What a connection answered when asked about these records: `rows` are those it can read. It
    * counts at once, unlike a page; but while a record waits, nobody is added to who should read it,
-   * only taken away. For a connection that cannot be asked, rows is [].
+   * only taken away. For a connection that cannot be asked, rows is []. `at`: when it was asked. A
+   * version that was made right before says nothing yet, as in page(). Returns how many it lost.
    */
-  answered(slot: number, object: string, asked: string[], rows: Listed[]): void {
+  answered(
+    slot: number,
+    object: string,
+    asked: string[],
+    rows: Listed[],
+    at = Infinity,
+  ): number {
     const viewers = this.viewers(object);
-    if (!bits.has(viewers, slot)) return;
+    if (!bits.has(viewers, slot)) return 0;
     if (rows.length > 0) this.worked(slot);
     const answers = new Map(rows.map((r) => [r.id, r.stamp]));
     const ids = [...new Set([...asked, ...answers.keys()])];
     const known = this.records(object, ids);
     const only = bits.of([slot]);
-    let settled: ReturnType<typeof this.settledBy> | undefined;
+    const complete = this.completing(object, viewers);
+    let lost = 0;
     for (const id of ids) {
       const had = known.get(id);
       const stamp = answers.get(id);
       if (!had && stamp === undefined) continue;
-      const r = { ...(had ?? blank(id)) };
+      let r = { ...(had ?? blank(id)) };
+      if (stamp !== undefined && stamp >= r.stamp && isUnsettled(stamp, at)) {
+        if (stamp > r.stamp) this.save(object, toBeChecked(r, stamp));
+        continue;
+      }
       if (stamp === undefined) {
         r.listed = bits.drop(r.listed, slot);
         r.target = bits.drop(r.target, slot);
       } else if (stamp > r.stamp) {
         // Those who answered before did so for an older version.
-        const copies = aged(r.copies);
-        Object.assign(r, { stamp, listed: only, asked: "", copies, flags: CHANGED | CHECK });
+        r = { ...toBeChecked(r, stamp), listed: only };
       } else if (stamp === r.stamp) {
         r.listed = bits.add(r.listed, slot);
         if (!(r.flags & CHECK)) r.target = bits.add(r.target, slot);
       } else {
         continue; // Read before what is known was: it says nothing of this version.
       }
+      if (had && bits.has(had.target, slot) && !bits.has(r.target, slot)) lost++;
       if (had && r.target !== had.target) r.flags |= CHANGED;
-      if (r.flags & CHECK) {
-        r.asked = bits.add(r.asked, slot);
-        if (bits.and(viewers, r.asked) === viewers) {
-          if (r.target !== r.listed) r.flags |= CHANGED;
-          Object.assign(r, { target: r.listed, asked: "", flags: r.flags & ~CHECK });
-        }
+      if (r.flags & CHECK) r.asked = bits.add(r.asked, slot);
+      complete(r, had);
+    }
+    if (lost > 0) this.edits.heard(object, slot);
+    return lost;
+  }
+
+  /**
+   * These connections are not waited for: records that wait for their answers are taken from them,
+   * and are for the others, if all of them have answered. Returns how many somebody lost.
+   */
+  giveUpOn(object: string, slots: number[], ids: string[]): number {
+    const viewers = this.viewers(object);
+    for (const slot of slots) this.edits.heard(object, slot);
+    const complete = this.completing(object, viewers);
+    const all = bits.of(slots);
+    let lost = 0;
+    for (const had of this.records(object, ids).values()) {
+      if (!(had.flags & CHECK)) continue;
+      const out = bits.slots(all).filter((slot) => !bits.has(had.asked, slot));
+      const without = (set: Bits) => out.reduce((rest, slot) => bits.drop(rest, slot), set);
+      const r = {
+        ...had,
+        listed: without(had.listed),
+        target: without(had.target),
+        asked: bits.or(had.asked, all),
+      };
+      if (r.target !== had.target) {
+        r.flags |= CHANGED;
+        lost++;
+      }
+      complete(r, had);
+    }
+    return lost;
+  }
+
+  /**
+   * Saves a record that somebody answered for. Once all have, who listed it should read it, and it
+   * waits no more: it is to be placed, if anything is to be done for it.
+   */
+  private completing(object: string, viewers: Bits): (r: RecordRow, had?: RecordRow) => void {
+    let settled: ReturnType<typeof this.settledBy> | undefined;
+    return (r, had) => {
+      const isDone = (r.flags & CHECK) !== 0 && bits.and(viewers, r.asked) === viewers;
+      if (isDone) {
+        if (r.target !== r.listed) r.flags |= CHANGED;
+        Object.assign(r, { target: r.listed, asked: "", flags: r.flags & ~CHECK });
       }
       // It had not changed after all, or what changed is about views it is left out in.
       if (r.flags === CHANGED && r.copies) {
@@ -646,12 +720,13 @@ export class SalesforceStore {
       }
       const changed =
         !had || (Object.keys(had) as (keyof RecordRow)[]).some((k) => had[k] !== r[k]);
-      if (!changed) continue;
+      if (!changed) return;
       const waits = (r.flags & CHECK) !== 0;
       const isRead = bits.and(viewers, bits.or(r.listed, r.target)) !== "";
       if (waits || r.copies > "0" || isRead) this.save(object, r);
-      else this.drop(object, [id]);
-    }
+      else this.drop(object, [r.id]);
+      if (isDone && r.flags !== 0) this.progress.toPlace(object);
+    };
   }
 
   /**
@@ -690,6 +765,36 @@ export class SalesforceStore {
        WHERE object = ? AND flags <> 0 AND flags >= ${CHECK} LIMIT ?`,
       object,
       limit,
+    );
+  }
+
+  /**
+   * At most `limit` of those of toCheck whose version is no newer than `until`: together those that
+   * the same connections answered for.
+   */
+  waiting(object: string, limit: number, until: string): { asked: Bits; ids: string[] }[] {
+    const groups = new Map<Bits, string[]>();
+    const rows = this.sql.exec<{ id: string; asked: Bits }>(
+      `SELECT id, asked FROM sf_records INDEXED BY sf_records_todo
+       WHERE object = ? AND flags <> 0 AND flags >= ${CHECK} AND stamp <= ? LIMIT ?`,
+      object,
+      until,
+      limit,
+    );
+    for (const { id, asked } of rows) {
+      const ids = groups.get(asked);
+      if (ids) ids.push(id);
+      else groups.set(asked, [id]);
+    }
+    return [...groups].map(([asked, ids]) => ({ asked, ids }));
+  }
+
+  /** The connection's answers for records that wait are for a view it has no more. */
+  unasked(object: string, slot: number): void {
+    this.sql.exec(
+      `UPDATE sf_records INDEXED BY sf_records_todo SET asked = ${withoutSlot("asked", slot)}
+       WHERE object = ? AND flags <> 0 AND flags >= ${CHECK} AND ${hasSlot("asked", slot)}`,
+      object,
     );
   }
 
@@ -1328,7 +1433,7 @@ export class SalesforceStore {
   // ---- Inside ---------------------------------------------------------------
 
   /** Goes up for each name and never back: a slot, a space's id or a version is used once. */
-  private nextNumber(name: "slot" | "space" | "version" | "failure"): number {
+  nextNumber(name: "slot" | "space" | "version" | "failure" | "question"): number {
     return this.sql.exec<{ value: number }>(
       `INSERT INTO sf_counters (name, value) VALUES (?, 1)
        ON CONFLICT (name) DO UPDATE SET value = value + 1 RETURNING value`,
@@ -1763,6 +1868,16 @@ export class SalesforceStore {
     );
   }
 }
+
+/** The record is another version now, which nobody listed yet: everyone is to be asked. */
+const toBeChecked = (r: RecordRow, stamp: string): RecordRow => ({
+  ...r,
+  stamp,
+  listed: "",
+  asked: "",
+  copies: r.stamp === stamp ? r.copies : aged(r.copies),
+  flags: CHANGED | CHECK,
+});
 
 /** A record nothing is known of. */
 const blank = (id: string): RecordRow => ({

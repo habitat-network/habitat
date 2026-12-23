@@ -32,6 +32,8 @@ export const SALESFORCE_PROVIDER = "salesforce.com";
 const API = "/services/data/v64.0";
 /** Queries and sObject Collections in one Composite request (Salesforce's limit). */
 const PARTS_PER_CALL = 5;
+/** Those and others, such as describes, together. */
+const MOST_PER_CALL = 25;
 /** Rows in one answer to a query (Salesforce's limit). */
 const PAGE = 2000;
 /** Ids in one question: 400 keep the query's URL well under Salesforce's 16,384 bytes. */
@@ -93,6 +95,8 @@ export type Part =
   /** Which of these records the member can read; at most 400. */
   | { kind: "among"; object: string; ids: string[] }
   | { kind: "count"; object: string }
+  /** The object with the fields this member sees. Not one of the five queries of a call. */
+  | { kind: "describe"; object: string }
   /**
    * The records themselves, with these fields; at most 200. One the member
    * cannot read is missing. One too large to pass on is in `tooLarge`: they
@@ -103,6 +107,7 @@ export type Part =
 export type PartResult =
   | { rows: Listed[]; done: boolean }
   | { count: number }
+  | { describe: Describe }
   | { records: Record<string, unknown>[]; tooLarge: string[] }
   | { error: Error };
 
@@ -143,7 +148,9 @@ interface Subrequest {
 
 const query = (soql: string) => `${API}/query?q=${encodeURIComponent(soql)}`;
 
-function soqlOf(part: Exclude<Part, { kind: "fetch" }>): string {
+const describeUrl = (object: string) => `${API}/sobjects/${nameIn(object)}/describe`;
+
+function soqlOf(part: Exclude<Part, { kind: "fetch" | "describe" }>): string {
   const object = nameIn(part.object);
   const where = (...conditions: (string | undefined)[]) => {
     const all = conditions.filter((c) => c !== undefined);
@@ -174,6 +181,7 @@ function soqlOf(part: Exclude<Part, { kind: "fetch" }>): string {
 }
 
 function subrequest(part: Part): Subrequest {
+  if (part.kind === "describe") return { method: "GET", url: describeUrl(part.object) };
   if (part.kind !== "fetch") return { method: "GET", url: query(soqlOf(part)) };
   atMost(MAX_FETCH, part.ids, "ids").forEach(idIn);
   atMost(Infinity, part.fields, "fields").forEach(nameIn);
@@ -262,6 +270,11 @@ function read(part: Part, body: unknown): PartResult {
       const { done, total } = queryAnswer(body);
       if (!done || total < 0) throw unclear("the answer to a count is not one");
       return { count: total };
+    }
+    case "describe": {
+      const describe = described(part.object, body);
+      if (describe instanceof Error) throw describe;
+      return { describe };
     }
     case "fetch": {
       // One entry for each id; null for a record this member cannot read.
@@ -396,15 +409,16 @@ export class SalesforceClient {
    * not SalesforceRefused says nothing about what they see.
    */
   async describe(objects: string[]): Promise<Record<string, Describe | Error>> {
-    const url = (object: string) => `${API}/sobjects/${nameIn(object)}/describe`;
-    objects.forEach(url);
+    objects.forEach(describeUrl);
     const out: Record<string, Describe | Error> = {};
     for (let i = 0; i < objects.length; i += PARTS_PER_CALL) {
       const some = objects.slice(i, i + PARTS_PER_CALL);
       const answers = await this.halving<string, Describe | Error>(
         some,
         async (names) => {
-          const bodies = await this.composite(names.map((n) => ({ method: "GET", url: url(n) })));
+          const bodies = await this.composite(
+            names.map((n) => ({ method: "GET", url: describeUrl(n) })),
+          );
           return bodies.map((b, k) => (b instanceof Error ? b : described(names[k]!, b.body)));
         },
         async (_, err) => err,
@@ -414,9 +428,13 @@ export class SalesforceClient {
     return out;
   }
 
-  /** At most 5 questions, as one call; a result for each, in order. */
+  /**
+   * At most 5 questions, and describes beside them, as one call; a result for each, in order.
+   * Salesforce answers them in that order too.
+   */
   async run(parts: Part[]): Promise<PartResult[]> {
-    if (parts.length > PARTS_PER_CALL) {
+    const queries = parts.filter((p) => p.kind !== "describe").length;
+    if (queries > PARTS_PER_CALL || parts.length > MOST_PER_CALL) {
       throw new Error(`salesforce: ${parts.length} parts, not ${PARTS_PER_CALL}`);
     }
     parts.forEach(subrequest);
