@@ -1,8 +1,14 @@
+import { queryOptions } from "@tanstack/react-query";
 import {
   FIVE_MINUTES_MS,
   ONE_HOUR_MS,
 } from "@/integrations/tanstack-query/root-provider";
-import { getOrgMcpUrl, listMcpServers, listMcpTools } from "@/server/fns/mcp";
+import {
+  getOrgMcpUrl,
+  getPearLink,
+  listMcpServers,
+  listMcpTools,
+} from "@/server/fns/mcp";
 import { serverFnQueryOptions } from "./serverFn";
 
 // MCP: the group's servers and their tools.
@@ -15,6 +21,12 @@ export const mcpServersQuery = serverFnQueryOptions(listMcpServers, {
 
 export const orgMcpUrlQuery = serverFnQueryOptions(getOrgMcpUrl, {
   queryKey: ({ org }) => ["mcp", org, "url"],
+  staleTime: ONE_HOUR_MS,
+});
+
+export const pearLinkQuery = queryOptions({
+  queryKey: ["pearLink"],
+  queryFn: () => getPearLink(),
   staleTime: ONE_HOUR_MS,
 });
 
