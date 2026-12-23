@@ -129,7 +129,11 @@ export function createIdentities(spec: IdentitiesSpec): Identities {
     if (owed.ids.length) await ctx.state.clearRestage(owed);
   }
 
-  /** Links source users to members by email. A link already made is never replaced. */
+  /**
+   * Links source users to members by email. A link already made is never
+   * replaced. Nothing records that a link was removed on purpose: a source
+   * user an admin unlinked is linked again if their email matches a member.
+   */
   async function match(
     ctx: GroupContext<"access">,
     users: (ctx: GroupContext<"access">) => Promise<SourceUser[]>,
@@ -141,9 +145,8 @@ export function createIdentities(spec: IdentitiesSpec): Identities {
     const members = (await memberEmails(ctx)).filter((m) => normalEmail(m.email));
     if (!members.length) return;
     const suggested = matchByEmail(await users(ctx), members);
-    const current = await ctx.state.identities();
-    if (Object.keys(suggested).every((id) => Object.hasOwn(current, id))) return;
-    await set(ctx, { ...suggested, ...current });
+    const added = await ctx.state.addIdentities(suggested);
+    if (added.ids.length) await apply(ctx, added);
   }
 
   /** Every member of the group reads the identity space. */

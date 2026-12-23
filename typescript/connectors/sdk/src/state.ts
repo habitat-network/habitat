@@ -66,6 +66,7 @@ export interface AsyncGroupState {
   acquireLease(key: string, holder: string, ttlMs: number): Promise<boolean>;
   releaseLease(key: string, holder: string): Promise<void>;
   setIdentities(map: Record<string, Did>): Promise<OwedRestage>;
+  addIdentities(links: Record<string, Did>): Promise<OwedRestage>;
   owedRestage(): Promise<OwedRestage>;
   clearRestage(owed: OwedRestage): Promise<void>;
   identities(): Promise<Record<string, Did>>;
@@ -458,6 +459,15 @@ export class GroupState {
     return this.owedRestage();
   }
 
+  /**
+   * Links the source ids that have no link now, and changes no other; returns
+   * what setIdentities does. For a caller whose links come from slow reads: a
+   * mapping it read before them may have changed since.
+   */
+  addIdentities(links: Record<string, Did>): OwedRestage {
+    return this.setIdentities({ ...links, ...this.identities() });
+  }
+
   /** The source ids still owed a restage, sorted. */
   owedRestage(): OwedRestage {
     const rows = this.sql.exec<{ source_id: string; seq: number }>(
@@ -592,6 +602,7 @@ export function asyncGroupState(state: GroupState): AsyncGroupState {
     acquireLease: async (key, holder, ttlMs) => state.acquireLease(key, holder, ttlMs),
     releaseLease: async (key, holder) => state.releaseLease(key, holder),
     setIdentities: async (map) => state.setIdentities(map),
+    addIdentities: async (links) => state.addIdentities(links),
     owedRestage: async () => state.owedRestage(),
     clearRestage: async (owed) => state.clearRestage(owed),
     identities: async () => state.identities(),

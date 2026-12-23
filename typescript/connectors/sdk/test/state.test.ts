@@ -351,6 +351,18 @@ describe("identities and staged readers", () => {
     expect(state.owedRestage().ids).toEqual(["U1", "U2", "U3"]);
   });
 
+  it("addIdentities links only source ids that have no link, and owes them a restage", () => {
+    const { state } = setup();
+    state.clearRestage(state.setIdentities({ U1: A, U2: B }));
+    const owed = state.addIdentities({ U1: B, U3: A });
+    expect(owed.ids).toEqual(["U3"]);
+    expect(state.identities()).toEqual({ U1: A, U2: B, U3: A });
+    state.clearRestage(owed);
+    expect(state.addIdentities({ U1: B, U3: B }).ids).toEqual([]);
+    expect(state.addIdentities({}).ids).toEqual([]);
+    expect(state.identities()).toEqual({ U1: A, U2: B, U3: A });
+  });
+
   it("stagedReaders resolves the staged source ids to mapped DIDs", () => {
     const { state } = setup();
     expect(state.stagedReaders("C1")).toBeUndefined();
