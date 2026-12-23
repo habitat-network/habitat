@@ -46,9 +46,6 @@ type Credentials interface {
 	PutClient(
 		ctx context.Context, org syntax.DID, in credentials.NewClient,
 	) (credentials.OrgClient, error)
-	DeleteClient(
-		ctx context.Context, org syntax.DID, id credentials.ClientID, by syntax.DID,
-	) error
 	ListClientConnections(
 		ctx context.Context, org syntax.DID, id credentials.ClientID,
 	) ([]credentials.Connection, error)

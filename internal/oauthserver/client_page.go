@@ -3,7 +3,6 @@ package oauthserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -17,7 +16,7 @@ import (
 )
 
 // clientPagePath is the page where an org's own client for a provider's app is
-// entered or removed. Its parameters are a public contract for apps.
+// entered. Its parameters are a public contract for apps.
 const clientPagePath = "/ui/connections/client"
 
 // What the client page says when it refuses a link or a submit.
@@ -58,10 +57,9 @@ type clientError struct {
 }
 
 // clientPageForm is the client page's POST body; the link's parameters stay
-// in the query string. Without Cancel or Remove it saves Values.
+// in the query string. Without Cancel it saves Values.
 type clientPageForm struct {
 	Cancel bool              `json:"cancel"`
-	Remove bool              `json:"remove"`
 	Values map[string]string `json:"values"` // secrets: never echoed
 }
 
@@ -148,8 +146,8 @@ func (o *OAuthServer) clientPage(r *web.Request) *web.Response {
 	return inertia.Render("connections/client", props)
 }
 
-// clientPageSubmit saves or removes the org's client, or cancels. It acts as
-// the person in the URL, and runs every check of the page again.
+// clientPageSubmit saves the org's client, or cancels. It acts as the person
+// in the URL, and runs every check of the page again.
 func (o *OAuthServer) clientPageSubmit(r *web.Request) *web.Response {
 	ctx := r.Context()
 	q := r.URL.Query()
@@ -168,9 +166,6 @@ func (o *OAuthServer) clientPageSubmit(r *web.Request) *web.Response {
 	// Where a failed submit goes: the page again, for the same person.
 	q.Set("login_hint", t.Person.String())
 	page := clientPagePath + "?" + q.Encode()
-	if form.Remove {
-		return o.removeClient(r, t, page)
-	}
 	// Only the client form's fields are read from the body.
 	values := map[string]string{}
 	for _, f := range t.Provider.ClientForm.Fields() {
@@ -213,37 +208,6 @@ func (o *OAuthServer) clientPageSubmit(r *web.Request) *web.Response {
 			"provider", t.Provider.ID, "error", redact(err.Error(), values))
 		failed.Message = msgClientSave
 		return o.clientPageFailed(r, t, page, failed)
-	}
-	return o.finish(t.ReturnTo, credentials.Connection{}, "")
-}
-
-// removeClient deletes the org's client for t's app, unless a connection uses
-// it. There being none is success.
-func (o *OAuthServer) removeClient(r *web.Request, t linkTarget, page string) *web.Response {
-	ctx := r.Context()
-	current, own, err := o.credentials.OrgClientFor(ctx, t.Org, t.Provider.App)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to get client: %w", err)
-	}
-	if !own {
-		return o.finish(t.ReturnTo, credentials.Connection{}, "")
-	}
-	err = o.credentials.DeleteClient(ctx, t.Org, current.ID, t.Person)
-	switch {
-	case errors.Is(err, credentials.ErrClientInUse):
-		names, err := o.clientUsers(ctx, t)
-		if err != nil {
-			return web.Abortf(
-				http.StatusInternalServerError, "failed to list connections: %w", err)
-		}
-		message := fmt.Sprintf(
-			"%d connections use this app. Disconnect them before removing the app.", len(names))
-		if len(names) == 1 {
-			message = "1 connection uses this app. Disconnect it before removing the app."
-		}
-		return o.clientPageFailed(r, t, page, clientError{Message: message, InUse: names})
-	case err != nil && !errors.Is(err, credentials.ErrNotFound):
-		return web.Abortf(http.StatusInternalServerError, "failed to delete client: %w", err)
 	}
 	return o.finish(t.ReturnTo, credentials.Connection{}, "")
 }

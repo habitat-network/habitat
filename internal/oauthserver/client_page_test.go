@@ -320,55 +320,20 @@ func TestClientPageChangeIDWhileInUse(t *testing.T) {
 		AssertProp("current", currentClient{ClientID: "C123"})
 }
 
-func TestClientPageRemove(t *testing.T) {
+// Removing a client is the deleteClient XRPC method's: remove is no field of
+// this form.
+func TestClientPageIgnoresRemove(t *testing.T) {
 	f := newClientFixture(t)
 	f.withClient()
 	b := f.signedIn(t, didA)
 
-	res := b.inertiaPostJSON(f.returningClientLink(), clientPageForm{Remove: true})
+	b.inertiaPostJSON(clientLink(), map[string]any{
+		"remove": true, "values": map[string]string{"client_id": "C123"},
+	}).res.AssertOK()
 
-	require.Equal(t, http.StatusConflict, res.status, res.body)
-	require.Equal(t, f.app.redirectURI(), res.header.Get("X-Inertia-Location"))
-	require.Equal(t,
-		[]deleteCall{{org: testGroup, id: "row1", by: didA}}, f.creds.st.deletes)
-	require.Empty(t, f.creds.st.puts)
-}
-
-func TestClientPageRemoveWithoutClient(t *testing.T) {
-	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
-
-	b.inertiaPostJSON(clientLink(), clientPageForm{Remove: true}).res.AssertOK().
-		AssertInertia("connections/done")
-
-	require.Empty(t, f.creds.st.deletes)
-}
-
-func TestClientPageRemoveWhileInUse(t *testing.T) {
-	for message, names := range map[string][]string{
-		"1 connection uses this app. Disconnect it before removing the app.":   {"work"},
-		"2 connections use this app. Disconnect them before removing the app.": {"work", "home"},
-	} {
-		f := newClientFixture(t)
-		f.withClient()
-		var conns []credentials.Connection
-		for _, name := range names {
-			c := conn(testGroup, name, string(slackID))
-			c.Name = name
-			conns = append(conns, c)
-		}
-		f.creds.clientConns = map[credentials.ClientID][]credentials.Connection{"row1": conns}
-		f.creds.st.deleteErr = credentials.ErrClientInUse
-		f.use()
-		b := f.signedIn(t, didA)
-
-		back := requireRedirect(t,
-			b.inertiaPostJSON(clientLink(), clientPageForm{Remove: true}))
-
-		b.visit(back.String()).
-			AssertProp("error", message).
-			AssertProp("inUse", names)
-	}
+	require.Equal(t, []putCall{{testGroup, credentials.NewClient{
+		App: "slack", ClientID: "C123", Actor: didA, Secrets: map[string]string{},
+	}}}, f.creds.st.puts)
 }
 
 func TestClientPageCancel(t *testing.T) {
@@ -385,16 +350,14 @@ func TestClientPageSubmitRechecks(t *testing.T) {
 	f := newClientFixture(t)
 	f.withClient()
 
-	for _, form := range []clientPageForm{filledClient(), {Remove: true}} {
-		res := f.signedIn(t, didB).inertiaPostJSON(clientLink(), form)
-		res.res.AssertStatus(http.StatusForbidden).
-			AssertProp("error.message", msgAdminMustSetUp)
-	}
+	res := f.signedIn(t, didB).inertiaPostJSON(clientLink(), filledClient())
+	res.res.AssertStatus(http.StatusForbidden).
+		AssertProp("error.message", msgAdminMustSetUp)
 
 	b := f.signedIn(t, didA)
-	req := b.newRequest(http.MethodPost, clientLink(), url.Values{"remove": {"true"}})
+	req := b.newRequest(http.MethodPost, clientLink(), url.Values{"cancel": {"true"}})
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	res := b.do(req, false)
+	res = b.do(req, false)
 	require.Equal(t, http.StatusForbidden, res.status, res.body)
 	require.Equal(t, "token-mismatch", res.header.Get("X-Csrf-Error"))
 

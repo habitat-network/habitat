@@ -59,20 +59,13 @@ type fakeConnectState struct {
 	completes  []completeCall
 	added      []credentials.Connection
 
-	putErr    error
-	deleteErr error
-	puts      []putCall
-	deletes   []deleteCall
+	putErr error
+	puts   []putCall
 }
 
 type putCall struct {
 	org syntax.DID
 	in  credentials.NewClient
-}
-
-type deleteCall struct {
-	org, by syntax.DID
-	id      credentials.ClientID
 }
 
 func (f fakeCredentials) AppProviders(app credentials.AppID) []credentials.Provider {
@@ -90,13 +83,6 @@ func (f fakeCredentials) PutClient(
 ) (credentials.OrgClient, error) {
 	f.st.puts = append(f.st.puts, putCall{org, in})
 	return credentials.OrgClient{}, f.st.putErr
-}
-
-func (f fakeCredentials) DeleteClient(
-	_ context.Context, org syntax.DID, id credentials.ClientID, by syntax.DID,
-) error {
-	f.st.deletes = append(f.st.deletes, deleteCall{org: org, id: id, by: by})
-	return f.st.deleteErr
 }
 
 func (f fakeCredentials) ListClientConnections(

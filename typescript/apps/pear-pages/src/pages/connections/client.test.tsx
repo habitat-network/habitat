@@ -30,7 +30,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  vi.restoreAllMocks();
 });
 
 type Props = Parameters<typeof ClientPage>[0];
@@ -100,7 +99,6 @@ describe("connections/client", () => {
     }
     expect(screen.queryByText(/Current client ID/)).toBeNull();
     expect(screen.queryByText(keep)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove app" })).toBeNull();
   });
 
   it("never fills a secret, and says which are stored", () => {
@@ -147,17 +145,6 @@ describe("connections/client", () => {
     expect(screen.getAllByRole("listitem").map((i) => i.textContent)).toEqual(
       expect.arrayContaining(["work", "work"]),
     );
-  });
-
-  it("removes the app only once confirmed", () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<ClientPage {...registered} />);
-    const remove = screen.getByRole("button", { name: "Remove app" });
-    fireEvent.click(remove);
-    expect(posted).toEqual([]);
-    confirm.mockReturnValue(true);
-    fireEvent.click(remove);
-    expect(posted).toEqual([{ url: action, data: { remove: true } }]);
   });
 
   it("cancels, and says where it returns to", () => {

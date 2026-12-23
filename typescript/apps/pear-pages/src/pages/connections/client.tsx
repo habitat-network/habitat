@@ -7,7 +7,7 @@ import {
 } from "@/components/CredentialFields";
 import { SignedInAs } from "@/components/SignedInAs";
 
-// The client page: an org admin enters or removes the org's own app at a
+// The client page: an org admin enters the org's own app at a
 // vendor, which its connections then sign in through. pear
 // (internal/oauthserver, OAuthServer.clientPage) has checked everything the
 // link asked for.
@@ -68,20 +68,13 @@ export default function ClientPage({
         .filter(([, value]) => value),
     ),
   });
-  const remove = useForm({ remove: true });
   const cancel = useForm({ cancel: true });
   const action = `/ui/connections/client?${query}`;
-  const processing = form.processing || remove.processing || cancel.processing;
+  const processing = form.processing || cancel.processing;
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     form.post(action);
-  };
-
-  const onRemove = () => {
-    if (window.confirm(`Remove ${org.name}'s own ${provider.name} app?`)) {
-      remove.post(action);
-    }
   };
 
   const hint = (f: CredentialField) => {
@@ -149,17 +142,6 @@ export default function ClientPage({
         >
           Cancel
         </Button>
-        {current && (
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            disabled={processing}
-            onClick={onRemove}
-          >
-            Remove app
-          </Button>
-        )}
         {returnHost && (
           <span className="text-xs text-muted-foreground">
             {`You will return to ${returnHost}`}
