@@ -181,12 +181,14 @@ func TestFlowStoreCredentialResult(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, first.Used)
 
-	require.Error(t, f.setCredentialResult(ctx, "B", "s", "https://evil.example"))
-	require.NoError(t, f.setCredentialResult(ctx, "A", "s", "https://app.example/back"))
+	require.Nil(t, first.Page.Outcome)
+	outcome := pageOutcome{Connection: "c1", Provider: "slack.com"}
+	require.Error(t, f.setCredentialResult(ctx, "B", "s", pageOutcome{Code: returnDenied}))
+	require.NoError(t, f.setCredentialResult(ctx, "A", "s", outcome))
 
 	again, ok := f.credentialState(ctx, "A", "s")
 	require.True(t, ok)
 	require.True(t, again.Used)
-	require.Equal(t, "https://app.example/back", again.Page.Result)
+	require.Equal(t, &outcome, again.Page.Outcome)
 	require.Equal(t, syntax.DID("did:plc:abc"), again.Page.Person)
 }

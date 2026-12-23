@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.laravel.com/inertia"
@@ -44,6 +45,10 @@ const (
 
 // connectErrorKey is the session flash key of a connectError.
 const connectErrorKey = "connectError"
+
+// errNameRequired is a new connection with no name. Its words aren't the
+// member's to read, as the store's aren't.
+var errNameRequired = errors.New("connection name is required")
 
 // connectionOwner is whom a connection is for.
 type connectionOwner string
@@ -208,6 +213,7 @@ type connectError struct {
 	Provider credentials.ProviderID `json:"provider"`
 	Org      syntax.DID             `json:"org"`
 	Person   syntax.DID             `json:"person"`
+	Owner    connectionOwner        `json:"owner"`
 
 	Message string `json:"message"`
 	// Name is the connection name the member typed.
@@ -263,7 +269,7 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 	}
 	failed, ok := r.Session().Value[connectError](connectErrorKey)
 	showFailure := ok && failed.Provider == t.Provider.ID &&
-		failed.Org == t.Org && failed.Person == t.Person
+		failed.Org == t.Org && failed.Person == t.Person && failed.Owner == t.Owner
 	if showFailure && t.Reconnect == "" && failed.Name != "" {
 		name = failed.Name
 	}
@@ -336,6 +342,10 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 		// The store finds a taken name only when the vendor returns, too late
 		// to pick another, so it is looked for first.
 		if t.Reconnect == "" {
+			// The store refuses this too, but only once the vendor returns.
+			if strings.TrimSpace(in.Name) == "" {
+				return o.connectPageFailed(r, t, page, form, errNameRequired)
+			}
 			taken, err := o.nameTaken(r.Context(), t.Org, t.member(), in.Name)
 			if err != nil {
 				return web.Abortf(
@@ -409,16 +419,20 @@ func (o *OAuthServer) connectPageCallback(
 ) *web.Response {
 	page := flow.Page
 	if flow.Used {
-		// A reload: connect nothing, and go where the first visit did.
-		if page.Result != "" {
-			return seeOther(page.Result)
+		// A reload, or a second hit: connect nothing, and answer as the first
+		// visit did.
+		if page.Outcome == nil {
+			// The first visit hasn't ended, so there is nothing to report yet.
+			return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 		}
-		return donePage(msgConnected)
+		return o.finish(page.ReturnTo, credentials.Connection{
+			ID: page.Outcome.Connection, Provider: page.Outcome.Provider,
+		}, page.Outcome.Code)
 	}
 	conn, code := o.completePageConnection(r, credentials.ProviderID(flow.Provider), *page, state)
-	// finishURL is "" when the visit ends on a page of pear's.
-	result := finishURL(page.ReturnTo, conn.ID, conn.Provider, code)
-	if err := o.flows.setCredentialResult(r.Context(), browser, state, result); err != nil {
+	if err := o.flows.setCredentialResult(r.Context(), browser, state, pageOutcome{
+		Code: code, Connection: conn.ID, Provider: conn.Provider,
+	}); err != nil {
 		// Only a reload is the worse for it.
 		slog.WarnContext(r.Context(), "keep connect result", "error", err)
 	}
@@ -498,7 +512,7 @@ func (o *OAuthServer) connectPageFailed(
 		}
 	}
 	r.Session().Flash(connectErrorKey, connectError{
-		Provider: t.Provider.ID, Org: t.Org, Person: t.Person,
+		Provider: t.Provider.ID, Org: t.Org, Person: t.Person, Owner: t.Owner,
 		Message: connectFailure(err, values), Name: form.Name, Values: kept,
 	})
 	return seeOther(page)

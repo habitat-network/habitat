@@ -863,11 +863,77 @@ func TestConnectPageCallbackReload(t *testing.T) {
 
 	first := b.step(vendorCallback)
 	f.requireSentBack(t, first, connected())
-	again := b.step(vendorCallback)
 
-	require.Equal(t, http.StatusSeeOther, again.status, again.body)
-	require.Equal(t, first.header.Get("Location"), again.header.Get("Location"))
+	f.requireSentBack(t, b.step(vendorCallback), connected())
 	require.Len(t, f.creds.st.completes, 1)
+}
+
+func TestConnectPageCallbackReloadAfterFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		query   string
+		message string
+		code    returnCode
+	}{
+		"denied": {"&error=access_denied", msgConnectDenied, returnDenied},
+		"failed": {"&error=server_error", msgCredentialConnect, returnFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConnectFixture(t)
+			b := f.signedIn(t, didA)
+
+			f.startRedirect(t, b, link())
+			for range 2 {
+				requireError(b, vendorCallback+tc.query, http.StatusBadRequest, tc.message)
+			}
+
+			f.startRedirect(t, b, f.slackReturning())
+			for range 2 {
+				f.requireSentBack(t, b.step(vendorCallback+tc.query), errorCode(tc.code))
+			}
+			require.Empty(t, f.creds.st.completes)
+		})
+	}
+}
+
+func TestConnectPageCallbackReloadAfterExpired(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, link())
+	f.now = f.now.Add(signedInLifetime + time.Second)
+
+	for range 2 {
+		requireError(b, vendorCallback, http.StatusBadRequest, msgSignInExpired)
+	}
+	require.Empty(t, f.creds.st.completes)
+}
+
+// A second hit while the first is still completing knows no outcome to give.
+func TestConnectPageCallbackStillCompleting(t *testing.T) {
+	f := newConnectFixture(t)
+	b := f.signedIn(t, didA)
+	f.startRedirect(t, b, f.slackReturning())
+	f.probe(t, b)
+	_, ok := f.o.flows.credentialState(t.Context(), f.browser, "s1")
+	require.True(t, ok)
+
+	requireError(b, vendorCallback, http.StatusBadRequest, msgRequestExpired)
+	require.Empty(t, f.creds.st.completes)
+}
+
+func TestConnectPageRedirectNeedsName(t *testing.T) {
+	for _, name := range []string{"", "  \t"} {
+		f := newConnectFixture(t)
+		f.creds.st.startURL = slackAuthURL
+		b := f.signedIn(t, didA)
+
+		back := requireRedirect(t,
+			b.inertiaPostJSON(f.slackReturning(), connectPageForm{Name: name}))
+
+		b.visit(back.String()).
+			AssertInertia("connections/connect").
+			AssertProp("error", msgCredentialConnect)
+		require.Empty(t, f.creds.st.starts)
+	}
 }
 
 func TestConnectPageCallbackWithoutReturn(t *testing.T) {
@@ -977,6 +1043,7 @@ func TestConnectPageFlashBelongsToItsLink(t *testing.T) {
 	for name, other := range map[string]string{
 		"provider": link("owner", "member", "login_hint", didA.String()),
 		"person":   formLink("owner", "member", "login_hint", didB.String()),
+		"owner":    formLink("owner", "org", "login_hint", didA.String()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			b.t = t

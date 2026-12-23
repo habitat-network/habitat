@@ -8,6 +8,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/keyval"
 )
 
@@ -179,8 +180,17 @@ type pageFlow struct {
 	Org      syntax.DID      `json:"o"`
 	Owner    connectionOwner `json:"w"`
 	ReturnTo string          `json:"t,omitempty"` // validated
-	// Result is where the first visit to the callback ended, for a reload.
-	Result string `json:"e,omitempty"`
+	// Outcome is how the first visit to the callback ended, for a reload;
+	// nil until it has.
+	Outcome *pageOutcome `json:"e,omitempty"`
+}
+
+// pageOutcome is how a connection-page visit ended: with the connection made,
+// or with the code saying why there is none.
+type pageOutcome struct {
+	Code       returnCode               `json:"c,omitempty"` // "" on success
+	Connection credentials.ConnectionID `json:"i,omitempty"`
+	Provider   credentials.ProviderID   `json:"p,omitempty"`
 }
 
 // saveCredentialState remembers that the browser started a connection of
@@ -203,16 +213,16 @@ func (f *flowStore) saveCredentialFlow(
 	return putFlow(ctx, f.kv, credentialStateKey(state), browser, flow)
 }
 
-// setCredentialResult records where the callback of the connection-page flow
+// setCredentialResult records how the callback of the connection-page flow
 // under state ended.
 func (f *flowStore) setCredentialResult(
-	ctx context.Context, browser BrowserID, state, result string,
+	ctx context.Context, browser BrowserID, state string, outcome pageOutcome,
 ) error {
 	flow, ok := getFlow[credentialFlow](ctx, f.kv, credentialStateKey(state), browser)
 	if !ok || flow.Page == nil {
 		return errors.New("no connection-page flow to record a result on")
 	}
-	flow.Page.Result = result
+	flow.Page.Outcome = &outcome
 	return f.saveCredentialFlow(ctx, browser, state, flow)
 }
 
