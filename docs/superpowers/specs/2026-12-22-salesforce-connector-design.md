@@ -285,7 +285,9 @@ as a query takes too long for them or needs a field they cannot see, does not
 stop the others. That member is told which objects cannot be read with their
 Salesforce, and the admin sees the same for each member, with Salesforce's code.
 An object that Salesforce shows without `SystemModstamp` cannot be mirrored for
-that member, and is named in the same places.
+that member, and is named in the same places. A member is told the name only of
+an object that Salesforce showed to their own connection. Of any other that
+fails they are told that there are some, as Salesforce may hide it from them.
 
 **Identities.** Salesforce's userinfo, asked through each connection, names
 its org and user, so that user is linked to its member. Other Salesforce users are linked by

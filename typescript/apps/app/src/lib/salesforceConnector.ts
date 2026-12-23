@@ -112,7 +112,16 @@ function callsOf({ calls }: SalesforceStatus): string[] {
 // ---- Connections ----
 
 type Connection = SalesforceStatus["connections"][number];
-export type ConnectionState = Pick<Connection, "state" | "error" | "failing">;
+export type ConnectionState = Pick<Connection, "state" | "error">;
+
+// What a member is sent of their own connection.
+export interface OwnConnection extends ConnectionState {
+  // Labels of objects that can't be read with it.
+  failing?: string[];
+  // There are others, which Salesforce may hide from the member. So neither
+  // their names nor their errors are sent.
+  failsOthers?: true;
+}
 
 // A newer connection of the member takes over from one that failed, so it
 // says more; that one is to another org says the least.
@@ -123,13 +132,19 @@ const BEST_FIRST = ["reading", "waiting", "failed", "otherOrg"] as const;
 export function ownConnection(
   connections: Connection[],
   member: string,
-): ConnectionState | null {
+): OwnConnection | null {
   const mine = connections.filter((c) => c.member === member);
   for (const state of BEST_FIRST) {
     const found = mine.find((c) => c.state === state);
     if (found) {
-      const { error, failing } = found;
-      return { state, ...(error && { error }), ...(failing && { failing }) };
+      const { error, failing = [] } = found;
+      const known = failing.filter((o) => o.known).map((o) => o.label);
+      return {
+        state,
+        ...(error && { error }),
+        ...(known.length > 0 && { failing: known }),
+        ...(known.length < failing.length && { failsOthers: true }),
+      };
     }
   }
   return null;
@@ -143,15 +158,24 @@ const lacksApi = ({ state, error }: ConnectionState) =>
 const codeOf = ({ error }: ConnectionState) =>
   error && error !== "Unknown" ? ` (${error})` : "";
 
+// failsLine tells a member what can't be read with their connection.
+function failsLine({ failing, failsOthers }: OwnConnection) {
+  if (failing) {
+    const others = failsOthers ? ", and some other objects" : "";
+    return `Habitat can't read these with your Salesforce now: ${someOf(failing)}${others}.`;
+  }
+  return (
+    failsOthers && "Habitat can't read some objects with your Salesforce now."
+  );
+}
+
 // ownLine tells a member how their own connection does, and what to do.
 // isLoading: many of the records are still to come.
-export function ownLine(own: ConnectionState, isLoading = false): string {
+export function ownLine(own: OwnConnection, isLoading = false): string {
   if (lacksApi(own)) {
     return "Your Salesforce profile does not allow API access. Ask your Salesforce admin for the “API Enabled” permission.";
   }
-  const fails =
-    own.failing &&
-    `Habitat can't read these with your Salesforce now: ${someOf(own.failing.map((o) => o.label))}.`;
+  const fails = failsLine(own);
   switch (own.state) {
     case "reading":
       if (fails) {

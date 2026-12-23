@@ -22,6 +22,7 @@ import {
 } from "@habitat-network/connector-sdk";
 
 import type { CallKind } from "./allowance.ts";
+import { bits } from "./bits.ts";
 import { askEach, hasEnded, refreshConnections } from "./connections.ts";
 import type { SalesforceBody, SalesforceOptions } from "./handlers.ts";
 import { allUsedUp, Meter, orgIsBusy, POLLS, roundsUsedUp, type Most } from "./meter.ts";
@@ -631,8 +632,12 @@ export interface SalesforceStatus {
     user?: string;
     state: "reading" | "waiting" | "otherOrg" | "failed";
     error?: string;
-    /** The chosen objects that cannot be read with this one. Left out when there are none. */
-    failing?: { label: string; error: string }[];
+    /**
+     * The chosen objects that cannot be read with this one. Left out when there are none. known:
+     * Salesforce showed it the object. Its member is not to be told of any other, not even the name:
+     * Salesforce may hide it from them.
+     */
+    failing?: { label: string; error: string; known: boolean }[];
   }[];
   /** Many records are still to be loaded: of the org, of an object added since, or of a new member. */
   isLoading: boolean;
@@ -717,10 +722,19 @@ export async function status(store: AsyncSalesforceStore): Promise<SalesforceSta
     if (!objects.has(name)) objects.set(name, { name, label: name, custom: /__c$/.test(name) });
   }
 
-  const failing = new Map<number, { label: string; error: string }[]>();
+  const seenBy = new Map<string, Set<number>>();
+  await Promise.all(
+    [...new Set(listing.map((e) => e.object))].map(async (object) => {
+      const views = await store.views(object);
+      seenBy.set(object, new Set(views.flatMap((v) => bits.slots(v.slots))));
+    }),
+  );
+  type Failing = NonNullable<SalesforceStatus["connections"][number]["failing"]>;
+  const failing = new Map<number, Failing>();
   for (const { slot, object, error } of listing) {
     const label = objects.get(object)?.label ?? object;
-    failing.set(slot, [...(failing.get(slot) ?? []), { label, error: shown(error) }]);
+    const known = error === SHOWS_TOO_LITTLE || seenBy.get(object)!.has(slot);
+    failing.set(slot, [...(failing.get(slot) ?? []), { label, error: shown(error), known }]);
   }
 
   const connection = (c: (typeof connections)[number]) => {

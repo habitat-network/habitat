@@ -225,44 +225,63 @@ describe("a member's own connection", () => {
     );
   });
 
-  const event = { label: "Event", error: "INVALID_FIELD" };
+  const event = { label: "Event", error: "INVALID_FIELD", known: true };
+  const secret = { label: "Secret", error: "HTTP 503", known: false };
 
   it("is told which objects cannot be read with it, and no more of them", () => {
-    const failing = [event, { label: "Case", error: "QUERY_TIMEOUT" }];
+    const failing = [event, { ...event, label: "Case" }];
     const line =
       "Habitat can't read these with your Salesforce now: Event, Case.";
-    expect(own({ state: "reading", user: "Ann", failing })).toEqual({
-      state: "reading",
-      failing,
-    });
+    const reading = own({ state: "reading", user: "Ann", failing })!;
+    expect(reading).toEqual({ state: "reading", failing: ["Event", "Case"] });
     expect(own({ member: "did:plc:bo", failing })).toBeNull();
-    expect(ownLine({ state: "reading", failing })).toBe(
+    expect(ownLine(reading)).toBe(
       `Habitat reads with your Salesforce. ${line} Of the others, you see the records and fields that Salesforce shows you.`,
     );
-    expect(ownLine({ state: "reading", failing }, true)).toBe(
+    expect(ownLine(reading, true)).toBe(
       `Habitat reads with your Salesforce. ${line} Records of the others are still arriving: once they are here, you see those that Salesforce shows you.`,
     );
     // Nothing else is mirrored, say.
-    expect(ownLine({ state: "waiting", failing })).toBe(
+    expect(ownLine(own({ failing })!)).toBe(
       `Habitat is waiting to read with your Salesforce. ${line}`,
+    );
+  });
+
+  it("is told only that there are some of which Salesforce may not tell them", () => {
+    const alone = own({ state: "reading", failing: [secret, secret] })!;
+    expect(alone).toEqual({ state: "reading", failsOthers: true });
+    expect(ownLine(alone)).toBe(
+      "Habitat reads with your Salesforce. Habitat can't read some objects with your Salesforce now. Of the others, you see the records and fields that Salesforce shows you.",
+    );
+    const both = own({ failing: [secret, event] })!;
+    expect(both).toEqual({
+      state: "waiting",
+      failing: ["Event"],
+      failsOthers: true,
+    });
+    expect(ownLine(both)).toBe(
+      "Habitat is waiting to read with your Salesforce. Habitat can't read these with your Salesforce now: Event, and some other objects.",
+    );
+    // The admin is told of all.
+    expect(failingLine([secret, event])).toBe(
+      "Can't be read with it now: Secret (HTTP 503), Event (INVALID_FIELD).",
     );
   });
 
   it("has the objects that cannot be read with it named for the admin", () => {
     expect(failingLine(undefined)).toBeNull();
-    const bare = { label: "Bare", error: "SHOWS_TOO_LITTLE" };
+    const bare = { label: "Bare", error: "SHOWS_TOO_LITTLE", known: true };
     expect(failingLine([event, bare])).toBe(
       "Can't be read with it now: Event (INVALID_FIELD), Bare (Salesforce does not show the fields that Habitat needs, such as SystemModstamp).",
     );
     const many = Array.from({ length: 7 }, (_, i) => ({
       label: `Thing ${i}`,
       error: "HTTP 500",
+      known: true,
     }));
     expect(failingLine(many)).toMatch(/Thing 4 \(HTTP 500\) and 2 more\.$/);
     // For the member too.
-    expect(ownLine({ state: "waiting", failing: many })).toMatch(
-      /Thing 4 and 2 more\.$/,
-    );
+    expect(ownLine(own({ failing: many })!)).toMatch(/Thing 4 and 2 more\.$/);
   });
 
   it("is told what to do about it", () => {
@@ -640,10 +659,13 @@ describe("the Salesforce connector's server functions", () => {
   }
 
   /** Acme is mirrored, and its objects are known. */
-  async function chosen(opts?: Parameters<typeof setup>[0]) {
+  async function chosen(
+    opts?: Parameters<typeof setup>[0],
+    more: string[] = [],
+  ) {
     const s = await setup(opts);
     await s.store.setOrg(s.sf.org.id);
-    await s.store.setObjects(["Account", "Case"]);
+    await s.store.setObjects(["Account", "Case", ...more]);
     s.sf.addObject({
       name: "Invoice__c",
       label: "Invoice",
@@ -719,7 +741,7 @@ describe("the Salesforce connector's server functions", () => {
   });
 
   it("show an admin whose connection can't read an object, and each member their own", async () => {
-    const { org, sf, store, value } = await chosen();
+    const { org, sf, store, value } = await chosen({}, ["Invoice__c"]);
     const links = [ADMIN, MEMBER].map((member) => ({
       id: `acme-${member}`,
       member,
@@ -736,20 +758,34 @@ describe("the Salesforce connector's server functions", () => {
     const [admins, members] = slots as [number, number];
     await store.startRound();
     await store.failListing(admins, "Account", "QUERY_TIMEOUT");
+    // Salesforce shows each of them one object, as far as we know.
+    const view = { hash: "h", fields: ["Id"], dropped: [] };
+    await store.setView(admins, "Account", view, {
+      name: "Account",
+      fields: [],
+    } as never);
+    await store.setView(members, "Case", view, {
+      name: "Case",
+      fields: [],
+    } as never);
     await store.failListing(members, "Case", "INVALID_FIELD");
+    await store.failListing(members, "Invoice__c", "salesforce: HTTP 503 x");
     const { admin, own } = await value(salesforceView(ADMIN, org));
     expect(admin?.members.map((m) => m.failing)).toEqual([
       "Can't be read with it now: Account (QUERY_TIMEOUT).",
-      "Can't be read with it now: Case (INVALID_FIELD).",
+      "Can't be read with it now: Case (INVALID_FIELD), Invoice (HTTP 503).",
     ]);
-    expect(own?.failing).toEqual([
-      { label: "Account", error: "QUERY_TIMEOUT" },
-    ]);
+    expect(own).toEqual({ state: "waiting", failing: ["Account"] });
     const mine = await value(salesforceView(MEMBER, org));
-    expect(mine.own?.failing).toEqual([
-      { label: "Case", error: "INVALID_FIELD" },
-    ]);
-    expect(JSON.stringify(mine)).not.toContain("Account");
+    expect(mine.own).toEqual({
+      state: "waiting",
+      failing: ["Case"],
+      failsOthers: true,
+    });
+    // One whose object Salesforce may hide from them has no name here.
+    for (const secret of ["Account", "Invoice", "503", "INVALID_FIELD"]) {
+      expect(JSON.stringify(mine)).not.toContain(secret);
+    }
   });
 
   it("show the member's own connections alone, and two ways to connect", async () => {

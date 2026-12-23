@@ -45,7 +45,7 @@ import {
   salesforceProgress,
   sortObjects,
   syncWaits,
-  type ConnectionState,
+  type OwnConnection,
   type SalesforceObjectView,
 } from "@/lib/salesforceConnector";
 import { BadRequest } from "@/server/effect/errors";
@@ -148,7 +148,7 @@ export interface SalesforceConnectorView {
   myConnections: MemberConnectionView[];
   myConnectionsError: string | null;
   // How the caller's shared connection does in the connector.
-  own: ConnectionState | null;
+  own: OwnConnection | null;
   // Whether many records are still to be loaded.
   isLoading: boolean;
   // Pear's connection page, to connect the caller's Salesforce and share it.

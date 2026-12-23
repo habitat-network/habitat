@@ -11,10 +11,11 @@ const SEEDS = Number(process.env.SEEDS ?? 8);
 const FIRST = Number(process.env.FIRST ?? 0);
 /**
  * Seeds that found something. The first three: a space got readers while a record that had failed
- * was in it. The next two: what `late` excuses, which the second still needs. The last: a record
- * that waits though only its space is to blame (isExcused).
+ * was in it. The next two: what `late` excuses, which the second still needs. The sixth: a record
+ * that waits though only its space is to blame (isExcused). The last two: one that was left out
+ * before the siege.
  */
-const FOUND = [50042, 70285, 200160, 100161, 600005, 800046];
+const FOUND = [50042, 70285, 200160, 100161, 600005, 800046, 171048, 176040];
 const STEPS = 25;
 
 it.each(Array.from({ length: BLOCKS }, (_, i) => i))(

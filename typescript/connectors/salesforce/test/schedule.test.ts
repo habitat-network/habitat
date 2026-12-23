@@ -1786,6 +1786,56 @@ describe("the status", () => {
     expect(reads(bed, "ben", [event])).toEqual([0]);
   });
 
+  /** From now on ben's describes fail: the whole call, or each part of it. */
+  function failDescribes(bed: Bed, how: string) {
+    if (how === "call") {
+      bed.trouble.set("ben", { match: /composite/, status: 500, code: "UNKNOWN_EXCEPTION" });
+      return;
+    }
+    through(bed, (name, send) => async (path, init) => {
+      const res = await send(path, init);
+      if (name !== "ben" || !init?.body?.includes("compositeRequest")) return res;
+      const asked = JSON.parse(init.body).compositeRequest as { url: string }[];
+      const got = (await res.json()) as { compositeResponse: object[] };
+      got.compositeResponse = got.compositeResponse.map((part, i) =>
+        /describe/.test(asked[i]!.url) ? { ...part, httpStatusCode: 500, body: [] } : part,
+      );
+      return new Response(JSON.stringify(got), { headers: res.headers });
+    });
+  }
+  const known = async (bed: Bed, name: string) => {
+    const { connections } = await status(bed.remote);
+    const { failing = [] } = connections[bed.slotOf(name)]!;
+    return Object.fromEntries(failing.map((o) => [o.label, o.known]));
+  };
+
+  it.each(["call", "part"])(
+    "tells which failing objects a connection knows of, when the describe fails as a %s",
+    async (how) => {
+      for (const isNew of [true, false]) {
+        const bed = setup("anna", "ben");
+        const [secret] = things(bed, 1);
+        bed.store.setObjects([OPP, secret!]);
+        bed.sf.hideObject(secret!, bed.user("ben"));
+        records(bed, 1, "anna", "ben");
+        if (!isNew) await bed.tick();
+        failDescribes(bed, how);
+        await hours(bed, 2);
+        // One who is new has seen neither: for all we know Salesforce hides both.
+        expect(await known(bed, "ben"), `new: ${isNew}`).toEqual({ [OPP]: !isNew, [secret!]: false });
+        expect(await known(bed, "anna")).toEqual({});
+      }
+    },
+  );
+
+  it("counts an object as known that was described, though it cannot be mirrored", async () => {
+    const bed = setup("anna", "ben");
+    bed.sf.hideField(OPP, "SystemModstamp", bed.user("ben"));
+    records(bed, 1, "anna", "ben");
+    await bed.tick();
+    expect(await known(bed, "ben")).toEqual({ [OPP]: true });
+  });
+
   it("tells no more of what failed for a connection once that has ended", async () => {
     const bed = setup("anna", "ben");
     bed.store.setObjects([OPP, "Event"]);

@@ -672,6 +672,10 @@ export class World {
     (bed.sf as unknown as { faults: unknown[] }).faults.length = 0;
     await this.rest(at);
     this.findLost();
+    // Left out before this, when a call may fail in passing and the space may be gone since.
+    for (const { id, view, tries } of bed.store.leftOut(OPP)) {
+      this.excused.add(`${id} ${view} ${tries}`);
+    }
     for (let i = 0; i < 12; i++) {
       // At first there is much to do, but then no more.
       if (i < 4) {
