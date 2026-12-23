@@ -376,4 +376,5 @@ export const HOSTED: Record<ConnectorId, () => Promise<Hosted<unknown>>> = {
   drive: async () => (await import("./drive")).drive,
   notion: async () => (await import("./notion")).notion,
   gong: async () => (await import("./gong")).gong,
+  salesforce: async () => (await import("./salesforce")).salesforce,
 };

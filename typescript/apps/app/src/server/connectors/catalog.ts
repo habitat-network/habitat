@@ -13,7 +13,7 @@
 // reference connector's fake source exists only in the e2e test bed.
 
 export type ConnectorId =
-  "slack" | "github" | "drive" | "notion" | "gong" | "reference";
+  "slack" | "github" | "drive" | "notion" | "gong" | "salesforce" | "reference";
 
 // Action is a credential action a connector uses: proxy calls to the
 // source, verify the source's webhooks.
@@ -67,6 +67,14 @@ const CATALOG: readonly ConnectorSpec[] = [
     provider: "gong.io",
     // Polled: Gong sends the app no webhooks to verify.
     actions: ["proxy"],
+  },
+  {
+    id: "salesforce",
+    name: "Salesforce",
+    provider: "salesforce.com",
+    // Polled with each member's shared connection, as Notion.
+    actions: ["proxy"],
+    memberConnections: true,
   },
   {
     id: "reference",

@@ -63,6 +63,26 @@ describe("memberConnectUrl", () => {
     });
   });
 
+  it("names another host to sign in at only when given one", () => {
+    const url = (loginHost?: string) =>
+      new URL(
+        memberConnectUrl({
+          habitatUrl: "https://pear.example",
+          provider: "salesforce.com",
+          org: ORG,
+          clientId: "c",
+          returnTo: "r",
+          member: ALICE,
+          share: true,
+          loginHost,
+        }),
+      );
+    expect(url("test.salesforce.com").searchParams.get("login_host")).toBe(
+      "test.salesforce.com",
+    );
+    expect(url().searchParams.has("login_host")).toBe(false);
+  });
+
   it("leaves share out when not asked", () => {
     const url = new URL(
       memberConnectUrl({

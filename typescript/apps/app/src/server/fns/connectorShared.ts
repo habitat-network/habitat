@@ -139,6 +139,37 @@ export const linkIdentities = <B>(
     return { linked: Object.keys(map).length };
   });
 
+// MemberConnectionView is one of the caller's own connections.
+export interface MemberConnectionView {
+  id: string;
+  account: string | null;
+  status: string;
+  shared: boolean;
+}
+
+// myConnections is the caller's own connections to provider in org:
+// listConnections lists the org's and the caller's member connections.
+export const myConnections = (
+  did: DidString,
+  org: DidString,
+  provider: string,
+) =>
+  Effect.gen(function* () {
+    const pear = (yield* Xrpc).asUser(did).atHost;
+    const { connections } = yield* pear.call(
+      network.habitat.credential.listConnections.main,
+      { params: { org } },
+    );
+    return connections
+      .filter((c) => c.provider === provider && c.owner === "member")
+      .map((c): MemberConnectionView => ({
+        id: c.id,
+        account: c.account ?? null,
+        status: c.status,
+        shared: c.shared,
+      }));
+  });
+
 // setMemberShared lets the org's connectors read with the caller's own
 // connection, or stops them (pear lets only the connection's member change
 // it). A connector that reads with members' connections, running in the
