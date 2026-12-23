@@ -388,6 +388,19 @@ describe("the sweep", () => {
   }
   const WINDOW = "call 12-07 12-16";
 
+  it("takes out what is gone though pear refuses another of the window", async () => {
+    const t = await setup();
+    const call = t.call({ started: ago(100) });
+    t.scorecard(call);
+    const kept = t.scorecard(call);
+    await t.run(backfillPass, scorecardsPass);
+    t.gong.scorecards.splice(0, 1);
+    t.scorecard(call, { reviewTime: ago(100) });
+    t.refusePuts();
+    await expect(t.nextDay()).rejects.toThrow();
+    expect(t.held()).toEqual([kept]);
+  });
+
   it("takes out what Gong no longer has as each window was read to its end", async () => {
     const t = await paged();
     let pages = 0;

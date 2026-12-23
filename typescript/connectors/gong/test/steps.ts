@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 
-import type { Did, GroupContext } from "@habitat-network/connector-sdk";
+import { PearError, type Did, type GroupContext } from "@habitat-network/connector-sdk";
 import { Harness, memorySql } from "@habitat-network/connector-testkit";
 
 import { Rules } from "../src/access.ts";
@@ -135,6 +135,12 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     store,
     onPoint: (f: typeof onPoint) => (onPoint = f),
     onRequest: (f: typeof onRequest) => (onRequest = f),
+    /** From now on, pear refuses every record. */
+    refusePuts() {
+      onPoint = (when, what) => {
+        if (when === "before" && what === "putRecords") throw new PearError(400, "InvalidRequest");
+      };
+    },
     now: () => now,
     wait: (ms: number) => (now += ms),
     /** From now on the pass has so many requests left. */
