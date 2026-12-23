@@ -53,7 +53,7 @@ func SetUserRelation(s *services.Services, w http.ResponseWriter, r *http.Reques
 		return
 	}
 	refusal := ownerChange(access, isSubjectCurrentlyOwner)
-	if !authorizeOwnerChange(s, ctx, w, caller, space, refusal) {
+	if !authorizeOwnerChange(w, r, caller, space, refusal) {
 		return
 	}
 	uri, err := s.Relations.SetUserRelation(ctx, space, subject, access)

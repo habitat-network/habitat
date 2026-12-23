@@ -131,6 +131,7 @@ async function harness(
   opts: {
     shuffle?: boolean;
     seed?: number;
+    maxAttempts?: number;
     source?: SourceFetch;
     map?: boolean;
   } = {},
@@ -139,6 +140,7 @@ async function harness(
     group: GROUP,
     shuffle: opts.shuffle,
     seed: opts.seed,
+    maxAttempts: opts.maxAttempts,
     source: opts.source ?? sourceOf(o.gh),
     // Mapped users read repositories and teams; every member the identity space.
     allowedReaders: (state) => [
@@ -522,5 +524,64 @@ describe("a change of links that reaches many spaces", () => {
     expect(h.queues.access[7]!.body).toEqual({ t: "repo.apply", repo: 1_007 });
     // And one for publishing the links.
     expect(h.sends).toBe(11);
+  });
+});
+
+describe("a deletion pear refuses", () => {
+  it("found by a crawl is made by the retry", async () => {
+    const o = seedOrg();
+    const h = await harness(o);
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    o.gh.deleteRepo(o.r.secret!);
+    o.gh.deleteTeam(o.t.infra!);
+    o.gh.deleteIssue(o.r.core!, [...o.gh.repos.get(o.r.core!)!.issues.keys()][0]!);
+    o.gh.takeDeliveries();
+    // Refused once each, as by a session whose role comes back.
+    h.pear.refuseOnce("deleteRecords", "deleteSpace");
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expect(h.failures.map((f) => (f.body as GitHubBody).t).sort()).toEqual([
+      "crawl.gone",
+      "crawl.gone",
+      "crawl.gone",
+    ]);
+    for (const f of h.failures) expect(f.error).toMatchObject({ status: 403, error: "NotAuthorized" });
+    expectMirror(h, o);
+  });
+
+  it("again and again holds up neither the other repositories nor the teams, and repeats no other work", async () => {
+    const o = seedOrg();
+    const h = await harness(o, { maxAttempts: 11 });
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    const [stuck, other] = [o.r.ops!, o.r.secret!].sort((a, b) => a - b);
+    o.gh.deleteRepo(stuck!);
+    o.gh.deleteRepo(other!);
+    o.gh.deleteTeam(o.t.infra!);
+    o.gh.takeDeliveries();
+    // And a new team, whose access work the last page sends.
+    o.gh.addTeam({ name: "Newcomers", members: [] });
+    o.gh.takeDeliveries();
+    h.pear.refused = ({ method, space }) =>
+      method === "deleteSpace" && space === repoSpace(stuck!);
+    h.sent.length = 0;
+    h.enqueue("content", { t: "crawl.repos" });
+    await h.drain();
+    expect(h.failures).toHaveLength(11);
+    expect(h.repeats()).toEqual([]);
+    const sent = h.sent.map((m) => m.body);
+    expect(sent).toContainEqual({ t: "crawl.teams" });
+    expect(sent).toContainEqual({ t: "crawl.access" });
+    expect(sent).toContainEqual({ t: "crawl.items", repo: o.r.core!, kind: "issue" });
+    expect(h.pear.spaces.has(repoSpace(other!))).toBe(false);
+    expect(h.pear.spaces.has(teamSpace(o.t.infra!))).toBe(false);
+    expect(h.deadLetters.map((m) => (m.body as GitHubBody).t)).toEqual(["crawl.gone"]);
+    // Still owed: the next crawl deletes it.
+    h.deadLetters.length = 0;
+    h.pear.refused = false;
+    enqueueAll(h, crawlStart());
+    await h.drain();
+    expectMirror(h, o);
   });
 });

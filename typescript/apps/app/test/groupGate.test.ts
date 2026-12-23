@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { DidString } from "@atproto/syntax";
 import { assert, describe, it } from "@effect/vitest";
+import { eq } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 import { beforeEach } from "vitest";
 import * as atgrp from "internal/atgrp";
@@ -10,7 +11,11 @@ import { AppEnv, CurrentSession, Database } from "@/server/effect/services";
 import { GroupAccess } from "@/server/group/access";
 import { enterOrg, refreshMemberships, requireOrg } from "@/server/group/gate";
 import { GroupHosts } from "@/server/hosts/groupHosts";
-import { SpaceCredentials } from "@/server/xrpc/credential";
+import {
+  type CredentialReads,
+  SpaceCredentials,
+} from "@/server/xrpc/credential";
+import { HabitatError } from "@/server/xrpc/errors";
 import { delEvent, indexEvents } from "./events";
 import { FakePear, holdGroup, MEMBER_ROLE, nsidOf } from "./fakeGroup";
 import { fakeXrpc } from "./fakeXrpc";
@@ -39,11 +44,13 @@ interface Setup {
   touchFails?: boolean;
   // The group's session no longer refreshes.
   lapsed?: boolean;
+  // What a read with the member's own space credential fails with.
+  credentialFails?: HabitatError;
 }
 
 const touches: string[] = [];
 
-const layer = ({ pear, touchFails, lapsed }: Setup) => {
+const layer = ({ pear, touchFails, lapsed, credentialFails }: Setup) => {
   const groupHost = {
     touch: () => {
       touches.push(ORG);
@@ -71,7 +78,12 @@ const layer = ({ pear, touchFails, lapsed }: Setup) => {
     SpaceCredentials,
     SpaceCredentials.of({
       asUser: () => {
-        throw new Error("no credential reads in the gate's tests");
+        if (!credentialFails) {
+          throw new Error("no credential reads expected in this test");
+        }
+        return {
+          records: () => ({ get: () => Effect.fail(credentialFails) }),
+        } as unknown as CredentialReads;
       },
       asGroup: () => {
         throw new Error("no credential reads in the gate's tests");
@@ -144,12 +156,13 @@ describe("enterOrg", () => {
   );
 
   it.effect(
-    "a SpaceNotFound or 5xx answer fails the call and keeps the memberships row",
+    "a SpaceNotFound, NotAuthorized or 5xx answer fails the call and keeps the memberships row",
     () =>
       Effect.gen(function* () {
         yield* addRow();
         for (const [error, status] of [
           ["SpaceNotFound", 400],
+          ["NotAuthorized", 403],
           ["InternalServerError", 502],
         ] as const) {
           const pear = aMember();
@@ -319,6 +332,8 @@ describe("refreshMemberships", () => {
 
   for (const failure of [
     { error: "SpaceNotFound", status: 400 },
+    // The group's own session is refused: its admin lost the role.
+    { error: "NotAuthorized", status: 403 },
     { error: "InternalServerError", status: 500 },
   ]) {
     it.effect(
@@ -332,6 +347,54 @@ describe("refreshMemberships", () => {
           assert.isTrue(yield* rowIn(ORG));
           assert.isTrue(yield* rowIn(BROKEN));
           assert.sameMembers(orgs, [ORG, BROKEN]);
+        }),
+    );
+  }
+
+  // BROKEN is read with the member's own credential when the app holds no
+  // session for it.
+  const AUTHORIZE = "com.atproto.space.authorizeSpaceSync";
+  const refreshUnconnected = (credentialFails: HabitatError) =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* Effect.promise(() =>
+        db.delete(connectedOrgs).where(eq(connectedOrgs.orgDid, BROKEN)),
+      );
+      yield* refreshMemberships().pipe(
+        Effect.provide(
+          layer({
+            pear: twoGroups({ error: "unused", status: 500 }),
+            credentialFails,
+          }),
+        ),
+      );
+      assert.isTrue(yield* rowIn(ORG));
+      return yield* rowIn(BROKEN);
+    });
+
+  // NotAuthorized may stand for AccountNotAuthorized, but only where a
+  // credential is asked for: elsewhere it is the group's own session refused.
+  for (const [what, nsid, error, keeps] of [
+    ["the member a credential", AUTHORIZE, "AccountNotAuthorized", false],
+    ["a credential without saying why", AUTHORIZE, "NotAuthorized", false],
+    ["the app a credential", AUTHORIZE, "AppNotAuthorized", true],
+    ["as it is taken down", AUTHORIZE, "RepoTakendown", true],
+    ["as it is deactivated", AUTHORIZE, "RepoDeactivated", true],
+    [
+      "a read made with a credential",
+      "com.atproto.space.getRecord",
+      "NotAuthorized",
+      true,
+    ],
+  ] as const) {
+    it.effect(
+      `${keeps ? "keeps" : "drops"} the row of a group that refuses ${what}`,
+      () =>
+        Effect.gen(function* () {
+          const kept = yield* refreshUnconnected(
+            new HabitatError({ nsid, status: 403, error, message: "refused" }),
+          );
+          assert.strictEqual(kept, keeps);
         }),
     );
   }

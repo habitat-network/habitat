@@ -57,7 +57,7 @@ func DeleteRelation(s *services.Services, w http.ResponseWriter, r *http.Request
 		slices.Contains(grant.Access, habitat_syntax.AccessManageDelete) {
 		refusal = "caller must be owner to remove an owner"
 	}
-	if !authorizeOwnerChange(s, ctx, w, caller, space, refusal) {
+	if !authorizeOwnerChange(w, r, caller, space, refusal) {
 		return
 	}
 	err = s.Relations.DeleteRelation(ctx, uri)

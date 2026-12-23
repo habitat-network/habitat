@@ -16,6 +16,7 @@
 // "Identities, staged readers and record shape".
 
 import type {
+  Bookkeeping,
   Connector,
   Did,
   GroupContext,
@@ -25,7 +26,14 @@ import type {
   RecordPut,
   SpaceUri,
 } from "@habitat-network/connector-sdk";
-import { createIdentities, isSpaceNotFound, spaceUri } from "@habitat-network/connector-sdk";
+import {
+  closeCrawl,
+  createIdentities,
+  GONE_CHUNK,
+  isSpaceNotFound,
+  removeGone,
+  spaceUri,
+} from "@habitat-network/connector-sdk";
 
 import { GONE, SourceClient, type SourceMessage, type SourceSettings } from "./source.ts";
 
@@ -42,6 +50,9 @@ export type ContentBody =
   | { t: "crawl.messages"; channel: string; crawl?: string; cursor?: string }
   | { t: "message"; channel: string; message: string }
   | { t: "channel"; channel: string }
+  /** Deletes what a crawl found gone: channels, or a channel's messages. */
+  | { t: "crawl.gone"; crawl: string; kind: "channels" }
+  | { t: "crawl.gone"; crawl: string; kind: "messages"; channel: string }
   | IdentityContentBody;
 
 export type AccessBody =
@@ -181,14 +192,43 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
       await ctx.enqueue("content", { t: "crawl.channels", crawl, cursor: page.nextCursor });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl)) await removeChannel(ctx, gone);
+    await closeCrawl(ctx, crawl, { t: "crawl.gone", crawl, kind: "channels" });
+  }
+
+  /** Deletes what a crawl found gone. */
+  async function crawlGone(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "crawl.gone" }>,
+  ): Promise<void> {
+    if (body.kind === "channels") {
+      return removeGone(ctx, body.crawl, {
+        size: 1,
+        remove: ([channel]) => ctx.pear.deleteSpace(channelSpace(ctx.group, channel!)),
+        forget: channelState,
+      });
+    }
+    const { channel } = body;
+    await removeGone(ctx, body.crawl, {
+      size: GONE_CHUNK,
+      remove: (keys) =>
+        ctx.pear.deleteRecords(
+          channelSpace(ctx.group, channel),
+          keys.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
+        ),
+    });
   }
 
   async function removeChannel(ctx: GroupContext<"content">, channel: string): Promise<void> {
     await ctx.pear.deleteSpace(channelSpace(ctx.group, channel));
-    await ctx.state.forget(CHANNELS_SCOPE, channel);
-    await ctx.state.forgetScope(messagesScope(channel));
-    await ctx.state.dropStaged(channel);
+    await ctx.state.batch([["forget", CHANNELS_SCOPE, channel], ...channelState(channel)]);
+  }
+
+  /** What is kept of a mirrored channel, and goes with it. */
+  function channelState(channel: string): Bookkeeping[] {
+    return [
+      ["forgetScope", messagesScope(channel)],
+      ["dropStaged", channel],
+    ];
   }
 
   async function crawlMessages(
@@ -201,13 +241,11 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
     if (page === GONE) return;
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(messagesScope(body.channel)));
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
-    if (page.items.length) {
-      await ctx.pear.putRecords(space, page.items.map(messageRecord));
-      await ctx.state.markSeen(
-        crawl,
-        page.items.map((m) => m.id),
-      );
-    }
+    if (page.items.length) await ctx.pear.putRecords(space, page.items.map(messageRecord));
+    await ctx.state.markSeen(
+      crawl,
+      page.items.map((m) => m.id),
+    );
     if (page.nextCursor) {
       await ctx.enqueue("content", {
         t: "crawl.messages",
@@ -217,13 +255,12 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
       });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    if (gone.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        gone.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
-      );
-    }
+    await closeCrawl(ctx, crawl, {
+      t: "crawl.gone",
+      crawl,
+      kind: "messages",
+      channel: body.channel,
+    });
   }
 
   async function message(
@@ -332,6 +369,8 @@ export function createReferenceConnector(): Connector<ReferenceBody> {
           return crawlChannels(ctx, body);
         case "crawl.messages":
           return crawlMessages(ctx, body);
+        case "crawl.gone":
+          return crawlGone(ctx, body);
         case "message":
           return message(ctx, body);
         case "channel":

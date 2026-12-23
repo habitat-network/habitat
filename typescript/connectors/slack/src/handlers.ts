@@ -33,6 +33,7 @@
 // archived channel's membership cannot change). Unarchiving re-reads them.
 
 import type {
+  Bookkeeping,
   Connector,
   Did,
   GroupContext,
@@ -44,9 +45,12 @@ import type {
   SpaceUri,
 } from "@habitat-network/connector-sdk";
 import {
+  closeCrawl,
   createIdentities,
+  GONE_CHUNK,
   isSpaceNotFound,
   matchByEmail,
+  removeGone,
   spaceUri,
   toRecordValue,
 } from "@habitat-network/connector-sdk";
@@ -90,6 +94,18 @@ export type ContentBody =
       cursor?: string;
     }
   | { t: "reply"; channel: string; thread: string; ts: string }
+  /** Deletes what a crawl found gone: channels, a channel's messages or a thread's replies. */
+  | { t: "crawl.gone"; crawl: string; kind: "channels" }
+  | { t: "crawl.gone"; crawl: string; kind: "messages"; channel: string }
+  | {
+      t: "crawl.gone";
+      crawl: string;
+      kind: "replies";
+      channel: string;
+      thread: string;
+      /** The thread is gone too, not only replies in it. */
+      whole?: boolean;
+    }
   | { t: "channel"; channel: string }
   | { t: "conversation"; channel: string }
   | IdentityContentBody;
@@ -432,12 +448,10 @@ export function createSlackConnector(): Connector<SlackBody> {
     }
     // Marking a channel seen also makes it known, which is what lets access
     // work give its space readers (see applyStaged).
-    if (channels.length) {
-      await ctx.state.markSeen(
-        crawl,
-        channels.map((ch) => ch.id),
-      );
-    }
+    await ctx.state.markSeen(
+      crawl,
+      channels.map((ch) => ch.id),
+    );
     for (const ch of channels) {
       await ctx.enqueue("content", { t: "crawl.messages", channel: ch.id });
     }
@@ -453,8 +467,37 @@ export function createSlackConnector(): Connector<SlackBody> {
       });
       return;
     }
-    for (const gone of await ctx.state.finishCrawl(crawl))
-      await removeChannel(ctx, gone);
+    await closeCrawl(ctx, crawl, { t: "crawl.gone", crawl, kind: "channels" });
+  }
+
+  /** Deletes what a crawl found gone. */
+  async function crawlGone(
+    ctx: GroupContext<"content">,
+    body: Extract<ContentBody, { t: "crawl.gone" }>,
+  ): Promise<void> {
+    if (body.kind === "channels") {
+      return removeGone(ctx, body.crawl, {
+        size: 1,
+        remove: ([channel]) => ctx.pear.deleteSpace(channelSpace(ctx.group, channel!)),
+        forget: channelState,
+      });
+    }
+    const { channel, kind } = body;
+    const collection = kind === "messages" ? MESSAGE_COLLECTION : REPLY_COLLECTION;
+    await removeGone(ctx, body.crawl, {
+      size: GONE_CHUNK,
+      remove: async (keys) => {
+        await ctx.pear.deleteRecords(
+          channelSpace(ctx.group, channel),
+          keys.map((rkey) => ({ collection, rkey })),
+        );
+        if (kind === "messages") await dropThreads(ctx, channel, keys);
+      },
+      done:
+        kind === "replies" && body.whole
+          ? threadState(channel, body.thread)
+          : [],
+    });
   }
 
   async function removeChannel(
@@ -462,10 +505,19 @@ export function createSlackConnector(): Connector<SlackBody> {
     channel: string,
   ): Promise<void> {
     await ctx.pear.deleteSpace(channelSpace(ctx.group, channel));
-    await ctx.state.forget(CHANNELS_SCOPE, channel);
-    await ctx.state.forgetScope(messagesScope(channel));
-    await ctx.state.forgetScope(repliesScope(channel));
-    await ctx.state.dropStaged(channel);
+    await ctx.state.batch([
+      ["forget", CHANNELS_SCOPE, channel],
+      ...channelState(channel),
+    ]);
+  }
+
+  /** What is kept of a mirrored channel, and goes with it. */
+  function channelState(channel: string): Bookkeeping[] {
+    return [
+      ["forgetScope", messagesScope(channel)],
+      ["forgetScope", repliesScope(channel)],
+      ["dropStaged", channel],
+    ];
   }
 
   async function crawlMessages(
@@ -480,14 +532,12 @@ export function createSlackConnector(): Connector<SlackBody> {
     const crawl =
       body.crawl ?? (await ctx.state.beginCrawl(messagesScope(body.channel)));
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
-    if (page.items.length) {
-      const records = page.items.map(messageRecord);
-      await ctx.pear.putRecords(space, records);
-      await ctx.state.markSeen(
-        crawl,
-        records.map((r) => r.rkey),
-      );
-    }
+    const records = page.items.map(messageRecord);
+    if (records.length) await ctx.pear.putRecords(space, records);
+    await ctx.state.markSeen(
+      crawl,
+      records.map((r) => r.rkey),
+    );
     for (const m of page.items.filter(isParent)) {
       await ctx.enqueue("content", {
         t: "crawl.replies",
@@ -504,24 +554,34 @@ export function createSlackConnector(): Connector<SlackBody> {
       });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    if (gone.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        gone.map((rkey) => ({ collection: MESSAGE_COLLECTION, rkey })),
-      );
-    }
-    for (const ts of gone) await dropThread(ctx, body.channel, ts);
+    await closeCrawl(ctx, crawl, {
+      t: "crawl.gone",
+      crawl,
+      kind: "messages",
+      channel: body.channel,
+    });
   }
 
-  /** A deleted message's thread, if it had one: its replies go too. */
-  async function dropThread(
+  /** What is kept of a thread besides its replies, and goes with it. */
+  function threadState(channel: string, thread: string): Bookkeeping[] {
+    return [["forget", repliesScope(channel), thread]];
+  }
+
+  /** The threads deleted messages had: their replies go too. */
+  async function dropThreads(
     ctx: GroupContext<"content">,
     channel: string,
-    ts: string,
+    messages: string[],
   ): Promise<void> {
-    if (await ctx.state.isKnown(repliesScope(channel), ts))
-      await ctx.enqueue("content", { t: "crawl.replies", channel, thread: ts });
+    const threaded = await ctx.state.batch(
+      messages.map((ts) => ["isKnown", repliesScope(channel), ts]),
+    );
+    await ctx.enqueueAll(
+      "content",
+      messages
+        .filter((_, i) => threaded[i])
+        .map((thread) => ({ t: "crawl.replies", channel, thread })),
+    );
   }
 
   async function crawlReplies(
@@ -538,40 +598,42 @@ export function createSlackConnector(): Connector<SlackBody> {
     if (page === GONE) {
       // The parent (or the channel) is gone: so is every reply in the
       // thread. A crawl that sees nothing finds them all gone.
-      const gone = await ctx.state.finishCrawl(
-        await ctx.state.beginCrawl(scope),
+      const crawl = await ctx.state.beginCrawl(scope);
+      await closeCrawl(
+        ctx,
+        crawl,
+        {
+          t: "crawl.gone",
+          crawl,
+          kind: "replies",
+          channel: body.channel,
+          thread: body.thread,
+          whole: true,
+        },
+        { done: threadState(body.channel, body.thread) },
       );
-      if (gone.length) {
-        await ctx.pear.deleteRecords(
-          channelSpace(ctx.group, body.channel),
-          gone.map((rkey) => ({ collection: REPLY_COLLECTION, rkey })),
-        );
-      }
-      await ctx.state.forget(repliesScope(body.channel), body.thread);
       return;
     }
     const crawl = body.crawl ?? (await ctx.state.beginCrawl(scope));
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
     await ctx.state.remember(repliesScope(body.channel), body.thread);
-    if (page.items.length) {
-      const records = page.items.map(replyRecord);
-      await ctx.pear.putRecords(space, records);
-      await ctx.state.markSeen(
-        crawl,
-        records.map((r) => r.rkey),
-      );
-    }
+    const records = page.items.map(replyRecord);
+    if (records.length) await ctx.pear.putRecords(space, records);
+    await ctx.state.markSeen(
+      crawl,
+      records.map((r) => r.rkey),
+    );
     if (page.nextCursor) {
       await ctx.enqueue("content", { ...body, crawl, cursor: page.nextCursor });
       return;
     }
-    const gone = await ctx.state.finishCrawl(crawl);
-    if (gone.length) {
-      await ctx.pear.deleteRecords(
-        space,
-        gone.map((rkey) => ({ collection: REPLY_COLLECTION, rkey })),
-      );
-    }
+    await closeCrawl(ctx, crawl, {
+      t: "crawl.gone",
+      crawl,
+      kind: "replies",
+      channel: body.channel,
+      thread: body.thread,
+    });
   }
 
   async function reply(
@@ -624,7 +686,7 @@ export function createSlackConnector(): Connector<SlackBody> {
         { collection: MESSAGE_COLLECTION, rkey },
       ]);
       await ctx.state.forget(scope, rkey);
-      await dropThread(ctx, body.channel, body.ts);
+      await dropThreads(ctx, body.channel, [body.ts]);
       return;
     }
     const space = await ctx.pear.createClosedSpace(SPACE_TYPE, body.channel);
@@ -739,6 +801,8 @@ export function createSlackConnector(): Connector<SlackBody> {
           return crawlChannels(ctx, body);
         case "crawl.messages":
           return crawlMessages(ctx, body);
+        case "crawl.gone":
+          return crawlGone(ctx, body);
         case "message":
           return message(ctx, body);
         case "crawl.replies":

@@ -75,6 +75,7 @@ describe("Credentials", () => {
         space.deniedUsers.add(alice.did);
         const denied = yield* Effect.flip(credentials.get(space.ref));
         expect(denied.reason).toBe("NotAuthorized");
+        expect(denied.error).toBe("AccountNotAuthorized");
         space.deniedUsers.clear();
         space.deleted = true;
         const deleted = yield* Effect.flip(credentials.get(space.ref));

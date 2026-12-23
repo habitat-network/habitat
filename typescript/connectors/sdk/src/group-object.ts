@@ -32,7 +32,7 @@ import {
   type ReadRelations,
   type SpaceUri,
 } from "./pear.ts";
-import { GroupState, type OwedRestage, type Sql, type StateCall } from "./state.ts";
+import { GroupState, type Bookkeeping, type OwedRestage, type Sql, type StateCall } from "./state.ts";
 import { WebhookAccounts } from "./webhook-accounts.ts";
 
 /** The bindings the SDK's Worker pieces need. */
@@ -262,6 +262,19 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   finishCrawl(crawlId: string): string[] {
     return this.state.finishCrawl(crawlId);
   }
+  stillGone(crawlId: string, keys: string[]): string[] {
+    return this.state.stillGone(crawlId, keys);
+  }
+  forgetGone(
+    crawlId: string,
+    deleted: string[],
+    also?: Record<string, Bookkeeping[]>,
+  ): string[] {
+    return this.state.forgetGone(crawlId, deleted, also);
+  }
+  endCrawl(crawlId: string, also?: Bookkeeping[]): void {
+    this.state.endCrawl(crawlId, also);
+  }
   nextGeneration(key: string): number {
     return this.state.nextGeneration(key);
   }
@@ -318,6 +331,13 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
       beginCrawl: async (scope: string) => s.beginCrawl(scope),
       markSeen: async (crawlId: string, keys: string[]) => s.markSeen(crawlId, keys),
       finishCrawl: async (crawlId: string) => s.finishCrawl(crawlId),
+      stillGone: async (crawlId: string, keys: string[]) => s.stillGone(crawlId, keys),
+      forgetGone: async (
+        crawlId: string,
+        deleted: string[],
+        also?: Record<string, Bookkeeping[]>,
+      ) => s.forgetGone(crawlId, deleted, also),
+      endCrawl: async (crawlId: string, also?: Bookkeeping[]) => s.endCrawl(crawlId, also),
       nextGeneration: async (key: string) => s.nextGeneration(key),
       claimGeneration: async (key: string, gen: number) => s.claimGeneration(key, gen),
       acquireLease: async (key: string, holder: string, ttlMs: number) =>

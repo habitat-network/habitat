@@ -71,6 +71,11 @@ export function stubState(stub: GroupStub): AsyncGroupState {
       await stub.markSeen(crawlId, keys);
     },
     finishCrawl: (crawlId) => stub.finishCrawl(crawlId),
+    stillGone: (crawlId, keys) => stub.stillGone(crawlId, keys),
+    forgetGone: (crawlId, deleted, also) => stub.forgetGone(crawlId, deleted, also),
+    endCrawl: async (crawlId, also) => {
+      await stub.endCrawl(crawlId, also);
+    },
     nextGeneration: (key) => stub.nextGeneration(key),
     claimGeneration: (key, gen) => stub.claimGeneration(key, gen),
     acquireLease: (key, holder, ttlMs) => stub.acquireLease(key, holder, ttlMs),
