@@ -444,20 +444,51 @@ describe("the sweep", () => {
     expect(t.held()).toEqual(t.left);
   });
 
-  it("takes nothing out of a window with one held back, which is listed again at the end", async () => {
+  it.each(["held back", "on a call to be read again"])(
+    "takes out what is gone beside one %s, which is still to come",
+    async (how) => {
+      const t = await paged();
+      const call = t.gong.calls[0]!.metaData.id;
+      const added = t.scorecard(call);
+      const { key } = t.store.spaces("scorecards")[0]!;
+      if (how === "held back") {
+        t.onPoint((_, what) => {
+          if (what === PATH) t.store.touch([key]);
+        });
+      } else t.store.owesContent([call]);
+      await t.run(scorecardsPass);
+      expect(t.held()).toEqual(t.left);
+      expect(t.store.owedDays()).toEqual([]);
+
+      t.onPoint(() => {});
+      t.store.gotContent([call]);
+      t.wait(4 * HOUR);
+      expect(t.store.owedDays()).toMatchObject([{ day: "2026-12-10" }]);
+      t.allow(30);
+      await t.run(scorecardsPass);
+      expect(t.held()).toEqual([...t.left, added]);
+      expect(t.store.owedDays()).toEqual([]);
+    },
+  );
+
+  it("has one back at once that it missed as the pages shifted", async () => {
     const t = await paged();
-    const added = t.scorecard(t.gong.calls[0]!.metaData.id);
-    const { key } = t.store.spaces("scorecards")[0]!;
-    let windows = 0;
+    let shifted = false;
+    t.onRequest((path, body) => {
+      if (path !== PATH || !body.cursor || shifted) return;
+      shifted = true;
+      // The first page had it, so the third is on none now.
+      t.gong.scorecards.shift();
+    });
+    let missed = false;
     t.onPoint((when, what) => {
-      // The second is the one; the fifth, its second time.
-      if (what === PATH && windows === 2) t.store.touch([key]);
-      if (what !== "beginWindow" || when !== "before") return;
-      if (++windows === 5) expect(t.held()).toEqual(t.ids.slice(0, 6));
+      if (when === "after" && what === "deleted") missed ||= !t.held().includes(t.ids[3]!);
     });
     await t.run(scorecardsPass);
-    expect(windows).toBe(5);
-    expect(t.held()).toEqual([...t.left, added]);
+    expect(missed).toBe(true);
+    expect(t.held()).toEqual(t.left);
+    await t.nextDay();
+    expect(t.held()).toEqual(t.left.slice(1));
   });
 
   it("halves the window when a cursor is refused", async () => {
@@ -476,6 +507,10 @@ describe("the sweep", () => {
       "call 12-03 12-12",
       "call 12-03 12-12 +",
       "call 12-03 12-12 +",
+      // The day of the one that was not in it, once more.
+      "call 12-09 12-12",
+      "call 12-09 12-12 +",
+      "call 12-09 12-12 +",
       "call 11-29 12-05",
     ]);
     expect(t.held()).toEqual(t.left);
@@ -519,8 +554,102 @@ describe("the sweep", () => {
 
   it("fails on a refusal of its first page", async () => {
     const t = await setup();
-    t.gong.failNext(PATH, 400);
+    t.onRequest((path) => {
+      if (path === PATH) return new Response("{}", { status: 400 });
+    });
     await expect(t.run(scorecardsPass)).rejects.toThrow("HTTP 400");
+    expect(t.store.scorecardsToToday()).toBe(false);
+  });
+});
+
+describe("a Gong that refuses days to come", () => {
+  /** Its day is the earliest it can be anywhere. */
+  async function strict() {
+    const t = await setup();
+    t.gong.refusesFutureScorecards = true;
+    Object.defineProperty(t.gong, "today", {
+      get: () => new Date(t.now() - 12 * HOUR).toISOString().slice(0, 10),
+    });
+    let refused = 0;
+    t.onRequest((path, { filter } = {}) => {
+      if (path !== PATH) return;
+      if ((filter.callToDate ?? filter.reviewToDate) > t.gong.today!) refused++;
+    });
+    return { ...t, refused: () => refused };
+  }
+
+  it("is asked up to its today, and refuses one request only", async () => {
+    const t = await strict();
+    const calls = [1, 20].map((days) => t.call({ started: ago(days) }));
+    const [fresh, gone] = calls.map((call) => t.scorecard(call));
+    await t.run(monthPass, scorecardsPass);
+    expect(t.held()).toEqual([fresh, gone]);
+    expect(t.listed().slice(0, 3)).toEqual([
+      "review 12-13 12-22",
+      "review 12-13 12-20",
+      "call 12-13 12-20",
+    ]);
+    t.gong.scorecards.splice(1, 1);
+    await t.nextDay();
+    expect(t.held()).toEqual([fresh]);
+    expect(t.refused()).toBe(1);
+  });
+
+  it("is asked for a day that is over when all calls are of one that is not", async () => {
+    const t = await strict();
+    t.wait(18 * HOUR);
+    const id = t.scorecard(t.call({ started: "2026-12-21T01:00:00Z" }));
+    await t.run(recentPass, scorecardsPass);
+    expect(t.listed().at(-1)).toBe("call 12-19 12-20");
+    expect(t.held()).toEqual([]);
+    t.wait(DAY);
+    await t.run(scorecardsPass);
+    await t.nextDay();
+    expect(t.held()).toEqual([id]);
+  });
+
+  it("has nothing taken out of the days it was not asked for", async () => {
+    const t = await strict();
+    t.gong.refusesFutureScorecards = false;
+    // Where the company is, the call started the day after.
+    const id = t.scorecard(t.call({ started: "2026-12-20T11:00:00Z" }), {
+      callStartTime: "2026-12-21T01:00:00+14:00",
+      reviewTime: ago(30),
+    });
+    await t.run(recentPass, scorecardsPass);
+    expect(t.held()).toEqual([id]);
+    t.gong.refusesFutureScorecards = true;
+    await t.nextDay();
+    expect(t.held()).toEqual([id]);
+  });
+
+  it("gives back the scorecards of a call that moved today once the day is over", async () => {
+    const t = await strict();
+    t.gong.refusesFutureScorecards = false;
+    const call = t.call({ started: ago(0.1) });
+    const id = t.scorecard(call);
+    await t.run(recentPass, scorecardsPass);
+    t.gong.refusesFutureScorecards = true;
+    t.gong.setPrivate(call, true);
+    await t.run(recentPass);
+    t.allow(30);
+    await t.run(scorecardsPass);
+    expect(t.held()).toEqual([]);
+    // Not asked for again and again meanwhile.
+    t.listed();
+    await t.run(scorecardsPass);
+    expect(t.listed()).toEqual([]);
+    for (let i = 0; i < 6; i++) {
+      t.wait(4 * HOUR);
+      await t.run(scorecardsPass);
+    }
+    expect(t.of(id)).toEqual(dids("r1"));
+    for (let i = 0; i < 6; i++) {
+      t.wait(4 * HOUR);
+      await t.run(scorecardsPass);
+    }
+    t.wait(4 * HOUR);
+    expect(t.store.owedDays()).toEqual([]);
   });
 });
 

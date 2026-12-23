@@ -152,6 +152,8 @@ export class FakeGong {
   timeZone = "UTC";
   /** The company's day, YYYY-MM-DD. With one, statistics up to a later day are refused. */
   today?: string;
+  /** Scorecards up to a later day are refused too. Gong does not say whether it does that. */
+  refusesFutureScorecards = false;
 
   private readonly faults: { path: string; status: number; body?: unknown }[] = [];
   private readonly unready = new Set<string>();
@@ -500,6 +502,14 @@ export class FakeGong {
   ): Response {
     const { callFromDate = "", callToDate = "9999", reviewMethod = "MANUAL" } = filter;
     const { reviewFromDate = "", reviewToDate = "9999" } = filter;
+    if (callFromDate >= callToDate || reviewFromDate >= reviewToDate) {
+      return refuse(400, "fromDate must be before toDate");
+    }
+    const { today } = this;
+    const last = filter.callToDate ?? filter.reviewToDate;
+    if (this.refusesFutureScorecards && today && last && last > today) {
+      return refuse(400, "toDate must not be after today");
+    }
     const found = this.scorecards
       .filter((s) => reviewMethod === "BOTH" || s.reviewMethod === reviewMethod)
       .filter((s) => day(s.callStartTime) >= callFromDate && day(s.callStartTime) < callToDate)

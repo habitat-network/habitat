@@ -246,8 +246,29 @@ describe("a tick", () => {
     t.wait(12 * HOUR);
     left = [];
     await t.tick();
-    // The first is not due before its time, but would have come first.
-    expect(left).toEqual([5, 4, 3, 2, 1, 0]);
+    // The first is still to come today: what it cost last is not counted as left.
+    expect(left).toEqual([2, 1, 0, 0, 0, 0]);
+  });
+
+  it("keeps back what a pass of the pool is still to cost today, and no more once it ran", async () => {
+    const pool = { pool: "reports", share: 50 };
+    const left: number[] = [];
+    const run = async ({ left: has }: PassRun): Promise<Step> => {
+      left.push(has);
+      return { done: true };
+    };
+    const t = setup({
+      stats: { ...pool, requests: 7 },
+      scorecards: { ...pool, everyMs: HOUR, run },
+    });
+    await t.tick();
+    t.wait(12 * HOUR);
+    await t.tick();
+    t.wait(12 * HOUR);
+    await t.tick();
+    // First it had run, then it was to come, then it had run again.
+    expect(left).toEqual([43, 43, 43]);
+    expect(t.steps().filter((name) => name === "stats")).toHaveLength(2);
   });
 
   it("begins a run where the last one said, also after a failure", async () => {

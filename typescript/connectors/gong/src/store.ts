@@ -733,21 +733,28 @@ export class GongStore {
   }
 
   /** Scorecards of the calls that started in the range, less those the pass saw. */
-  unseenScorecards(pass: string, range: Range, limit: number): string[] {
-    return this.sql
-      .exec<{ id: string }>(
-        `SELECT DISTINCT id FROM gong_locations l
-         WHERE collection = ?
-           AND parent IN (SELECT id FROM gong_calls WHERE started >= ? AND started < ?)
-           AND NOT EXISTS (SELECT 1 FROM gong_seen s WHERE s.pass = ? AND s.id = l.id)
-         ORDER BY id LIMIT ?`,
-        SCORECARD,
-        msOf(range.from),
-        msOf(range.to),
-        pass,
-        limit,
-      )
-      .map((r) => r.id);
+  unseenScorecards(pass: string, range: Range, limit: number): { id: string; call: string }[] {
+    return this.sql.exec<{ id: string; call: string }>(
+      `SELECT DISTINCT id, parent AS call FROM gong_locations l
+       WHERE collection = ?
+         AND parent IN (SELECT id FROM gong_calls WHERE started >= ? AND started < ?)
+         AND NOT EXISTS (SELECT 1 FROM gong_seen s WHERE s.pass = ? AND s.id = l.id)
+       ORDER BY id LIMIT ?`,
+      SCORECARD,
+      msOf(range.from),
+      msOf(range.to),
+      pass,
+      limit,
+    );
+  }
+
+  /** Whether Gong refused to list scorecards up to a day to come. */
+  scorecardsToToday(): boolean {
+    return this.counter("scorecardsToToday") !== undefined;
+  }
+
+  setScorecardsToToday(): void {
+    this.setCounter("scorecardsToToday", 1);
   }
 
   idsIn(key: string, collection: string): string[] {
@@ -1352,6 +1359,8 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   deleted: true,
   childrenOf: true,
   unseenScorecards: true,
+  scorecardsToToday: true,
+  setScorecardsToToday: true,
   idsIn: true,
   noteCalls: true,
   call: true,

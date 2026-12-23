@@ -23,7 +23,7 @@ export interface PassRun {
   hold(): Promise<void>;
   /** Where the pass's last step stopped; none for its first. */
   cursor?: unknown;
-  /** The requests it, or its pool, has left today. */
+  /** The requests it has left today, less what others of its pool are still to make. */
   left: number;
 }
 /** next: the cursor the next run begins with. */

@@ -45,6 +45,8 @@ const UNSEEN = 500;
 
 /** Days being listed, as saved between steps; `to` is exclusive. */
 interface Listing extends Range {
+  /** The day up to which Gong was asked, exclusive: a cursor belongs to what gave it. */
+  until?: string;
   /** Gong's cursor for the next page, and how many were read. */
   page?: string;
   pages?: number;
@@ -57,15 +59,9 @@ interface Sweep {
   to: string;
   days: number;
   window?: Listing & {
-    /** Something of it was not written. */
-    unsettled?: boolean;
     /** Every page was read: what was not seen is to go. */
     listed?: boolean;
-    /** It is listed for the second time in this round. */
-    again?: boolean;
   };
-  /** Windows to list a second time once the round is at its end. */
-  again: Range[];
 }
 
 /** Where the pass stands. Its next run goes on from there too. */
@@ -106,11 +102,18 @@ async function nextMoved({ store }: PassRun): Promise<At["moved"]> {
 async function listMoved(run: PassRun, at: At, moved: At["moved"] & {}): Promise<Step> {
   const { store, now } = run;
   const { from, to, seq } = moved;
-  const { next, failed } = await listPage(run, at, moved, `${NAME} moved`, "call");
+  const { next, failed, done = to } = await listPage(run, at, moved, `${NAME} moved`, "call");
   if (next) return { cursor: { ...at, moved: { ...next, seq } } satisfies At };
   // Owed again while this ran, a day has a higher seq, and stays.
   if (failed) await store.putOffDays({ from, to }, seq, now + DAY);
-  else await store.settleDays({ from, to }, seq);
+  else {
+    await store.settleDays({ from, to: done }, seq);
+    // Gong has not all of the others yet.
+    if (done < to) {
+      const rest = { from: done > from ? done : from, to };
+      await store.putOffDays(rest, seq, now + UNSETTLED_MS);
+    }
+  }
   return goOn({ ...at, moved: undefined }, failed);
 }
 
@@ -120,16 +123,16 @@ async function listReviewed(run: PassRun, at: At, day: string, listing: Listing)
   return goOn({ ...at, review: { day, listing: next } }, failed);
 }
 
-/** A page of a listing that is not the sweep's. */
+/** A page of a listing that is not the sweep's. done: it was the last; for that, see doneTo. */
 async function listPage(
   run: PassRun,
   at: At,
   listing: Listing,
   name: string,
   by: "call" | "review",
-): Promise<{ next?: Listing; failed?: unknown }> {
+): Promise<{ next?: Listing; failed?: unknown; done?: string }> {
   const { from, to, pages = 0 } = listing;
-  const { listed, refused } = await ask(run, listing, by);
+  const { listed, refused, until } = await ask(run, listing, by);
   if (refused) {
     const again = !(refused instanceof TooLarge) && (await mayRestart(run.store, name, pages));
     return again ? { next: { from, to } } : { failed: refused };
@@ -137,25 +140,54 @@ async function listPage(
   await mirror(run, listed!.items);
   // The sweep's window may be past where these are now.
   if (at.sweep?.window) await run.store.saw(NAME, listed!.items.map(idOf));
-  if (listed!.cursor) return { next: { from, to, page: listed!.cursor, pages: pages + 1 } };
+  if (listed!.cursor) {
+    return { next: { from, to, until, page: listed!.cursor, pages: pages + 1 } };
+  }
   await run.store.clearRestarts(name);
-  return {};
+  return { done: doneTo(listing, until) };
 }
 
-/** Asks for the listing's next page. refused: it can't be had, if not by another listing. */
+/** Up to where every call's day was listed, wherever the company is; exclusive. */
+function doneTo({ to }: Range, until: string): string {
+  const done = addDays(until, -1);
+  return done < to ? done : to;
+}
+
+/**
+ * Asks for the listing's next page. refused: it can't be had, if not by another listing.
+ *
+ * Gong refuses statistics up to a day to come, and does not say whether it does scorecards. Should
+ * it, the store remembers that, and they are asked for up to the earliest today of any time zone.
+ */
 async function ask(
-  { client }: PassRun,
-  { from, to, page }: Listing,
+  { client, store, now }: PassRun,
+  { from, to, page, until: asked }: Listing,
   by: "call" | "review",
-): Promise<{ listed?: Page<AnsweredScorecard>; refused?: unknown }> {
-  const around = { from: addDays(from, -1), to: addDays(to, 1) };
+): Promise<{ listed?: Page<AnsweredScorecard>; refused?: unknown; until: string }> {
+  const today = dayOf(now - 12 * HOUR);
+  let until = asked ?? addDays(to, 1);
+  if (!asked && until > today && (await store.scorecardsToToday())) until = today;
+  const list = () => {
+    // All of it may be to come: a range must have a day.
+    const [first, last] = [addDays(from, -1), addDays(until, -1)];
+    return client.answeredScorecards({ from: first < last ? first : last, to: until }, page, by);
+  };
   try {
-    const { items, cursor } = await client.answeredScorecards(around, page, by);
-    return { listed: { items: items.filter((item) => !!item.answeredScorecardId), cursor } };
+    let listed: Page<AnsweredScorecard>;
+    try {
+      listed = await list();
+    } catch (err) {
+      if (page || !isBadRequest(err) || until <= today) throw err;
+      until = today;
+      listed = await list();
+      await store.setScorecardsToToday();
+    }
+    const items = listed.items.filter((item) => !!item.answeredScorecardId);
+    return { listed: { items, cursor: listed.cursor }, until };
   } catch (err) {
     if (err instanceof TooLarge) warnTooLarge(SCORECARD, `${by}s of ${from} to ${to}`);
     else if (!page || !isBadRequest(err)) throw err;
-    return { refused: err };
+    return { refused: err, until };
   }
 }
 
@@ -171,27 +203,28 @@ async function sweep(run: PassRun, at: At, today: string): Promise<Step> {
   const state = at.sweep?.window ? at.sweep : await nextWindow(run, at.sweep, today);
   const window = state?.window;
   if (!state || !window) return { done: true, next: at };
-  const { from, to, page, pages = 0, again, listed: allListed } = window;
+  const { from, to, page, pages = 0 } = window;
   const save = (next: Sweep, failed?: unknown) => goOn({ ...at, sweep: next }, failed);
   /** Where the round goes on after this window. */
-  const after = (more: Partial<Sweep> = {}): Sweep => ({
-    ...state,
-    window: undefined,
-    ...(!again && { to: from, days: Math.min(2 * state.days, WEEK) }),
-    ...more,
-  });
+  const after = (): Sweep => {
+    return { begun: state.begun, to: from, days: Math.min(2 * state.days, WEEK) };
+  };
 
-  if (allListed) {
-    const gone = await store.unseenScorecards(NAME, { from, to }, UNSEEN);
+  if (window.listed) {
+    const range = { from, to: doneTo(window, window.until!) };
+    const gone = await store.unseenScorecards(NAME, range, UNSEEN);
     if (gone.length === 0) return save(after());
-    await removeAll(ctx, store, SCORECARD, gone);
+    // While one listing gave its pages, some may have moved from one not read yet to one that was:
+    // so the days are listed once more, and those that are there after all come back at once.
+    if (pages > 1) await store.oweDays(gone.map((card) => card.call), 0);
+    await removeAll(ctx, store, SCORECARD, gone.map((card) => card.id));
     return save(state);
   }
   if (run.left <= RESERVE) return { done: true, next: at };
 
   // What was seen before this listing began does not count.
   if (!page) await store.beginWindow(NAME);
-  const { listed, refused } = await ask(run, window, "call");
+  const { listed, refused, until } = await ask(run, window, "call");
   if (refused instanceof TooLarge) return save(after());
   if (refused) {
     const days = (Date.parse(to) - Date.parse(from)) / DAY;
@@ -199,26 +232,21 @@ async function sweep(run: PassRun, at: At, today: string): Promise<Step> {
     // after them.
     if (days > 1) {
       const half = Math.ceil(days / 2);
-      const newer = { from: addDays(to, -half), to, again };
-      const rest = again ? [{ from, to: newer.from }, ...state.again] : state.again;
-      return save({ ...state, days: half, window: newer, again: rest });
+      return save({ ...state, days: half, window: { from: addDays(to, -half), to } });
     }
     if (await mayRestart(store, NAME, pages)) {
-      return save({ ...state, window: { from, to, again } });
+      return save({ ...state, window: { from, to } });
     }
     return save(after(), refused);
   }
 
-  const settled = await mirror(run, listed!.items);
+  await mirror(run, listed!.items);
+  // Also those not written: they are not gone.
   await store.saw(NAME, listed!.items.map(idOf));
-  const next = { ...window, unsettled: window.unsettled || !settled };
-  if (listed!.cursor) {
-    return save({ ...state, window: { ...next, page: listed!.cursor, pages: pages + 1 } });
-  }
+  const next = { from, to, until, page: listed!.cursor, pages: pages + 1 };
+  if (next.page) return save({ ...state, window: next });
   await store.clearRestarts(NAME);
-  if (!next.unsettled) return save({ ...state, window: { ...next, listed: true } });
-  // Once more, but not for ever: the next round has it too.
-  return save(after(again ? {} : { again: [...state.again, { from, to }] }));
+  return save({ ...state, window: { ...next, listed: true } });
 }
 
 /**
@@ -233,13 +261,9 @@ async function nextWindow(
   const oldest = (await store.oldestCall())?.slice(0, 10);
   if (!oldest) return undefined;
   if (state && state.to > oldest) return { ...state, window: windowOf(state, oldest) };
-  if (state && state.again.length > 0) {
-    const [first, ...rest] = state.again as [Range, ...Range[]];
-    return { ...state, window: { ...first, again: true }, again: rest };
-  }
   // A small company's would otherwise go round many times just after midnight.
   if (state?.begun === today) return undefined;
-  const round: Sweep = { begun: today, to: addDays(today, 1), days: WEEK, again: [] };
+  const round: Sweep = { begun: today, to: addDays(today, 1), days: WEEK };
   return { ...round, window: windowOf(round, oldest) };
 }
 
@@ -249,12 +273,12 @@ function windowOf({ to, days }: Sweep, oldest: string): Range {
 }
 
 /**
- * Places the scorecards. False if some could not be written yet, as the space may still have older
- * readers, or the call is to be read again first: then the days of their calls are owed.
+ * Places the scorecards. Some can't be written yet, as the space may still have older readers, or
+ * the call is to be read again first: the days of their calls are owed.
  */
-async function mirror(run: PassRun, items: AnsweredScorecard[]): Promise<boolean> {
+async function mirror(run: PassRun, items: AnsweredScorecard[]): Promise<void> {
   const { ctx, store, now } = run;
-  if (items.length === 0) return true;
+  if (items.length === 0) return;
   const people = await store.people();
   if (!people) throw new Error("gong connector: users and profiles come before scorecards");
   const callIds = [...new Set(items.map((item) => item.callId).filter((id) => !!id) as string[])];
@@ -292,9 +316,7 @@ async function mirror(run: PassRun, items: AnsweredScorecard[]): Promise<boolean
   const { held } = await placeAll(ctx, store, new Rules(people), placed);
   const callOf = new Map(placed.map((item) => [item.id, item.parent!]));
   for (const { id } of held) unsettled.add(callOf.get(id)!);
-  if (unsettled.size === 0) return true;
   await store.oweDays([...unsettled], now + UNSETTLED_MS);
-  return false;
 }
 
 const idOf = (item: AnsweredScorecard) => item.answeredScorecardId;

@@ -218,11 +218,6 @@ async function runDue(
     });
   };
 
-  const leftOf = ({ name, share, pool }: ScheduledPass) => {
-    const all = passes.filter((p) => p.name === name || (pool && p.pool === pool));
-    return Math.max(0, all.reduce((left, one) => left - (spent[one.name] ?? 0), share));
-  };
-
   const rows = new Map<PassName, PassRow>();
   for (const { name } of passes) {
     const row = await store.pass(name);
@@ -235,6 +230,15 @@ async function runDue(
   const save = async (name: PassName, row: PassRow, settled?: number) => {
     if (!(await store.savePass(id, name, row, settled))) throw new TickLost();
     rows.set(name, row);
+  };
+
+  const leftOf = ({ name, share, pool }: ScheduledPass, now: number) => {
+    let left = share - (spent[name] ?? 0);
+    for (const other of passes) {
+      if (other.name === name || !pool || other.pool !== pool) continue;
+      left -= (spent[other.name] ?? 0) + stillToCost(other, rows.get(other.name)!, now);
+    }
+    return Math.max(0, left);
   };
 
   const outOfShare = new Set<PassName>();
@@ -261,7 +265,7 @@ async function runDue(
     try {
       const client = clientFor(pass);
       const cursor = row.run ? row.run.cursor : row.next;
-      step = await pass.run({ ctx, store, client, now, hold, cursor, left: leftOf(pass) });
+      step = await pass.run({ ctx, store, client, now, hold, cursor, left: leftOf(pass, now) });
     } catch (err) {
       if (err instanceof TickLost) throw err;
       if (err instanceof OutOfShare) {
@@ -328,6 +332,14 @@ function isDue(
   }
   if (mark !== undefined || row.run || row.startedAt === undefined) return true;
   return now >= row.startedAt + intervalOf(pass, row, now, spent) - EARLY_MS;
+}
+
+/** The requests the pass will need yet this UTC day, if its next run costs what its last did. */
+function stillToCost(pass: ScheduledPass, row: PassRow, now: number): number {
+  const { startedAt = now, requests = 0, run } = row;
+  const midnight = (Math.floor(now / DAY) + 1) * DAY;
+  if (!run && startedAt + pass.everyMs - EARLY_MS >= midnight) return 0;
+  return Math.max(0, requests - (run?.made ?? 0));
 }
 
 /** The time between runs of so many requests, if they are to last the day. */
