@@ -52,6 +52,12 @@
         "name": "NOTION_CONNECTOR_REGISTRY",
         "class_name": "NotionConnectorRegistry",
       },
+      // The Gong connector (src/server/connectors/gong.ts), likewise.
+      { "name": "GONG_CONNECTOR", "class_name": "GongConnectorGroup" },
+      {
+        "name": "GONG_CONNECTOR_REGISTRY",
+        "class_name": "GongConnectorRegistry",
+      },
     ],
   },
   // Each connector's two lanes: access work sets readers, content
@@ -98,6 +104,14 @@
       {
         "binding": "NOTION_CONNECTOR_CONTENT",
         "queue": "connector-notion-content",
+      },
+      {
+        "binding": "GONG_CONNECTOR_ACCESS",
+        "queue": "connector-gong-access",
+      },
+      {
+        "binding": "GONG_CONNECTOR_CONTENT",
+        "queue": "connector-gong-content",
       },
     ],
     "consumers": [
@@ -171,11 +185,34 @@
         "max_retries": 10,
         "dead_letter_queue": "connector-notion-content-dlq",
       },
+      {
+        "queue": "connector-gong-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-gong-access-dlq",
+      },
+      // One message at a time: a tick runs for minutes, and those of a batch
+      // would share one invocation's memory, time and subrequests.
+      {
+        "queue": "connector-gong-content",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-gong-content-dlq",
+      },
     ],
   },
+  // Subrequests one invocation may make, calls to Durable Objects included;
+  // the default is 10,000. A tick of the Gong connector makes about 40
+  // requests to Gong, and thousands to pear and to its own store while a
+  // first sync writes new calls and their transcripts: it could reach that.
+  // The limit is for every invocation of this Worker. Setting one over 50
+  // needs a paid plan, which allows up to 10 million.
+  "limits": { "subrequests": 50000 },
   // The connectors' periodic crawl, which reconciles what webhooks missed,
-  // and the Drive connector's poll of Drive's changes feed and the Notion
-  // connector's sync (src/server/entry.ts).
+  // and the Drive connector's poll of Drive's changes feed, and the Notion
+  // and Gong connectors' syncs (src/server/entry.ts).
   "triggers": { "crons": ["*/30 * * * *", "*/5 * * * *"] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DocRoom"] },
@@ -212,6 +249,10 @@
     {
       "tag": "v9",
       "new_sqlite_classes": ["NotionConnectorGroup", "NotionConnectorRegistry"],
+    },
+    {
+      "tag": "v10",
+      "new_sqlite_classes": ["GongConnectorGroup", "GongConnectorRegistry"],
     },
   ],
   "d1_databases": [

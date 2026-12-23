@@ -260,8 +260,9 @@ function passOver(at: At, list: string, err: Error): At {
 }
 
 /**
- * Places a page of the list. After the last, takes out what the list no longer has: not if some
- * item has no id, as it may be any of those.
+ * Places a page of the list. Before the last, takes out what the list no longer has: after it, a
+ * record that pear always refuses would keep that readable. Not if some item has no id, as it may
+ * be any of those.
  */
 async function mirror(
   { ctx, store }: PassRun,
@@ -294,18 +295,20 @@ async function mirror(
     placed.push({ collection, id, spec: { kind: "catalog", workspace }, value, parent: list });
   }
   for (const [collection, ids] of away) await removeAll(ctx, store, collection, ids);
+  if (!cursor && !nameless) {
+    const has = new Set(given);
+    const collections = LISTS[list]?.kinds.map((kind) => `${NS}.${kind}`) ?? [FLOW];
+    for (const collection of collections) {
+      const gone = (await store.childrenOf(collection, [list])).filter((id) => !has.has(id));
+      await removeAll(ctx, store, collection, gone);
+    }
+  }
   // One held back is written the next day: nothing says it was.
   await placeAll(ctx, store, new Rules(people), placed);
   if (nameless) throw new BadAnswer(`gong connector: ${list}: an item has no id`);
   if (cursor) return { ...at, page: cursor, pages: (at.pages ?? 0) + 1, given };
 
   await store.clearRestarts(nameOf(list));
-  const has = new Set(given);
-  const collections = LISTS[list]?.kinds.map((kind) => `${NS}.${kind}`) ?? [FLOW];
-  for (const collection of collections) {
-    const gone = (await store.childrenOf(collection, [list])).filter((id) => !has.has(id));
-    await removeAll(ctx, store, collection, gone);
-  }
   return nextList(at);
 }
 
@@ -482,9 +485,11 @@ export async function tasksPass(run: PassRun): Promise<Step> {
   const mine = (await store.firstSyncOpen())
     ? new Map([...lists].filter(([name]) => asked.has(name)))
     : lists;
-  const next = run.left > 0 ? await nextTasks(run, mine, asked, told, at.turn) : undefined;
-  if (!next) return { done: true, next: { ...at, failing: 0 } satisfies Round, error };
-  const message = await readList(run, rules, next);
+  const next = await nextTasks(run, mine, asked, told, at.turn);
+  const done = { done: true, next: { ...at, failing: 0 } satisfies Round, error } as const;
+  if (!next) return done;
+  if (run.left <= 0) return { ...done, noRequestsLeft: true };
+  const message = await readList(run, rules, next, asked.get(next[0])?.error);
   return goOn({ ...at, turn: (at.turn + 1) % 3 }, message, failed);
 }
 
@@ -533,12 +538,14 @@ async function listsOf({ ctx, store }: PassRun) {
 
 /**
  * Asks for one list, and keeps when, also when Gong or pear refuses it: asked again at once, it
- * would hold up all those after it. Gives how it failed, if it did.
+ * would hold up all those after it. before: how it failed the last time, if it did. Gives how it
+ * failed now.
  */
 async function readList(
   run: PassRun,
   rules: Rules,
   list: [string, List],
+  before?: string | null,
 ): Promise<string | undefined> {
   const [name, { user, workspace }] = list;
   let error: string | undefined;
@@ -548,8 +555,9 @@ async function readList(
   } catch (err) {
     if (!isGongs(err) && !isAboutRecords(err)) throw err;
     if (!isGongs(err) || !isWarnedOf(err, `tasks of ${name}`)) error = err.message;
-    // Something may be left that is to go: it must not wait for a whole round.
-    held = isAboutRecords(err);
+    // Something may be left that is to go: it must not wait for a whole round. But only once, or
+    // as many such lists as a day has requests would keep all others from being read.
+    held = isAboutRecords(err) && !before;
   }
   await run.store.askedTasks(user, workspace, { held, error });
   return error;
@@ -577,11 +585,14 @@ async function placeList(
   const placed = theirs.map((task): Placed => {
     return { collection: TASK, id: task.id, spec, value: task, parent: name };
   });
+  if (whole) {
+    // First: were one of the others always refused by pear, a task given to someone else would stay.
+    const has = new Set(theirs.map((task) => task.id));
+    const gone = (await store.childrenOf(TASK, [name])).filter((id) => !has.has(id));
+    await removeAll(ctx, store, TASK, gone);
+  }
   const { held } = await placeAll(ctx, store, rules, placed);
   if (!whole) throw new BadAnswer("gong /v2/tasks: a task has no id, or no user");
-  const has = new Set(theirs.map((task) => task.id));
-  const gone = (await store.childrenOf(TASK, [name])).filter((id) => !has.has(id));
-  await removeAll(ctx, store, TASK, gone);
   return held.length > 0;
 }
 

@@ -611,6 +611,10 @@ const isGongs404 = (err: unknown): err is GongError & { errors: string[] } =>
 export const isGongs403 = (err: unknown): err is GongRefused =>
   err instanceof GongRefused && err.status === 403 && err.errors !== undefined;
 
+/** Gong does not take the connection's token. It also says so of a profile that was deleted. */
+export const isUnauthorized = (err: unknown): err is GongRefused =>
+  err instanceof GongRefused && err.status === 401;
+
 const isAboutCursor = (err: unknown): err is GongError =>
   err instanceof GongError && err.status === 400 && /cursor/i.test(err.errors?.join() ?? "");
 

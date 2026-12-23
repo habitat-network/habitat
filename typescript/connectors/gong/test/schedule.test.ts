@@ -224,8 +224,27 @@ describe("a tick", () => {
     expect(t.requestedAt).toHaveLength(6);
     t.steps();
     t.wait(12 * HOUR);
+    expect(t.pass("recent")).toEqual({ name: "recent" });
     await t.tick();
     expect(t.steps().slice(0, 2)).toEqual(["recent 3", "recent 4"]);
+  });
+
+  it("says so of a pass that stops by itself with more to read, until midnight", async () => {
+    let more = true;
+    const run = async (): Promise<Step> => ({ done: true, ...(more && { noRequestsLeft: true }) });
+    const t = setup({ tasks: { everyMs: HOUR, run } });
+    await t.tick();
+    expect(t.pass("tasks")!.noRequestsLeft).toBe(true);
+    t.wait(HOUR);
+    more = false;
+    await t.tick();
+    expect(t.pass("tasks")!.noRequestsLeft).toBeUndefined();
+    t.wait(HOUR);
+    more = true;
+    await t.tick();
+    expect(t.pass("tasks")!.noRequestsLeft).toBe(true);
+    t.wait(11 * HOUR);
+    expect(t.pass("tasks")!.noRequestsLeft).toBeUndefined();
   });
 
   it("stops passes that share a pool once they used it up together", async () => {
@@ -242,7 +261,8 @@ describe("a tick", () => {
     expect(t.steps()).toEqual(["people", "stats", "all"]);
     expect(t.store.status().requestsToday).toBe(5);
     expect(t.pass("scorecards")!.noRequestsLeft).toBe(true);
-    expect(t.pass("stats")!.noRequestsLeft).toBe(true);
+    // It made its last request, and had all it asked for.
+    expect(t.pass("stats")!.noRequestsLeft).toBeUndefined();
     expect(t.pass("all")!.noRequestsLeft).toBeUndefined();
     t.wait(12 * HOUR);
     left = [];
@@ -596,20 +616,30 @@ describe("a pass made due", () => {
     expect(Object.keys(t.store.due())).toEqual(["recent"]);
   });
 
-  it("is the first sync when the chosen date changes", async () => {
+  it("reads older calls once more, no first sync, for an earlier date only", async () => {
     const backfill = { everyMs: Infinity };
     const t = setup({ firstTasks: { firstSync: true, everyMs: HOUR }, backfill });
+    t.store.setSince("2025-06-01T00:00:00Z");
+    expect(t.store.status()).not.toHaveProperty("olderCalls");
     expect(t.store.status().firstSyncDone).toBe(false);
     await t.tick();
     expect(t.store.status().firstSyncDone).toBe(true);
+    t.store.setBackfilledTo("2025-06-01T00:00:00Z");
     t.wait(400 * DAY);
     await t.tick();
     t.steps();
+    for (const since of ["2026-01-01T00:00:00Z", "2025-06-01T00:00:00Z"]) {
+      t.store.setSince(since);
+      expect(t.store.since()).toBe(new Date(since).toISOString());
+      expect(t.store.due()).toEqual({});
+      expect(t.store.status()).not.toHaveProperty("olderCalls");
+    }
     t.store.setSince("2020-01-01T00:00:00Z");
-    expect(t.store.status().firstSyncDone).toBe(false);
+    expect(t.store.status()).toMatchObject({ firstSyncDone: true, olderCalls: true });
     await t.tick();
     expect(t.steps()).toEqual(["backfill"]);
     expect(t.store.status().firstSyncDone).toBe(true);
+    expect(t.store.status()).not.toHaveProperty("olderCalls");
   });
 });
 
@@ -793,20 +823,20 @@ describe("while readers wait to be applied", () => {
   it("says so when it lasts, and no longer than it does", async () => {
     const t = setup();
     await t.tick();
-    const since = new Date(t.now()).toISOString();
+    const since = t.now();
     t.owe(2, true);
     t.wait(14 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
     t.wait(MINUTE);
-    expect(t.pass("people")!.error).toBe(
-      `nothing new goes into 2 spaces since ${since}: Habitat has not yet changed who reads them`,
-    );
-    for (const key of t.store.toApply(5)) t.store.applied(key, t.store.beginApply(key)!);
+    expect(t.store.status().held).toEqual({ spaces: 2, since });
+    // It is no failure of any pass.
     expect(t.pass("people")!.error).toBeUndefined();
+    for (const key of t.store.toApply(5)) t.store.applied(key, t.store.beginApply(key)!);
+    expect(t.store.status().held).toBeUndefined();
     // Another wait counts from its own beginning.
     t.owe(1, true);
     t.wait(14 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
   });
 
   it("finishes working out readers after a crash, before any content", async () => {
@@ -1386,6 +1416,31 @@ describe("after a reconnect", () => {
       expect(t.steps()).toEqual([]);
     },
   );
+
+  it("syncNow also runs what Gong itself refused the connection for", async () => {
+    const t = setup({ month: { requests: 1 }, all: { requests: 1 } });
+    t.onRequest(() => new Response("{}", { status: t.ran.at(-1) === "month" ? 401 : 403 }));
+    await t.tick();
+    expect(t.steps()).toEqual(["people", "month", "all"]);
+    t.onRequest(() => {});
+    await t.tick(["people", "recent"]);
+    expect(t.steps()).toEqual(["people", "month"]);
+  });
+
+  it("status says which passes pear refused the connection for", async () => {
+    const t = setup({ month: { requests: 1 }, all: { requests: 1 } });
+    t.onRequest(() => {
+      if (t.ran.at(-1) === "month") return new Response("{}", { status: 401 });
+      throw new ConnectionUnavailable("reconnect");
+    });
+    await t.tick();
+    // Not a 401 of Gong's: what it said is told instead.
+    expect(t.pass("month")).toEqual({ name: "month", error: expect.stringContaining("HTTP 401") });
+    expect(t.pass("all")).toEqual({ name: "all", error: expect.any(String), refused: true });
+    t.onRequest(() => {});
+    await t.tick(["people"]);
+    expect(t.pass("all")).not.toHaveProperty("refused");
+  });
 });
 
 /** Two reps under no one; "all" sees every call that is not private. */
@@ -1599,17 +1654,17 @@ describe("a space whose readers pear refuses to change", () => {
 
   it("is counted in status after 15 minutes, with those read through it", async () => {
     const t = await refused();
-    const since = t.pass("people")!.error;
-    expect(since).toMatch(/^nothing new goes into 2 spaces since 2026-12-20T1\d:/);
-    expect(since).toContain("Habitat has not yet changed who reads them");
+    const { spaces, since } = t.store.status().held!;
+    expect(spaces).toBe(2);
+    expect(new Date(since).toISOString()).toMatch(/^2026-12-20T1\d:/);
     t.accept();
     await t.failing(20 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
     t.owe(1, true);
     t.wait(14 * MINUTE);
-    expect(t.pass("people")!.error).toBeUndefined();
+    expect(t.store.status().held).toBeUndefined();
     t.wait(MINUTE);
-    expect(t.pass("people")!.error).toMatch("nothing new goes into 1 space since");
+    expect(t.store.status().held).toMatchObject({ spaces: 1 });
   });
 });
 

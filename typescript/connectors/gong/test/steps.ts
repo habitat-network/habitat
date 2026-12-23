@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 
-import type { Did, GroupContext } from "@habitat-network/connector-sdk";
+import { PearError, type Did, type GroupContext } from "@habitat-network/connector-sdk";
 import { Harness, memorySql } from "@habitat-network/connector-testkit";
 
 import { Rules } from "../src/access.ts";
@@ -112,6 +112,13 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     point(method, async () => callStore(store, method, structuredClone(args))),
   );
   const content = h.context("content");
+  const bad = new Set<string>();
+  const { putRecords } = content.pear;
+  content.pear.putRecords = async (space, records) => {
+    const at = records.findIndex((r) => bad.has(r.rkey));
+    if (at >= 0) throw new PearError(400, "InvalidRequest", `writes[${at}]: invalid record: bad`);
+    return putRecords(space, records);
+  };
   const pear = Object.fromEntries(
     Object.entries(content.pear).map(([name, f]) => [
       name,
@@ -120,6 +127,8 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     ]),
   );
   const ctx = { ...content, pear } as unknown as GroupContext<"content">;
+  /** Whether the pass that ended last had more to read than requests. */
+  let short = false;
   /** What passes said, as they ended, that they could not read. */
   const unread: string[] = [];
   /** Where each pass's last step stopped, as the schedule keeps it. */
@@ -135,6 +144,15 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
     store,
     onPoint: (f: typeof onPoint) => (onPoint = f),
     onRequest: (f: typeof onRequest) => (onRequest = f),
+    /** From now on, pear can write no record. */
+    failPuts() {
+      onPoint = (when, what) => {
+        if (when === "before" && what === "putRecords") throw new PearError(503, "HTTP503");
+      };
+    },
+    /** From now on, pear refuses these records, and with one all that is put at once. */
+    refuse: (...rkeys: string[]) => void rkeys.forEach((rkey) => bad.add(rkey)),
+    short: () => short,
     now: () => now,
     wait: (ms: number) => (now += ms),
     /** From now on the pass has so many requests left. */
@@ -173,6 +191,7 @@ export async function setup(gong = company(), { at = NOW, ...order }: Order & { 
         throw err;
       }
       const done = "done" in step;
+      if ("done" in step) short = step.noRequestsLeft === true;
       if ("done" in step && step.error) unread.push(step.error);
       goOn(pass, "done" in step ? step.next : step.cursor);
       await t.apply();

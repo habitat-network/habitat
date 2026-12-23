@@ -15,7 +15,7 @@ import { catalogPass, firstTasksPass, tasksPass } from "./catalog.ts";
 import type { GongBody, GongOptions } from "./handlers.ts";
 import { peoplePass, recompute, WentOn, type PassRun, type Step } from "./people.ts";
 import { scorecardsPass } from "./scorecards.ts";
-import { GongClient } from "./source.ts";
+import { GongClient, isUnauthorized } from "./source.ts";
 import { batches, createMissing, isRateLimit, isRefusal, SpacesMissing } from "./spaces.ts";
 import { coachingPass, statsPass } from "./stats.ts";
 import type { AsyncGongStore, PassRow } from "./store.ts";
@@ -59,12 +59,19 @@ export interface GongStatus {
   since: string;
   backfilledTo?: string;
   firstSyncDone: boolean;
+  /** It is, and calls from before are being read, for a date that was then set further back. */
+  olderCalls?: true;
   /**
    * When the list of tasks that waits the longest was last asked for, in ms, if any is due again:
    * how far behind tasks can be. A run of the pass ends whenever nothing is due, and tells nothing.
    */
   oldestTasksAt?: number;
   requestsToday: number;
+  /**
+   * How many spaces get nothing new, as Habitat has not yet changed who reads them, and since when,
+   * in ms. Only once that takes too long.
+   */
+  held?: { spaces: number; since: number };
   /** Whoever limits the connector's requests, and until when. */
   pause?: { by: "gong" | "pear"; until: number };
   /** Those that ran, in the order they first did. */
@@ -73,7 +80,9 @@ export interface GongStatus {
     finishedAt?: number;
     tookMs?: number;
     error?: string;
-    /** It made all its requests of this UTC day. */
+    /** Pear refused the connection, or the group. */
+    refused?: true;
+    /** It made all its requests of this UTC day, and would make more. */
     noRequestsLeft?: true;
   }[];
 }
@@ -305,7 +314,7 @@ async function runDue(
       }
       if (isRateLimit(err)) return store.pauseUntil(clock() + PEAR_PAUSE_MS, "pear");
       const error = (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR);
-      const refused = isRefusal(err);
+      const refused = isRefusal(err) ? "pear" : isUnauthorized(err) ? "gong" : undefined;
       const at = clock();
       const made = requests - before.requests;
       const wait = Math.max(RETRY_MS, pass.spread ? evenly(made, pass.share) : 0);
@@ -324,7 +333,7 @@ async function runDue(
       }
       await save(name, failed);
       // The others would only be refused too.
-      if (refused) return;
+      if (refused === "pear") return;
       continue;
     }
     const { lost } = row;
@@ -335,10 +344,10 @@ async function runDue(
       const finishedAt = clock();
       const tookMs = finishedAt - startedAt;
       const today = withRun(row.today, Math.floor(finishedAt / DAY), made);
-      const { next } = step;
+      const { next, noRequestsLeft } = step;
       const unread = step.error?.slice(0, MAX_ERROR);
       const ended = { startedAt, finishedAt, tookMs, requests: used, today, lost, next, unread };
-      await save(name, { ...ended, ...turn }, run.mark);
+      await save(name, { ...ended, ...turn, noRequestsLeft }, run.mark);
       // Now, not in an hour: the first sync is over once they found nothing left.
       if (pass.firstSync && !repeats(pass)) {
         for (const other of firstSync.filter(repeats)) await store.makeDue(other.name);

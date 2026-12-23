@@ -199,15 +199,21 @@ async function step<Ask>(pass: Monthly<Ask>, run: PassRun): Promise<Step> {
   const answer = await pass.ask(run, ask, at.reading);
   const { items, gone = [], instead = [], partial, again, refused } = answer;
   for (const { collection, ids } of gone) await removeAll(ctx, store, collection, ids);
-  const { held } = await placeAll(ctx, store, new Rules(people), items);
   const { reading } = at;
-  const after: Reading<Ask> = {
+  const read: Reading<Ask> = {
     ...reading,
     left: [...instead, ...rest],
     given: pass.byMonth ? [...reading.given, ...items.map((item) => item.id)] : [],
     partial: reading.partial || partial,
-    again: reading.again || again || held.length > 0,
     refused: reading.refused || refused,
+  };
+  // Where one answer has the whole month, before it is placed: a record that pear always refuses
+  // would keep the others readable. After several, the month must be known to be read once more.
+  const took = pass.asks(people).length === 1 && (await removeUngiven(pass, run, read));
+  const { held } = await placeAll(ctx, store, new Rules(people), items);
+  const after: Reading<Ask> = {
+    ...read,
+    again: reading.again || again || took || held.length > 0,
   };
   if (after.left.length > 0) return { cursor: { ...at, reading: after } satisfies At<Ask> };
 
@@ -216,21 +222,32 @@ async function step<Ask>(pass: Monthly<Ask>, run: PassRun): Promise<Step> {
   return next ? { cursor: next } : { done: true };
 }
 
+/** Takes out what no answer about the month gave, once all are there. True: there was some. */
+async function removeUngiven<Ask>(
+  pass: Monthly<Ask>,
+  { ctx, store }: PassRun,
+  { month, left, given, partial }: Reading<Ask>,
+): Promise<boolean> {
+  if (!pass.byMonth || partial || left.length > 0) return false;
+  let took = false;
+  const has = new Set(given);
+  for (const collection of pass.collections) {
+    const gone = (await store.childrenOf(collection, [month])).filter((id) => !has.has(id));
+    await removeAll(ctx, store, collection, gone);
+    took ||= gone.length > 0;
+  }
+  return took;
+}
+
 /** Every question about the month was asked. */
 async function finish<Ask>(
   pass: Monthly<Ask>,
-  { ctx, store, now }: PassRun,
-  { month, final, given, partial, again, refused }: Reading<Ask>,
+  run: PassRun,
+  reading: Reading<Ask>,
 ): Promise<void> {
-  let took = false;
-  if (pass.byMonth && !partial) {
-    const has = new Set(given);
-    for (const collection of pass.collections) {
-      const gone = (await store.childrenOf(collection, [month])).filter((id) => !has.has(id));
-      await removeAll(ctx, store, collection, gone);
-      took ||= gone.length > 0;
-    }
-  }
+  const { ctx, store, now } = run;
+  const { month, final, again, refused } = reading;
+  const took = await removeUngiven(pass, run, reading);
   // Someone who moved while the month was read may have been missed: it is read once more.
   if (!final || again || took) return;
   // As with a senior manager Gong does not know any more: it would be asked for every day for ever.
