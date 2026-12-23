@@ -284,7 +284,13 @@ export class SalesforceProgress {
       );
       if (had && had.account !== account) {
         this.store.loseConnection(slot);
-        this.sql.exec("DELETE FROM sf_links WHERE slot = ?", slot);
+        // To be asked at once. It ended, and tries says so: its member's other one, if any, counts
+        // rather than this, of which we do not know whose it is.
+        this.sql.exec(
+          "UPDATE sf_links SET account = ?, until = NULL, turn = 0 WHERE slot = ?",
+          account,
+          slot,
+        );
       }
       this.sql.exec("INSERT OR IGNORE INTO sf_links (slot, account) VALUES (?, ?)", slot, account);
     }

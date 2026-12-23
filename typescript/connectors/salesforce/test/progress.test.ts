@@ -491,6 +491,32 @@ describe("a field gained", () => {
   });
 });
 
+describe("a member with two connections", () => {
+  const live = (account: string) => [
+    { id: "c-old", member: did("a"), account },
+    { id: "c-young", member: did("a"), account: "young" },
+  ];
+  const counting = (store: SalesforceStore) =>
+    store.connections().flatMap((c) => (c.counts ? [c.id] : []));
+
+  it("does not go back to one that signed in as someone else before it is known", () => {
+    for (const ended of [false, true]) {
+      const { store, progress } = setup([]);
+      for (const { slot, id: user } of progress.syncLinks(live("old"))) {
+        progress.learned(slot, { org: ORG, user });
+      }
+      expect(counting(store)).toEqual(["c-old"]);
+      if (ended) store.loseConnection(0);
+      // It is to be asked whose it is, at once, but Salesforce does not say.
+      expect(progress.syncLinks(live("other"))).toEqual([{ slot: 0, id: "c-old" }]);
+      progress.limited(0, 60);
+      expect(counting(store), `ended before: ${ended}`).toEqual(["c-young"]);
+      expect(progress.syncLinks(live("other"))).toEqual([]);
+      expect(counting(store)).toEqual(["c-young"]);
+    }
+  });
+});
+
 describe("over RPC", () => {
   it("is called like the store, but for what only the store calls", () => {
     const { store } = setup(["a"]);
