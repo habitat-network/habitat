@@ -28,6 +28,7 @@
     "@habitat-network/connector-gong": "workspace:*",
     "@habitat-network/connector-notion": "workspace:*",
     "@habitat-network/connector-reference": "workspace:*",
+    "@habitat-network/connector-salesforce": "workspace:*",
     "@habitat-network/connector-sdk": "workspace:*",
     "@habitat-network/connector-slack": "workspace:*",
     "@habitat-network/habitat": "workspace:*",

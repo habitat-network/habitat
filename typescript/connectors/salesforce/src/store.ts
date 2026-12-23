@@ -31,7 +31,7 @@ import { SalesforceAllowance } from "./allowance.ts";
 import { bits, type Bits } from "./bits.ts";
 import { hasSlot, withoutSlot } from "./bits-sql.ts";
 import { isUnsettled, SalesforceEdits } from "./edits.ts";
-import { DEFAULT_OBJECTS, usedOf, type Describe, type View } from "./objects.ts";
+import { usedOf, type Describe, type View } from "./objects.ts";
 import type { Change, Lot, Space } from "./plan.ts";
 import { SalesforceProgress } from "./progress.ts";
 import type { Listed } from "./source.ts";
@@ -40,8 +40,6 @@ import type { Listed } from "./source.ts";
 const CHANGED = 1;
 /** Also a flag: it waits until every connection has answered for its version. */
 const CHECK = 2;
-/** Every value of flags but 0: listed, SQLite seeks past the many records in no space. */
-const FLAGGED = `${CHANGED}, ${CHECK}, ${CHANGED | CHECK}`;
 
 /** Whether a column is another after an update, for a trigger. */
 const isOther = (...columns: string[]) =>
@@ -201,6 +199,12 @@ const DYING = 2;
 /** Characters of a describe's JSON in one row: under 2 MB, as the JSON is made ASCII first. */
 const DESCRIBE_PART = 1_000_000;
 
+/** The org that is mirrored, and its objects that are, in any order. */
+export interface Choice {
+  org?: string;
+  objects: string[];
+}
+
 /** A live connection a member shared. */
 export interface ConnectionRow {
   slot: number;
@@ -312,10 +316,21 @@ export class SalesforceStore {
     return this.state.getSetting<string>(ORG);
   }
 
-  /** Another org's records may have the same ids, so nothing known of the last one's is kept. */
+  /** Chooses the org, if `had` is still the one that is chosen now. False: it is not. */
+  pickOrg(id: string, had: string | null): boolean {
+    if ((this.org() ?? null) !== had) return false;
+    this.setOrg(id);
+    return true;
+  }
+
+  /**
+   * Another org's records may have the same ids, so nothing known of the last one's is kept. Its
+   * objects are not chosen for this one: they may be others, or far larger.
+   */
   setOrg(id: string | null): void {
     if ((id ?? undefined) === this.org()) return;
     this.state.setSetting(ORG, id ?? undefined);
+    this.state.setSetting(OBJECTS, []);
     this.sql.exec(`DELETE FROM sf_records WHERE ${IN_NO_SPACE}`);
     this.sql.exec("DELETE FROM sf_left_out");
     this.sql.exec(
@@ -334,21 +349,38 @@ export class SalesforceStore {
     this.schedule.restart();
   }
 
-  /** The objects chosen to be mirrored. */
+  /** The objects chosen to be mirrored: none until some are. */
   objects(): string[] {
-    return this.state.getSetting<string[]>(OBJECTS) ?? [...DEFAULT_OBJECTS];
+    return this.state.getSetting<string[]>(OBJECTS) ?? [];
+  }
+
+  /**
+   * Chooses these objects, if `had` is still what is chosen now: to count records takes a while, and
+   * another may have chosen since, or picked another org. False: it is not, and nothing changed.
+   * `counts`: as they were counted for this choice.
+   */
+  choose(names: string[], had: Choice, counts?: Record<string, number>): boolean {
+    const now = this.objects();
+    const isSame = had.objects.length === now.length && less(now, had.objects).length === 0;
+    if (had.org !== this.org() || !isSame) return false;
+    // First: by these the first round knows which object takes the longest.
+    if (counts) this.schedule.saveCounts(counts);
+    this.setObjects(names);
+    return true;
   }
 
   /** Nobody reads an object left out from now on; its spaces and records are still to be removed. */
   setObjects(names: string[]): void {
     const chosen = [...new Set(names)];
-    const dropped = this.objects().filter((o) => !chosen.includes(o));
+    const had = this.objects();
+    const dropped = less(had, chosen);
     this.state.setSetting(OBJECTS, chosen);
     for (const object of dropped) {
       for (const slot of bits.slots(this.viewers(object))) this.leaveView(object, slot);
       this.sql.exec(`DELETE FROM sf_records WHERE object = ? AND ${IN_NO_SPACE}`, object);
     }
     this.progress.forgetObjects(dropped);
+    this.progress.toLoad(less(chosen, had));
     this.progress.fill();
   }
 
@@ -798,6 +830,17 @@ export class SalesforceStore {
     );
   }
 
+  /** Whether more than so many records of the object are to be placed, but for those to be checked. */
+  hasToPlace(object: string, more: number): boolean {
+    const [{ n } = { n: 0 }] = this.sql.exec<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM sf_records INDEXED BY sf_records_todo
+         WHERE object = ? AND flags <> 0 AND flags = ${CHANGED} LIMIT ?)`,
+      object,
+      more + 1,
+    );
+    return n > more;
+  }
+
   /** Records that every connection with a view must be asked about; none when there is none. */
   toCheck(object: string, limit: number): Listed[] {
     if (this.viewers(object) === "") return [];
@@ -869,6 +912,7 @@ export class SalesforceStore {
   /** A full placement did all there was to do. */
   endPlacing(object: string): void {
     this.sql.exec("DELETE FROM sf_owed_placings WHERE object = ?", object);
+    this.progress.loaded(object);
   }
 
   /**
@@ -1673,6 +1717,8 @@ export class SalesforceStore {
       view.hash,
     );
     if (had?.fields !== fields) {
+      // No copy has these fields yet.
+      this.progress.toLoad([object]);
       this.sql.exec(
         `INSERT INTO sf_views (object, hash, fields) VALUES (?, ?, ?)
          ON CONFLICT (object, hash) DO UPDATE SET fields = excluded.fields`,

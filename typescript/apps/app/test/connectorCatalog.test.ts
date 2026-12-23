@@ -44,6 +44,22 @@ describe("enabledConnectors", () => {
   });
 });
 
+describe("the Salesforce connector in the catalog", () => {
+  it("asks only to proxy, and reads with members' connections", () => {
+    const [salesforce] = enabledConnectors("salesforce");
+    expect(salesforce).toEqual({
+      id: "salesforce",
+      name: "Salesforce",
+      provider: "salesforce.com",
+      actions: ["proxy"],
+      memberConnections: true,
+    });
+    expect(connectorScopes([salesforce!])).toEqual([
+      "credential:salesforce.com?action=proxy",
+    ]);
+  });
+});
+
 describe("connectorScopes", () => {
   it("asks for each connector's provider and actions", () => {
     expect(connectorScopes(both)).toEqual([

@@ -6,7 +6,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PearError, type SourceFetch } from "@habitat-network/connector-sdk";
 
 import { crawlStart, poll, syncNow, type SalesforceBody } from "../src/handlers.ts";
-import { chooseObjects, ChoiceRefused, runFor, status } from "../src/schedule.ts";
+import { DEFAULT_OBJECTS } from "../src/objects.ts";
+import {
+  chooseObjects,
+  ChoiceRefused,
+  runFor,
+  status,
+  type SalesforceStatus,
+} from "../src/schedule.ts";
 import { FakeSalesforce } from "../src/testing/fake-salesforce.ts";
 import { Bed, Crash, did } from "./bed.ts";
 
@@ -657,6 +664,7 @@ describe("the calls of an org", () => {
     await bed.tick();
     expect(bed.store.schedule.calls().day.round).toBeGreaterThan(100);
     bed.store.setOrg(other.org.id);
+    bed.store.setObjects([OPP]);
     await bed.tick(5 * MINUTE);
     expect(bed.reads("ben", theirs)).toHaveLength(1);
     expect(await status(bed.remote)).toMatchObject({ calls: { allowed: 20_000 } });
@@ -671,6 +679,7 @@ describe("the calls of an org", () => {
     records(bed, 6, "anna");
     await bed.tick();
     bed.store.setOrg(other.org.id);
+    bed.store.setObjects([OPP]);
     bed.sql.exec("DELETE FROM sf_usage");
     // Say, of connections that ended again and again.
     for (let i = 0; i < 150; i++) bed.store.schedule.callSent("other", "c-ben");
@@ -1380,7 +1389,7 @@ describe("a choice of objects", () => {
     const bed = short([OPP, "Account", "Contact"]);
     bed.store.schedule.sawUsage("c-anna", { used: 499, limit: 500 });
     await choose(bed, ["Contact", OPP, "Account"]);
-    expect((await choose(bed, [OPP, "Account"])).counts).toEqual({ Opportunity: 0, Account: 0 });
+    expect(await choose(bed, [OPP, "Account"])).toEqual({ counts: {} });
     expect(bed.store.objects()).toEqual([OPP, "Account"]);
     await expect(choose(bed, [OPP, "Contact"])).rejects.toThrow();
     // Also one that nobody may choose any more.
@@ -1388,12 +1397,250 @@ describe("a choice of objects", () => {
       { name: OPP, label: "x", custom: false, queryable: false },
       { name: "Account", label: "x", custom: false, queryable: true },
     ]);
+    bed.sql.exec("UPDATE sf_listings SET state = 'done', reach = 0 WHERE object = ?", OPP);
     const { hours: took, counts } = await choose(bed, [OPP]);
     expect(took).toBeCloseTo(1 / 3.125, 2);
     expect(counts).toEqual({ Opportunity: 0 });
     expect(await choose(bed, [])).toEqual({ hours: 0, counts: {} });
     expect(bed.store.objects()).toEqual([]);
     expect(bed.sf.requests).toEqual([]);
+  });
+});
+
+describe("a choice while others change it", () => {
+  /** Anna's connection is known, and OPP is chosen; while records are counted, `meanwhile` runs. */
+  function during(meanwhile: (bed: Bed) => void) {
+    const bed = setup("anna");
+    bed.connect("anna");
+    bed.calm();
+    let isFirst = true;
+    counting(bed, () => {
+      if (isFirst) meanwhile(bed);
+      isFirst = false;
+      return 10;
+    });
+    return bed;
+  }
+
+  it("does not undo what another chose while it counted", async () => {
+    const bed = during((b) => b.store.setObjects([OPP, "Asset"]));
+    expect((await refusal(bed, [OPP, "Lead"])).reason).toBe("changed");
+    expect(bed.store.objects()).toEqual([OPP, "Asset"]);
+    expect(bed.store.schedule.counts()).toEqual({});
+  });
+
+  it("does not land on an org picked while it counted", async () => {
+    const other = "00D000000000009AAA";
+    const bed = during((b) => b.store.setOrg(other));
+    expect((await refusal(bed, [OPP, "Lead"])).reason).toBe("changed");
+    expect([bed.store.org(), bed.store.objects()]).toEqual([other, []]);
+  });
+
+  it("goes by what the caller saw, and then asks nothing", async () => {
+    const bed = during(() => {});
+    bed.sf.requests.length = 0;
+    const run = await runFor(bed.options, bed.h.context("content"));
+    const org = bed.store.org()!;
+    for (const seen of [
+      { org, objects: [OPP, "Case"] },
+      { org: "00D000000000009AAA", objects: [OPP] },
+    ]) {
+      const err = await chooseObjects(run, ["Lead"], seen).catch((e: unknown) => e);
+      expect(err).toMatchObject({ reason: "changed" });
+    }
+    expect(bed.sf.requests).toEqual([]);
+    await chooseObjects(run, ["Lead"], { org, objects: [OPP] });
+    expect(bed.store.objects()).toEqual(["Lead"]);
+  });
+
+  it("has no estimate for an object that was not listed to its end", async () => {
+    const bed = setup("anna", "ben");
+    bed.connect("anna", "ben");
+    bed.calm();
+    bed.store.schedule.sawUsage("c-anna", { used: 0, limit: 100_000 });
+    bed.store.setObjects([OPP, "Account", "Lead"]);
+    const set = (object: string, slot: string, to: string) =>
+      bed.sql.exec(
+        `UPDATE sf_listings SET ${to} WHERE object = ? AND slot = ?`,
+        object,
+        bed.slotOf(slot),
+      );
+    for (const object of [OPP, "Account"]) {
+      set(object, "anna", "state = 'done', reach = 4000");
+      set(object, "ben", "state = 'list', reach = NULL, counted = 2000");
+    }
+    // Ben may see far more than anna.
+    expect(await choose(bed, [OPP, "Account"])).toEqual({ counts: {} });
+    set(OPP, "ben", "state = 'done', reach = 5000");
+    const { hours: took, counts } = await choose(bed, [OPP]);
+    expect(took).toBeGreaterThan(0);
+    expect(counts).toEqual({ [OPP]: 5000 });
+  });
+});
+
+describe("before any object is chosen", () => {
+  it("no round and no poll begins, and the first one does as soon as some are", async () => {
+    const bed = setup("anna");
+    const ids = records(bed, 3, "anna");
+    bed.store.setObjects([]);
+    await bed.tick();
+    await bed.tick(2 * HOUR);
+    expect(bed.store.progress.round()).toBeUndefined();
+    expect(bed.store.edits.lastPoll()).toBeUndefined();
+    expect(content(bed)).toEqual([]);
+    // It read which objects there are.
+    expect(bed.store.schedule.list().length).toBeGreaterThan(0);
+    await choose(bed, [OPP]);
+    await bed.tick(MINUTE);
+    expect(reads(bed, "anna", ids)).toEqual([0, 1, 2]);
+    expectSound(bed);
+  });
+
+  it("the records of the org before go, and its choice does not come back", async () => {
+    const bed = setup("anna");
+    const ids = records(bed, 3, "anna");
+    await bed.tick();
+    expect(reads(bed, "anna", ids)).toHaveLength(3);
+    bed.store.pickOrg("00D000000000009AAA", bed.sf.org.id);
+    await bed.tick(MINUTE);
+    expect(reads(bed, "anna", ids)).toEqual([]);
+    expect(bed.store.spaces(OPP)).toEqual([]);
+    expect(bed.store.progress.round()).toBeUndefined();
+  });
+});
+
+it("a list of objects that was read of the org before is not kept", async () => {
+  const bed = setup("anna", "ben");
+  const other = new FakeSalesforce({ org: { id: "00D000000000009AAA", name: "Other" } });
+  other.addUser({ name: "ben", email: "ben@example.com" });
+  other.addObject({ name: "OnlyOther__c", fields: [{ name: "Name", type: "string" }] });
+  bed.sf.addObject({ name: "OnlyHere__c", fields: [{ name: "Name", type: "string" }] });
+  bed.elsewhere.set("ben", other);
+  let isFirst = true;
+  bed.before = (what) => {
+    if (what !== "store.saveList" || !isFirst) return;
+    isFirst = false;
+    bed.store.setOrg(other.org.id);
+  };
+  await bed.tick();
+  const custom = () => bed.store.schedule.list().filter((o) => o.custom).map((o) => o.name);
+  expect(isFirst).toBe(false);
+  expect(custom()).toEqual([]);
+  await bed.tick(MINUTE);
+  expect(custom()).toEqual(["OnlyOther__c"]);
+});
+
+describe("a tick that fetched much", () => {
+  it("stops, queues the next one, and has taken what was lost", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 60, "anna", "ben");
+    await bed.tick();
+    for (const id of ids) bed.sf.edit(id, { Name: "x".repeat(1000) });
+    bed.share(ids[0]!, "ben", false);
+    bed.limits.batch = 5;
+    bed.limits.read = 12_000;
+    let body: SalesforceBody | undefined = TICK;
+    let ticks = 0;
+    bed.clock += HOUR;
+    for (; body && ticks < 50; ticks++) {
+      const from = bed.sf.requests.length;
+      expect(await alone(bed, body, SECOND)).toBeUndefined();
+      const fetches = bed.sf.requests.slice(from).flatMap((r) => r.soql).length;
+      expect(fetches).toBeLessThan(150);
+      body = bed.h.queues.content.shift()?.body as SalesforceBody | undefined;
+    }
+    // 60 records of over 1,000 characters, and a tick is over once it read 12,000.
+    expect(ticks).toBeGreaterThanOrEqual(5);
+    expect(ticks).toBeLessThan(20);
+    expect(reads(bed, "ben", ids)).not.toContain(0);
+    expect(bed.reads("anna", ids[1]!)[0]!.Name).toHaveLength(1000);
+    expectSound(bed);
+  });
+});
+
+describe("a load of records", () => {
+  /** What the page is told after each tick, every five minutes. */
+  async function watch(bed: Bed, n: number, each: (i: number) => void = () => {}) {
+    const seen: SalesforceStatus[] = [];
+    for (let i = 0; i < n * 12; i++) {
+      each(i);
+      expect(await bed.tick(5 * MINUTE)).toBeUndefined();
+      seen.push(await status(bed.remote));
+    }
+    return seen;
+  }
+  const isUnplaced = (bed: Bed) =>
+    bed.sql.exec("SELECT 1 FROM sf_records WHERE copies = '' LIMIT 1").length > 0;
+
+  it("is told from rounds that are only slow, also when objects are added later", { timeout: 60_000 }, async () => {
+    const bed = setup("anna", "ben");
+    const [one, two] = things(bed, 2);
+    const make = (object: string, n: number) => {
+      for (let i = 0; i < n; i++) bed.record(object, { Name: `${i}` }, "anna", "ben");
+    };
+    make(one!, 60);
+    make(two!, 400);
+    bed.sf.pageSize = 10;
+    bed.limits.batch = 5;
+    bed.sf.usage.limit = 1000;
+    bed.store.setObjects([one!]);
+    bed.clock += 10 * MINUTE;
+    const first = await watch(bed, 24);
+    expect(first[0]).toMatchObject({ isLoading: true, round: { loads: true } });
+    expect(first.at(-1)).toMatchObject({ isLoading: false, round: { loads: false } });
+    expect(first.at(-1)!.round!.tookMs).toBeGreaterThan(0);
+
+    bed.store.setObjects([one!, two!]);
+    expect((await status(bed.remote)).isLoading).toBe(true);
+    let last = 0;
+    const seen = await watch(bed, 120, (i) => {
+      if (isUnplaced(bed)) last = i;
+    });
+    expect(last).toBeGreaterThan(12);
+    // While some are in no space yet, and for the round in which the last ones came.
+    expect(seen.slice(0, last).map((s) => s.isLoading)).not.toContain(false);
+    const end = seen.findIndex((s) => !s.isLoading);
+    const started = seen[end]!.round!.startedAt;
+    const same = seen.slice(end).filter((s) => s.round!.startedAt === started);
+    expect(same.map((s) => [s.round!.loads, s.round!.tookMs]))
+      .toEqual(same.map(() => [true, undefined]));
+    expect(seen.at(-1)).toMatchObject({ isLoading: false, round: { loads: false } });
+    // Once all is loaded, how long they take is told, however long that is.
+    expect(seen.at(-1)!.round!.tookMs).toBeGreaterThan(12 * HOUR);
+  });
+
+  it("is not a trickle of edits and new records", async () => {
+    const bed = setup("anna", "ben");
+    const ids = records(bed, 60, "anna", "ben");
+    await watch(bed, 3);
+    const seen = await watch(bed, 24, (i) => {
+      bed.sf.edit(ids[i % ids.length]!, { Amount: i });
+      if (i % 6 === 0) bed.record(OPP, { Name: `new ${i}` }, "anna", "ben");
+    });
+    expect(seen.filter((s) => s.isLoading || s.round!.loads)).toEqual([]);
+    expect(seen.every((s) => s.round!.tookMs !== undefined)).toBe(true);
+  });
+
+  it("is what a member brings who sees far more than all others", async () => {
+    const bed = setup("anna", "ben");
+    records(bed, 3, "anna");
+    bed.shared("anna");
+    await watch(bed, 3);
+    records(bed, 1200, "ben");
+    bed.shared("anna", "ben");
+    bed.sf.pageSize = 500;
+    bed.sf.usage.limit = 1500;
+    bed.limits.batch = 20;
+    const seen = await watch(bed, 6);
+    expect(seen.some((s) => s.isLoading)).toBe(true);
+  });
+
+  it("is over once a round found that nobody sees the object", async () => {
+    const bed = setup("anna");
+    records(bed, 3, "anna");
+    bed.sf.hideObject("Quote", bed.user("anna"));
+    bed.store.setObjects([OPP, "Quote"]);
+    expect((await watch(bed, 3)).at(-1)).toMatchObject({ isLoading: false });
   });
 });
 
@@ -1411,7 +1658,7 @@ describe("the status", () => {
     const began = bed.clock;
     slow(bed, SECOND);
     await bed.tick();
-    await bed.tick(QUARTER);
+    await bed.tick(HOUR);
     const got = await status(bed.remote);
     expect(got.orgs).toEqual([
       { id: bed.sf.org.id, name: "Fake Org", sandbox: false, members: 3 },
@@ -1431,7 +1678,7 @@ describe("the status", () => {
     expect(startedAt).toBeGreaterThan(began);
     expect(finishedAt! - startedAt).toBe(tookMs);
     expect(tookMs).toBeGreaterThan(0);
-    expect(got.polledAt).toBeGreaterThanOrEqual(began + QUARTER);
+    expect(got.polledAt).toBeGreaterThanOrEqual(began + HOUR);
     expect(got.calls).toEqual({
       today: bed.sf.requests.length + bed.troubled.length,
       allowed: 20_000,
@@ -1447,12 +1694,42 @@ describe("the status", () => {
     records(bed, 20, "anna");
     slow(bed, SECOND);
     await bed.tick();
+    await bed.tick(HOUR);
     const { tookMs } = (await status(bed.remote)).round!;
     bed.limits.calls = 3;
     await alone(bed, TICK, HOUR);
     const { round } = await status(bed.remote);
     expect(round!.finishedAt).toBeUndefined();
+    expect(tookMs).toBeGreaterThan(0);
     expect(round!.tookMs).toBe(tookMs);
+  });
+
+  it("offers the default objects until the org's own are known", async () => {
+    const bed = setup("anna");
+    things(bed, 1);
+    bed.store.setObjects([]);
+    const chosen = async () => (await status(bed.remote)).objects.filter((o) => o.chosen);
+    const names = async () => (await status(bed.remote)).objects.map((o) => o.name);
+    expect(await names()).toEqual([...DEFAULT_OBJECTS].sort());
+    expect(await chosen()).toEqual([]);
+    await bed.tick();
+    expect(await names()).toContain("Thing00__c");
+  });
+
+  it("tells the org's limit from Salesforce being busy", async () => {
+    const bed = setup("anna");
+    records(bed, 1, "anna");
+    await bed.tick();
+    bed.trouble.set("anna", { match: /./, status: 503, code: "SERVER_UNAVAILABLE" });
+    await bed.tick(HOUR);
+    expect(bed.store.progress.paused()).toEqual(["limit"]);
+    expect((await status(bed.remote)).paused).toBe("salesforceBusy");
+    bed.trouble.set("anna", LIMIT);
+    await bed.tick(HOUR);
+    expect((await status(bed.remote)).paused).toBe("salesforceLimit");
+    bed.trouble.clear();
+    await bed.tick(HOUR);
+    expect((await status(bed.remote)).paused).toBeUndefined();
   });
 
   it("says that the day's share is used up, and waits for the connection told to", async () => {

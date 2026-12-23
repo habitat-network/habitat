@@ -5,7 +5,12 @@ import {
   BACKFILL_MAX_GROUPS,
 } from "@habitat-network/connector-sdk";
 import { poll, syncNow } from "@habitat-network/connector-gong";
+import {
+  crawlStart as salesforceStart,
+  poll as salesforcePoll,
+} from "@habitat-network/connector-salesforce";
 import { gong } from "@/server/connectors/gong";
+import { salesforce } from "@/server/connectors/salesforce";
 import {
   hostConnector,
   HOSTED,
@@ -602,5 +607,52 @@ describe("Gong", () => {
 
   it("is among the connectors the entry serves", async () => {
     expect(await HOSTED.gong()).toBe(gong);
+  });
+});
+
+describe("Salesforce", () => {
+  const salesforceEnv = {
+    SALESFORCE_CONNECTOR: namespace(groupOf),
+    SALESFORCE_CONNECTOR_REGISTRY: namespace(() => registry),
+    SALESFORCE_CONNECTOR_ACCESS: queue("access"),
+    SALESFORCE_CONNECTOR_CONTENT: queue("content"),
+  } as unknown as Env;
+  const work = () => sent.map(({ lane, body }) => ({ lane, body }) as unknown);
+
+  it("is polled on the short cron", async () => {
+    registered.add(ORG);
+    await runCron([salesforce], salesforceEnv, { crawl: false });
+    expect(work()).toEqual(salesforcePoll());
+  });
+
+  it("gets one tick from the long cron too, and the links of users", async () => {
+    registered.add(ORG);
+    await runCron([salesforce], salesforceEnv, { crawl: true });
+    expect(work()).toEqual([
+      ...salesforcePoll(),
+      { lane: "access", body: { t: "identities.match" } },
+      { lane: "access", body: { t: "identities.access" } },
+    ]);
+  });
+
+  it("starts with no connection of its own", async () => {
+    await salesforce.start(salesforceEnv, ORG, undefined);
+    expect(calls.some((c) => c.startsWith("setSetting"))).toBe(false);
+    expect(work()).toHaveLength(3);
+    expect(work()).toEqual(expect.arrayContaining(salesforceStart()));
+  });
+
+  it("takes work from its own two queues", async () => {
+    for (const lane of ["access", "content"]) {
+      const batch = {
+        queue: `connector-salesforce-${lane}`,
+        messages: [],
+      } as never;
+      expect(await salesforce.handleQueue(batch, salesforceEnv)).toBe(true);
+    }
+  });
+
+  it("is among the connectors the entry serves", async () => {
+    expect(await HOSTED.salesforce()).toBe(salesforce);
   });
 });

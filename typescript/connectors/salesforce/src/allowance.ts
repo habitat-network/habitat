@@ -347,8 +347,12 @@ export class SalesforceAllowance {
     return this.store.now() >= (this.get<number>("listAgain") ?? 0);
   }
 
-  /** What some connections see; none when nobody answered. */
-  saveList(found: ObjectSummary[]): void {
+  /**
+   * What some connections see; none when nobody answered. `org`: whose objects these are. If another
+   * was chosen meanwhile, its own are still to be read.
+   */
+  saveList(found: ObjectSummary[], org = this.store.org()): void {
+    if (org !== this.store.org()) return;
     this.set("listAgain", this.store.now() + (found.length > 0 ? DAY : HOUR));
     if (found.length === 0) return;
     this.sql.exec("DELETE FROM sf_offered");

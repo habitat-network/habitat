@@ -1,4 +1,5 @@
 import type { GongStatus } from "@habitat-network/connector-gong";
+import { spanOf } from "./spanOf";
 
 // What the connectors page says of the Gong connector: how far it got, and
 // how far back it mirrors calls.
@@ -48,19 +49,6 @@ export const monthOf = (iso: string) =>
     year: "numeric",
     timeZone: "UTC",
   });
-
-// spanOf is a time in words, rounded up. daysFrom is from how long on it is
-// in days.
-function spanOf(ms: number, daysFrom = DAY): string {
-  const [unit, name] =
-    ms > daysFrom
-      ? [DAY, "day"]
-      : ms > HOUR
-        ? [HOUR, "hour"]
-        : [MINUTE, "minute"];
-  const count = Math.max(1, Math.ceil(ms / unit));
-  return `${count} ${name}${count === 1 ? "" : "s"}`;
-}
 
 // gongProgress says in a few sentences how far the connector got, and what
 // keeps it from going on.

@@ -25,6 +25,10 @@ export {
 } from "./connectors/notion";
 export { GongConnectorGroup, GongConnectorRegistry } from "./connectors/gong";
 export {
+  SalesforceConnectorGroup,
+  SalesforceConnectorRegistry,
+} from "./connectors/salesforce";
+export {
   GitHubConnectorGroup,
   GitHubConnectorRegistry,
 } from "./connectors/github";
@@ -39,8 +43,8 @@ export { UserHost } from "./hosts/userHost";
 // the Habitat app: each app is answered by its own code, on its own origin.
 // Source webhooks for the connectors the app hosts (src/server/connectors/)
 // are answered before Start sees them: they carry no session.
-// The cron that polls Drive and Gong and re-reads Notion (wrangler.jsonc);
-// the other is the periodic crawl.
+// The cron that polls Drive, Gong and Salesforce and re-reads Notion
+// (wrangler.jsonc); the other is the periodic crawl.
 const POLL_CRON = "*/5 * * * *";
 
 export default {
@@ -65,8 +69,8 @@ export default {
     throw new Error(`no consumer for queue ${batch.queue}`);
   },
   scheduled: async (controller, env) => {
-    // The short cron only reads Drive's changes feed and syncs Notion and
-    // Gong: none of them sends the app webhooks.
+    // The short cron only reads Drive's changes feed and syncs Notion, Gong
+    // and Salesforce: none of them sends the app webhooks.
     const hosted = await Promise.all(Object.values(HOSTED).map((l) => l()));
     await runCron(hosted, env, { crawl: controller.cron !== POLL_CRON });
   },

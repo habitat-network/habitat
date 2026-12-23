@@ -58,6 +58,15 @@
         "name": "GONG_CONNECTOR_REGISTRY",
         "class_name": "GongConnectorRegistry",
       },
+      // The Salesforce connector (src/server/connectors/salesforce.ts), likewise.
+      {
+        "name": "SALESFORCE_CONNECTOR",
+        "class_name": "SalesforceConnectorGroup",
+      },
+      {
+        "name": "SALESFORCE_CONNECTOR_REGISTRY",
+        "class_name": "SalesforceConnectorRegistry",
+      },
     ],
   },
   // Each connector's two lanes: access work sets readers, content
@@ -112,6 +121,14 @@
       {
         "binding": "GONG_CONNECTOR_CONTENT",
         "queue": "connector-gong-content",
+      },
+      {
+        "binding": "SALESFORCE_CONNECTOR_ACCESS",
+        "queue": "connector-salesforce-access",
+      },
+      {
+        "binding": "SALESFORCE_CONNECTOR_CONTENT",
+        "queue": "connector-salesforce-content",
       },
     ],
     "consumers": [
@@ -201,6 +218,23 @@
         "max_retries": 10,
         "dead_letter_queue": "connector-gong-content-dlq",
       },
+      {
+        "queue": "connector-salesforce-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-salesforce-access-dlq",
+      },
+      // One at a time, as Gong's. A tick stops after 4 minutes, and a consumer
+      // may run for 15. One that was killed holds its lease for 10: a message
+      // that comes again before then ends at once, and the cron goes on.
+      {
+        "queue": "connector-salesforce-content",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-salesforce-content-dlq",
+      },
     ],
   },
   // Subrequests one invocation may make, calls to Durable Objects included;
@@ -211,8 +245,8 @@
   // needs a paid plan, which allows up to 10 million.
   "limits": { "subrequests": 50000 },
   // The connectors' periodic crawl, which reconciles what webhooks missed,
-  // and the Drive connector's poll of Drive's changes feed, and the Notion
-  // and Gong connectors' syncs (src/server/entry.ts).
+  // and the Drive connector's poll of Drive's changes feed, and the Notion,
+  // Gong and Salesforce connectors' syncs (src/server/entry.ts).
   "triggers": { "crons": ["*/30 * * * *", "*/5 * * * *"] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DocRoom"] },
@@ -253,6 +287,13 @@
     {
       "tag": "v10",
       "new_sqlite_classes": ["GongConnectorGroup", "GongConnectorRegistry"],
+    },
+    {
+      "tag": "v11",
+      "new_sqlite_classes": [
+        "SalesforceConnectorGroup",
+        "SalesforceConnectorRegistry",
+      ],
     },
   ],
   "d1_databases": [

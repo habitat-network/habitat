@@ -45,9 +45,11 @@ export interface SalesforceOptions {
   limits?: Partial<TickLimits>;
 }
 
-/** After so many calls to Salesforce, or so long, a tick begins nothing more. */
+/** After so many calls to Salesforce, or so much, or so long, a tick begins nothing more. */
 export interface TickLimits {
   calls: number;
+  /** Characters of the records it fetched. */
+  read: number;
   ms: number;
   /** Records of one step. */
   batch?: number;

@@ -39,14 +39,24 @@ const SCHEMA = [
     stood INTEGER NOT NULL DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS sf_pauses (reason TEXT PRIMARY KEY)`,
-  // The last round. number: goes up with each. took: how long the last one took that finished.
+  // The last round. number: goes up with each. loads: 1 when records were loaded beside it, for some
+  // of its time. took: how long the last one took that finished, unless records were.
   `CREATE TABLE IF NOT EXISTS sf_round (
     id INTEGER PRIMARY KEY,
     number INTEGER NOT NULL,
     started INTEGER NOT NULL,
     finished INTEGER,
+    loads INTEGER NOT NULL DEFAULT 0,
     took INTEGER
   )`,
+  // Objects of which many records are to be loaded: it was chosen, or a view of it has fields that no
+  // copy has, or a round found many records to place. Rounds beside that are slow (meter.ts), which
+  // says nothing of the choice of objects. listed: 1 once everyone listed it, so that when all is
+  // placed, all is loaded.
+  `CREATE TABLE IF NOT EXISTS sf_loads (
+    object TEXT PRIMARY KEY,
+    listed INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID`,
   // account: the one it signed in as, by pear. known: whether Salesforce was asked since whose it is;
   // until then nothing else is asked through it. until: when it may be asked again, after it ended or
   // its session was refused, or it was told to wait; tries: how often it ended since it last worked.
@@ -128,6 +138,13 @@ const SCHEMA = [
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
+/**
+ * More records to place at the end of an object's listings than this part of what it has, and than
+ * one call fetches, are a load. Fewer are what changes from one round to the next.
+ */
+const LOAD_PART = 0.1;
+const LOAD_LEAST = 500;
+
 /** Objects in one call: Salesforce's limit for queries. */
 const PER_CALL = 5;
 /** How long a connection's readers of an object last after it was listed to its end. */
@@ -188,6 +205,8 @@ export type ProgressHooks =
   | "forgetObjects"
   | "restart"
   | "fill"
+  | "toLoad"
+  | "loaded"
   | "ready"
   | "reach"
   | "worked"
@@ -463,10 +482,14 @@ export class SalesforceProgress {
       .slice(0, most);
   }
 
-  /** The most records of each object that any connection listed. */
+  /**
+   * The most records of each object that any connection listed. Without those that one has yet to
+   * list to its end for the first time: it may see far more than the others.
+   */
   sizes(): Record<string, number> {
     const rows = this.sql.exec<{ object: string; n: number }>(
-      "SELECT object, MAX(IFNULL(reach, counted)) AS n FROM sf_listings GROUP BY object",
+      `SELECT object, MAX(reach) AS n FROM sf_listings GROUP BY object
+       HAVING n IS NOT NULL AND SUM(reach IS NULL AND (ask = 1 OR state = 'list')) = 0`,
     );
     return Object.fromEntries(rows.map((r) => [r.object, r.n]));
   }
@@ -505,6 +528,7 @@ export class SalesforceProgress {
          number = number + 1, started = excluded.started, finished = NULL`,
       this.store.now(),
     );
+    this.sql.exec("UPDATE sf_round SET loads = ?", this.isLoading() ? 1 : 0);
     this.sql.exec(
       `UPDATE sf_listings SET ask = 1, state = 'list', restarted = 0, failed = 0, again = NULL,
          error = NULL`,
@@ -512,12 +536,18 @@ export class SalesforceProgress {
     this.fill();
   }
 
-  round(): { startedAt: number; finishedAt?: number } | undefined {
-    const [r] = this.sql.exec<{ started: number; finished: number | null }>(
-      "SELECT started, finished FROM sf_round",
+  /** The last round. loads: records were loaded beside it, for some of its time. */
+  round(): { startedAt: number; finishedAt?: number; loads: boolean } | undefined {
+    const [r] = this.sql.exec<{ started: number; finished: number | null; loads: number }>(
+      "SELECT started, finished, loads FROM sf_round",
     );
     if (!r) return undefined;
-    return { startedAt: r.started, ...(r.finished === null ? {} : { finishedAt: r.finished }) };
+    const { started: startedAt, finished, loads } = r;
+    return {
+      startedAt,
+      ...(finished === null ? {} : { finishedAt: finished }),
+      loads: loads === 1,
+    };
   }
 
   /**
@@ -530,14 +560,32 @@ export class SalesforceProgress {
     if (!round || round.finishedAt !== undefined || this.open().length > 0) return false;
     if (this.placings().some((p) => p.fresh !== null)) return false;
     const now = this.store.now();
-    this.sql.exec("UPDATE sf_round SET finished = ?, took = ? - started", now, now);
+    this.sql.exec(
+      "UPDATE sf_round SET finished = ?, took = CASE loads WHEN 0 THEN ? - started END",
+      now,
+      now,
+    );
+    // Those that everyone was asked for, and nobody could list. Not where someone is to be asked yet,
+    // as they were told to wait, say.
+    this.sql.exec(
+      `DELETE FROM sf_loads WHERE listed = 0 AND NOT EXISTS (SELECT 1 FROM sf_listings l
+         WHERE l.object = sf_loads.object AND (l.ask = 1 OR l.state = 'list'))`,
+    );
     return true;
   }
 
-  /** How long the last round took that came to its end, in ms. */
+  /**
+   * How long the last round took that came to its end, in ms. Undefined when records were loaded
+   * beside it: then that says nothing of how long the next one takes.
+   */
   roundTook(): number | undefined {
     const [r] = this.sql.exec<{ took: number | null }>("SELECT took FROM sf_round");
     return r?.took ?? undefined;
+  }
+
+  /** Whether many records are still to be loaded, of some object. */
+  isLoading(): boolean {
+    return this.sql.exec("SELECT 1 FROM sf_loads LIMIT 1").length > 0;
   }
 
   /**
@@ -851,6 +899,13 @@ export class SalesforceProgress {
     this.store.gains(object);
     this.store.beginPlacing(object, true);
     this.sql.exec("UPDATE sf_placings SET fresh = NULL WHERE object = ?", object);
+    const size = Math.max(0, ...this.reach(object).values());
+    if (this.store.hasToPlace(object, Math.max(LOAD_LEAST, Math.floor(LOAD_PART * size)))) {
+      this.toLoad([object]);
+    }
+    // Who has yet to list it for the first time may bring many more.
+    const isListed = !this.open().some((r) => r.object === object && r.reach === null);
+    if (isListed) this.sql.exec("UPDATE sf_loads SET listed = 1 WHERE object = ?", object);
   }
 
   /** Before the object is placed, so that also one that takes the tick down goes to the end. */
@@ -1036,7 +1091,7 @@ export class SalesforceProgress {
 
   /** These are no longer chosen. */
   forgetObjects(names: string[]): void {
-    for (const table of ["sf_listings", "sf_placings"]) {
+    for (const table of ["sf_listings", "sf_placings", "sf_loads"]) {
       this.sql.exec(
         `DELETE FROM ${table} WHERE object IN (SELECT value FROM json_each(?))`,
         JSON.stringify(names),
@@ -1047,7 +1102,7 @@ export class SalesforceProgress {
 
   /** Another org was chosen: nothing that was asked is of any use, and all that is there must go. */
   restart(): void {
-    for (const table of ["sf_listings", "sf_placings", "sf_round", "sf_people"]) {
+    for (const table of ["sf_listings", "sf_placings", "sf_loads", "sf_round", "sf_people"]) {
       this.sql.exec(`DELETE FROM ${table}`);
     }
     this.store.edits.restart();
@@ -1058,6 +1113,21 @@ export class SalesforceProgress {
       this.store.beginPlacing(object, true);
     }
     this.fill();
+  }
+
+  /** Many records of these are to be loaded, or may be: it is not known before they are listed. */
+  toLoad(objects: string[]): void {
+    if (objects.length === 0) return;
+    this.sql.exec(
+      "INSERT OR REPLACE INTO sf_loads (object) SELECT value FROM json_each(?)",
+      JSON.stringify(objects),
+    );
+    this.sql.exec("UPDATE sf_round SET loads = 1 WHERE finished IS NULL");
+  }
+
+  /** All of the object's records are placed that can be. */
+  loaded(object: string): void {
+    this.sql.exec("DELETE FROM sf_loads WHERE object = ? AND listed = 1", object);
   }
 
   /** A row for every connection that counts and every chosen object. */

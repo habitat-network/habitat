@@ -15,17 +15,17 @@ import {
   connectorsQuery,
   notionConnectorQuery,
   referenceConnectorQuery,
+  salesforceConnectorQuery,
 } from "@/lib/queries/connectors";
+import type { ConnectReturn } from "@/lib/connectReturn";
 import type { ConnectorsNotice } from "@/server/fns/auth";
 import { groupQuery } from "@/lib/queries/groups";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import { DriveConnector } from "@/components/connectors/DriveConnector";
 import { GitHubConnector } from "@/components/connectors/GitHubConnector";
 import { GongConnector } from "@/components/connectors/GongConnector";
-import {
-  NotionConnector,
-  type ConnectReturn,
-} from "@/components/connectors/NotionConnector";
+import { NotionConnector } from "@/components/connectors/NotionConnector";
+import { SalesforceConnector } from "@/components/connectors/SalesforceConnector";
 import { SlackConnector } from "@/components/connectors/SlackConnector";
 import { AuthorizeConnectors } from "@/components/connectors/AuthorizeConnectors";
 import {
@@ -41,10 +41,11 @@ import {
 // source's users to members. completeOAuth comes back here with what it
 // couldn't do (kept, missing).
 //
-// Notion reads with the members' own connections, so every member sees its
-// section, admin or not: they connect their Notion on pear's connection
-// page, which comes back here with the connection it made (connection,
-// provider) or why it couldn't (error). Only admins see the rest.
+// Notion and Salesforce read with the members' own connections, so every
+// member sees their sections, admin or not: they connect their account on
+// pear's connection page, which comes back here with the connection it made
+// (connection, provider) or why it couldn't (error). Only admins see the
+// rest.
 
 export const Route = createFileRoute("/_member/g/$org/connectors")({
   validateSearch: z.object({
@@ -77,7 +78,7 @@ function ConnectorsPage() {
       }),
       replace: true,
     });
-  const notionProps = { org, returned, onReturnHandled };
+  const memberProps = { org, returned, onReturnHandled };
 
   return (
     <>
@@ -87,26 +88,31 @@ function ConnectorsPage() {
       />
       <PageBody>
         {group.can.configureConnectors ? (
-          <ConnectorSections org={org} notice={notice} notion={notionProps} />
+          <ConnectorSections org={org} notice={notice} member={memberProps} />
         ) : (
-          <MemberConnectors notion={notionProps} />
+          <MemberConnectors {...memberProps} />
         )}
       </PageBody>
     </>
   );
 }
 
-// ConnectorSections shows the connectors this deployment runs.
-type NotionProps = Parameters<typeof NotionConnector>[0];
+// What the sections of connectors with members' own connections take.
+interface MemberProps {
+  org: string;
+  returned: ConnectReturn;
+  onReturnHandled: () => void;
+}
 
+// ConnectorSections shows the connectors this deployment runs.
 function ConnectorSections({
   org,
   notice,
-  notion,
+  member,
 }: {
   org: string;
   notice: ConnectorsNotice;
-  notion: NotionProps;
+  member: MemberProps;
 }) {
   const { data } = useSuspenseQuery(connectorsQuery({ org }));
   const has = (id: string) => data.connectors.some((c) => c.id === id);
@@ -121,25 +127,35 @@ function ConnectorSections({
       {has("github") && <GitHubConnector org={org} />}
       {has("drive") && <DriveConnector org={org} />}
       {has("gong") && <GongConnector org={org} />}
-      {has("notion") && <NotionConnector {...notion} />}
+      {has("notion") && <NotionConnector {...member} />}
+      {has("salesforce") && <SalesforceConnector {...member} />}
       {has("reference") && <ReferenceConnector org={org} />}
     </div>
   );
 }
 
 // MemberConnectors is what a member who can't configure connectors sees:
-// the connectors that read with members' own connections (Notion), when the
-// deployment runs them.
-function MemberConnectors({ notion }: { notion: NotionProps }) {
-  const { data } = useSuspenseQuery(notionConnectorQuery({ org: notion.org }));
-  if (!data.enabled) {
+// the connectors that read with members' own connections (Notion,
+// Salesforce), when the deployment runs them.
+function MemberConnectors(member: MemberProps) {
+  const { org } = member;
+  const { data: notion } = useSuspenseQuery(notionConnectorQuery({ org }));
+  const { data: salesforce } = useSuspenseQuery(
+    salesforceConnectorQuery({ org }),
+  );
+  if (!notion.enabled && !salesforce.enabled) {
     return (
       <EmptyState title="Connectors are managed by admins">
         Your roles don't let you configure this group's connectors.
       </EmptyState>
     );
   }
-  return <NotionConnector {...notion} />;
+  return (
+    <div className="flex flex-col gap-12">
+      {notion.enabled && <NotionConnector {...member} />}
+      {salesforce.enabled && <SalesforceConnector {...member} />}
+    </div>
+  );
 }
 
 function ReferenceConnector({ org }: { org: string }) {

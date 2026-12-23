@@ -31,7 +31,7 @@ import {
 
 import { bits, type Bits } from "./bits.ts";
 import { collectionOf, recordValue, type Describe } from "./objects.ts";
-import { planObject, type Change, type Home, type Lot, type Plan, type Space } from "./plan.ts";
+import { planObject, type Change, type Home, type Plan, type Space } from "./plan.ts";
 import { REFUSED_MS } from "./progress.ts";
 import {
   batches,

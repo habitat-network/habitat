@@ -28,8 +28,8 @@ function setup(members: string[], objects = [OBJ]) {
   const sql = memorySql();
   const store = new SalesforceStore(sql, new GroupState(sql), () => clock.now);
   const { progress } = store;
-  store.setObjects(objects);
   store.setOrg(ORG);
+  store.setObjects(objects);
   share(store, ...members);
   progress.beginRound();
   /** Time in which there were ticks, and pear answered them. */
@@ -347,6 +347,7 @@ describe("whose turn it is", () => {
     w.progress.beginRound();
     expect(w.progress.nextTurns(1)).toEqual([]);
     w.store.setOrg(ORG);
+    w.store.setObjects([OBJ]);
     expect(w.progress.nextTurns(1)).toEqual([{ slot: 0, ask: [OBJ] }]);
   });
 });
@@ -486,7 +487,11 @@ describe("the end of an object", () => {
     w.progress.finishObject(OBJ);
     w.clock.now += 5;
     expect(w.progress.endRound()).toBe(true);
-    expect(w.progress.round()).toEqual({ startedAt: START, finishedAt: START + 5 });
+    expect(w.progress.round()).toEqual({
+      startedAt: START,
+      finishedAt: START + 5,
+      loads: true,
+    });
     expect(w.progress.endRound()).toBe(false);
   });
 });
@@ -693,10 +698,28 @@ describe("a member with two connections", () => {
   });
 });
 
+describe("a load", () => {
+  it("is still to come when the round ends as nobody could be asked", () => {
+    const { progress } = setup(["a"]);
+    progress.limited(0, 600);
+    expect(progress.endRound()).toBe(true);
+    expect(progress.isLoading()).toBe(true);
+    progress.beginRound();
+    expect(progress.round()).toMatchObject({ loads: true });
+  });
+
+  it("is over for an object that nobody could list", () => {
+    const { progress } = setup(["a"]);
+    progress.failListing(0, OBJ, "QUERY_TIMEOUT");
+    expect(progress.endRound()).toBe(true);
+    expect(progress.isLoading()).toBe(false);
+  });
+});
+
 describe("over RPC", () => {
   it("is called like the store, but for what only the store calls", () => {
     const { store } = setup(["a"]);
-    expect(callStore(store, "round", [])).toEqual({ startedAt: START });
+    expect(callStore(store, "round", [])).toEqual({ startedAt: START, loads: true });
     for (const name of ["viewLost", "progress", "ended", "restart"]) {
       expect(() => callStore(store, name, [])).toThrow(TypeError);
     }

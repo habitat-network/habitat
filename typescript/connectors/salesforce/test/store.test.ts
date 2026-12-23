@@ -44,6 +44,7 @@ function setup(...members: string[]) {
   const state = new GroupState(sql);
   const store = new SalesforceStore(sql, state);
   store.setOrg(ORG);
+  store.setObjects([...DEFAULT_OBJECTS]);
   connect(store, ...members);
   for (const slot of members.keys()) store.setView(slot, OBJ, FULL);
   writes.length = 0;
@@ -1007,15 +1008,54 @@ describe("spaces of object records", () => {
 });
 
 describe("settings", () => {
-  it("starts with the default objects and no org", () => {
+  it("starts with no org and no objects", () => {
     const sql = memorySql();
     const store = new SalesforceStore(sql, new GroupState(sql));
     expect(store.org()).toBeUndefined();
-    expect(store.objects()).toEqual(DEFAULT_OBJECTS);
+    expect(store.objects()).toEqual([]);
     store.setObjects(["Case", "Case", "Lead"]);
     expect(store.objects()).toEqual(["Case", "Lead"]);
     store.setObjects([]);
     expect(store.objects()).toEqual([]);
+  });
+
+  it("forgets the choice of objects with the org it was made for", () => {
+    const { store } = setup("a");
+    store.setObjects(["Case", "Old__c"]);
+    store.setOrg(store.org()!);
+    expect(store.objects()).toEqual(["Case", "Old__c"]);
+    store.setOrg("00D000000000002AAA");
+    expect(store.objects()).toEqual([]);
+  });
+
+  it("replaces only the org that was seen", () => {
+    const sql = memorySql();
+    const store = new SalesforceStore(sql, new GroupState(sql));
+    const [one, two] = ["00D000000000001AAA", "00D000000000002AAA"];
+    expect(store.pickOrg(one, null)).toBe(true);
+    // Whoever picks this one saw none.
+    expect(store.pickOrg(two, null)).toBe(false);
+    expect(store.org()).toBe(one);
+    expect(store.pickOrg(two, one)).toBe(true);
+    expect(store.pickOrg(one, one)).toBe(false);
+    expect(store.org()).toBe(two);
+  });
+
+  it("saves a choice only in place of the one that was seen, and in its org", () => {
+    const { store } = setup("a");
+    const org = store.org()!;
+    store.setObjects(["Case", "Lead"]);
+    const other = "00D000000000002AAA";
+    expect(store.choose(["Task"], { org, objects: ["Case"] }, { Task: 1 })).toBe(false);
+    expect(store.choose(["Task"], { org, objects: ["Case", "Lead", "Asset"] })).toBe(false);
+    expect(store.choose(["Task"], { org: other, objects: ["Case", "Lead"] })).toBe(false);
+    expect(store.choose(["Task"], { objects: ["Case", "Lead"] })).toBe(false);
+    expect(store.objects()).toEqual(["Case", "Lead"]);
+    expect(store.schedule.counts()).toEqual({});
+    // The page has them in another order.
+    expect(store.choose(["Task"], { org, objects: ["Lead", "Case"] }, { Task: 1 })).toBe(true);
+    expect(store.objects()).toEqual(["Task"]);
+    expect(store.schedule.counts()).toEqual({ Task: 1 });
   });
 
   it("marks everything to be removed when the org changes", () => {
@@ -1034,6 +1074,7 @@ describe("settings", () => {
       { spaces: [s.id], readers: [], records: 1 },
     ]);
     // A sandbox has the same ids. Its older record is not taken for the old org's.
+    store.setObjects([OBJ]);
     store.syncConnections([{ id: "c-b", member: did("b") }]);
     store.learn(1, { org: other, user: "u" });
     store.setView(1, OBJ, FULL);
@@ -1070,6 +1111,7 @@ describe("a record left out for now", () => {
     const sql = memorySql();
     const store = new SalesforceStore(sql, new GroupState(sql), () => clock);
     store.setOrg(ORG);
+    store.setObjects([OBJ]);
     connect(store, "a");
     store.setView(0, OBJ, FULL);
     listAll(store, [0], [rec(1), rec(2)]);
@@ -1197,6 +1239,7 @@ describe("a connection that fetches nothing", () => {
     const sql = memorySql();
     const store = new SalesforceStore(sql, new GroupState(sql), () => clock);
     store.setOrg(ORG);
+    store.setObjects([OBJ]);
     connect(store, "a", "b");
     for (const slot of [0, 1]) store.setView(slot, OBJ, FULL);
     store.fetchedNothing(0, OBJ);

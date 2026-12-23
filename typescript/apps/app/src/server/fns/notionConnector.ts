@@ -1,6 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { DidString } from "@atproto/syntax";
-import { network } from "api";
 import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
@@ -13,12 +11,15 @@ import {
 import { memberCanConnect } from "@/server/fns/orgClient";
 import { enabledConnectors } from "@/server/connectors/catalog";
 import { memberConnectUrl } from "@/server/connectors/memberConnect";
-import { setMemberShared } from "@/server/fns/connectorShared";
+import {
+  myConnections,
+  setMemberShared,
+  type MemberConnectionView,
+} from "@/server/fns/connectorShared";
 import {
   CLIENT_METADATA_PATH,
   trimTrailingSlashes,
 } from "internal/oauthClient";
-import { Xrpc } from "@/server/xrpc/client";
 
 // The Notion connector's setup (src/server/connectors/notion.ts).
 //
@@ -38,13 +39,6 @@ export interface NotionSharedMemberView {
   account: string | null;
 }
 
-export interface NotionMyConnectionView {
-  id: string;
-  account: string | null;
-  status: string;
-  shared: boolean;
-}
-
 export interface NotionConnectorView {
   // Whether the deployment runs the Notion connector (APP_CONNECTORS).
   enabled: boolean;
@@ -58,7 +52,7 @@ export interface NotionConnectorView {
   sharedMembers: NotionSharedMemberView[];
   sharedMembersError: string | null;
   // The caller's own Notion connection in this org, if any.
-  myConnection: NotionMyConnectionView | null;
+  myConnection: MemberConnectionView | null;
   myConnectionError: string | null;
   // Pear's connection page, to connect the caller's Notion and share it.
   connectUrl: string;
@@ -78,20 +72,6 @@ const reach = <A>(what: string, call: () => Promise<A>) =>
     try: call,
     catch: (cause) =>
       new BadRequest({ message: `${what}: ${messageOf(cause)}` }),
-  });
-
-// myNotionConnections is the caller's own notion.com connections in org:
-// listConnections lists the org's and the caller's member connections.
-const myNotionConnections = (did: DidString, org: DidString) =>
-  Effect.gen(function* () {
-    const pear = (yield* Xrpc).asUser(did).atHost;
-    const { connections } = yield* pear.call(
-      network.habitat.credential.listConnections.main,
-      { params: { org } },
-    );
-    return connections.filter(
-      (c) => c.provider === PROVIDER && c.owner === "member",
-    );
   });
 
 export const getNotionConnector = createServerFn({ method: "GET" })
@@ -134,17 +114,10 @@ export const getNotionConnector = createServerFn({ method: "GET" })
       view.connected = yield* reach("reading the connector", () =>
         mod.notionRegistry(env).hasGroup(org),
       );
-      yield* myNotionConnections(did, org).pipe(
+      yield* myConnections(did, org, PROVIDER).pipe(
         Effect.map((mine) => {
-          const c = mine.find((m) => m.status === "active") ?? mine[0];
-          view.myConnection = c
-            ? {
-                id: c.id,
-                account: c.account ?? null,
-                status: c.status,
-                shared: c.shared,
-              }
-            : null;
+          view.myConnection =
+            mine.find((m) => m.status === "active") ?? mine[0] ?? null;
         }),
         Effect.catch((e) =>
           Effect.sync(() => {

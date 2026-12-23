@@ -3,6 +3,7 @@ import { getDriveConnector } from "@/server/fns/driveConnector";
 import { getGitHubConnector } from "@/server/fns/githubConnector";
 import { getGongConnector } from "@/server/fns/gongConnector";
 import { getNotionConnector } from "@/server/fns/notionConnector";
+import { getSalesforceConnector } from "@/server/fns/salesforceConnector";
 import { getSlackConnector } from "@/server/fns/slackConnector";
 import { serverFnQueryOptions } from "./serverFn";
 
@@ -44,3 +45,11 @@ export const gongConnectorQuery = serverFnQueryOptions(getGongConnector, {
 export const notionConnectorQuery = serverFnQueryOptions(getNotionConnector, {
   queryKey: ({ org }) => ["connectors", "notion", org],
 });
+
+// The Salesforce connector in a group, as one member sees it: their own
+// connection, and for who configures connectors also the orgs, objects and
+// members.
+export const salesforceConnectorQuery = serverFnQueryOptions(
+  getSalesforceConnector,
+  { queryKey: ({ org }) => ["connectors", "salesforce", org] },
+);

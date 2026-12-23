@@ -1,26 +1,15 @@
-import {
-  useMutation,
-  useQueryClient,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
+import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { Badge, Button, toast } from "internal/components/ui";
-import { useEffect, useRef } from "react";
+import { ShareConnection } from "@/components/connectors/ShareConnection";
+import { useConnectReturn } from "@/components/connectors/useConnectReturn";
+import type { ConnectReturn } from "@/lib/connectReturn";
 import { notionConnectorQuery } from "@/lib/queries/connectors";
-import { groupQuery } from "@/lib/queries/groups";
 import { membersQuery } from "@/lib/queries/members";
 import {
   setMyNotionShared,
   syncNotionConnector,
   type NotionConnectorView,
 } from "@/server/fns/notionConnector";
-
-// What pear's connection page sends back to the connectors page: the
-// connection it made (connection, provider), or why it couldn't (error).
-export interface ConnectReturn {
-  connection?: string;
-  provider?: string;
-  error?: string;
-}
 
 // The Notion connector. An admin starts it by authorizing the connectors
 // above; it reads with the members' own Notion connections. Every member
@@ -38,35 +27,14 @@ export function NotionConnector({
   onReturnHandled?: () => void;
 }) {
   const { data } = useSuspenseQuery(notionConnectorQuery({ org }));
-  const queryClient = useQueryClient();
-
-  // Back from pear's connection page: say how it went, once, and read the
-  // member's connection again.
-  const handled = useRef(false);
-  useEffect(() => {
-    if (!returned || handled.current) return;
-    const { connection, provider, error } = returned;
-    if (!connection && !error) return;
-    if (provider && provider !== "notion.com" && !error) return;
-    handled.current = true;
-    if (error) {
-      toast.add({
-        type: "error",
-        title: "Couldn't connect Notion",
-        description: error,
-      });
-    } else {
-      toast.add({
-        type: "success",
-        title: "Notion connected",
-        description: "Your Notion connection is ready.",
-      });
-    }
-    void queryClient.invalidateQueries({
-      queryKey: ["connectors", "notion", org],
-    });
-    onReturnHandled?.();
-  }, [returned, org, queryClient, onReturnHandled]);
+  useConnectReturn({
+    org,
+    source: "notion",
+    provider: "notion.com",
+    name: "Notion",
+    returned,
+    onReturnHandled,
+  });
 
   return (
     <section className="flex flex-col gap-6" data-testid="notion-connector">
@@ -99,34 +67,6 @@ export function NotionConnector({
 }
 
 function MyNotion({ org, view }: { org: string; view: NotionConnectorView }) {
-  const queryClient = useQueryClient();
-  const { data: group } = useSuspenseQuery(groupQuery({ org }));
-  const orgName = group.name ?? "the group";
-  const share = useMutation({
-    mutationFn: (shared: boolean) =>
-      setMyNotionShared({
-        data: { org, id: view.myConnection!.id, shared },
-      }),
-    onSuccess: ({ shared }) => {
-      toast.add({
-        type: "success",
-        title: shared ? "Shared" : "Stopped sharing",
-        description: shared
-          ? "The connector reads with your Notion at its next sync."
-          : "The connector no longer reads with your Notion.",
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["connectors", "notion", org],
-      });
-    },
-    onError: (e) =>
-      toast.add({
-        type: "error",
-        title: "Couldn't change sharing",
-        description: e.message,
-      }),
-  });
-
   if (view.myConnectionError) {
     return (
       <p className="text-destructive text-sm" data-testid="notion-my-error">
@@ -178,16 +118,15 @@ function MyNotion({ org, view }: { org: string; view: NotionConnectorView }) {
           </>
         )}
       </dl>
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          data-testid="notion-shared"
-          checked={mine.shared}
-          disabled={share.isPending}
-          onChange={(e) => share.mutate(e.target.checked)}
-        />
-        Share with {orgName}'s connectors
-      </label>
+      <ShareConnection
+        org={org}
+        source="notion"
+        name="Notion"
+        shared={mine.shared}
+        onShare={(shared) =>
+          setMyNotionShared({ data: { org, id: mine.id, shared } })
+        }
+      />
     </div>
   );
 }
