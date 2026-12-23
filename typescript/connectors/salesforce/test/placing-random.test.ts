@@ -555,7 +555,7 @@ class World {
           const name = member.replace("did:plc:", "");
           const reads = !!x && !this.noObject.has(name) && x.readers.has(this.bed.user(name));
           const isOld = reads && String(value.SystemModstamp) < String(x.fields.SystemModstamp);
-          if (isOld || (!reads && listing.ids.has(rkey))) still.add(key);
+          if ((isOld || !reads) && listing.ids.has(rkey)) still.add(key);
         }
       }
     }

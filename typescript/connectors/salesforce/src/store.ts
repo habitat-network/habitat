@@ -823,7 +823,8 @@ export class SalesforceStore {
 
   /**
    * At most `limit` records, but for these, whose copy in the space is current, and those who should
-   * read them there: to find out whether pear takes what it took before.
+   * read them there: to find out whether pear takes what it took before. None that is left out in a
+   * view, as it may fail again.
    */
   current(
     object: string,
@@ -835,7 +836,7 @@ export class SalesforceStore {
     if (!s) return undefined;
     const viewers = this.viewers(object, s.view);
     for (const copies of this.copyLists(object)) {
-      if (!copies.split(",").includes(`${space}`)) continue;
+      if (!copies.split(",").includes(`${space}`) || copies.includes("!")) continue;
       for (const target of this.targetsOf(object, copies)) {
         const readers = bits.and(target, viewers);
         if (readers === "") continue;

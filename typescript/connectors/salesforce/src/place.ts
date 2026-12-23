@@ -164,6 +164,8 @@ class Placement {
   private readonly took = new Map<number, RecordPut>();
   /** By space: whether it took a record that pear is known to take, when nothing else went in. */
   private readonly proven = new Map<number, boolean>();
+  /** In how many spaces the records of another one failed too. */
+  private lentInVain = 0;
   private readonly doubts: Doubt[] = [];
   /** Copies that failed before by themselves, as "<record> <view>". */
   private failedBefore = new Set<string>();
@@ -679,7 +681,8 @@ class Placement {
   /**
    * When all fails that is put in a space: whether it takes what pear took before. That is a record
    * whose copy there is current, put again as it is; or, if nobody reads the space, as it is new or
-   * was never filled, one of another space, which is deleted again. Tried once in a placement.
+   * was never filled, one of another space, which is deleted again. Tried once in a placement,
+   * and with those of another space no more once that failed in a few: pear takes nothing then.
    */
   private async takesKnown(space: Space, from: number[], but: Listed[]): Promise<boolean> {
     const known = this.proven.get(space.id);
@@ -692,7 +695,8 @@ class Placement {
     const others = [...this.spaces.values()].filter((s) => s.view === space.view && s.records > 0);
     const near = [...from, ...sample(others).map((s) => s.id)].filter((id) => id !== space.id);
     const skip = but.map((r) => r.id);
-    for (const id of isRead ? [space.id] : [space.id, ...near]) {
+    const mayLend = !isRead && this.lentInVain < MAX_TRIES;
+    for (const id of mayLend ? [space.id, ...near] : [space.id]) {
       const some = await store.current(object, id, skip, MAX_TRIES);
       if (!some) continue;
       const view = this.views.get(space.view)!;
@@ -707,6 +711,7 @@ class Placement {
       if (isLent) await store.willWrite(object, ids, [space.id]);
       const works = await this.takes(space, ids.map((x) => own.get(x)!.put));
       if (isLent) {
+        if (!works) this.lentInVain++;
         // Until they have left it, the space is for nobody.
         const was = this.blocked.has(space.id);
         this.blocked.add(space.id);

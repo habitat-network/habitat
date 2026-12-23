@@ -1179,8 +1179,15 @@ describe("a space that is to get readers", () => {
       rows: [rec(1)],
       readers: bits.of([0, 1, 2]),
     });
-    store.check(OBJ, ids(1));
+    // One that is left out in some view may fail here too.
+    store.leaveOut(OBJ, ids(1), "less", { [id(1)]: at(1) });
     expect(store.current(OBJ, space, [], 3)).toBeUndefined();
+  });
+
+  it("does not name one that waits to be checked", () => {
+    const { store, space } = there();
+    store.check(OBJ, ids(1));
+    expect(store.current(OBJ, space, ids(2), 3)).toBeUndefined();
   });
 });
 

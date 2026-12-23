@@ -822,6 +822,28 @@ describe("a record that fails by itself", () => {
     await expect(place(bed)).rejects.toThrow("InvalidRequest");
     expect(bed.store.leftOut(OPP).length).toBeLessThan(10);
   });
+
+  it("is looked for with records of other spaces in a few spaces only, where all fail", async () => {
+    quiet();
+    const names = ["anna", "ben", "cat", "dan", "eve"];
+    const bed = new Bed();
+    bed.users(...names);
+    bed.connect(...names);
+    for (let n = 0; n < 3; n++) bed.record(OPP, {}, ...names);
+    await settle(bed);
+    for (let n = 1; n < 31; n++) bed.record(OPP, {}, ...names.filter((_, i) => n & (1 << i)));
+    await bed.listAll(OPP);
+    let puts = 0;
+    bed.before = (what) => {
+      if (what !== "pear.putRecords") return;
+      puts++;
+      throw new PearError(400, "InvalidRequest");
+    };
+    await expect(place(bed)).rejects.toThrow("InvalidRequest");
+    // Two for each of the 30 spaces, and three records of another one in three of them.
+    expect(puts).toBe(69);
+    expect(bed.store.leftOut(OPP)).toEqual([]);
+  });
 });
 
 describe("the trouble of one", () => {
@@ -1290,6 +1312,36 @@ describe("the trouble of one", () => {
     expect(await place(bed, "changed")).toBe(true);
     expect(["anna", "ben"].map((n) => many(bed, n, others))).toEqual([3, 3]);
     expect(bed.copies()).toHaveLength(3);
+  });
+
+  it("is found out though another one that is left out has its copy still", async () => {
+    quiet();
+    const bed = await org(...NAMES);
+    for (const n of ["cat", "dan"]) {
+      for (const field of ["Amount", "Description"]) {
+        bed.sf.hideField(OPP, field, bed.user(n), false);
+      }
+    }
+    const [unread, bad, ...others] = records(bed, 8, "anna", "ben");
+    await settle(bed);
+    bed.sf.hideField(OPP, "Amount", bed.user("anna"));
+    await settle(bed);
+    const run = () =>
+      through(bed, NAMES, (what, ids) =>
+        what === "fetch" && ids.includes(unread!) ? new Error("HTTP 500") : undefined,
+      );
+    refuse(bed, (ids) => ids.includes(bad!));
+    // One cannot be fetched for the space it is to move to.
+    for (const n of ["cat", "dan"]) bed.share(unread!, n);
+    bed.share(unread!, "anna", false);
+    await bed.listAll(OPP);
+    for (let i = 0; i < 4; i++) await round(bed, run());
+    expect(bed.store.leftOut(OPP).map((x) => x.id)).toEqual([unread]);
+    for (const id of others) bed.share(id, "cat");
+    await edit(bed, [bad!]);
+    for (let i = 0; i < 6; i++) await round(bed, run());
+    expect(many(bed, "cat", others)).toBe(6);
+    expect(new Set(bed.store.leftOut(OPP).map((x) => x.id))).toEqual(new Set([unread, bad]));
   });
 
   it("is not a connection's for a fetch that failed long ago", async () => {
