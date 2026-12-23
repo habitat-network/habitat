@@ -169,6 +169,27 @@ describe("spaces", () => {
     expect(store.emptySpaces(10)).toEqual([]);
   });
 
+  it("forget one that is lost, and what its records held", () => {
+    const { store, state } = setup();
+    const add = () => store.addSpaces([{ ...row("stats/1", ["1"]), spec: stats("1") }]);
+    const at = { collection: CALL, id: "a", key: "stats/1" };
+    add();
+    store.willWrite([{ ...at, rkey: "a" }]);
+    store.wrote([{ ...at, hash: "h" }]);
+    applyAll(store);
+    store.lost("stats/1");
+    expect(store.knownSpaces(["stats/1"])).toEqual([]);
+    expect(state.stagedSpaces(["1"])).toEqual([]);
+    expect(store.locations(CALL, ["a"]).map((l) => l.hash)).toEqual([null]);
+    // Made again it is not empty, as the record may be written there next.
+    add();
+    expect(store.emptySpaces(10)).toEqual([]);
+    expect(store.toApply(10)).toEqual(["stats/1"]);
+    store.addSpaces([{ ...row("coverage/1:2"), spec: coverage("2") }]);
+    store.lost("coverage/1:2");
+    expect(store.knownSpaces(["coverage/1:2"])).toEqual([]);
+  });
+
   it("never drops a coverage space", () => {
     const { store } = setup();
     store.addSpaces([{ ...row("coverage/1:2"), spec: coverage("2") }]);

@@ -124,7 +124,8 @@ export class GongStore {
     for (const { key, spec, users, through } of rows) {
       this.sql.exec(
         `INSERT INTO gong_spaces (key, kind, spec, users, through, version, empty)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?,
+           ? <> 'coverage' AND NOT EXISTS (SELECT 1 FROM gong_locations l WHERE l.key = ?))
          ON CONFLICT (key) DO UPDATE SET
            users = excluded.users, through = excluded.through, version = excluded.version`,
         key,
@@ -133,7 +134,8 @@ export class GongStore {
         idList(users),
         idList(through),
         this.nextVersion(),
-        spec.kind === "coverage" ? 0 : 1,
+        spec.kind,
+        key,
       );
       this.state.stageReaders(key, users);
     }
@@ -245,6 +247,16 @@ export class GongStore {
       );
       if (dropped.length > 0) this.state.dropStaged(key);
     }
+  }
+
+  /**
+   * Forgets a space, a coverage space too, that pear turned out not to have: someone else deleted
+   * it, and what was in it. So the next placement makes it again and writes its records again.
+   */
+  lost(key: string): void {
+    this.sql.exec("DELETE FROM gong_spaces WHERE key = ?", key);
+    this.sql.exec("UPDATE gong_locations SET hash = NULL WHERE key = ?", key);
+    this.state.dropStaged(key);
   }
 
   // ---- Where records are --------------------------------------------------
@@ -380,6 +392,7 @@ const METHODS: Record<keyof AsyncGongStore, true> = {
   toApply: true,
   emptySpaces: true,
   dropSpaces: true,
+  lost: true,
   locations: true,
   willWrite: true,
   wrote: true,

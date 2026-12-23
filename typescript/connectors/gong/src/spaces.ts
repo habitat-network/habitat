@@ -1,9 +1,12 @@
 // The connector's spaces: what each is for (Spec), its key, who should read it, and putting records
 // in them. A record is in one space at a time: it leaves the old one before it enters the new, and
-// the store names every space it may be in before pear is asked, so whatever a crash leaves behind
-// is found and cleared the next time the record is placed or removed.
+// the store names every space it may be in before pear is asked, so a copy a crash leaves behind is
+// found and cleared the next time the record is placed or removed. A space is recorded only once
+// pear has made it: a crash in between can leave an empty one, with no readers, that the store does
+// not know of until something is placed there.
 
 import {
+  isSpaceNotFound,
   PUT_BATCH,
   recordKey,
   spaceUri,
@@ -175,6 +178,11 @@ export async function desiredReaders(
 
 /** One RPC takes 32 MiB; a character is at most 3 bytes, so this leaves plenty of room. */
 const MAX_CHARS = 4_000_000;
+/**
+ * Pear refuses a record over 1 MiB of CBOR (internal/spaces/util.go). Its size as JSON, in UTF-8,
+ * is close to that and seldom less.
+ */
+const MAX_RECORD_BYTES = 1_000_000;
 /** Rows, or ids, in one store call. */
 const STORE_BATCH = 500;
 
@@ -232,8 +240,8 @@ interface Write {
   row: Copy & { rkey: string; parent?: string };
   hash: string;
   put: RecordPut;
-  /** The value's length as JSON. */
-  chars: number;
+  /** The value's size as JSON, in UTF-8. */
+  bytes: number;
 }
 
 async function locate(
@@ -308,14 +316,16 @@ async function createMissing(
 /**
  * Puts each record in the space its spec names, and only there. Everything that moves leaves its
  * old space before anything is written, so a call made private closes first. A record given twice
- * is placed as given last. Runs under the tick's lease: two at once could undo each other.
+ * is placed as given last. One too large for pear is not written, and returned: it still leaves a
+ * space it no longer belongs in, but an earlier copy in the right space stays.
+ * Runs under the tick's lease: two at once could undo each other.
  */
 export async function placeAll(
   ctx: GroupContext<"content">,
   store: AsyncGongStore,
   rules: Rules,
   items: Placed[],
-): Promise<void> {
+): Promise<{ tooLarge: { collection: string; id: string }[] }> {
   const nameOf = (r: { collection: string; id: string }) => JSON.stringify([r.collection, r.id]);
   const targets = new Map<string, Placed & { key: string; rkey: string }>();
   for (const item of items) {
@@ -334,29 +344,46 @@ export async function placeAll(
   await deleteCopies(ctx, store, elsewhere);
 
   const writes: Write[] = [];
-  for (const { collection, id, rkey, key, parent, value } of wanted) {
-    const record = withoutNulls(toRecordValue(value)) as Record<string, unknown>;
+  const tooLarge: { collection: string; id: string }[] = [];
+  /** By key, the spaces that hold one of the items, or will. */
+  const specs = new Map<string, Spec>();
+  for (const { collection, id, rkey, key, spec, parent, value } of wanted) {
+    const own = withoutNulls(toRecordValue(value)) as Record<string, unknown>;
+    const record = { ...own, $type: collection };
     const json = JSON.stringify(record);
+    const bytes = new TextEncoder().encode(json).length;
+    const there = inPlace.get(nameOf({ collection, id }));
+    if (bytes > MAX_RECORD_BYTES) {
+      console.warn("gong connector: record too large for pear", { collection, id });
+      tooLarge.push({ collection, id });
+      if (there) specs.set(key, spec);
+      continue;
+    }
+    specs.set(key, spec);
     const hash = await sha256(json);
-    if (inPlace.get(nameOf({ collection, id }))?.hash === hash) continue;
+    if (there?.hash === hash) continue;
     writes.push({
       row: { collection, id, rkey, key, parent },
       hash,
       put: { collection, rkey, value: record },
-      chars: json.length,
+      bytes,
     });
   }
-  const written = new Set(writes.map((w) => w.row.key));
-  const specs = new Map(wanted.filter((t) => written.has(t.key)).map((t) => [t.key, t.spec]));
   await createMissing(ctx, store, rules, [...specs.values()]);
 
   for (const part of batches(writes.map((w) => w.row))) await store.willWrite(part);
   for (const [key, inSpace] of groupBy(writes, (w) => w.row.key)) {
-    for (const part of batches(inSpace, PUT_BATCH, (w) => w.chars)) {
-      await ctx.pear.putRecords(
-        spaceOf(ctx.group, key),
-        part.map((w) => w.put),
-      );
+    for (const part of batches(inSpace, PUT_BATCH, (w) => w.bytes)) {
+      try {
+        await ctx.pear.putRecords(
+          spaceOf(ctx.group, key),
+          part.map((w) => w.put),
+        );
+      } catch (err) {
+        // Deleted by someone else: forgotten, so that a retry makes it again.
+        if (isSpaceNotFound(err)) await store.lost(key);
+        throw err;
+      }
     }
   }
   const wrote = writes.map(({ row: { collection, id, key }, hash }) => {
@@ -365,6 +392,7 @@ export async function placeAll(
   for (const part of batches(wrote)) await store.wrote(part);
 
   await deleteEmptySpaces(ctx, store);
+  return { tooLarge };
 }
 
 /** Deletes records from every space they may be in, and the spaces that leaves empty. */

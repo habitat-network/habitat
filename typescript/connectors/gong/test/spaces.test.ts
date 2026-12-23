@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Did, GroupContext, SpaceUri } from "@habitat-network/connector-sdk";
 import { Harness, memorySql } from "@habitat-network/connector-testkit";
@@ -381,7 +381,94 @@ describe("placeAll", () => {
     const t = setup();
     await t.place(call("c", calls(["r1"]), { id: "c", a: null, b: 0.5, c: [null, { d: null }] }));
     const [record] = t.pear.records(await t.uri(calls(["r1"])), CALL).values();
-    expect(record).toEqual({ id: "c", b: "0.5", c: [{}] });
+    expect(record).toEqual({ id: "c", b: "0.5", c: [{}], $type: CALL });
+  });
+
+  describe("with a record too large for pear", () => {
+    afterEach(() => vi.restoreAllMocks());
+    const [old, next] = [calls(["r1"]), calls(["r1"], true)];
+    const large = (id: string, spec: Spec) => call(id, spec, { id, text: "x".repeat(1_000_000) });
+    const quiet = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    it("writes the rest, and says which it left out", async () => {
+      const warn = quiet();
+      const t = setup();
+      const out = await t.place(large("big", next), call("c", old));
+      expect(out).toEqual({ tooLarge: [{ collection: CALL, id: "big" }] });
+      expect(warn.mock.calls).toEqual([[expect.any(String), { collection: CALL, id: "big" }]]);
+      expect(t.copies("big")).toEqual([]);
+      expect(t.store.locations(CALL, ["big"])).toEqual([]);
+      expect(t.copies("c")).toEqual([await t.uri(old)]);
+      expect(t.pear.spaces.has(await t.uri(next))).toBe(false);
+    });
+
+    it("still takes it out of a space it no longer belongs in", async () => {
+      quiet();
+      const t = setup();
+      await t.place(call("c", old));
+      await t.place(large("c", next));
+      expect(t.copies("c")).toEqual([]);
+      expect(t.store.locations(CALL, ["c"])).toEqual([]);
+      expect(t.pear.spaces.has(await t.uri(old))).toBe(false);
+    });
+
+    it("keeps the copy already in the right space", async () => {
+      quiet();
+      const t = setup();
+      await t.place(call("c", old));
+      await t.place(large("c", old));
+      expect(t.pear.records(await t.uri(old), CALL).get("c")).toEqual({ id: "c", $type: CALL });
+    });
+
+    it("counts bytes, up to exactly a million", async () => {
+      quiet();
+      const t = setup();
+      const empty = JSON.stringify({ text: "", $type: CALL }).length;
+      const fits = "é".repeat((1_000_000 - empty) / 2) + "x".repeat(empty % 2);
+      const out = await t.place(
+        call("fits", old, { text: fits }),
+        call("over", old, { text: `${fits}x` }),
+      );
+      expect(out.tooLarge.map((r) => r.id)).toEqual(["over"]);
+      expect(t.copies("fits")).toHaveLength(1);
+    });
+  });
+
+  it("makes a space someone else deleted again, on the retry", async () => {
+    const t = setup();
+    const spec = calls(["r1"]);
+    const items = [call("a", spec), call("b", spec)];
+    await t.place(...items);
+    await t.apply();
+    const space = await t.uri(spec);
+    await t.pear.deleteSpace(space);
+
+    const changed = [call("a", spec, { id: "a", v: 2 }), items[1]!];
+    await expect(t.place(...changed)).rejects.toThrow("SpaceNotFound");
+    await t.place(...changed);
+    expect(t.store.toApply(10)).toEqual([await spaceKey(spec)]);
+    await t.apply();
+    // b too, though it did not change: it went with the space.
+    expect([...t.pear.records(space, CALL).keys()].sort()).toEqual(["a", "b"]);
+    expect(t.pear.effectiveReaders(space)).toEqual(["all", "m1", "r1", "vp"].map(did));
+    expect(t.h.violations).toEqual([]);
+  });
+
+  it("makes a lost coverage space again, though no call changed", async () => {
+    const t = setup();
+    const spec = calls(["r1"]);
+    await t.place(call("c", spec));
+    await t.apply();
+    const [cover] = coverageOf(spec);
+    await t.pear.deleteSpace(await t.uri(cover!));
+    expect(t.pear.effectiveReaders(await t.uri(spec))).toEqual([]);
+
+    t.store.lost(await spaceKey(cover!));
+    await t.place(call("c", spec));
+    expect(t.store.toApply(10)).toEqual([await spaceKey(cover!)]);
+    await t.apply();
+    expect(t.pear.effectiveReaders(await t.uri(spec))).toEqual(["all", "m1", "r1", "vp"].map(did));
+    expect(t.h.violations).toEqual([]);
   });
 
   it("moves a record whose key changes in the same space", async () => {
@@ -456,7 +543,7 @@ describe("a crash at any call", () => {
     ["another placement", after.map((i) => ({ ...i, spec: calls(["r2"], true) }))],
     ["removal", undefined],
   ];
-  const attempts: [string, (t: ReturnType<typeof setup>) => Promise<void>][] = [
+  const attempts: [string, (t: ReturnType<typeof setup>) => Promise<unknown>][] = [
     ["a placement", (t) => t.place(...after)],
     ["a removal", removed],
   ];
@@ -507,7 +594,15 @@ describe("a crash at any call", () => {
         expect(err.error, failed).toBe("SpaceNotFound");
       });
 
-      t.setHook((_, what) => check(what));
+      const targets = new Map<string, SpaceUri>();
+      for (const item of items ?? []) targets.set(item.id, await t.uri(item.spec));
+      t.setHook((when, what) => {
+        check(what);
+        if (when === "before" && what === "putRecords") {
+          const left = [...targets].filter(([id, uri]) => t.copies(id).some((at) => at !== uri));
+          expect(left, `still elsewhere as writing begins, crashed ${failed}`).toEqual([]);
+        }
+      });
       if (items) await t.place(...items);
       else await removed(t);
       await t.apply();
@@ -516,7 +611,10 @@ describe("a crash at any call", () => {
       for (const item of items ?? []) {
         const uri = await t.uri(item.spec);
         expect(t.copies(item.id), `${item.id}, crashed ${failed}`).toEqual([uri]);
-        expect(t.pear.records(uri, CALL).get(item.id), failed).toEqual(item.value);
+        expect(t.pear.records(uri, CALL).get(item.id), failed).toEqual({
+          ...(item.value as object),
+          $type: CALL,
+        });
         const want = await desiredReaders(rules, item.spec);
         const through = want.through.flatMap((k) =>
           t.pear.effectiveReaders(spaceOf(t.h.group, k)),

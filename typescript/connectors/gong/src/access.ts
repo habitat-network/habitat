@@ -84,7 +84,8 @@ export class Rules {
 
   /** Active users with any profile in the workspace, or in any workspace for null, sorted. */
   withProfile(workspace: string | null): string[] {
-    const listed = workspace === null ? [...this.profiles.values()] : [this.profiles.get(workspace)];
+    const listed =
+      workspace === null ? [...this.profiles.values()] : [this.profiles.get(workspace)];
     const users = new Set(listed.flatMap((profiles) => [...(profiles?.keys() ?? [])]));
     return [...users].filter((user) => this.isActive(user)).sort();
   }
