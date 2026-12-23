@@ -21,7 +21,7 @@ import type { Did, Sql } from "@habitat-network/connector-sdk";
 
 import { bits } from "./bits.ts";
 import type { Question } from "./edits.ts";
-import { hasMore, type Describe, type View } from "./objects.ts";
+import { hasMore, SHOWS_TOO_LITTLE, type Describe, type View } from "./objects.ts";
 import type { Listed } from "./source.ts";
 import type { SalesforceStore } from "./store.ts";
 
@@ -196,8 +196,9 @@ export type Turn =
   | { slot: number; ask: string[] }
   | { slot: number; list: { object: string; after?: string }[] };
 
-/** What the store calls, and nobody else: not reached by RPC. */
+/** What only the store and its other parts call, or tests: not reached by RPC. */
 export type ProgressHooks =
+  | "beginRound"
   | "ended"
   | "viewLost"
   | "viewChanged"
@@ -236,6 +237,7 @@ interface Row {
   completed: number | null;
   counted: number;
   reach: number | null;
+  error: string | null;
 }
 
 type Placing = {
@@ -247,7 +249,7 @@ type Placing = {
 };
 
 const ROW = `object, slot, ask, state, after, moved, restarted, failed, urgent, described, soon,
-  idle, again, gained, alone, completed, counted, reach`;
+  idle, again, gained, alone, completed, counted, reach, error`;
 
 /** Whether someone reads by a listing from before `from`. */
 const isLate = (r: Row, from: number) =>
@@ -519,7 +521,8 @@ export class SalesforceProgress {
 
   /**
    * Everything is described and listed again. A listing that is under way goes on, as its connection
-   * may be one that is told to wait again and again: it would never come to the end.
+   * may be one that is told to wait again and again: it would never come to the end. What failed is
+   * still said to fail until it works: a round takes hours.
    */
   beginRound(): void {
     this.sql.exec(
@@ -530,8 +533,7 @@ export class SalesforceProgress {
     );
     this.sql.exec("UPDATE sf_round SET loads = ?", this.isLoading() ? 1 : 0);
     this.sql.exec(
-      `UPDATE sf_listings SET ask = 1, state = 'list', restarted = 0, failed = 0, again = NULL,
-         error = NULL`,
+      `UPDATE sf_listings SET ask = 1, state = 'list', restarted = 0, failed = 0, again = NULL`,
     );
     this.fill();
   }
@@ -661,9 +663,10 @@ export class SalesforceProgress {
 
   /**
    * What a describe said that the connection sees of the object; null when it is sure that it cannot
-   * use it. One that only gained fields goes on reading what it did until all others who read the
-   * same view were asked: if they gained the same, the view's copies are written again in place.
-   * An answer that is late is ignored (edits.ts): it is asked for again.
+   * use it. With null and the describe Salesforce shows too little of it, which the page tells. One
+   * that only gained fields goes on reading what it did until all others who read the same view were
+   * asked: if they gained the same, the view's copies are written again in place. An answer that is
+   * late is ignored (edits.ts): it is asked for again.
    */
   described(
     slot: number,
@@ -680,9 +683,10 @@ export class SalesforceProgress {
     if (view === null) {
       this.store.setView(slot, object, null);
       // As viewLost wants it asked again.
-      const nothing = "ask = 0, state = 'done', urgent = 0, gained = NULL, alone = 0, error = NULL";
-      return this.update(object, slot, nothing);
+      const nothing = "ask = 0, state = 'done', urgent = 0, gained = NULL, alone = 0, error = ?";
+      return this.update(object, slot, nothing, d ? SHOWS_TOO_LITTLE : null);
     }
+    if (row.error === SHOWS_TOO_LITTLE) this.update(object, slot, "error = NULL");
     const had = this.store.views(object).find((v) => bits.has(v.slots, slot));
     this.update(object, slot, "idle = ?", row.soon && had?.hash === view.hash ? 1 : 0);
     if (row.state !== "list" && had?.hash === view.hash) this.update(object, slot, "urgent = 0");
@@ -835,7 +839,7 @@ export class SalesforceProgress {
     this.update(object, slot, "ask = 1, soon = 1, urgent = MAX(urgent, ?)", FIRST);
   }
 
-  /** What failed last in the round, for the page. */
+  /** What failed when it was last tried, for the page. */
   listingErrors(): { slot: number; object: string; error: string }[] {
     return this.sql.exec(
       "SELECT slot, object, error FROM sf_listings WHERE error IS NOT NULL ORDER BY object, slot",

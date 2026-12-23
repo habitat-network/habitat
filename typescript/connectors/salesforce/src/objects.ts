@@ -156,6 +156,12 @@ const mirrored = (f: DescribeField) =>
   f.type !== "base64" &&
   !PER_USER.has(f.name);
 
+/**
+ * The error of an object that Salesforce described, but of which no view can be made. For the page,
+ * which has words for it.
+ */
+export const SHOWS_TOO_LITTLE = "SHOWS_TOO_LITTLE";
+
 /** What the caller of this describe reads; undefined when it cannot be mirrored for them. */
 export async function viewOf(d: Describe): Promise<View | undefined> {
   const fields = d.fields.filter(mirrored).map((f) => f.name).sort();

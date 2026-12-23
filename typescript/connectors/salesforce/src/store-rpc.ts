@@ -6,8 +6,21 @@ import type { EditsHooks, SalesforceEdits } from "./edits.ts";
 import type { ProgressHooks, SalesforceProgress } from "./progress.ts";
 import type { SalesforceStore } from "./store.ts";
 
-/** What the parts of the store call of each other. */
-type StoreHooks = "edited" | "giveUpOn" | "hasToPlace" | "waiting" | "unasked" | "nextNumber";
+/** What only the parts of the store call of each other, or tests. */
+type StoreHooks =
+  | "edited"
+  | "gains"
+  | "giveUpOn"
+  | "hasToPlace"
+  | "learn"
+  | "nextNumber"
+  | "owedPlacings"
+  | "page"
+  | "renameView"
+  | "syncConnections"
+  | "toCheck"
+  | "unasked"
+  | "waiting";
 
 /** Of the store and its parts, whose names are all different. */
 type StoreMethods = Omit<SalesforceStore, "now" | "progress" | "edits" | "schedule" | StoreHooks> &
@@ -39,7 +52,6 @@ const PROGRESS: Record<Exclude<keyof SalesforceProgress, ProgressHooks>, true> =
   resting: true,
   setOrgName: true,
   orgNames: true,
-  beginRound: true,
   round: true,
   endRound: true,
   roundTook: true,
@@ -72,11 +84,8 @@ const PROGRESS: Record<Exclude<keyof SalesforceProgress, ProgressHooks>, true> =
 const EDITS: Record<Exclude<keyof SalesforceEdits, EditsHooks>, true> = {
   question: true,
   beginPoll: true,
-  lastPoll: true,
   polledAt: true,
-  polledTo: true,
   pollErrors: true,
-  bestSlot: true,
   nextPolls: true,
   polled: true,
   pollFailed: true,
@@ -105,7 +114,6 @@ const ALLOWANCE: Record<Exclude<keyof SalesforceAllowance, AllowanceHooks>, true
   listIsOld: true,
   saveList: true,
   list: true,
-  saveCounts: true,
   counts: true,
 };
 
@@ -120,8 +128,6 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   objects: true,
   setObjects: true,
   choose: true,
-  syncConnections: true,
-  learn: true,
   setError: true,
   failed: true,
   refused: true,
@@ -134,17 +140,13 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   setView: true,
   views: true,
   describe: true,
-  page: true,
   answered: true,
-  gains: true,
-  toCheck: true,
   check: true,
   beginPlacing: true,
   endPlacing: true,
   passed: true,
   beginPass: true,
   endPass: true,
-  owedPlacings: true,
   lots: true,
   inLot: true,
   others: true,
@@ -163,7 +165,6 @@ const METHODS: Record<keyof AsyncSalesforceStore, true> = {
   unusedSchemaSpaces: true,
   addSpace: true,
   setReaders: true,
-  renameView: true,
   beginApply: true,
   applied: true,
   toApply: true,

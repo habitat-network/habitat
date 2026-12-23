@@ -85,14 +85,18 @@ function stateOf(status: SalesforceStatus, now: number): string[] {
   return lines;
 }
 
+// someOf names a few, as there can be hundreds.
+function someOf(names: string[]): string {
+  const some = names.slice(0, 5).join(", ");
+  const more = names.length - 5;
+  return more > 0 ? `${some} and ${more} more` : some;
+}
+
 function errorsOf({ objects }: SalesforceStatus): string[] {
   const failed = objects.filter((o) => o.error);
   if (failed.length === 0) return [];
-  const named = failed.slice(0, 5).map((o) => `${o.label} (${o.error})`);
-  const more = failed.length - named.length;
-  return [
-    `Some objects had errors and are tried again: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`,
-  ];
+  const named = failed.map((o) => `${o.label} (${o.error})`);
+  return [`Some objects had errors and are tried again: ${someOf(named)}.`];
 }
 
 function callsOf({ calls }: SalesforceStatus): string[] {
@@ -108,7 +112,7 @@ function callsOf({ calls }: SalesforceStatus): string[] {
 // ---- Connections ----
 
 type Connection = SalesforceStatus["connections"][number];
-export type ConnectionState = Pick<Connection, "state" | "error">;
+export type ConnectionState = Pick<Connection, "state" | "error" | "failing">;
 
 // A newer connection of the member takes over from one that failed, so it
 // says more; that one is to another org says the least.
@@ -123,7 +127,10 @@ export function ownConnection(
   const mine = connections.filter((c) => c.member === member);
   for (const state of BEST_FIRST) {
     const found = mine.find((c) => c.state === state);
-    if (found) return { state, ...(found.error && { error: found.error }) };
+    if (found) {
+      const { error, failing } = found;
+      return { state, ...(error && { error }), ...(failing && { failing }) };
+    }
   }
   return null;
 }
@@ -142,13 +149,24 @@ export function ownLine(own: ConnectionState, isLoading = false): string {
   if (lacksApi(own)) {
     return "Your Salesforce profile does not allow API access. Ask your Salesforce admin for the “API Enabled” permission.";
   }
+  const fails =
+    own.failing &&
+    `Habitat can't read these with your Salesforce now: ${someOf(own.failing.map((o) => o.label))}.`;
   switch (own.state) {
     case "reading":
+      if (fails) {
+        const others = isLoading
+          ? "Records of the others are still arriving: once they are here, you see those that Salesforce shows you."
+          : "Of the others, you see the records and fields that Salesforce shows you.";
+        return `Habitat reads with your Salesforce. ${fails} ${others}`;
+      }
       return isLoading
         ? "Habitat reads with your Salesforce. Records are still arriving: once they are here, you see those that Salesforce shows you."
         : "Habitat reads with your Salesforce. You see the records and fields that Salesforce shows you.";
     case "waiting":
-      return "Habitat is waiting to read with your Salesforce.";
+      return ["Habitat is waiting to read with your Salesforce.", fails]
+        .filter(Boolean)
+        .join(" ");
     case "otherOrg":
       return "Your Salesforce is a different organization from the one mirrored here, so it is not read.";
     case "failed":
@@ -169,6 +187,21 @@ export function memberLabel(connection: ConnectionState): string {
     case "failed":
       return `Not working${codeOf(connection)}`;
   }
+}
+
+// The connector's own code (SHOWS_TOO_LITTLE in its objects.ts), where the
+// others are Salesforce's. Named here too, as this file goes to the browser.
+const WORDS: Record<string, string> = {
+  SHOWS_TOO_LITTLE:
+    "Salesforce does not show the fields that Habitat needs, such as SystemModstamp",
+};
+
+// failingLine tells an admin which objects can't be read with a member's
+// connection, and why.
+export function failingLine(failing: Connection["failing"]): string | null {
+  if (!failing) return null;
+  const named = failing.map((o) => `${o.label} (${WORDS[o.error] ?? o.error})`);
+  return `Can't be read with it now: ${someOf(named)}.`;
 }
 
 // ---- The choice of org and objects ----

@@ -92,8 +92,8 @@ interface PollTime {
   calls: number;
 }
 
-/** What the store calls, and nobody else: not reached by RPC. */
-export type AllowanceHooks = "restart" | "learnedOrg";
+/** What only the store calls, or tests: not reached by RPC. */
+export type AllowanceHooks = "restart" | "learnedOrg" | "saveCounts";
 
 export class SalesforceAllowance {
   private readonly sql: Sql;

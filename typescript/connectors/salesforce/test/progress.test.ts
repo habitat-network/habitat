@@ -720,7 +720,8 @@ describe("over RPC", () => {
   it("is called like the store, but for what only the store calls", () => {
     const { store } = setup(["a"]);
     expect(callStore(store, "round", [])).toEqual({ startedAt: START, loads: true });
-    for (const name of ["viewLost", "progress", "ended", "restart"]) {
+    const parts = ["beginRound", "lastPoll", "polledTo", "bestSlot", "saveCounts"];
+    for (const name of ["viewLost", "progress", "ended", "restart", ...parts]) {
       expect(() => callStore(store, name, [])).toThrow(TypeError);
     }
   });

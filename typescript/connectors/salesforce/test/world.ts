@@ -17,7 +17,8 @@ import { expect } from "vitest";
 import { ConnectionUnavailable, PearError, type Did } from "@habitat-network/connector-sdk";
 
 import { bits, type Bits } from "../src/bits.ts";
-import { placeObject, placeSchemas } from "../src/index.ts";
+import { placeObject } from "../src/place.ts";
+import { placeSchemas } from "../src/schemas.ts";
 import { Bed, Crash, did } from "./bed.ts";
 
 export const OPP = "Opportunity";

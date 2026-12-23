@@ -537,7 +537,10 @@ function SalesforceMembers({
         >
           {shared.map((m, i) => (
             // A member may have shared several.
-            <li key={`${m.did} ${i}`} className="flex items-center gap-2">
+            <li
+              key={`${m.did} ${i}`}
+              className="flex flex-wrap items-center gap-2"
+            >
               <span className="font-medium">{nameOf(m.did)}</span>
               {m.user && (
                 <span className="text-muted-foreground">({m.user})</span>
@@ -545,6 +548,11 @@ function SalesforceMembers({
               <Badge variant={m.label === "Reading" ? "secondary" : "outline"}>
                 {m.label}
               </Badge>
+              {m.failing && (
+                <span className="text-muted-foreground w-full">
+                  {m.failing}
+                </span>
+              )}
             </li>
           ))}
         </ul>

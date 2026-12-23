@@ -126,8 +126,11 @@ export interface Check extends Question {
   about: { object: string; ids: string[] }[];
 }
 
-/** What the store and its progress call, and nobody else: not reached by RPC. */
+/** What only the store and its other parts call, or tests: not reached by RPC. */
 export type EditsHooks =
+  | "lastPoll"
+  | "polledTo"
+  | "bestSlot"
   | "isLate"
   | "heard"
   | "unpolledFrom"
@@ -451,11 +454,11 @@ export class SalesforceEdits {
   }
 
   /**
-   * What a connection answered to a check: what it sees of the object, null when it is sure that it
-   * cannot use it, and which of the records it can read. Both are of one call, so the answer is for
-   * the view that it has after this. Fields that it gained are left to the next round, which asks
-   * all: that it reads the view it had is right still. But when it gained some in this one, and waits
-   * for the others with that, this is the newer describe and counts instead.
+   * What a connection answered to a check: what it sees of the object, or null and perhaps the
+   * describe (progress.described), and which of the records it can read. Both are of one call, so the
+   * answer is for the view that it has after this. Fields that it gained are left to the next round,
+   * which asks all: that it reads the view it had is right still. But when it gained some in this
+   * one, and waits for the others with that, this is the newer describe and counts instead.
    */
   checked(
     slot: number,
@@ -472,7 +475,7 @@ export class SalesforceEdits {
     if (!had) return;
     store.progress.worked(slot);
     store.worked(slot);
-    if (view === null) return store.progress.described(slot, object, null);
+    if (view === null) return store.progress.described(slot, object, null, d);
     const gained = store.progress.gainedBy(object, slot);
     const isNews = gained
       ? JSON.stringify(view) !== JSON.stringify(gained)
