@@ -16,7 +16,7 @@ import (
 func TestGoogleBeginScopesByOwner(t *testing.T) {
 	p := newProvider(product{
 		id: "x.google.com", name: "X",
-		orgScopes: []string{"org"}, memberScopes: []string{"member"},
+		scopes: []string{"org"}, memberScopes: []string{"member"},
 		hosts: []credentials.HostRule{"x.googleapis.com"},
 	}, Config{})
 	for owner, want := range map[syntax.DID]string{"": "org", "did:plc:alice": "member"} {

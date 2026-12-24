@@ -22,9 +22,9 @@ const redirectURI = "https://pear.example/cb"
 
 func client(t *testing.T) credentials.Client {
 	t.Helper()
-	secret, err := helpers.EncodeClientSecret("cs")
-	require.NoError(t, err)
-	return credentials.Client{ID: "C123", Secret: secret}
+	return credentials.Client{
+		ID: "C123", Secrets: map[string]string{helpers.ClientSecretKey: "cs"},
+	}
 }
 
 // fakeNotion is Notion's token endpoint and users/me. It checks each token

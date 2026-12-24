@@ -292,8 +292,11 @@ func mergeParams(base, over Params) Params {
 }
 
 // connectTarget resolves the provider of in and the client it connects
-// with, recording on in the client's row ID ("" for Habitat's or none).
+// with, recording on in the client's row ID ("" for Habitat's or none). It
+// drops AccountParam from in.Params: only a connector or AfterConnect may
+// report the account, so a caller cannot forge it.
 func (s *Store) connectTarget(ctx context.Context, in *ConnectInput) (Provider, Client, error) {
+	in.Params, _ = splitAccount(in.Params)
 	p, ok := s.reg.Get(in.Provider)
 	if !ok {
 		return Provider{}, Client{}, ErrUnknownProvider

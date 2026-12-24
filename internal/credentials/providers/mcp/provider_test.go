@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/fxamacker/cbor/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
@@ -73,9 +72,7 @@ func setup(
 		Actor:    member,
 	}
 	if client.Secret != "" {
-		secret, err := cbor.Marshal(map[string]string{"client_secret": client.Secret})
-		require.NoError(t, err)
-		ni.Secret = secret
+		ni.Secrets = map[string]string{"client_secret": client.Secret}
 	}
 	if mutate != nil {
 		mutate(&ni)

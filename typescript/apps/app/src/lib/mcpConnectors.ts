@@ -139,6 +139,21 @@ export function mcpServerDisplay(server: {
   return { name: name || server.id, icon: null, connector: null };
 }
 
+// providerConnectionName names the credential connection that disconnecting
+// server removes, or null for a custom server, whose disconnect only drops
+// its own tokens. The server's provider decides this, not its name: a Slack
+// server called "team-chat" still holds the member's Slack connection. A
+// provider with no connector here is named by its ID.
+export function providerConnectionName(server: {
+  provider?: string;
+}): string | null {
+  if (!server.provider) return null;
+  return (
+    MCP_CONNECTORS.find((c) => c.preset === server.provider)?.name ??
+    server.provider
+  );
+}
+
 // sortMcpServers puts servers the member hasn't connected first, keeping the
 // given order otherwise.
 export function sortMcpServers<T extends { connected: boolean }>(

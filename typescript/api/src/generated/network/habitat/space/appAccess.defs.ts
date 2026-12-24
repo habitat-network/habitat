@@ -10,8 +10,13 @@ type $nsid = typeof $nsid;
 
 export { $nsid };
 
-/** Grants an OAuth client (identified by its client_id) access to a space that gates on app identity. Owned by the org repo within the space it governs. The record key is the base64url (no padding) encoding of the client_id; the client identity is recoverable from the key alone, so no fields are required. A space with at least one appAccess record is in allow-list mode: authorizeSpaceSync requires and verifies a client attestation, and the attested client_id must have a matching record. A space with none is open. */
+/** Grants an OAuth client (identified by its client_id) access to a space that gates on app identity. Owned by the org repo within the space it governs. The record key is 'sha256:' followed by the hex SHA-256 of the client_id, so a given client's record is directly addressable, but the client_id is not recoverable from the key: clientId holds it. A space with at least one appAccess record is in allow-list mode: authorizeSpaceSync requires and verifies a client attestation, and the attested client_id must have a matching record. A space with none is open. */
 type Main = { $type: "network.habitat.space.appAccess";
+
+  /**
+   * The OAuth client_id this record grants access to, from which the client's metadata (name, logo, and so on) can be resolved. Absent from records written before the field was added.
+   */
+  "clientId"?:string;
 
   /**
    * Optional human-readable label for this grant, for admin display. Not used for enforcement.
@@ -25,8 +30,8 @@ type Main = { $type: "network.habitat.space.appAccess";
 
 export type { Main };
 
-/** Grants an OAuth client (identified by its client_id) access to a space that gates on app identity. Owned by the org repo within the space it governs. The record key is the base64url (no padding) encoding of the client_id; the client identity is recoverable from the key alone, so no fields are required. A space with at least one appAccess record is in allow-list mode: authorizeSpaceSync requires and verifies a client attestation, and the attested client_id must have a matching record. A space with none is open. */
-const main = /*#__PURE__*/ l.record<"any", Main>("any", $nsid, /*#__PURE__*/ l.object({"note":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":640})),"createdAt":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"})),"scopes":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.string(), ))}));
+/** Grants an OAuth client (identified by its client_id) access to a space that gates on app identity. Owned by the org repo within the space it governs. The record key is 'sha256:' followed by the hex SHA-256 of the client_id, so a given client's record is directly addressable, but the client_id is not recoverable from the key: clientId holds it. A space with at least one appAccess record is in allow-list mode: authorizeSpaceSync requires and verifies a client attestation, and the attested client_id must have a matching record. A space with none is open. */
+const main = /*#__PURE__*/ l.record<"any", Main>("any", $nsid, /*#__PURE__*/ l.object({"clientId":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"note":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":640})),"createdAt":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"datetime"})),"scopes":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.string(), ))}));
 
 export { main };
 

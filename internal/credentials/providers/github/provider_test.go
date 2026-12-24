@@ -36,11 +36,10 @@ func newApp(t *testing.T) testApp {
 	pemKey := pem.EncodeToMemory(&pem.Block{
 		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
 	})
-	secret, err := github.EncodeSecret(github.AppSecret{
+	secret := github.AppSecret{
 		PrivateKey: string(pemKey), WebhookSecret: "whsec", Slug: "acme-habitat",
-	})
-	require.NoError(t, err)
-	return testApp{key: key, client: credentials.Client{ID: "Iv1.abc", Secret: secret}}
+	}
+	return testApp{key: key, client: credentials.Client{ID: "Iv1.abc", Secrets: secret.Secrets()}}
 }
 
 func newProvider(api string) credentials.Provider {
@@ -86,7 +85,7 @@ func TestGitHubProviderFields(t *testing.T) {
 	require.Equal(t, "https://api.githubcopilot.com/mcp/", p.MCPURL)
 	require.Equal(
 		t,
-		[]credentials.Field{{Name: "token", Label: "Personal access token", Secret: true}},
+		[]credentials.Field{{Name: "apiKey", Label: "API key", Secret: true}},
 		p.Form.Fields(),
 	)
 	hosts, err := p.Hosts(nil)
@@ -101,7 +100,7 @@ func TestGitHubProviderMemberTokenIsABearerToken(t *testing.T) {
 	_, _, err := p.Form.Submit(t.Context(), map[string]string{}, credentials.Client{})
 	require.Error(t, err)
 	cred, params, err := p.Form.Submit(
-		t.Context(), map[string]string{"token": "ghp_1"}, credentials.Client{},
+		t.Context(), map[string]string{"apiKey": "ghp_1"}, credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Empty(t, params)

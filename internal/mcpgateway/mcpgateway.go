@@ -138,6 +138,12 @@ var (
 	// ErrProviderServerExists is returned when adding a provider's server to
 	// an org that already has one: an org has at most one per provider.
 	ErrProviderServerExists = errors.New("this org already has this preset's server")
+	// ErrConnectionNameTaken is returned when connecting to a provider's
+	// server while the member has a connection of another provider with the
+	// name the new connection takes, the provider's.
+	ErrConnectionNameTaken = errors.New(
+		"you have another connection named after this preset; rename or remove it",
+	)
 )
 
 // IsConfigError reports whether err is a validation error the caller should
@@ -156,7 +162,8 @@ func IsConfigError(err error) bool {
 		errors.Is(err, ErrUnknownPreset) ||
 		errors.Is(err, ErrPresetNotConfigured) ||
 		errors.Is(err, ErrPresetConflict) ||
-		errors.Is(err, ErrProviderServerExists)
+		errors.Is(err, ErrProviderServerExists) ||
+		errors.Is(err, ErrConnectionNameTaken)
 }
 
 // serverNamePattern restricts MCP server names to a limited, predictable

@@ -16,14 +16,14 @@ import (
 // habitatClients is Habitat's client for the fake provider's app.
 func habitatClients() credentials.Option {
 	return credentials.WithClients(map[credentials.AppID]credentials.Client{
-		"fake": {ID: "habitat", Secret: credentials.ClientSecret("habitat-5ecret")},
+		"fake": {ID: "habitat", Secrets: map[string]string{"client_secret": "habitat-5ecret"}},
 	})
 }
 
 func orgClient(clientID string) credentials.NewClient {
 	return credentials.NewClient{
 		App: "fake", ClientID: clientID,
-		Secret: credentials.ClientSecret("org-5ecret"), Actor: alice,
+		Secrets: map[string]string{"client_secret": "org-5ecret"}, Actor: alice,
 	}
 }
 
@@ -51,7 +51,7 @@ func TestOrgClientBeatsHabitats(t *testing.T) {
 
 	got, conn := begun(t, s, fake, orgFormInput())
 	require.Equal(t, "org", got.Client.ID)
-	require.Equal(t, credentials.ClientSecret("org-5ecret"), got.Client.Secret)
+	require.Equal(t, map[string]string{"client_secret": "org-5ecret"}, got.Client.Secrets)
 	require.Equal(t, oc.ID, conn.Client)
 }
 
@@ -125,7 +125,7 @@ func TestPutClientUpdate(t *testing.T) {
 	require.NoError(t, err)
 
 	rotated := orgClient("org")
-	rotated.Secret = credentials.ClientSecret("rotated")
+	rotated.Secrets = map[string]string{"client_secret": "rotated"}
 	rotated.Config = credentials.Params{"k": "v"}
 	second, err := s.PutClient(t.Context(), orgA, rotated)
 	require.NoError(t, err)
@@ -134,14 +134,14 @@ func TestPutClientUpdate(t *testing.T) {
 	require.Equal(t, "client_update", lastEvent(t, s, orgA).Action)
 	_, src, err := s.LoadSource(t.Context(), orgA, conn.ID)
 	require.NoError(t, err)
-	require.Equal(t, credentials.ClientSecret("rotated"), src.Client.Secret)
+	require.Equal(t, map[string]string{"client_secret": "rotated"}, src.Client.Secrets)
 
 	// An empty secret keeps the stored one.
 	_, err = s.PutClient(t.Context(), orgA, credentials.NewClient{App: "fake", ClientID: "org"})
 	require.NoError(t, err)
 	_, src, err = s.LoadSource(t.Context(), orgA, conn.ID)
 	require.NoError(t, err)
-	require.Equal(t, credentials.ClientSecret("rotated"), src.Client.Secret)
+	require.Equal(t, map[string]string{"client_secret": "rotated"}, src.Client.Secrets)
 
 	_, err = s.PutClient(t.Context(), orgA, orgClient("another"))
 	require.ErrorIs(t, err, credentials.ErrClientInUse)
@@ -189,7 +189,7 @@ func TestListClientsNeverReturnsSecret(t *testing.T) {
 	s, db, _ := newStore(t)
 	secret := "hunter2-5ecret"
 	created, err := s.PutClient(t.Context(), orgA, credentials.NewClient{
-		App: "fake", ClientID: "org", Secret: credentials.ClientSecret(secret),
+		App: "fake", ClientID: "org", Secrets: map[string]string{"client_secret": secret},
 		Config: credentials.Params{"k": "v"}, Actor: alice,
 	})
 	require.NoError(t, err)

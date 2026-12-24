@@ -46,7 +46,7 @@ func connectGitHub(
 		Client:   client,
 		Name:     name,
 		Actor:    admin,
-	}, map[string]string{"token": "ghp_secret"})
+	}, map[string]string{"apiKey": "ghp_secret"})
 	require.NoError(t, err)
 	return conn
 }
@@ -103,7 +103,7 @@ func TestListProviders(t *testing.T) {
 			&authntest.Verifier{Caller: authn.Service{DID: admin}}),
 		handlers_testutil.WithDB(ts.DB), handlers_testutil.WithSpaceStore(ts.SpaceStore),
 		handlers_testutil.WithCredentialClients(map[credentials.AppID]credentials.Client{
-			google.App: {ID: "habitat-google", Secret: credentials.ClientSecret("s")},
+			google.App: {ID: "habitat-google", Secrets: map[string]string{"client_secret": "s"}},
 		}),
 	)
 	code = client.Query(configured.Handler(credhandler.ListProviders), orgQuery(org), &out)
@@ -217,7 +217,7 @@ func TestListClientsNoSecret(t *testing.T) {
 	c, err := ts.Services.Credentials.PutClient(t.Context(), syntax.DID(org), credentials.NewClient{
 		App:      google.App,
 		ClientID: "org-google",
-		Secret:   credentials.ClientSecret(secret),
+		Secrets:  map[string]string{"client_secret": secret},
 		Actor:    admin,
 	})
 	require.NoError(t, err)

@@ -478,3 +478,13 @@ func TestConnectWithFormMemberUsesNoClientBesideRedirect(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, org.Client)
 }
+
+func TestConnectIgnoresCallerAccount(t *testing.T) {
+	s, _, _ := newStore(t)
+	in := formInput()
+	in.Params = credentials.Params{credentials.AccountParam: "forged"}
+	conn, err := s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t"})
+	require.NoError(t, err)
+	require.Empty(t, conn.Account)
+	require.NotContains(t, conn.Params, credentials.AccountParam)
+}

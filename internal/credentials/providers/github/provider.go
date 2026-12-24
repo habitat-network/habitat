@@ -32,7 +32,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/habitat-network/habitat/internal/credentials"
@@ -56,7 +55,7 @@ const (
 	mcpHost        = "api.githubcopilot.com"
 )
 
-// Keys of the app secret's CBOR map.
+// Keys of the app's secrets in credentials.Client.Secrets.
 const (
 	privateKeyKey    = "private_key"
 	webhookSecretKey = "webhook_secret"
@@ -95,22 +94,18 @@ type Config struct {
 	Now func() time.Time
 }
 
-// AppSecret is what a GitHub App's client secret holds.
+// AppSecret is the secrets of a GitHub App's client.
 type AppSecret struct {
 	PrivateKey    string // PEM, signs the app's JWTs
 	WebhookSecret string // signs the app's webhooks
 	Slug          string // names the app's install page
 }
 
-// EncodeSecret builds the client secret blob of a GitHub App.
-func EncodeSecret(s AppSecret) (credentials.ClientSecret, error) {
-	b, err := cbor.Marshal(map[string]string{
+// Secrets is s as credentials.Client.Secrets holds it.
+func (s AppSecret) Secrets() map[string]string {
+	return map[string]string{
 		privateKeyKey: s.PrivateKey, webhookSecretKey: s.WebhookSecret, slugKey: s.Slug,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("github: encode app secret: %w", err)
 	}
-	return b, nil
 }
 
 // New returns the github.com provider.
@@ -202,11 +197,7 @@ func (i installer) Begin(_ context.Context, in credentials.BeginInput) (string, 
 	if in.Member != "" {
 		return "", nil, ErrMemberInstall
 	}
-	secrets, err := secretsOf(in.Client)
-	if err != nil {
-		return "", nil, err
-	}
-	slug := secrets[slugKey]
+	slug := in.Client.Secrets[slugKey]
 	if slug == "" {
 		return "", nil, errors.New("github: the app's client names no slug")
 	}
@@ -329,11 +320,7 @@ func (i installer) appCall(
 
 // appJWT is the app's JWT: issued by its client ID, signed RS256 by its key.
 func (i installer) appJWT(client credentials.Client) (string, error) {
-	secrets, err := secretsOf(client)
-	if err != nil {
-		return "", err
-	}
-	key, err := privateKey(secrets[privateKeyKey])
+	key, err := privateKey(client.Secrets[privateKeyKey])
 	if err != nil {
 		return "", err
 	}
@@ -358,15 +345,4 @@ func privateKey(pemKey string) (*rsa.PrivateKey, error) {
 		return nil, fmt.Errorf("github: read private key: %w", err)
 	}
 	return key, nil
-}
-
-func secretsOf(client credentials.Client) (map[string]string, error) {
-	m := map[string]string{}
-	if len(client.Secret) == 0 {
-		return m, nil
-	}
-	if err := cbor.Unmarshal(client.Secret, &m); err != nil {
-		return nil, fmt.Errorf("github: read app secret: %w", err)
-	}
-	return m, nil
 }

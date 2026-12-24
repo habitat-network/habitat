@@ -206,10 +206,6 @@ func (c connector) exchange(
 	client credentials.Client,
 	body map[string]string,
 ) (tokenResponse, error) {
-	secret, err := helpers.ClientSecret(client)
-	if err != nil {
-		return tokenResponse{}, err
-	}
 	b, err := json.Marshal(body)
 	if err != nil {
 		return tokenResponse{}, fmt.Errorf("notion: encode token request: %w", err)
@@ -220,7 +216,7 @@ func (c connector) exchange(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Notion-Version", APIVersion)
-	req.SetBasicAuth(client.ID, secret)
+	req.SetBasicAuth(client.ID, client.Secrets[helpers.ClientSecretKey])
 	if hc == nil {
 		hc = http.DefaultClient
 	}

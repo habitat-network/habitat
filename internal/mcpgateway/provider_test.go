@@ -173,20 +173,10 @@ func TestDownstreamCarriesConnectionToken(t *testing.T) {
 	require.Equal(t, mcpgateway.AuthTypeToken, added.AuthType)
 	require.Equal(t, ping.URL, added.URL)
 
-	// alice already has a connection named after the provider, of another.
-	_, err = s.creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
-		Org: org, Member: alice, Provider: github.ID, Name: "Fake", Actor: alice,
-	}, map[string]string{"token": "ghp"})
-	require.NoError(t, err)
-
 	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "fake", "secret"))
-	var conn credentials.Connection
-	for _, c := range s.connections(t, alice) {
-		if c.Provider == fakeID {
-			conn = c
-		}
-	}
-	require.Equal(t, "Fake 2", conn.Name)
+	conns := s.connections(t, alice)
+	require.Len(t, conns, 1)
+	require.Equal(t, "Fake", conns[0].Name)
 
 	d, err := s.Downstream(t.Context(), alice, org, "fake")
 	require.NoError(t, err)
@@ -204,10 +194,39 @@ func TestDownstreamCarriesConnectionToken(t *testing.T) {
 
 	// A new token replaces the connection's rather than adding one.
 	require.NoError(t, s.ConnectWithToken(t.Context(), alice, org, "fake", "wrong"))
-	require.Len(t, s.connections(t, alice), 2)
+	require.Len(t, s.connections(t, alice), 1)
 	err = mcpgateway.WithSession(t.Context(), s, alice, added,
 		func(ctx context.Context, session *gomcp.ClientSession) error { return nil })
 	require.Error(t, err, "the ping server refuses the new token")
+}
+
+// A member's connection of another provider, named after the provider,
+// keeps them from connecting to the provider's server: the gateway names a
+// new connection after its provider and adds no suffix.
+func TestProviderConnectNameTaken(t *testing.T) {
+	ping := newPingServer(t)
+	s := newStoreWith(t, setup{
+		providers: []credentials.Provider{fakeProvider(t, ping.URL)},
+		clients:   habitatSlack(t),
+	})
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{Name: "fake", Provider: fakeID})
+	require.NoError(t, err)
+	s.addSlack(t)
+	_, err = s.creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
+		Org: org, Member: alice, Provider: github.ID, Name: "Fake", Actor: alice,
+	}, map[string]string{"apiKey": "ghp"})
+	require.NoError(t, err)
+	_, err = s.creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
+		Org: org, Member: alice, Provider: github.ID, Name: "Slack", Actor: alice,
+	}, map[string]string{"apiKey": "ghp"})
+	require.NoError(t, err)
+
+	err = s.ConnectWithToken(t.Context(), alice, org, "fake", "secret")
+	require.ErrorIs(t, err, mcpgateway.ErrConnectionNameTaken)
+	require.True(t, mcpgateway.IsConfigError(err))
+	_, err = s.StartAuthorization(t.Context(), alice, org, "slack")
+	require.ErrorIs(t, err, mcpgateway.ErrConnectionNameTaken)
+	require.Len(t, s.connections(t, alice), 2)
 }
 
 // Removing a provider's server leaves members' connections, which are their
@@ -294,10 +313,8 @@ func connectionIDs(conns []credentials.Connection) []credentials.ConnectionID {
 // answers ErrPresetNotConfigured when a member signs in.
 func TestStartAuthorizationProviderClientGone(t *testing.T) {
 	s := newStore(t)
-	secret, err := slack.EncodeSecret("slack-secret", "signing-secret")
-	require.NoError(t, err)
 	c, err := s.creds.PutClient(t.Context(), org, credentials.NewClient{
-		App: slack.App, ClientID: "org-slack", Secret: secret, Actor: alice,
+		App: slack.App, ClientID: "org-slack", Secrets: slackSecrets(), Actor: alice,
 	})
 	require.NoError(t, err)
 	s.addSlack(t)

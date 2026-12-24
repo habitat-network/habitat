@@ -28,9 +28,9 @@ func newProvider(host string) credentials.Provider {
 
 func client(t *testing.T) credentials.Client {
 	t.Helper()
-	secret, err := EncodeSecret("cs", "sign")
-	require.NoError(t, err)
-	return credentials.Client{ID: "C123", Secret: secret}
+	return credentials.Client{ID: "C123", Secrets: map[string]string{
+		"client_secret": "cs", SigningSecretKey: "sign",
+	}}
 }
 
 // tokenServer answers path with body, checking the code exchange's form.
@@ -94,6 +94,7 @@ func TestOrgConnectUsesBotFlow(t *testing.T) {
 	q := u.Query()
 	require.Equal(t, "C123", q.Get("client_id"))
 	require.Equal(t, "st", q.Get("state"))
+	require.Equal(t, "code", q.Get("response_type"))
 	require.Equal(t,
 		"channels:read,channels:history,groups:read,groups:history,users:read,users:read.email",
 		q.Get("scope"))
@@ -112,6 +113,7 @@ func TestMemberConnectUsesUserFlow(t *testing.T) {
 
 	require.Equal(t, "/oauth/v2_user/authorize", u.Path)
 	require.Equal(t, strings.Join(MemberScopes, " "), u.Query().Get("scope"))
+	require.Equal(t, "code", u.Query().Get("response_type"))
 	require.Contains(t, MemberScopes, "search:read.public")
 	require.Contains(t, MemberScopes, "files:write")
 	require.Len(t, MemberScopes, 34)
@@ -251,10 +253,9 @@ func TestVerifyWebhook(t *testing.T) {
 	require.ErrorIs(t, p.VerifyWebhook(src, []byte("tampered"), tampered),
 		credentials.ErrInvalidSignature)
 
-	noSigning, err := EncodeSecret("cs", "")
-	require.NoError(t, err)
+	noSigning := credentials.Client{Secrets: map[string]string{"client_secret": "cs"}}
 	require.ErrorIs(t,
-		p.VerifyWebhook(credentials.Source{Client: credentials.Client{Secret: noSigning}},
+		p.VerifyWebhook(credentials.Source{Client: noSigning},
 			body, headers(ts, sign("", ts, body))),
 		credentials.ErrInvalidSignature)
 }
@@ -298,4 +299,21 @@ func TestRegisters(t *testing.T) {
 	require.Nil(t, p.Exporter)
 	_, err := credentials.NewRegistry(p)
 	require.NoError(t, err)
+}
+
+func TestUserFlowAcceptsResponseWithoutOK(t *testing.T) {
+	body := `{"access_token":"xoxp-1","token_type":"Bearer","user_id":"U1",
+	"team":{"id":"T1","name":"Acme"}}`
+	srv := tokenServer(t, "/api/oauth.v2.user.access", body)
+	_, _, params, err := connect(t, srv, "did:plc:member")
+	require.NoError(t, err)
+	require.Equal(t, "Acme", params[credentials.AccountParam])
+}
+
+func TestCompleteRefusesErrorWithoutOK(t *testing.T) {
+	srv := tokenServer(t, "/api/oauth.v2.user.access", `{"error":"invalid_grant"}`)
+	_, _, _, err := connect(t, srv, "did:plc:member")
+	var oe *credentials.OAuth2Error
+	require.ErrorAs(t, err, &oe)
+	require.Equal(t, "invalid_grant", oe.Code)
 }

@@ -218,9 +218,9 @@ type BeginInput struct {
 ```go
 // Client is the credentials of an App at its vendor.
 type Client struct {
-	ID     string
-	Secret ClientSecret // provider-defined and opaque to the store
-	Config Params       // non-secret, provider-defined
+	ID      string
+	Secrets map[string]string // provider-defined keys; sealed by the store
+	Config  Params            // non-secret, provider-defined
 }
 ```
 

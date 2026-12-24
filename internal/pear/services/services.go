@@ -449,10 +449,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// member to still be in the org, which Groups answers. Sources are
 	// public hosts, except for pear's own consumers, which use outbound;
 	// with AllowPrivateNets, apps' requests may reach private hosts too.
-	habitatClients, err := habitatCredentialClients(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("setup credential clients: %w", err)
-	}
 	external := httpx.NewPublicClient()
 	if cfg.AllowPrivateNets {
 		external = outbound
@@ -463,7 +459,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		secretKV,
 		credentialRegistry,
 		credentials.WithMembership(s.Groups),
-		credentials.WithClients(habitatClients),
+		credentials.WithClients(habitatCredentialClients(cfg)),
 		credentials.WithHTTPClients(external, outbound),
 	)
 	if err != nil {
@@ -662,51 +658,38 @@ const fedSearchSnippetLength = 300
 
 // habitatCredentialClients is Habitat's shared OAuth client for each app whose
 // client ID is configured.
-func habitatCredentialClients(cfg Config) (map[credentials.AppID]credentials.Client, error) {
+func habitatCredentialClients(cfg Config) map[credentials.AppID]credentials.Client {
 	clients := map[credentials.AppID]credentials.Client{}
 	if g := cfg.CredentialGoogle; g.ClientID != "" {
-		secret, err := helpers.EncodeClientSecret(g.Secret)
-		if err != nil {
-			return nil, fmt.Errorf("google: %w", err)
-		}
-		clients[google.App] = credentials.Client{ID: g.ClientID, Secret: secret}
+		clients[google.App] = credentials.Client{ID: g.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: g.Secret,
+		}}
 	}
 	if sl := cfg.CredentialSlack; sl.ClientID != "" {
-		secret, err := slack.EncodeSecret(sl.Secret, sl.SigningSecret)
-		if err != nil {
-			return nil, fmt.Errorf("slack: %w", err)
-		}
-		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secret: secret}
+		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: sl.Secret,
+			slack.SigningSecretKey:  sl.SigningSecret,
+		}}
 	}
 	if n := cfg.CredentialNotion; n.ClientID != "" {
-		secret, err := helpers.EncodeClientSecret(n.Secret)
-		if err != nil {
-			return nil, fmt.Errorf("notion: %w", err)
-		}
-		clients[notion.App] = credentials.Client{ID: n.ClientID, Secret: secret}
+		clients[notion.App] = credentials.Client{ID: n.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: n.Secret,
+		}}
 	}
 	if sf := cfg.CredentialSalesforce; sf.ClientID != "" {
-		secret, err := helpers.EncodeClientSecret(sf.Secret)
-		if err != nil {
-			return nil, fmt.Errorf("salesforce: %w", err)
-		}
-		clients[salesforce.App] = credentials.Client{ID: sf.ClientID, Secret: secret}
+		clients[salesforce.App] = credentials.Client{ID: sf.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: sf.Secret,
+		}}
 	}
 	if g := cfg.CredentialGong; g.ClientID != "" {
-		secret, err := helpers.EncodeClientSecret(g.Secret)
-		if err != nil {
-			return nil, fmt.Errorf("gong: %w", err)
-		}
-		clients[gong.App] = credentials.Client{ID: g.ClientID, Secret: secret}
+		clients[gong.App] = credentials.Client{ID: g.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: g.Secret,
+		}}
 	}
 	if gh := cfg.CredentialGitHub; gh.ClientID != "" {
-		secret, err := github.EncodeSecret(github.AppSecret{
+		clients[github.App] = credentials.Client{ID: gh.ClientID, Secrets: github.AppSecret{
 			PrivateKey: gh.PrivateKey, WebhookSecret: gh.WebhookSecret, Slug: gh.Slug,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("github: %w", err)
-		}
-		clients[github.App] = credentials.Client{ID: gh.ClientID, Secret: secret}
+		}.Secrets()}
 	}
-	return clients, nil
+	return clients
 }

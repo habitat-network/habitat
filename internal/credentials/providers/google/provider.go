@@ -64,18 +64,20 @@ var identityScopes = []string{"openid", "email"}
 var authParams = map[string]string{"access_type": "offline", "prompt": "consent"}
 
 // product is one Google product. Its scopes, besides identityScopes, are
-// for an org connection and for a member's.
+// asked for by org and member connections alike, unless memberScopes says
+// what a member's connection asks for instead.
 type product struct {
-	id                      credentials.ProviderID
-	name                    string
-	orgScopes, memberScopes []string
-	hosts                   []credentials.HostRule
-	mcpURL                  string
+	id           credentials.ProviderID
+	name         string
+	scopes       []string
+	memberScopes []string
+	hosts        []credentials.HostRule
+	mcpURL       string
 }
 
 // products are Google's products. Scopes are the ones each product's MCP
-// server documents, which also cover its API; org and member connections
-// ask for the same ones. Hosts are the product's API and MCP hosts.
+// server documents, which also cover its API. Hosts are the product's API
+// and MCP hosts.
 var products = []product{
 	// https://developers.google.com/workspace/drive/api/guides/configure-mcp-server
 	{
@@ -84,7 +86,7 @@ var products = []product{
 		// The org's connection is a connector's: it also reads the
 		// domain's users and its groups' members, from the Directory API,
 		// to map Drive's sharing to members.
-		orgScopes: []string{
+		scopes: []string{
 			"https://www.googleapis.com/auth/drive.readonly",
 			"https://www.googleapis.com/auth/drive.file",
 			"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
@@ -101,7 +103,7 @@ var products = []product{
 	{
 		id:   Calendar,
 		name: "Google Calendar",
-		orgScopes: []string{
+		scopes: []string{
 			"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 			"https://www.googleapis.com/auth/calendar.events.freebusy",
 			"https://www.googleapis.com/auth/calendar.events.readonly",
@@ -116,7 +118,7 @@ var products = []product{
 	{
 		id:   Mail,
 		name: "Gmail",
-		orgScopes: []string{
+		scopes: []string{
 			"https://www.googleapis.com/auth/gmail.readonly",
 			"https://www.googleapis.com/auth/gmail.compose",
 			"https://www.googleapis.com/auth/gmail.modify",
@@ -127,11 +129,11 @@ var products = []product{
 	// https://docs.cloud.google.com/sdk/use-gcloud-mcp: the server's one
 	// scope, and its one host.
 	{
-		id:        Cloud,
-		name:      "Google Cloud",
-		orgScopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
-		hosts:     []credentials.HostRule{"cloudcli.googleapis.com"},
-		mcpURL:    CloudMCPURL,
+		id:     Cloud,
+		name:   "Google Cloud",
+		scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
+		hosts:  []credentials.HostRule{"cloudcli.googleapis.com"},
+		mcpURL: CloudMCPURL,
 	},
 }
 
@@ -169,10 +171,10 @@ func Providers(cfg Config) []credentials.Provider {
 func newProvider(p product, cfg Config) credentials.Provider {
 	member := p.memberScopes
 	if member == nil {
-		member = p.orgScopes
+		member = p.scopes
 	}
 	ep := cfg.endpoints()
-	c := connector{org: oauth(ep, p.orgScopes), member: oauth(ep, member)}
+	c := connector{org: oauth(ep, p.scopes), member: oauth(ep, member)}
 	// Tokens are refreshed, exported and sent the same way whoever owns
 	// them; only Begin differs.
 	tokens := c.org

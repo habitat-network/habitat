@@ -330,15 +330,14 @@ func (s *store) getConnection(
 // connectInput is how did connects to row, replacing their connection to it
 // if they have one. For a custom server, a stale connection in the way is
 // deleted; for a provider's server, a new connection is named after the
-// provider and none of taken (see providerConnectInput).
+// provider (see providerConnectInput).
 func (s *store) connectInput(
 	ctx context.Context,
 	row *serverRow,
 	did syntax.DID,
-	taken []string,
 ) (credentials.ConnectInput, error) {
 	if row.Provider != "" {
-		return s.providerConnectInput(ctx, row, did, taken)
+		return s.providerConnectInput(ctx, row, did)
 	}
 	in := credentials.ConnectInput{
 		Org:      row.OrgDID,
@@ -367,18 +366,15 @@ func (s *store) connectInput(
 	return in, nil
 }
 
-// maxNameSuffix bounds the suffixes providerConnectInput tries.
-const maxNameSuffix = 100
-
 // providerConnectInput is how did connects to row, a provider's server:
 // reconnecting their connection of the provider if they have one, else
-// creating one named after the provider, with a suffix (" 2", " 3") if did
-// has a connection of that name already or it is in taken.
+// creating one named after the provider (its ID if it has no name). A
+// connection of another provider with that name fails with
+// ErrConnectionNameTaken.
 func (s *store) providerConnectInput(
 	ctx context.Context,
 	row *serverRow,
 	did syntax.DID,
-	taken []string,
 ) (credentials.ConnectInput, error) {
 	p, ok := s.reg.Get(row.Provider)
 	if !ok {
@@ -398,23 +394,13 @@ func (s *store) providerConnectInput(
 		in.Reconnect = c.ID
 		return in, nil
 	}
-	used := func(name string) bool {
-		return slices.Contains(taken, name) ||
-			slices.ContainsFunc(
-				conns,
-				func(c credentials.Connection) bool { return c.Name == name },
-			)
+	in.Name = p.Name
+	if in.Name == "" {
+		in.Name = string(p.ID)
 	}
-	base := p.Name
-	if base == "" {
-		base = string(p.ID)
-	}
-	in.Name = base
-	for n := 2; used(in.Name); n++ {
-		if n > maxNameSuffix {
-			return credentials.ConnectInput{}, fmt.Errorf("%w: %q", credentials.ErrNameTaken, base)
-		}
-		in.Name = fmt.Sprintf("%s %d", base, n)
+	taken := func(c credentials.Connection) bool { return c.Name == in.Name }
+	if slices.ContainsFunc(conns, taken) {
+		return credentials.ConnectInput{}, fmt.Errorf("%w: %q", ErrConnectionNameTaken, in.Name)
 	}
 	return in, nil
 }
@@ -444,16 +430,8 @@ func (s *store) providerServer(ctx context.Context, orgID syntax.DID, ns *NewSer
 	default:
 		return fmt.Errorf("mcp preset %q: unknown connect kind %q", ns.Provider, opt.Kind)
 	}
-	var n int64
-	err = s.db.WithContext(ctx).Model(&serverRow{}).
-		Where("org_did = ? AND provider = ?", orgID, p.ID).
-		Count(&n).Error
-	if err != nil {
-		return fmt.Errorf("find mcp preset server: %w", err)
-	}
-	if n > 0 {
-		return fmt.Errorf("%w: %q", ErrProviderServerExists, p.ID)
-	}
+	// A second server of the provider is refused by AddServer's insert,
+	// under the idx_mcp_servers_org_provider index.
 	return nil
 }
 
@@ -478,15 +456,15 @@ func (s *store) putClient(
 	}
 	config := ep.Config()
 	config["url"] = ns.URL
-	secret, err := helpers.EncodeClientSecret(client.Secret)
-	if err != nil {
-		return "", err
+	var secrets map[string]string
+	if client.Secret != "" {
+		secrets = map[string]string{helpers.ClientSecretKey: client.Secret}
 	}
 	oc, err := s.creds.PutClient(ctx, orgID, credentials.NewClient{
 		App:      mcpApp,
 		Name:     string(name),
 		ClientID: client.ID,
-		Secret:   secret,
+		Secrets:  secrets,
 		Config:   config,
 		Actor:    ns.Actor,
 	})
@@ -551,7 +529,7 @@ func (s *store) AddServer(ctx context.Context, orgID syntax.DID, ns NewServer) (
 		}
 	}
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		// Added since the checks above: under this name, or (by the
+		// Taken under this name since the check above, or (by the
 		// idx_mcp_servers_org_provider index) for this provider.
 		if _, getErr := s.getRow(ctx, orgID, name); ns.Provider != "" &&
 			errors.Is(getErr, ErrServerNotFound) {
@@ -709,7 +687,7 @@ func (s *store) StartAuthorization(
 	if row.AuthType == AuthTypeToken {
 		return "", ErrTokenRequired
 	}
-	in, err := s.connectInput(ctx, row, did, nil)
+	in, err := s.connectInput(ctx, row, did)
 	if err != nil {
 		return "", err
 	}
@@ -774,24 +752,19 @@ func (s *store) ConnectWithToken(
 	if err != nil {
 		return err
 	}
-	var taken []string
-	for {
-		in, err := s.connectInput(ctx, row, did, taken)
-		if err != nil {
-			return err
-		}
-		_, err = s.creds.ConnectWithForm(ctx, in, map[string]string{field: token})
-		if row.Provider != "" && in.Reconnect == "" && errors.Is(err, credentials.ErrNameTaken) &&
-			len(taken) < maxNameSuffix {
-			// Taken since it was listed: try the next name.
-			taken = append(taken, in.Name)
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("store mcp token: %w", err)
-		}
-		return nil
+	in, err := s.connectInput(ctx, row, did)
+	if err != nil {
+		return err
 	}
+	_, err = s.creds.ConnectWithForm(ctx, in, map[string]string{field: token})
+	if row.Provider != "" && errors.Is(err, credentials.ErrNameTaken) {
+		// Taken since it was listed.
+		return fmt.Errorf("store mcp token: %w: %q", ErrConnectionNameTaken, in.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("store mcp token: %w", err)
+	}
+	return nil
 }
 
 // tokenField is the form field a token for row goes in: the mcp provider's

@@ -11,6 +11,7 @@ type NetworkHabitatMcpDefsServer struct {
 	Description   string `json:"description,omitempty"`
 	Id            string `json:"id"`
 	Name          string `json:"name"`
+	Provider      string `json:"provider,omitempty"`
 	Url           string `json:"url,omitempty"`
 }
 
