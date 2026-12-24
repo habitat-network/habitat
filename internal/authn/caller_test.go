@@ -15,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/hive"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -1138,6 +1139,54 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 	}
 }
 
+// TestGroupSessionEndsWhenItsAppIsInstalled checks every question a group
+// session answers is refused once its app is installed on the group.
+func TestGroupSessionEndsWhenItsAppIsInstalled(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	const app = "https://app.example.com/client-metadata.json"
+	session := h.access.GroupSession(h.group, admin, fullScopes(h.group))
+	session.ClientID = app
+	other := session
+	other.ClientID = "https://other.example.com/client-metadata.json"
+	reads, err := session.Reads(ctx)
+	require.NoError(t, err)
+	ask := func(by authn.GroupSession) map[string]error {
+		_, err := by.Reads(ctx)
+		answers := map[string]error{
+			"reads":    err,
+			"delegate": by.DelegateRead(ctx, h.docs),
+			"remove":   by.RemoveFromRepo(ctx, h.docs, h.group),
+			"member":   by.GroupMember(ctx, h.group),
+			"method":   by.GroupMethod(ctx, h.group, configureMethod),
+			"mint":     by.MintServiceAuth(ctx, "did:web:service.example", configureMethod),
+		}
+		for _, q := range spaceQuestions(h.group) {
+			answers[q.name] = q.ask(ctx, by, h.docs)
+		}
+		return answers
+	}
+	for question, err := range ask(session) {
+		require.NoError(t, err, question)
+	}
+
+	_, err = h.groups.Install(ctx, atgrp.InstallInput{
+		Group: h.group, ClientID: app, Scopes: []string{"space:com.example.other?action=read"},
+		ApprovedBy: admin, ApprovedAt: time.Now(),
+	})
+	require.NoError(t, err)
+
+	for question, err := range ask(session) {
+		require.ErrorIs(t, err, authn.ErrDenied, question)
+	}
+	left, err := reads.Limit.ReadAccess(ctx, h.docs)
+	require.NoError(t, err)
+	require.Equal(t, scope.ReadNone, left, "a read under way stops too")
+	for question, err := range ask(other) {
+		require.NoError(t, err, question)
+	}
+}
+
 func TestManageOpString(t *testing.T) {
 	names := map[authn.ManageOp]string{
 		authn.ManageCreate: "create", authn.ManageUpdate: "update",
@@ -1183,8 +1232,14 @@ func (failingRules) AllowsMethod(
 	return false, errRulesDown
 }
 
+func (failingRules) ActsForGroup(
+	context.Context, syntax.DID, groupactor.Actor,
+) (bool, error) {
+	return false, errRulesDown
+}
+
 func (failingRules) SessionPermissions(
-	context.Context, syntax.DID, syntax.DID, scope.Set, habitat_syntax.SpaceURI,
+	context.Context, syntax.DID, groupactor.Actor, scope.Set, habitat_syntax.SpaceURI,
 ) (scope.Set, error) {
 	return scope.Set{}, errRulesDown
 }

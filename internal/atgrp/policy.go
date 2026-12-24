@@ -22,8 +22,8 @@ func (s *Store) ValidatePolicyChange(
 	before, after spaces.Policy,
 ) error {
 	group := space.SpaceAuthority()
-	if !actor.Member || actor.group != group || actor.Permissions.IsAll() {
-		return fmt.Errorf("%w: actor is not a member of the space's group", ErrWriteForbidden)
+	if !actor.actsForGroup() || actor.group != group || actor.Permissions.IsAll() {
+		return fmt.Errorf("%w: actor does not act for the space's group", ErrWriteForbidden)
 	}
 	if before.Type != spaces.PolicyAtgrp || after.Type != spaces.PolicyAtgrp {
 		return fmt.Errorf("%w: group policies must remain canonical", ErrWriteForbidden)

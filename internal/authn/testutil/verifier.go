@@ -8,6 +8,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -80,12 +81,28 @@ func (hostGroups) AllowsMethod(context.Context, syntax.DID, syntax.DID, syntax.N
 	return false, nil
 }
 
+// ActsForGroup takes only members: these groups have no apps installed.
+func (g hostGroups) ActsForGroup(
+	ctx context.Context, group syntax.DID, actor groupactor.Actor,
+) (bool, error) {
+	switch actor := actor.(type) {
+	case groupactor.Member:
+		return g.IsMember(ctx, group, actor.DID)
+	default:
+		return false, nil
+	}
+}
+
 // SessionPermissions lets a member's session do whatever its token allows,
 // as if the member's roles granted everything.
 func (g hostGroups) SessionPermissions(
-	ctx context.Context, group, authorizer syntax.DID, token scope.Set, _ habitat_syntax.SpaceURI,
+	ctx context.Context,
+	group syntax.DID,
+	actor groupactor.Actor,
+	token scope.Set,
+	_ habitat_syntax.SpaceURI,
 ) (scope.Set, error) {
-	if member, _ := g.IsMember(ctx, group, authorizer); !member {
+	if acts, _ := g.ActsForGroup(ctx, group, actor); !acts {
 		return scope.Set{}, nil
 	}
 	return token, nil

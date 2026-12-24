@@ -9,6 +9,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -242,13 +243,18 @@ type Groups interface {
 	// AllowsMethod reports whether actor's current roles in group grant the
 	// rpc: permission for method.
 	AllowsMethod(ctx context.Context, group, actor syntax.DID, method syntax.NSID) (bool, error)
-	// SessionPermissions returns the operations both token and the current
-	// roles of authorizer in group permit, counting space's own grants when
-	// it is one of group's. A session whose authorizer is missing, is the
-	// group itself or is no longer a member holds nothing.
+	// ActsForGroup reports whether actor may act for group at all right now:
+	// a current member, not through an app that is or was installed on group,
+	// or an active installation.
+	ActsForGroup(ctx context.Context, group syntax.DID, actor groupactor.Actor) (bool, error)
+	// SessionPermissions returns the operations both token and actor's
+	// current access in group permit, counting a member's grants in space
+	// when it is one of group's. An actor that may not act for group holds
+	// nothing.
 	SessionPermissions(
 		ctx context.Context,
-		group, authorizer syntax.DID,
+		group syntax.DID,
+		actor groupactor.Actor,
 		token scope.Set,
 		space habitat_syntax.SpaceURI,
 	) (scope.Set, error)

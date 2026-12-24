@@ -10,6 +10,7 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -82,7 +83,9 @@ func applyPolicyWrites(
 	t *testing.T, s *Store, actor syntax.DID, token []string, writes ...spaces.Write,
 ) error {
 	t.Helper()
-	_, err := s.ApplyGroupWrites(t.Context(), MembersSpace(testGroup), actor, held(token), writes)
+	_, err := s.ApplyGroupWrites(
+		t.Context(), MembersSpace(testGroup), groupactor.Member{DID: actor}, held(token), writes,
+	)
 	return err
 }
 
@@ -147,7 +150,7 @@ func TestCredentialPolicyDeletedWithRole(t *testing.T) {
 	_, err := s.ApplyGroupWrites(
 		ctx,
 		MembersSpace(testGroup),
-		creator,
+		groupactor.Member{DID: creator},
 		held([]string{memberAdminScope}),
 		[]spaces.Write{{Action: spaces.WriteDelete, Collection: RoleCollection, Rkey: "finance"}},
 	)
@@ -210,7 +213,7 @@ func TestCredentialPolicySessionPermissions(t *testing.T) {
 	token, err := scope.ParseSet([]string{"credential:adp.com"}, testGroup)
 	require.NoError(t, err)
 
-	live, err := s.SessionPermissions(ctx, testGroup, financier, token, "")
+	live, err := s.SessionPermissions(ctx, testGroup, groupactor.Member{DID: financier}, token, "")
 	require.NoError(t, err)
 	require.True(t, live.AllowsCredential("adp.com", "c1", scope.CredentialProxy))
 
@@ -222,7 +225,7 @@ func TestCredentialPolicySessionPermissions(t *testing.T) {
 		}),
 	)
 	require.NoError(t, err)
-	live, err = s.SessionPermissions(ctx, testGroup, financier, token, "")
+	live, err = s.SessionPermissions(ctx, testGroup, groupactor.Member{DID: financier}, token, "")
 	require.NoError(t, err)
 	require.False(t, live.AllowsCredential("adp.com", "c1", scope.CredentialProxy))
 }

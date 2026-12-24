@@ -62,7 +62,7 @@ func guardWrites(
 	if session, isSession := caller.AsGroupSession(); isSession {
 		if groupPolicy && space.SpaceAuthority() == session.Group {
 			results, err = s.Groups.ApplyGroupWrites(
-				ctx, space, session.Authorizer, session.Scopes, writes,
+				ctx, space, session.Actor(), session.Scopes, writes,
 			)
 			if !writeAtgrpError(s, w, r, err) {
 				return nil, false, false
@@ -71,7 +71,7 @@ func guardWrites(
 		}
 		if space.SpaceAuthority() != session.Group {
 			err = s.Groups.AuthorizeSessionWrites(
-				ctx, space, session.Group, session.Authorizer, session.Scopes, writes,
+				ctx, space, session.Group, session.Actor(), session.Scopes, writes,
 			)
 			if !writeAtgrpError(s, w, r, err) {
 				return nil, false, false

@@ -72,7 +72,7 @@ func (p sessionPermit) Allows(
 // held is what the session may do right now, group-wide.
 func (p sessionPermit) held(ctx context.Context) (scope.Set, error) {
 	return p.s.Groups.SessionPermissions(
-		ctx, p.session.Group, p.session.Authorizer, p.session.Scopes, "")
+		ctx, p.session.Group, p.session.Actor(), p.session.Scopes, "")
 }
 
 // orgSession authenticates an app acting as a group through the group's

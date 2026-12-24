@@ -12,6 +12,7 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	habitat_api "github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -36,18 +37,18 @@ type GroupWritePlan struct {
 }
 
 // AuthorizeGroupRecordWrites checks group-authored writes against the issued
-// token ceiling and against one pre-write snapshot of the authorizer's live
-// roles. The caller must authenticate the group and authorizer first.
+// token ceiling and against one pre-write snapshot of the actor's live access.
+// The caller must authenticate the group and actor first.
 func (s *Store) AuthorizeGroupRecordWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	authorizer syntax.DID,
+	actor groupactor.Actor,
 	token scope.Set,
 	writes []spaces.Write,
 ) (GroupWritePlan, error) {
 	var plan GroupWritePlan
 	group := space.SpaceAuthority()
-	if authorizer == "" || authorizer == group {
+	if !namesActor(group, actor) {
 		return plan, fmt.Errorf("%w: missing group session authorizer", ErrWriteForbidden)
 	}
 	policy, err := s.spaces.GetSpacePolicy(ctx, space)
@@ -57,16 +58,16 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	if policy.Type != spaces.PolicyAtgrp {
 		return plan, fmt.Errorf("%w: not a group policy", ErrWriteForbidden)
 	}
-	actor, err := s.LoadAccess(ctx, group, authorizer)
+	access, err := s.LoadActorAccess(ctx, group, actor)
 	if err != nil {
 		return plan, err
 	}
-	if !actor.Member {
-		return plan, fmt.Errorf("%w: authorizer is no longer a member", ErrWriteForbidden)
+	if !access.actsForGroup() {
+		return plan, fmt.Errorf("%w: actor may no longer act for the group", ErrWriteForbidden)
 	}
-	live := actor.SpacePermissions(space, policy)
+	live := access.SpacePermissions(space, policy)
 	check := recordWriteCheck{
-		store: s, group: group, space: space, policy: policy, actor: actor,
+		store: s, group: group, space: space, policy: policy, actor: access,
 		createdRoles: make(map[string]bool),
 		policyWrites: make(map[string]spaces.Write),
 	}
@@ -153,22 +154,22 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	return plan, err
 }
 
-// AuthorizeSessionWrites checks writes a group session makes to the group's
+// AuthorizeSessionWrites checks writes that actor makes to the group's
 // repo in a space of another authority: someone's inbox, where the group
 // writes its invites, or any space on this host or another that lets the
 // group write. Each record must be one that both token and
-// the current roles of authorizer, the member who authorized the session,
-// allow in space; a put, which is not resolved here, must be allowed as a
-// create and as an update. The group's own spaces under a group policy go
+// the actor's live access allow in space; a put, which is not resolved here,
+// must be allowed as a create and as an update. The group's own spaces under a group policy go
 // through [Store.ApplyGroupWrites] instead.
 func (s *Store) AuthorizeSessionWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	group, authorizer syntax.DID,
+	group syntax.DID,
+	actor groupactor.Actor,
 	token scope.Set,
 	writes []spaces.Write,
 ) error {
-	held, err := s.SessionPermissions(ctx, group, authorizer, token, space)
+	held, err := s.SessionPermissions(ctx, group, actor, token, space)
 	if err != nil {
 		return err
 	}

@@ -69,7 +69,7 @@ func deleteSpace(
 		// Only a group session deletes a group's space: any other caller
 		// names no authorizer, which the store refuses.
 		session, _ := caller.AsGroupSession()
-		return s.Groups.DeleteSpaceAs(ctx, uri, session.Authorizer, session.Scopes)
+		return s.Groups.DeleteSpaceAs(ctx, uri, session.Actor(), session.Scopes)
 	}
 	return s.SpaceLifecycle.Delete(ctx, uri)
 }

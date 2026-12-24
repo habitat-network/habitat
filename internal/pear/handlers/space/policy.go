@@ -183,5 +183,5 @@ func setPolicy(
 	// live roles allow it. Any other caller names no authorizer, which the
 	// store refuses.
 	session, _ := caller.AsGroupSession()
-	return s.Groups.UpdateSpacePolicyAs(ctx, uri, session.Authorizer, session.Scopes, policy)
+	return s.Groups.UpdateSpacePolicyAs(ctx, uri, session.Actor(), session.Scopes, policy)
 }

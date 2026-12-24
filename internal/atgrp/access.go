@@ -8,21 +8,29 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	atgrp_policy "github.com/habitat-network/habitat/internal/spacepolicy/atgrp"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
-// Access is the current union of a member's declared roles. Membership does
-// not require confirmation or a nonempty set of roles.
+// Access is the current union of a member's declared roles, or what an app's
+// installation holds. Membership does not require confirmation or a nonempty
+// set of roles.
 type Access struct {
-	Member      bool
-	Roles       []string
-	Permissions scope.Set
-	group       syntax.DID
-	assignable  map[string]bool
+	// Member is false for an installation: it acts for the group, but is not
+	// one of its members.
+	Member       bool
+	Roles        []string
+	Permissions  scope.Set
+	group        syntax.DID
+	assignable   map[string]bool
+	installation bool
 }
+
+// actsForGroup reports whether a is of a member or an active installation.
+func (a Access) actsForGroup() bool { return a.Member || a.installation }
 
 var _ atgrp_policy.Roles = (*Store)(nil)
 
@@ -62,6 +70,71 @@ func (s *Store) LoadAccess(ctx context.Context, group, actor syntax.DID) (Access
 		return Access{}, err
 	}
 	return s.loadRoles(ctx, group, membership.Roles)
+}
+
+// LoadActorAccess is what actor may do in group right now. An installation
+// holds its record's scopes while the record is active and has its ID. A
+// member acting through an app holds nothing once the app has an installation
+// record on group, in any status: the app must act as its installation.
+func (s *Store) LoadActorAccess(
+	ctx context.Context, group syntax.DID, actor groupactor.Actor,
+) (Access, error) {
+	if !namesActor(group, actor) {
+		return Access{}, nil
+	}
+	switch actor := actor.(type) {
+	case groupactor.Installation:
+		app, err := s.InstalledApp(ctx, group, actor.ClientID)
+		if errors.Is(err, ErrNotInstalled) {
+			return Access{}, nil
+		}
+		if err != nil {
+			return Access{}, err
+		}
+		if app.ID != actor.ID || app.Status != InstallationActive {
+			return Access{}, nil
+		}
+		return Access{
+			installation: true, group: group,
+			Permissions: installationPermissions(group, app.Scopes),
+		}, nil
+	case groupactor.Member:
+		if actor.ClientID != "" {
+			_, err := s.InstalledApp(ctx, group, actor.ClientID)
+			if err == nil {
+				return Access{}, nil
+			}
+			if !errors.Is(err, ErrNotInstalled) {
+				return Access{}, err
+			}
+		}
+		return s.LoadAccess(ctx, group, actor.DID)
+	}
+	return Access{}, nil
+}
+
+// ActsForGroup reports whether actor may act for group at all right now,
+// whatever it is allowed to do.
+func (s *Store) ActsForGroup(
+	ctx context.Context, group syntax.DID, actor groupactor.Actor,
+) (bool, error) {
+	access, err := s.LoadActorAccess(ctx, group, actor)
+	if err != nil {
+		return false, err
+	}
+	return access.actsForGroup(), nil
+}
+
+// namesActor reports whether actor names an installation, or a member other
+// than the group account, which never authorizes its own sessions.
+func namesActor(group syntax.DID, actor groupactor.Actor) bool {
+	switch actor := actor.(type) {
+	case groupactor.Installation:
+		return true
+	case groupactor.Member:
+		return actor.DID != "" && actor.DID != group
+	}
+	return false
 }
 
 func (s *Store) loadRoles(ctx context.Context, group syntax.DID, ids []string) (Access, error) {
@@ -312,33 +385,31 @@ func dedupe(scopes []string) []string {
 	return out
 }
 
-// SessionPermissions returns what a group session may do right now: the
-// operations both its token and the current roles of authorizer, the member
-// who authorized it, permit. For one of group's own spaces under a group
-// policy, the roles include that policy's grants in space; pass an empty
-// space for what holds group-wide.
+// SessionPermissions returns what actor may do for group right now: the
+// operations both its token and its own access ([Store.LoadActorAccess])
+// permit. For one of group's own spaces under a group policy, a member's
+// roles include that policy's grants in space; pass an empty space for what
+// holds group-wide.
 //
-// A session without an authorizer, authorized by the group account itself, or
-// whose authorizer is no longer a member holds nothing. Record-level rules
+// An actor that is missing or the group account itself, a member who has left
+// and an installation that is not active hold nothing. Record-level rules
 // that need the write itself (last admin, role in use, a put resolving to a
 // create) stay with [Store.ApplyGroupWrites].
 func (s *Store) SessionPermissions(
 	ctx context.Context,
-	group, authorizer syntax.DID,
+	group syntax.DID,
+	actor groupactor.Actor,
 	token scope.Set,
 	space habitat_syntax.SpaceURI,
 ) (scope.Set, error) {
-	if authorizer == "" || authorizer == group {
-		return scope.Set{}, nil
-	}
-	actor, err := s.LoadAccess(ctx, group, authorizer)
+	access, err := s.LoadActorAccess(ctx, group, actor)
 	if err != nil {
-		return scope.Set{}, fmt.Errorf("load authorizer access: %w", err)
+		return scope.Set{}, fmt.Errorf("load actor access: %w", err)
 	}
-	if !actor.Member {
+	if !access.actsForGroup() {
 		return scope.Set{}, nil
 	}
-	live := actor.Permissions
+	live := access.Permissions
 	if space != "" && space.SpaceAuthority() == group {
 		policy, err := s.spaces.GetSpacePolicy(ctx, space)
 		switch {
@@ -347,7 +418,7 @@ func (s *Store) SessionPermissions(
 		case err != nil:
 			return scope.Set{}, fmt.Errorf("get space policy: %w", err)
 		default:
-			live = actor.SpacePermissions(space, policy)
+			live = access.SpacePermissions(space, policy)
 		}
 	}
 	return scope.NewSet(scope.Intersect(token.Scopes(), live.Scopes())...), nil

@@ -97,7 +97,7 @@ func CreateSpace(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		// no members space.
 		session, _ := caller.AsGroupSession()
 		uri, err = s.Groups.CreateSpaceAs(
-			ctx, subject, session.Authorizer, session.Scopes, spaceType, skey, policy,
+			ctx, subject, session.Actor(), session.Scopes, spaceType, skey, policy,
 		)
 		if errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteInvalidRequest(ctx, w, "the caller is not a group", err)

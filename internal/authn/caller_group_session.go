@@ -7,6 +7,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -42,6 +43,12 @@ func (c GroupSession) Subject() (syntax.DID, bool) { return c.Group, c.Group != 
 // AsGroupSession implements [Caller].
 func (c GroupSession) AsGroupSession() (GroupSession, bool) { return c, true }
 
+// Actor is who the session acts for its group as: its authorizer, through
+// its app. A session that names no authorizer may do nothing.
+func (c GroupSession) Actor() groupactor.Actor {
+	return groupactor.Member{DID: c.Authorizer, ClientID: groupactor.ClientID(c.ClientID)}
+}
+
 func (c GroupSession) bind(access *Access) Caller {
 	c.access = access
 	return c
@@ -53,7 +60,7 @@ func (c GroupSession) spanAttributes() []attribute.KeyValue {
 
 // permissions returns what the session may do right now in space: what both
 // its token and its authorizer's current roles permit, which is nothing once
-// the authorizer has left the group.
+// the authorizer has left the group or the app is installed on it.
 func (c GroupSession) permissions(
 	ctx context.Context,
 	access *Access,
@@ -62,11 +69,25 @@ func (c GroupSession) permissions(
 	if c.Group == "" || c.Authorizer == "" || c.Authorizer == c.Group {
 		return scope.Set{}, c.refused(space, "the group session names no member who authorized it")
 	}
-	held, err := access.groups.SessionPermissions(ctx, c.Group, c.Authorizer, c.Scopes, space)
+	held, err := access.groups.SessionPermissions(ctx, c.Group, c.Actor(), c.Scopes, space)
 	if err != nil {
 		return scope.Set{}, fmt.Errorf("load group session permissions: %w", err)
 	}
 	return held, nil
+}
+
+// actsForGroup denies a session whose authorizer is not a current member of
+// its group, or whose app has an installation there.
+func (c GroupSession) actsForGroup(ctx context.Context, access *Access) error {
+	ok, err := access.groups.ActsForGroup(ctx, c.Group, c.Actor())
+	if err != nil {
+		return fmt.Errorf("check group session actor: %w", err)
+	}
+	if !ok {
+		return denied(
+			"%q is not a member of the group, or acts through an app installed on it", c.Authorizer)
+	}
+	return nil
 }
 
 // refused is a denial that comes from the session's token and authorizer
@@ -125,7 +146,7 @@ func (c GroupSession) DelegateRead(ctx context.Context, space habitat_syntax.Spa
 // Reads implements [Caller]. The session reads the spaces its group may
 // read, each only as far as its token and its authorizer's current roles
 // both allow, asked again as the read goes. It is refused outright once the
-// authorizer is no longer a member.
+// authorizer is no longer a member or the app is installed on the group.
 func (c GroupSession) Reads(ctx context.Context) (ReadGrant, error) {
 	access, err := c.access.ready()
 	if err != nil {
@@ -134,7 +155,7 @@ func (c GroupSession) Reads(ctx context.Context) (ReadGrant, error) {
 	if c.Group == "" {
 		return ReadGrant{}, denied("the group session names no group")
 	}
-	if err := access.member(ctx, c.Group, c.Authorizer); err != nil {
+	if err := c.actsForGroup(ctx, access); err != nil {
 		return ReadGrant{}, err
 	}
 	return ReadGrant{Reader: c.Group, Limit: groupSessionLimit{session: c, access: access}}, nil
@@ -274,7 +295,7 @@ func (c GroupSession) HoldAccess(
 }
 
 // GroupMember implements [Caller]. The session acts for a member of its own
-// group only, while its authorizer remains one.
+// group only, while its authorizer remains one and its app is not installed.
 func (c GroupSession) GroupMember(ctx context.Context, group syntax.DID) error {
 	access, err := c.access.ready()
 	if err != nil {
@@ -283,7 +304,7 @@ func (c GroupSession) GroupMember(ctx context.Context, group syntax.DID) error {
 	if c.Group == "" || group != c.Group {
 		return denied("a group session acts only for its own group")
 	}
-	return access.member(ctx, c.Group, c.Authorizer)
+	return c.actsForGroup(ctx, access)
 }
 
 // GroupMethod implements [Caller].

@@ -8,20 +8,21 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
 // ApplyGroupWrites applies writes to the group's own repo in space on behalf
-// of authorizer, the member who authorized the group session whose token
-// is token. Every write is checked against the token and the member's
-// live roles, and the result is validated and its writers reconciled in the
-// same transaction, so a failed check leaves nothing behind.
+// of actor, whose token grants token. Every write is checked against the
+// token and the actor's live access, and the result is validated and its
+// writers reconciled in the same transaction, so a failed check leaves nothing
+// behind.
 func (s *Store) ApplyGroupWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
-	authorizer syntax.DID,
+	actor groupactor.Actor,
 	token scope.Set,
 	writes []spaces.Write,
 ) (results []spaces.WriteResult, err error) {
@@ -35,7 +36,7 @@ func (s *Store) ApplyGroupWrites(
 		if err != nil {
 			return err
 		}
-		plan, err := tx2.AuthorizeGroupRecordWrites(ctx, space, authorizer, token, writes)
+		plan, err := tx2.AuthorizeGroupRecordWrites(ctx, space, actor, token, writes)
 		if err != nil {
 			return err
 		}
@@ -79,20 +80,19 @@ func (s *Store) ApplyGroupWrites(
 	return results, nil
 }
 
-// UpdateSpacePolicyAs replaces a group space's policy on behalf of authorizer,
-// the member who authorized the group session, whose token grants token. The
-// member must hold manage=update for the space in the token and in their live
-// roles, and can't grant more than they hold. The members space keeps a way to
-// administer the group.
+// UpdateSpacePolicyAs replaces a group space's policy on behalf of actor,
+// whose token grants token. The actor must hold manage=update for the space in
+// the token and in its live access, and can't grant more than it holds. The
+// members space keeps a way to administer the group.
 func (s *Store) UpdateSpacePolicyAs(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
-	authorizer syntax.DID,
+	actor groupactor.Actor,
 	token scope.Set,
 	policy spaces.Policy,
 ) error {
 	group := uri.SpaceAuthority()
-	if authorizer == "" || authorizer == group {
+	if !namesActor(group, actor) {
 		return fmt.Errorf("%w: missing group session authorizer", ErrWriteForbidden)
 	}
 	if uri == MembersSpace(group) && !membersPolicyFixed(policy) {
@@ -104,15 +104,15 @@ func (s *Store) UpdateSpacePolicyAs(
 		if err != nil {
 			return err
 		}
-		actor, err := tx2.LoadAccess(ctx, group, authorizer)
+		access, err := tx2.LoadActorAccess(ctx, group, actor)
 		if err != nil {
 			return err
 		}
-		if !actor.SpacePermissions(uri, before).AllowsManage(uri, scope.ActionUpdate) ||
+		if !access.SpacePermissions(uri, before).AllowsManage(uri, scope.ActionUpdate) ||
 			!token.AllowsManage(uri, scope.ActionUpdate) {
 			return fmt.Errorf("%w: insufficient scope to update the space", ErrWriteForbidden)
 		}
-		if err := tx2.ValidatePolicyChange(ctx, uri, actor, before, policy); err != nil {
+		if err := tx2.ValidatePolicyChange(ctx, uri, access, before, policy); err != nil {
 			return err
 		}
 		if err := tx2.applySpacePolicy(ctx, uri, policy); err != nil {
@@ -136,13 +136,14 @@ func (s *Store) UpdateSpacePolicyAs(
 }
 
 // CreateSpaceAs creates a modality space in group, as [Store.CreateSpace]
-// does, on behalf of authorizer, the member who authorized the group session,
-// whose token grants token. The member must hold manage=create for the space
-// in the token and in their live roles. Without skey, the space key isn't
-// known until the space is made, so only a grant for any key allows it.
+// does, on behalf of actor, whose token grants token. The actor must hold
+// manage=create for the space in the token and in its live access. Without
+// skey, the space key isn't known until the space is made, so only a grant for
+// any key allows it.
 func (s *Store) CreateSpaceAs(
 	ctx context.Context,
-	group, authorizer syntax.DID,
+	group syntax.DID,
+	actor groupactor.Actor,
 	token scope.Set,
 	spaceType syntax.NSID,
 	skey habitat_syntax.SpaceKey,
@@ -158,18 +159,18 @@ func (s *Store) CreateSpaceAs(
 	// WithGroupTx answers ErrSpaceNotFound first for a caller that isn't a
 	// group.
 	err = s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
-		if authorizer == "" || authorizer == group {
+		if !namesActor(group, actor) {
 			return fmt.Errorf("%w: missing group session authorizer", ErrWriteForbidden)
 		}
 		if !token.AllowsManage(asked, scope.ActionCreate) {
 			return fmt.Errorf("%w: insufficient scope to create the space", ErrWriteForbidden)
 		}
 		tx2 := s.WithTx(tx)
-		actor, err := tx2.LoadAccess(ctx, group, authorizer)
+		access, err := tx2.LoadActorAccess(ctx, group, actor)
 		if err != nil {
 			return err
 		}
-		if !actor.Member || !actor.Permissions.AllowsManage(asked, scope.ActionCreate) {
+		if !access.actsForGroup() || !access.Permissions.AllowsManage(asked, scope.ActionCreate) {
 			return fmt.Errorf("%w: authorizer may not create the space", ErrWriteForbidden)
 		}
 		uri, err = tx2.createSpace(ctx, group, spaceType, skey, policy)
@@ -182,20 +183,20 @@ func (s *Store) CreateSpaceAs(
 }
 
 // DeleteSpaceAs deletes a group's modality space, as [Store.DeleteSpace]
-// does, on behalf of authorizer, the member who authorized the group session,
-// whose token grants token. The member must hold manage=delete for the space
-// in the token and in their live roles or the space's policy.
+// does, on behalf of actor, whose token grants token. The actor must hold
+// manage=delete for the space in the token, and in its live access or, for a
+// member, the space's policy.
 func (s *Store) DeleteSpaceAs(
 	ctx context.Context,
 	uri habitat_syntax.SpaceURI,
-	authorizer syntax.DID,
+	actor groupactor.Actor,
 	token scope.Set,
 ) error {
 	if habitat_syntax.IsAtgrpConfigurationSpaceType(uri.SpaceType()) {
 		return spaces.ErrReservedSpace
 	}
 	group := uri.SpaceAuthority()
-	if authorizer == "" || authorizer == group {
+	if !namesActor(group, actor) {
 		return fmt.Errorf("%w: missing group session authorizer", ErrWriteForbidden)
 	}
 	if !token.AllowsManage(uri, scope.ActionDelete) {
@@ -207,12 +208,12 @@ func (s *Store) DeleteSpaceAs(
 		if err != nil {
 			return err
 		}
-		actor, err := tx2.LoadAccess(ctx, group, authorizer)
+		access, err := tx2.LoadActorAccess(ctx, group, actor)
 		if err != nil {
 			return err
 		}
-		if !actor.Member ||
-			!actor.SpacePermissions(uri, policy).AllowsManage(uri, scope.ActionDelete) {
+		if !access.actsForGroup() ||
+			!access.SpacePermissions(uri, policy).AllowsManage(uri, scope.ActionDelete) {
 			return fmt.Errorf("%w: authorizer may not delete the space", ErrWriteForbidden)
 		}
 		return tx2.deleteSpace(ctx, uri)

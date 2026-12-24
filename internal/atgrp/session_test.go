@@ -6,6 +6,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -34,7 +35,9 @@ func TestSessionPermissionsAreTokenAndLiveRolesTogether(t *testing.T) {
 	)
 	held := func(authorizer syntax.DID, tok scope.Set, space habitat_syntax.SpaceURI) scope.Set {
 		t.Helper()
-		got, err := s.SessionPermissions(ctx, testGroup, authorizer, tok, space)
+		got, err := s.SessionPermissions(
+			ctx, testGroup, groupactor.Member{DID: authorizer}, tok, space,
+		)
 		require.NoError(t, err)
 		return got
 	}

@@ -12,6 +12,7 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -35,7 +36,7 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 	)
 	// The group's admin writes the policy as a record, through the group.
 	_, err = groups.ApplyGroupWrites(
-		ctx, atgrp.MembersSpace(org), "did:plc:someone-else",
+		ctx, atgrp.MembersSpace(org), groupactor.Member{DID: "did:plc:someone-else"},
 		scope.Granted([]string{
 			"space:org.atgrp.members?skey=self&collection=network.habitat.credential.rolePolicy",
 		}, org),
@@ -70,7 +71,7 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 
 	token, err := scope.ParseSet(got, org)
 	require.NoError(t, err)
-	live, err := groups.SessionPermissions(ctx, org, testCreator, token, "")
+	live, err := groups.SessionPermissions(ctx, org, groupactor.Member{DID: testCreator}, token, "")
 	require.NoError(t, err)
 	require.True(t, live.AllowsCredential("openai.com", c1, scope.CredentialProxy))
 	require.False(t, live.AllowsCredential("openai.com", c2, scope.CredentialProxy),
@@ -86,7 +87,7 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 		}),
 	)
 	require.NoError(t, err)
-	live, err = groups.SessionPermissions(ctx, org, testCreator, token, "")
+	live, err = groups.SessionPermissions(ctx, org, groupactor.Member{DID: testCreator}, token, "")
 	require.NoError(t, err)
 	require.False(t, live.AllowsCredential("openai.com", c1, scope.CredentialProxy))
 }
