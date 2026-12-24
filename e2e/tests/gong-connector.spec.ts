@@ -47,16 +47,6 @@ function callsKey(workspace: string, isPrivate: boolean, people: string[]) {
     .slice(0, 32);
 }
 
-// expectInvite waits for an invite to show on the member's join page: the
-// group's host tells the member's PDS in the background.
-async function expectInvite(page: Page, name: string) {
-  await page.goto(`${CHALK_ORIGIN}/organizations`);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 45_000, intervals: [3_000] });
-}
-
 test("an admin connects Gong and each member reads the calls they could open there", async ({
   accounts,
   createOrg,
@@ -146,8 +136,7 @@ test("an admin connects Gong and each member reads the calls they could open the
     for (const member of [dave, erin]) {
       await olive.app.openGroup(org.did, "members");
       await olive.app.invite(member.account.handle);
-      await expectInvite(member.page, org.name);
-      await member.page.getByRole("button", { name: "Accept" }).click();
+      await member.app.acceptInvite(org.name);
       await member.page.waitForURL(/\/g\/[^/]+\/?$/);
     }
   });

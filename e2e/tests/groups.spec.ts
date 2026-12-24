@@ -53,18 +53,6 @@ async function download(page: Page, href: string) {
   }, href);
 }
 
-// expectInvite waits for an invite to group to show on the member's join
-// page. The group's host tells the member's PDS of the invite in the
-// background (pear's repoupdate sender, every 10s), so the page is reloaded
-// until it is there.
-async function expectInvite(page: Page, name: string) {
-  await page.goto(`${CHALK_ORIGIN}/organizations`);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 45_000, intervals: [3_000] });
-}
-
 async function upload(page: Page, f: { name: string; body: string }) {
   const uploaded = page.waitForResponse(
     (res) =>
@@ -131,8 +119,7 @@ test("erin sees the invite and accepts it", async ({ accounts }) => {
   const dave = await accounts.as("dave");
   // erin has no group yet.
   const erin = await accounts.as("erin");
-  await expectInvite(erin.page, group.name);
-  await erin.page.getByRole("button", { name: "Accept" }).click();
+  await erin.app.acceptInvite(group.name);
   await erin.page.waitForURL(/\/g\/[^/]+\/?$/);
   expect(erin.app.groupDid()).toBe(group.did);
   await erin.app.expectClean();
@@ -351,8 +338,7 @@ test("erin, an admin, invites frank, who joins and leaves", async ({
   await erin.app.openGroup(group.did, "members");
   await erin.app.invite(PDS_ACCOUNTS.frank.handle);
 
-  await expectInvite(frank.page, group.name);
-  await frank.page.getByRole("button", { name: "Accept" }).click();
+  await frank.app.acceptInvite(group.name);
   await frank.page.waitForURL(/\/g\/[^/]+\/?$/);
   await frank.app.openGroup(group.did, "files");
   await expect(frank.page.getByRole("link", { name: file.name })).toBeVisible({

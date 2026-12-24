@@ -67,16 +67,6 @@ async function readableSpaces({ account }: Actor): Promise<string[]> {
   return spaces.map((uri) => uri.split("/").at(-1)!);
 }
 
-// expectInvite waits for an invite to show on the member's join page: the
-// group's host tells the member's PDS in the background.
-async function expectInvite(page: Page, name: string) {
-  await page.goto(`${CHALK_ORIGIN}/organizations`);
-  await expect(async () => {
-    await page.reload();
-    await expect(page.getByText(name)).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 45_000, intervals: [3_000] });
-}
-
 test("members connect their own Salesforce and each reads the records and fields it shows them", async ({
   accounts,
   createOrg,
@@ -283,8 +273,7 @@ test("members connect their own Salesforce and each reads the records and fields
   await test.step("olive invites dave, who joins", async () => {
     await olive.app.openGroup(org.did, "members");
     await olive.app.invite(dave.account.handle);
-    await expectInvite(dave.page, org.name);
-    await dave.page.getByRole("button", { name: "Accept" }).click();
+    await dave.app.acceptInvite(org.name);
     await dave.page.waitForURL(/\/g\/[^/]+\/?$/);
   });
 
