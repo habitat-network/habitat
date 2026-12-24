@@ -231,3 +231,95 @@ func TestInstallationIsNotToldWhoHoldsARole(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body)
 	require.Contains(t, w.Body.String(), org)
 }
+
+// A relation outlives the approval it was made under, so what an app may be
+// told is asked again of every space the answer comes from.
+func TestInstallationIsNotToldReadersThroughSpacesItLost(t *testing.T) {
+	ctx := t.Context()
+	caller := &authntest.Verifier{}
+	ts := handlers_testutil.NewTestServer(
+		t, handlers_testutil.WithVerifier(authn.ValidatorMethodOAuth, caller),
+	)
+	group := syntax.DID(handlers_testutil.NewTestGroup(t, ts, "gardeners", org))
+	const (
+		client groupactor.ClientID = "https://installed.example.com/client-metadata.json"
+		teamTp                     = syntax.NSID("com.example.team")
+	)
+	covering := func(spaceType syntax.NSID) string {
+		return "space:" + spaceType.String() + "?collection=*&manage=update"
+	}
+	install := func(scopes ...string) {
+		t.Helper()
+		app, err := ts.Services.Groups.Install(ctx, atgrp.InstallInput{
+			Group: group, ClientID: client, ApprovedBy: org, ApprovedAt: time.Now(),
+			Scopes: scopes,
+		})
+		require.NoError(t, err)
+		caller.Caller = authn.Installation{
+			Group: group, ID: app.ID, ClientID: client,
+			Scopes: scope.Granted([]string{covering(docsTp), covering(teamTp)}, group),
+		}
+	}
+	create := func(
+		spaceType syntax.NSID, skey habitat_syntax.SpaceKey,
+	) habitat_syntax.SpaceURI {
+		uri, err := ts.SpaceStore.CreateSpace(ctx, group, spaceType, skey,
+			spaces.Policy{Type: spaces.PolicyRelationSpace})
+		require.NoError(t, err)
+		return uri
+	}
+	resolve := func(space habitat_syntax.SpaceURI) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		ts.Handler(relationshiphandler.ResolveRelations)(w, httptest.NewRequest(
+			http.MethodGet, "/?"+url.Values{
+				"space": {space.String()}, "access": {"read"},
+			}.Encode(), http.NoBody))
+		return w
+	}
+	read := []habitat_syntax.Access{habitat_syntax.AccessRead}
+	managed, between, team := create(docsTp, "managed"), create(docsTp, "between"),
+		create(teamTp, "team")
+	alone := create(docsTp, "alone")
+
+	install(covering(docsTp), covering(teamTp))
+	body, err := json.Marshal(map[string]any{
+		"space": managed, "subject": team, "subjectAccess": "read", "access": []string{"read"},
+	})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	ts.Handler(relationshiphandler.SetSpaceRelation)(
+		w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	// This one reaches the team only through managed, and not by the app.
+	_, err = ts.Relations.SetSpaceRelation(ctx, between, managed, habitat_syntax.AccessRead, read)
+	require.NoError(t, err)
+	for _, space := range []habitat_syntax.SpaceURI{team, alone} {
+		_, err = ts.Relations.SetUserRelation(ctx, space, alice, read)
+		require.NoError(t, err)
+	}
+	named := []habitat_syntax.SpaceURI{team, managed, between}
+	for _, space := range named {
+		w := resolve(space)
+		require.Equal(t, http.StatusOK, w.Code, "%s: %s", space, w.Body)
+		require.Contains(t, w.Body.String(), alice, space)
+	}
+
+	install(covering(docsTp))
+	for _, space := range named {
+		w := resolve(space)
+		require.Equal(t, http.StatusForbidden, w.Code, "%s: %s", space, w.Body)
+		require.NotContains(t, w.Body.String(), alice, space)
+	}
+	w = resolve(alone)
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	require.Contains(t, w.Body.String(), alice)
+
+	// The group's session reads them all, and is answered as before.
+	caller.Caller = authn.GroupSession{
+		Group: group, Authorizer: org,
+		Scopes: scope.Granted([]string{covering(docsTp)}, group),
+	}
+	w = resolve(managed)
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	require.Contains(t, w.Body.String(), alice)
+}

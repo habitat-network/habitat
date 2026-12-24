@@ -226,6 +226,68 @@ func TestInstallationWritesItsOwnSpaces(t *testing.T) {
 	}
 }
 
+// A relation naming a deleted space stays, so whoever makes a space with its
+// key decides who reads what trusted the old one.
+func TestInstallationDoesNotRecreateATrustedSpace(t *testing.T) {
+	for name, policy := range map[string]map[string]any{
+		"group policy": {"$type": spaces.PolicyAtgrp, "grants": []any{}, "publicRead": true},
+		"memberspace":  {"$type": spaces.PolicyMemberSpace, "publicRead": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newInstalledPear(t)
+			ctx := t.Context()
+			trusted := p.space(slackTp, "trusted")
+			private, err := p.ts.SpaceStore.CreateSpace(ctx, p.group, githubTp, "private",
+				spaces.Policy{Type: spaces.PolicyRelationSpace})
+			require.NoError(t, err)
+			read := habitat_syntax.AccessRead
+			bond, err := p.ts.Relations.SetSpaceRelation(
+				ctx, private, trusted, read, []habitat_syntax.Access{read})
+			require.NoError(t, err)
+			create := func(skey string) *httptest.ResponseRecorder {
+				return p.post("com.atproto.space.createSpace", map[string]any{
+					"spaceType": slackTp, "skey": skey, "policy": policy,
+				})
+			}
+			reads := func() bool {
+				t.Helper()
+				ok, err := p.ts.AccessQueries.Check(ctx, alice, read, private)
+				require.NoError(t, err)
+				return ok
+			}
+
+			w := create("trusted")
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body)
+			require.Equal(t, "SpaceAlreadyExists", errorName(t, w))
+
+			require.NoError(t, p.ts.SpaceStore.DeleteSpace(ctx, trusted))
+			p.requireRefused(create("trusted"), "trusted")
+			_, err = p.ts.SpaceStore.GetSpacePolicy(ctx, trusted)
+			require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
+			require.False(t, reads())
+
+			// Nobody names these, the second by a key made for it.
+			for _, skey := range []string{"fresh", ""} {
+				w = create(skey)
+				require.Equal(t, http.StatusOK, w.Code, w.Body)
+			}
+
+			// Anyone else may make it again, as before.
+			p.caller.Caller = p.session("https://other.example.com/client-metadata.json")
+			w = create("trusted")
+			require.Equal(t, http.StatusOK, w.Code, w.Body)
+			require.True(t, reads())
+
+			// Once nothing names it, so may the app.
+			require.NoError(t, p.ts.SpaceStore.DeleteSpace(ctx, trusted))
+			require.NoError(t, p.ts.Relations.DeleteRelation(ctx, bond))
+			p.caller.Caller = p.app
+			w = create("trusted")
+			require.Equal(t, http.StatusOK, w.Code, w.Body)
+		})
+	}
+}
+
 func TestListSpacesShowsAnInstallationItsSlice(t *testing.T) {
 	p := newInstalledPear(t)
 	slack := p.space(slackTp, "general").AtSpace().String()

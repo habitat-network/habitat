@@ -9,6 +9,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
 )
 
@@ -131,20 +132,26 @@ const (
 	ORDER BY s_owner, s_type, s_skey`
 
 	// listSubjectsSQL walks backward from the space and collects the users of
-	// the rows at each node, with role rows expanded to their assignees.
+	// the rows at each node, with role rows expanded to their assignees, beside
+	// the nodes' spaces and those roles.
 	listSubjectsSQL = `WITH RECURSIVE ` + backwardNodes + `
-		SELECT g.subject AS did FROM nodes n JOIN ` + atNode + ` WHERE g.subject_kind = 'user'
+		SELECT 'user' AS kind, g.subject AS did, '' AS type, '' AS skey
+			FROM nodes n JOIN ` + atNode + ` WHERE g.subject_kind = 'user'
 		UNION
-		SELECT r.member FROM nodes n JOIN ` + atNode + `
+		SELECT 'user', r.member, '', '' FROM nodes n JOIN ` + atNode + `
 			JOIN role_assignees r ON r.group_did = g.subject AND r.role = g.detail
 			WHERE g.subject_kind = 'role'
-		ORDER BY 1`
+		UNION
+		SELECT 'role', g.subject, '', '' FROM nodes n JOIN ` + atNode + `
+			WHERE g.subject_kind = 'role'
+		UNION
+		SELECT 'space', s_owner, s_type, s_skey FROM nodes
+		ORDER BY 1, 2, 3, 4`
 
-	// listRolesSQL walks backward from the space and collects the roles of the
-	// rows at each node.
-	listRolesSQL = `WITH RECURSIVE ` + backwardNodes + `
-		SELECT DISTINCT g.subject AS "group", g.detail AS role
-		FROM nodes n JOIN ` + atNode + ` WHERE g.subject_kind = 'role' ORDER BY 1, 2`
+	// namedSQL asks whether a space relation names the space as its subject.
+	namedSQL = `SELECT COUNT(*) FROM (SELECT 1 FROM space_grants g
+		WHERE g.subject_kind = 'space' AND g.subject = @owner
+			AND g.subject_type = @type AND g.subject_skey = @skey LIMIT 1) found`
 
 	// downstreamSQL walks forward from the space at every access and keeps
 	// every space reached but the start.
@@ -301,34 +308,56 @@ func (q *Queries) ListSpaces(
 	return out, nil
 }
 
-// ListSubjects returns the users who hold a on space, with roles expanded to
-// the members holding them, sorted. A public grant names no one.
+// Subjects is who holds an access on a space, and where that is written.
+type Subjects struct {
+	// Users are the accounts holding it, with roles expanded to the members
+	// holding them, sorted. A public grant names no one.
+	Users []syntax.DID
+	// Sources are the spaces that say so: the space itself, every one it is
+	// granted through, and the members space of each group whose roles are
+	// granted it. Whoever is told the users learns something of each.
+	Sources []habitat_syntax.SpaceURI
+}
+
+// ListSubjects returns who holds a on space.
 func (q *Queries) ListSubjects(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
 	a habitat_syntax.Access,
-) ([]syntax.DID, error) {
-	var dids []syntax.DID
-	if err := q.db.WithContext(ctx).Raw(listSubjectsSQL, spaceArgs(space, a)).
-		Scan(&dids).Error; err != nil {
-		return nil, fmt.Errorf("list subjects: %w", err)
+) (Subjects, error) {
+	var rows []struct {
+		Kind SubjectKind
+		Did  syntax.DID
+		Type syntax.NSID
+		Skey habitat_syntax.SpaceKey
 	}
-	return dids, nil
+	if err := q.db.WithContext(ctx).Raw(listSubjectsSQL, spaceArgs(space, a)).
+		Scan(&rows).Error; err != nil {
+		return Subjects{}, fmt.Errorf("list subjects: %w", err)
+	}
+	var out Subjects
+	for _, r := range rows {
+		switch r.Kind {
+		case SubjectUser:
+			out.Users = append(out.Users, r.Did)
+		case SubjectRole:
+			out.Sources = append(out.Sources, atgrp.MembersSpace(r.Did))
+		case SubjectSpace:
+			out.Sources = append(out.Sources,
+				habitat_syntax.ConstructSpaceURI(r.Did, r.Type, r.Skey))
+		}
+	}
+	return out, nil
 }
 
-// ListRoles returns the roles through which users hold a on space, directly or
-// through other spaces.
-func (q *Queries) ListRoles(
-	ctx context.Context,
-	space habitat_syntax.SpaceURI,
-	a habitat_syntax.Access,
-) ([]RoleRef, error) {
-	var roles []RoleRef
-	if err := q.db.WithContext(ctx).Raw(listRolesSQL, spaceArgs(space, a)).
-		Scan(&roles).Error; err != nil {
-		return nil, fmt.Errorf("list roles: %w", err)
+// IsNamed reports whether some space's relations name space as their subject,
+// which a relation keeps doing when the space it names is deleted.
+func (q *Queries) IsNamed(ctx context.Context, space habitat_syntax.SpaceURI) (bool, error) {
+	named, err := q.count(ctx, namedSQL, spaceArgs(space))
+	if err != nil {
+		return false, fmt.Errorf("check relations naming the space: %w", err)
 	}
-	return roles, nil
+	return named, nil
 }
 
 // Downstream returns every space whose access depends on who holds access to

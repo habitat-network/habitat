@@ -1,10 +1,13 @@
 package space
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+
+	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/api/comatproto"
 	"github.com/habitat-network/habitat/internal/atgrp"
@@ -34,6 +37,62 @@ func parseSkeyInput(
 		return "", false
 	}
 	return parsed, true
+}
+
+// errSpaceNamed refuses an installed app a space that others already trust.
+var errSpaceNamed = errors.New(
+	"another space already gives access to whoever may use this one, " +
+		"so an installed app may not create it",
+)
+
+// createSpace creates asked, or a space with a generated key if it has none,
+// as caller, whose [authn.Caller.ManageSpace] allows it.
+//
+// A relation naming a space stays when that space is deleted. An installed app
+// decides who uses a space it creates, so it may not create one that is
+// already named: that would let it choose who reads spaces outside its slice.
+func createSpace(
+	ctx context.Context,
+	s *services.Services,
+	caller authn.Caller,
+	asked habitat_syntax.SpaceURI,
+	policy spaces.Policy,
+) (uri habitat_syntax.SpaceURI, err error) {
+	authority, spaceType, skey := asked.SpaceAuthority(), asked.SpaceType(), asked.SpaceKey()
+	create := func(tx *gorm.DB) error {
+		if policy.Type != spaces.PolicyAtgrp {
+			uri, err = s.SpaceLifecycle.WithTx(tx).Create(ctx, authority, spaceType, skey, policy)
+			return err
+		}
+		// Only a group creates spaces under a group policy, through a
+		// session whose authorizer's live roles allow it or an installed
+		// app whose slice does. The store checks that again with the write,
+		// and a subject that isn't a group has no members space.
+		acting, _ := caller.AsGroupActor()
+		uri, err = s.Groups.WithTx(tx).CreateSpaceAs(
+			ctx, authority, acting.Actor, acting.Scopes, spaceType, skey, policy,
+		)
+		return err
+	}
+	if !handlers.IsInstalled(caller) {
+		err = create(s.DB)
+		return uri, err
+	}
+	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := create(tx); err != nil {
+			return err
+		}
+		// Asked once it is made, so that a space that exists is said to.
+		named, err := s.AccessQueries.WithTx(tx).IsNamed(ctx, uri)
+		if err != nil {
+			return err
+		}
+		if named {
+			return errSpaceNamed
+		}
+		return nil
+	})
+	return uri, err
 }
 
 // CreateSpace implements com.atproto.space.createSpace: it creates a space
@@ -89,26 +148,17 @@ func CreateSpace(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var uri habitat_syntax.SpaceURI
-	if policy.Type == spaces.PolicyAtgrp {
-		// Only a group creates spaces under a group policy, through a
-		// session whose authorizer's live roles allow it or an installed
-		// app whose slice does. The store checks that again with the write,
-		// and a subject that isn't a group has no members space.
-		acting, _ := caller.AsGroupActor()
-		uri, err = s.Groups.CreateSpaceAs(
-			ctx, subject, acting.Actor, acting.Scopes, spaceType, skey, policy,
-		)
-		if errors.Is(err, spaces.ErrSpaceNotFound) {
-			httpx.WriteInvalidRequest(ctx, w, "the caller is not a group", err)
-			return
-		}
-		if errors.Is(err, atgrp.ErrWriteForbidden) {
-			httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
-			return
-		}
-	} else {
-		uri, err = s.SpaceLifecycle.Create(ctx, subject, spaceType, skey, policy)
+	uri, err := createSpace(ctx, s, caller, asked, policy)
+	switch {
+	case errors.Is(err, errSpaceNamed):
+		httpx.WriteError(ctx, w, "NotAuthorized", errSpaceNamed.Error(), http.StatusForbidden)
+		return
+	case policy.Type == spaces.PolicyAtgrp && errors.Is(err, spaces.ErrSpaceNotFound):
+		httpx.WriteInvalidRequest(ctx, w, "the caller is not a group", err)
+		return
+	case policy.Type == spaces.PolicyAtgrp && errors.Is(err, atgrp.ErrWriteForbidden):
+		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
+		return
 	}
 	if errors.Is(err, spacepolicy.ErrSpaceAlreadyExists) ||
 		errors.Is(err, spaces.ErrSpaceAlreadyExists) {

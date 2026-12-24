@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
@@ -325,30 +326,49 @@ func TestQueriesListSubjectsExpandsRoles(t *testing.T) {
 		)
 		got, err := NewQueries(d).ListSubjects(t.Context(), docs, read)
 		require.NoError(t, err)
-		require.Equal(t, []syntax.DID{alice, bob, carol, owner}, got)
+		require.Equal(t, []syntax.DID{alice, bob, carol, owner}, got.Users)
 	})
 }
 
-func TestQueriesListRolesAtTheAskedAccess(t *testing.T) {
+func TestQueriesListSubjectsNamesItsSources(t *testing.T) {
 	dialects(t, func(t *testing.T, d *gorm.DB) {
-		docs, team := uri(owner, "docs"), uri(owner, "team")
+		docs, team, wider := uri(owner, "docs"), uri(owner, "team"), uri(group, "wider")
 		seed(t, d,
 			authorityOf(docs),
 			userGrant(docs, read, alice),
-			roleGrant(docs, create, group, "writer"),
+			roleGrant(docs, create, owner, "writer"),
 			spaceGrantOf(docs, read, team, read),
+			// Nothing is known of wider, as of a space that is gone.
+			spaceGrantOf(team, read, wider, read),
 			roleGrant(team, read, group, "member"),
-			roleGrant(team, create, group, "admin"),
+			roleGrant(team, create, stranger, "admin"),
 		)
 		q := NewQueries(d)
-		for access, want := range map[habitat_syntax.Access][]RoleRef{
-			read:                        {{Group: group, Role: "member"}},
-			create:                      {{Group: group, Role: "writer"}},
-			habitat_syntax.AccessDelete: nil,
+		for access, want := range map[habitat_syntax.Access][]habitat_syntax.SpaceURI{
+			read:                        {docs, team, wider, atgrp.MembersSpace(group)},
+			create:                      {docs, atgrp.MembersSpace(owner)},
+			habitat_syntax.AccessDelete: {docs},
 		} {
-			got, err := q.ListRoles(t.Context(), docs, access)
+			got, err := q.ListSubjects(t.Context(), docs, access)
 			require.NoError(t, err)
-			require.ElementsMatch(t, want, got, access)
+			require.ElementsMatch(t, want, got.Sources, access)
+		}
+	})
+}
+
+func TestQueriesIsNamed(t *testing.T) {
+	dialects(t, func(t *testing.T, d *gorm.DB) {
+		docs, team := uri(owner, "docs"), uri(owner, "team")
+		seed(t, d,
+			spaceGrantOf(docs, read, team, create),
+			userGrant(docs, read, owner), roleGrant(docs, read, owner, "docs"),
+		)
+		for space, want := range map[habitat_syntax.SpaceURI]bool{
+			team: true, docs: false, uri(group, "team"): false, uri(owner, "other"): false,
+		} {
+			got, err := NewQueries(d).IsNamed(t.Context(), space)
+			require.NoError(t, err)
+			require.Equal(t, want, got, space)
 		}
 	})
 }

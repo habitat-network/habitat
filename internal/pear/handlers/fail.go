@@ -57,6 +57,14 @@ func Fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+// IsInstalled reports whether caller is an app acting on its own for a group,
+// rather than through someone's session.
+func IsInstalled(caller authn.Caller) bool {
+	_, isGroup := caller.AsGroupActor()
+	_, isSession := caller.AsGroupSession()
+	return isGroup && !isSession
+}
+
 // CallerAccount authenticates a request with one of methods for a handler
 // that only needs to know which account is calling: the method acts on that
 // account alone, so there is nothing further to ask the caller. It answers
