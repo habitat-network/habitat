@@ -35,6 +35,9 @@ func (c Account) Subject() (syntax.DID, bool) { return c.DID, c.DID != "" }
 // AsGroupSession implements [Caller].
 func (Account) AsGroupSession() (GroupSession, bool) { return GroupSession{}, false }
 
+// AsGroupActor implements [Caller].
+func (Account) AsGroupActor() (GroupActor, bool) { return GroupActor{}, false }
+
 func (c Account) bind(access *Access) Caller {
 	c.access = access
 	return c

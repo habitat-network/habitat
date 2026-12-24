@@ -739,6 +739,7 @@ func TestReads(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, bob, grant.Reader)
 		require.Empty(t, grant.Space)
+		require.False(t, grant.OneSpace)
 		require.Zero(t, grant.ExpiresAt)
 		require.Equal(t, scope.ReadAll, access(t, grant, h.personal))
 
@@ -780,6 +781,7 @@ func TestReads(t *testing.T) {
 			grant, err := h.access.GroupSession(h.group, authorizer, scopes).Reads(ctx)
 			require.NoError(t, err)
 			require.Equal(t, h.group, grant.Reader)
+			require.True(t, grant.OneSpace, "the group may read more than its session")
 			return grant
 		}
 		byAdmin := reads(t, admin, full)
@@ -1079,12 +1081,14 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 	ctx := t.Context()
 	full := fullScopes(h.group)
 	incomplete := authn.NewAccess(nil, nil, nil)
+	app := h.install(t, full, docsSlice...)
 
 	callers := map[string]authn.Caller{
 		"zero account":          authn.Account{},
 		"zero group session":    authn.GroupSession{},
 		"zero service":          authn.Service{},
 		"zero space credential": authn.SpaceCredential{},
+		"zero installation":     authn.Installation{},
 
 		"literal account": authn.Account{DID: alice, Scopes: fullScopes(alice)},
 		"literal group session": authn.GroupSession{
@@ -1094,6 +1098,9 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 		},
 		"literal service":          authn.Service{DID: alice},
 		"literal space credential": authn.SpaceCredential{Space: h.personal},
+		"literal installation": authn.Installation{
+			Group: h.group, ID: app.ID, ClientID: app.ClientID, Scopes: full,
+		},
 
 		"incomplete account":       incomplete.Account(alice, fullScopes(alice)),
 		"incomplete group session": incomplete.GroupSession(h.group, admin, full),
@@ -1101,12 +1108,14 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 		"incomplete space credential": incomplete.SpaceCredential(
 			authn.SpaceCredential{Space: h.personal},
 		),
+		"incomplete installation": incomplete.Installation(h.group, app.ID, app.ClientID, full),
 
 		// Bound, but identifying nobody.
 		"empty account":          h.access.Account("", fullScopes(alice)),
 		"empty group session":    h.access.GroupSession("", "", full),
 		"empty service":          h.access.Service(""),
 		"empty space credential": h.access.SpaceCredential(authn.SpaceCredential{}),
+		"empty installation":     h.access.Installation("", "", "", full),
 	}
 	for name, caller := range callers {
 		t.Run(name, func(t *testing.T) {
@@ -1144,9 +1153,8 @@ func TestCallerDeniesWithoutAccessRules(t *testing.T) {
 func TestGroupSessionEndsWhenItsAppIsInstalled(t *testing.T) {
 	h := setupHost(t)
 	ctx := t.Context()
-	const app = "https://app.example.com/client-metadata.json"
 	session := h.access.GroupSession(h.group, admin, fullScopes(h.group))
-	session.ClientID = app
+	session.ClientID = string(testApp)
 	other := session
 	other.ClientID = "https://other.example.com/client-metadata.json"
 	reads, err := session.Reads(ctx)
@@ -1171,7 +1179,7 @@ func TestGroupSessionEndsWhenItsAppIsInstalled(t *testing.T) {
 	}
 
 	_, err = h.groups.Install(ctx, atgrp.InstallInput{
-		Group: h.group, ClientID: app, Scopes: []string{"space:com.example.other?action=read"},
+		Group: h.group, ClientID: testApp, Scopes: []string{"space:com.example.other?action=read"},
 		ApprovedBy: admin, ApprovedAt: time.Now(),
 	})
 	require.NoError(t, err)
@@ -1184,6 +1192,221 @@ func TestGroupSessionEndsWhenItsAppIsInstalled(t *testing.T) {
 	require.Equal(t, scope.ReadNone, left, "a read under way stops too")
 	for question, err := range ask(other) {
 		require.NoError(t, err, question)
+	}
+}
+
+// testApp is the app the installation tests install.
+const testApp groupactor.ClientID = "https://app.example.com/client-metadata.json"
+
+// install installs testApp on h's group for scopes, and returns the caller of
+// a token carrying token.
+func (h host) install(t *testing.T, token scope.Set, scopes ...string) authn.Installation {
+	t.Helper()
+	app, err := h.groups.Install(t.Context(), atgrp.InstallInput{
+		Group: h.group, ClientID: testApp, Scopes: scopes,
+		ApprovedBy: admin, ApprovedAt: time.Now(),
+	})
+	require.NoError(t, err)
+	return h.access.Installation(h.group, app.ID, app.ClientID, token)
+}
+
+// The slice the installation tests approve: all of the docs spaces.
+var docsSlice = []string{
+	"space:" + docsType.String() + "?collection=*",
+	"space:" + docsType.String() + "?manage=create&manage=update&manage=delete",
+}
+
+func TestInstallationAnswersWithinItsSlice(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	full := fullScopes(h.group)
+	app := h.install(t, full, docsSlice...)
+
+	// The group holds every relation asked about, so only the slice refuses.
+	relations := []habitat_syntax.Access{
+		habitat_syntax.AccessRead, habitat_syntax.AccessCreate,
+		habitat_syntax.AccessManageUpdate, habitat_syntax.AccessManageDelete,
+	}
+	members := atgrp.MembersSpace(h.group)
+	for _, a := range relations {
+		for _, space := range []habitat_syntax.SpaceURI{h.docs, h.inbox, members, h.lent} {
+			h.held[held{h.group, space, a}] = true
+		}
+	}
+
+	type row struct {
+		ask     func(by authn.Caller, space habitat_syntax.SpaceURI) error
+		allowed bool // within the slice
+	}
+	manage := func(op authn.ManageOp, allowed bool) row {
+		return row{
+			allowed: allowed,
+			ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+				return by.ManageSpace(ctx, space, op)
+			},
+		}
+	}
+	rows := map[string]row{
+		"read": {allowed: true, ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+			return by.ReadSpace(ctx, space)
+		}},
+		"write": {allowed: true, ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+			return by.WriteRepo(ctx, space, h.group)
+		}},
+		"remove": {allowed: true, ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+			return by.RemoveFromRepo(ctx, space, h.group)
+		}},
+		"write another repo": {ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+			return by.WriteRepo(ctx, space, admin)
+		}},
+		"remove from another repo": {
+			ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+				return by.RemoveFromRepo(ctx, space, admin)
+			},
+		},
+		"delegate": {ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+			return by.DelegateRead(ctx, space)
+		}},
+		"create":       manage(authn.ManageCreate, true),
+		"update":       manage(authn.ManageUpdate, true),
+		"delete":       manage(authn.ManageDelete, true),
+		"getSpace":     manage(authn.ManageGetSpace, true),
+		"members":      manage(authn.ManageMembers, true),
+		"removeWriter": manage(authn.ManageRemoveWriter, false),
+		"export":       manage(authn.ManageExport, false),
+		"import":       manage(authn.ManageImport, false),
+		"unknown":      manage(authn.ManageOp(0), false),
+	}
+	for _, a := range relations {
+		rows["hold "+string(a)] = row{
+			allowed: true,
+			ask: func(by authn.Caller, space habitat_syntax.SpaceURI) error {
+				return by.HoldAccess(ctx, space, a)
+			},
+		}
+	}
+	for name, q := range rows {
+		t.Run(name, func(t *testing.T) {
+			err := q.ask(app, h.docs)
+			if q.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, authn.ErrDenied)
+			}
+			for _, space := range []habitat_syntax.SpaceURI{h.inbox, members} {
+				require.ErrorIs(
+					t,
+					q.ask(app, space),
+					authn.ErrDenied,
+					"outside the slice: %s",
+					space,
+				)
+			}
+			// The group reads and writes in lent, but another authority's
+			// space is never in a slice.
+			err = q.ask(app, h.lent)
+			require.ErrorIs(t, err, authn.ErrDenied)
+			require.NotErrorIs(t, err, authn.ErrSessionRefused, "not one of the group's spaces")
+
+			narrow := h.access.Installation(
+				app.Group,
+				app.ID,
+				app.ClientID,
+				granted(h.group, "atproto"),
+			)
+			require.ErrorIs(t, q.ask(narrow, h.docs), authn.ErrDenied, "the token holds less")
+			stale := h.access.Installation(app.Group, "stale", app.ClientID, full)
+			require.ErrorIs(t, q.ask(stale, h.docs), authn.ErrDenied, "an earlier installation")
+		})
+	}
+
+	t.Run("refusals in the group's own spaces are told apart", func(t *testing.T) {
+		require.ErrorIs(t, app.ReadSpace(ctx, h.inbox), authn.ErrSessionRefused)
+		require.ErrorIs(t, app.DelegateRead(ctx, h.docs), authn.ErrSessionRefused)
+		require.ErrorIs(
+			t, app.ManageSpace(ctx, h.docs, authn.ManageExport), authn.ErrSessionRefused)
+	})
+
+	t.Run("reads across spaces", func(t *testing.T) {
+		grant, err := app.Reads(ctx)
+		require.NoError(t, err)
+		require.Equal(t, h.group, grant.Reader)
+		require.Empty(t, grant.Space)
+		require.True(t, grant.OneSpace)
+		for space, want := range map[habitat_syntax.SpaceURI]scope.Read{
+			h.docs: scope.ReadAll, h.inbox: scope.ReadNone,
+			members: scope.ReadNone, h.lent: scope.ReadNone,
+		} {
+			got, err := grant.Limit.ReadAccess(ctx, space)
+			require.NoError(t, err)
+			require.Equal(t, want, got, space)
+		}
+	})
+
+	t.Run("never a member, whatever its token says", func(t *testing.T) {
+		require.ErrorIs(t, app.GroupMember(ctx, h.group), authn.ErrDenied)
+		require.ErrorIs(t, app.GroupMethod(ctx, h.group, configureMethod), authn.ErrDenied)
+		require.ErrorIs(
+			t, app.MintServiceAuth(ctx, "did:web:other.example", configureMethod), authn.ErrDenied)
+	})
+}
+
+func TestInstallationReadLimitFollowsRemoval(t *testing.T) {
+	h := setupHost(t)
+	ctx := t.Context()
+	app := h.install(t, fullScopes(h.group), docsSlice...)
+	grant, err := app.Reads(ctx)
+	require.NoError(t, err)
+	reads := func() scope.Read {
+		got, err := grant.Limit.ReadAccess(ctx, h.docs)
+		require.NoError(t, err)
+		return got
+	}
+	require.Equal(t, scope.ReadAll, reads())
+
+	require.NoError(t, h.groups.RemoveInstallation(ctx, h.group, testApp))
+	require.Equal(t, scope.ReadNone, reads(), "a read under way stops too")
+	_, err = app.Reads(ctx)
+	require.ErrorIs(t, err, authn.ErrDenied)
+}
+
+func TestInstallationNamesNoAccount(t *testing.T) {
+	h := setupHost(t)
+	token := fullScopes(h.group)
+	app := h.install(t, token, docsSlice...)
+
+	subject, ok := app.Subject()
+	require.False(t, ok)
+	require.Empty(t, subject)
+	_, ok = app.AsGroupSession()
+	require.False(t, ok)
+	acts, ok := app.AsGroupActor()
+	require.True(t, ok)
+	require.Equal(t, authn.GroupActor{
+		Group:  h.group,
+		Actor:  groupactor.Installation{ID: app.ID, ClientID: testApp},
+		Scopes: token,
+	}, acts)
+}
+
+func TestOnlyGroupCallersAreGroupActors(t *testing.T) {
+	access := authn.NewAccess(nil, nil, nil)
+	const group = syntax.DID("did:plc:group")
+	scopes := fullScopes(group)
+	session := access.GroupSession(group, admin, scopes)
+	session.ClientID = string(testApp)
+	acts, ok := session.AsGroupActor()
+	require.True(t, ok)
+	require.Equal(t, authn.GroupActor{
+		Group: group, Actor: groupactor.Member{DID: admin, ClientID: testApp}, Scopes: scopes,
+	}, acts)
+	for name, caller := range map[string]authn.Caller{
+		"account":          access.Account(group, scopes),
+		"service":          access.Service(group),
+		"space credential": access.SpaceCredential(authn.SpaceCredential{}),
+	} {
+		_, ok := caller.AsGroupActor()
+		require.False(t, ok, name)
 	}
 }
 
@@ -1290,8 +1513,19 @@ func TestCallerReportsWhatItCouldNotDecide(t *testing.T) {
 		require.ErrorIs(t, err, errRulesDown, name)
 		require.NotErrorIs(t, err, authn.ErrDenied, name)
 	}
+	// An installation names no account, so it is asked on its own.
+	app := down.Installation(group, "id", testApp, fullScopes(group))
+	_, err := app.Reads(ctx)
+	for question, err := range map[string]error{
+		"read": app.ReadSpace(ctx, owned), "write": app.WriteRepo(ctx, owned, group),
+		"role":   app.HoldAccess(ctx, owned, habitat_syntax.AccessRead),
+		"update": app.ManageSpace(ctx, owned, authn.ManageUpdate), "reads": err,
+	} {
+		require.ErrorIs(t, err, errRulesDown, question)
+		require.NotErrorIs(t, err, authn.ErrDenied, question)
+	}
 	// Creating under one's own DID asks whether that DID is a group.
-	err := down.Account(group, fullScopes(group)).ManageSpace(ctx, owned, authn.ManageCreate)
+	err = down.Account(group, fullScopes(group)).ManageSpace(ctx, owned, authn.ManageCreate)
 	require.ErrorIs(t, err, errRulesDown)
 	require.NotErrorIs(t, err, authn.ErrDenied)
 }

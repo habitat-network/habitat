@@ -33,6 +33,9 @@ func (SpaceCredential) Subject() (syntax.DID, bool) { return "", false }
 // AsGroupSession implements [Caller].
 func (SpaceCredential) AsGroupSession() (GroupSession, bool) { return GroupSession{}, false }
 
+// AsGroupActor implements [Caller].
+func (SpaceCredential) AsGroupActor() (GroupActor, bool) { return GroupActor{}, false }
+
 func (c SpaceCredential) bind(access *Access) Caller {
 	c.access = access
 	return c

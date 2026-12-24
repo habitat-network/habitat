@@ -40,8 +40,12 @@ func requestMAC(
 	ctx := r.Context()
 	w.Header().Add("Vary", spacecommit.AcceptSignatureHeader)
 	req, err := spacecommit.ParseMACRequest(r.Header, profile)
-	// A caller that identifies no account reads with a space credential.
+	// A caller that identifies no account and acts for no group reads with a
+	// space credential.
 	_, identified := caller.Subject()
+	if !identified {
+		_, identified = caller.AsGroupActor()
+	}
 	if err == nil && req == nil && !identified {
 		err = fmt.Errorf(
 			"%w: a MAC must be requested with tag %q",

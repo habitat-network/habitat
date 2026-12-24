@@ -117,6 +117,12 @@ func SearchRecords(s *services.Services, w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if _, ok := caller.Subject(); !ok && grant.Space == "" {
+		// An installed app names no account, and is not served search yet.
+		handlers.Fail(w, r, authn.ErrNoCredential)
+		return
+	}
+
 	var page search.Page
 	switch {
 	case grant.Space != "":
@@ -128,10 +134,10 @@ func SearchRecords(s *services.Services, w http.ResponseWriter, r *http.Request)
 		httpx.WriteInvalidRequest(ctx, w, "org or space is required", nil)
 		return
 	default:
-		if _, isGroup := caller.AsGroupSession(); isGroup && space == "" {
+		if grant.OneSpace && space == "" {
 			// The index matches what the group may read, which is more than
-			// the member who authorized the session may. Only a space the
-			// session was just checked to read is searched.
+			// the caller may. Only a space the caller was just checked to read
+			// is searched.
 			httpx.WriteInvalidRequest(ctx, w, "a group session searches one space: pass space", nil)
 			return
 		}

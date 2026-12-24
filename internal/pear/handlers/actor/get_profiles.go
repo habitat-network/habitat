@@ -12,6 +12,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
+	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/services"
@@ -35,13 +36,17 @@ const profileReadConcurrency = 8
 // Habitat-hosted identities), and their public Bluesky profile from the
 // AppView. Someone the AppView doesn't know is just their handle.
 //
-// Any signed-in caller may look anyone up. With org, the caller must be a
+// Any signed-in account may look anyone up. With org, the caller must be a
 // member of that group.
 func GetProfiles(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, err := s.Authenticator.Authenticate(r, handlers.AccountMethods...)
 	if err != nil {
 		handlers.Fail(w, r, err)
+		return
+	}
+	if _, ok := caller.Subject(); !ok {
+		handlers.Fail(w, r, authn.ErrNoCredential)
 		return
 	}
 

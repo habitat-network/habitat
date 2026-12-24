@@ -35,6 +35,9 @@ func (c Service) Subject() (syntax.DID, bool) { return c.DID, c.DID != "" }
 // AsGroupSession implements [Caller].
 func (Service) AsGroupSession() (GroupSession, bool) { return GroupSession{}, false }
 
+// AsGroupActor implements [Caller].
+func (Service) AsGroupActor() (GroupActor, bool) { return GroupActor{}, false }
+
 func (c Service) bind(access *Access) Caller {
 	c.access = access
 	return c

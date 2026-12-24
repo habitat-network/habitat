@@ -23,10 +23,11 @@ var (
 	ErrDenied = errors.New("access denied")
 	// ErrSessionRefused is the [ErrDenied] of a group session asked about a
 	// space of its own group that its token and its authorizer's current
-	// roles do not both let it act on. Whoever answers it may say so, where
-	// any other denial hides the space: it is decided the same way whether or
-	// not the space exists. What it is wrapped with may differ between the
-	// two, so only this error's own text belongs in an answer.
+	// roles do not both let it act on, and of an installed app likewise.
+	// Whoever answers it may say so, where any other denial hides the space:
+	// it is decided the same way whether or not the space exists. What it is
+	// wrapped with may differ between the two, so only this error's own text
+	// belongs in an answer.
 	ErrSessionRefused = fmt.Errorf("%w: the group session is not allowed this", ErrDenied)
 	// ErrSpaceNotFound means the space asked about does not exist on this
 	// host or was deleted. It wraps spaces.ErrSpaceNotFound or
@@ -38,8 +39,8 @@ var (
 )
 
 // Caller is who a request authenticated as, and answers what they may do.
-// It is exactly one of [Account], [GroupSession], [Service] and
-// [SpaceCredential]. Each type answers every question itself, so the rules
+// It is exactly one of [Account], [GroupSession], [Installation], [Service]
+// and [SpaceCredential]. Each type answers every question itself, so the rules
 // for one kind of caller sit together and no kind can be mistaken for
 // another.
 //
@@ -93,11 +94,15 @@ type Caller interface {
 
 	// Subject is the account the caller acts as, whose repo it writes: the
 	// person, the group of a group session, or the service's DID. A space
-	// credential identifies no account.
+	// credential identifies no account, and neither does an installation, which
+	// every endpoint that asks for nothing more must refuse.
 	Subject() (syntax.DID, bool)
 	// AsGroupSession returns the caller as a group session when it is one,
 	// for the group write path, which needs its authorizer and scopes.
 	AsGroupSession() (GroupSession, bool)
+	// AsGroupActor returns who the caller acts for a group as, and with what
+	// scopes, when it is a group session or an installation.
+	AsGroupActor() (GroupActor, bool)
 
 	// bind returns the caller checked against access.
 	bind(access *Access) Caller
@@ -117,6 +122,10 @@ type ReadGrant struct {
 	Reader syntax.DID
 	// Limit is how much of each such space the credential covers.
 	Limit ReadLimit
+	// OneSpace is set when Reader may read more than Limit covers, so an
+	// index that matches only what Reader may read must be asked about one
+	// space, which the caller was checked to read.
+	OneSpace bool
 	// ExpiresAt is when the credential expires, which ends a stream opened
 	// with it. It is zero for a credential that is checked another way.
 	ExpiresAt time.Time
@@ -307,6 +316,14 @@ func (a *Access) Account(did syntax.DID, scopes scope.Set) Account {
 // that the member authorizer authorized.
 func (a *Access) GroupSession(group, authorizer syntax.DID, scopes scope.Set) GroupSession {
 	return GroupSession{Group: group, Authorizer: authorizer, Scopes: scopes, access: a}
+}
+
+// Installation returns the caller of a token issued to client's installation
+// id on group, carrying scopes.
+func (a *Access) Installation(
+	group syntax.DID, id groupactor.InstallationID, client groupactor.ClientID, scopes scope.Set,
+) Installation {
+	return Installation{Group: group, ID: id, ClientID: client, Scopes: scopes, access: a}
 }
 
 // Service returns the caller of a service auth token did signed.
