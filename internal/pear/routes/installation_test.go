@@ -87,7 +87,7 @@ type routeCase struct {
 	status int
 	// outside is the same request about something outside the slice. It need
 	// not be set for a request that names a space, which is sent again naming
-	// one outside.
+	// one outside, once for each space it names.
 	outside request
 	// refusal is the error outside answers, NotAuthorized unless set.
 	refusal string
@@ -134,26 +134,37 @@ func post(body map[string]any) request {
 	return request{method: http.MethodPost, body: raw}
 }
 
-// about returns r naming space instead of the space it names, and whether it
-// names one.
-func (r request) about(t *testing.T, space habitat_syntax.SpaceURI) (request, bool) {
+// about returns r once for each field of it that names a space, by the
+// field's name, with that one naming space instead.
+func (r request) about(t *testing.T, space habitat_syntax.SpaceURI) map[string]request {
 	t.Helper()
-	if r.query.Has("space") {
-		r.query = maps.Clone(r.query)
-		r.query.Set("space", space.String())
-		return r, true
+	outside := map[string]request{}
+	isSpace := func(value string) bool {
+		_, err := habitat_syntax.ParseSpaceURI(value)
+		return err == nil
+	}
+	for name := range r.query {
+		if isSpace(r.query.Get(name)) {
+			named := r
+			named.query = maps.Clone(r.query)
+			named.query.Set(name, space.String())
+			outside[name] = named
+		}
 	}
 	if r.body == nil {
-		return r, false
+		return outside
 	}
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(r.body, &body))
-	if _, ok := body["space"]; !ok {
-		return r, false
+	for name, value := range body {
+		if text, ok := value.(string); ok && isSpace(text) {
+			named, changed := r, maps.Clone(body)
+			changed[name] = space
+			named.body = post(changed).body
+			outside[name] = named
+		}
 	}
-	body["space"] = space
-	r.body = post(body).body
-	return r, true
+	return outside
 }
 
 func (r request) at(path string) request { r.path = path; return r }
@@ -417,16 +428,22 @@ func (p *pear) send(t *testing.T, r request, by authn.Caller) answer {
 }
 
 // requireRefused checks an installation is refused for who it is, while a
-// caller the route is for gets past authorization with the same request.
-func (p *pear) requireRefused(t *testing.T, c routeCase) {
+// caller the route is for gets past authorization with the same request. It is
+// refused by every one of methods, which are those the route accepts.
+func (p *pear) requireRefused(t *testing.T, c routeCase, methods []string) {
 	t.Helper()
-	got := p.send(t, c.request, p.installation)
-	require.Contains(
-		t, []int{http.StatusUnauthorized, http.StatusForbidden}, got.status, got.body)
+	require.Contains(t, methods, c.request.method)
+	for _, method := range methods {
+		r := c.request
+		r.method = method
+		got := p.send(t, r, p.installation)
+		require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden},
+			got.status, "%s: %s", method, got.body)
+	}
 
 	require.NotContains(
 		t, []int{http.StatusUnauthorized, http.StatusForbidden}, c.normalStatus)
-	got = p.send(t, c.request, c.normal)
+	got := p.send(t, c.request, c.normal)
 	require.Equal(t, c.normalStatus, got.status, got.body)
 	// How a space a caller may not see is answered.
 	require.NotContains(t, got.body, "SpaceNotFound")
@@ -448,17 +465,18 @@ func (p *pear) requireSlice(t *testing.T, c routeCase) {
 		require.Contains(t, got.body, in)
 		require.Contains(t, got.body, out)
 	case namesSpaces:
-		outside := c.outside
-		if outside.method == "" {
-			var ok bool
-			outside, ok = c.request.about(t, p.outside)
-			require.True(t, ok, "say what of this route is outside the slice")
+		outside := map[string]request{"outside": c.outside}
+		if c.outside.method == "" {
+			outside = c.request.about(t, p.outside)
+			require.NotEmpty(t, outside, "say what of this route is outside the slice")
 		}
-		outside.path = c.request.path
-		got := p.send(t, outside, p.installation)
-		require.Contains(
-			t, []int{http.StatusForbidden, http.StatusBadRequest}, got.status, got.body)
-		require.Contains(t, got.body, c.refusal)
+		for name, r := range outside {
+			r.path = c.request.path
+			got := p.send(t, r, p.installation)
+			require.Contains(t, []int{http.StatusForbidden, http.StatusBadRequest},
+				got.status, "%s: %s", name, got.body)
+			require.Contains(t, got.body, c.refusal, name)
+		}
 	}
 }
 
@@ -758,6 +776,18 @@ func (p *pear) routeCases() map[string]routeCase {
 	}
 }
 
+// methodsOf returns the methods route accepts: those it was registered for, or
+// all of them if it was registered for none.
+func methodsOf(route *mux.Route) []string {
+	if methods, err := route.GetMethods(); err == nil {
+		return methods
+	}
+	return []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions,
+	}
+}
+
 // TestInstallationRefusedUnlessListed walks every route pear serves, so a new
 // one fails until someone decides what an installed app may do with it.
 func TestInstallationRefusedUnlessListed(t *testing.T) {
@@ -813,7 +843,7 @@ func TestInstallationRefusedUnlessListed(t *testing.T) {
 			require.Equal(t, path, reached)
 
 			if c.access == refusesInstallation {
-				p.requireRefused(t, c)
+				p.requireRefused(t, c, methodsOf(match.Route))
 				return
 			}
 			p.requireSlice(t, c)

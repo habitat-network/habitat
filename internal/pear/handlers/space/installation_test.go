@@ -329,7 +329,7 @@ func TestSearchAsInstallation(t *testing.T) {
 
 func TestStreamEndsForARemovedApp(t *testing.T) {
 	p := newInstalledPear(t)
-	slack := p.space(slackTp, "general")
+	slack, github := p.space(slackTp, "general"), p.space(githubTp, "issues")
 	u, closeServer := setupSubscribe(t, p.ts, url.Values{
 		"cursor": {"0"}, "collections": {noteColl.String()},
 	})
@@ -343,15 +343,41 @@ func TestStreamEndsForARemovedApp(t *testing.T) {
 	}
 	app := dial(p.app)
 	member := dial(p.session("https://other.example.com/client-metadata.json"))
-	require.Equal(t, "note", readFrame(t, app).Payload.Rkey)
-	require.Equal(t, "note", readFrame(t, member).Payload.Rkey)
+	next := func(conn *websocket.Conn) (space, rkey string) {
+		t.Helper()
+		payload := readFrame(t, conn).Payload
+		return payload.Space, payload.Rkey
+	}
+	requireNext := func(conn *websocket.Conn, space habitat_syntax.SpaceURI, rkey string) {
+		t.Helper()
+		gotSpace, gotRkey := next(conn)
+		require.Equal(t, space.AtSpace().String(), gotSpace)
+		require.Equal(t, rkey, gotRkey)
+	}
+	requireNext(app, slack, "note")
+	requireNext(member, slack, "note")
+	requireNext(member, github, "note")
+
+	// The app's next event is the one after what it may not see.
+	putNote(t, p.ts, github, p.group, "private")
+	putNote(t, p.ts, slack, p.group, "open")
+	requireNext(member, github, "private")
+	requireNext(member, slack, "open")
+	requireNext(app, slack, "open")
+	// Nor does naming the other space show it to the app.
+	p.caller.Caller = p.app
+	w := p.get("network.habitat.space.getSnapshot", url.Values{"spaces": {github.String()}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body)
+	var snapshot habitat.NetworkHabitatSpaceGetSnapshotOutput
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &snapshot))
+	require.Empty(t, snapshot.Events)
 
 	require.NoError(t, p.ts.Services.Groups.RemoveInstallation(
 		t.Context(), p.group, installedApp))
 	putNote(t, p.ts, slack, p.group, "late")
 
 	// The stream still open to someone else carries it, so it was sent out.
-	require.Equal(t, "late", readFrame(t, member).Payload.Rkey)
+	requireNext(member, slack, "late")
 	require.NoError(t, app.SetReadDeadline(time.Now().Add(200*time.Millisecond)))
 	_, _, err := app.ReadMessage()
 	require.Error(t, err)

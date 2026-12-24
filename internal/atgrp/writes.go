@@ -160,8 +160,10 @@ func (s *Store) AuthorizeGroupRecordWrites(
 // write. It also checks an installation's in the group's own spaces that are
 // not under a group policy. Each record must be one that both token and the
 // actor's live access allow in space; a put, which is not resolved here, must
-// be allowed as a create and as an update. The group's own spaces under a
-// group policy go through [Store.ApplyGroupWrites] instead.
+// be allowed as a create and as an update. An installation may also write no
+// protocol record outside the space the protocol keeps it in, as under a group
+// policy; a member's session is held to its scopes alone. The group's own
+// spaces under a group policy go through [Store.ApplyGroupWrites] instead.
 func (s *Store) AuthorizeSessionWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,
@@ -174,7 +176,13 @@ func (s *Store) AuthorizeSessionWrites(
 	if err != nil {
 		return err
 	}
+	_, installed := actor.(groupactor.Installation)
 	for _, write := range writes {
+		if installed {
+			if err := checkRecordLocation(space, write.Collection); err != nil {
+				return err
+			}
+		}
 		actions := []scope.Action{scope.Action(write.Action)}
 		if write.Action == spaces.WritePut {
 			actions = []scope.Action{scope.ActionCreate, scope.ActionUpdate}

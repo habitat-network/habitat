@@ -1,10 +1,12 @@
 package credential_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -412,4 +414,75 @@ func TestCredentialProxyRefusesAccountSessions(t *testing.T) {
 		},
 		&out,
 	))
+}
+
+// An installed app gets one answer for a connection it may not use, whatever
+// it asks of it, and for one that does not exist, so it can neither confirm
+// an ID nor find the connection's hosts by trying them.
+func TestInstallationCannotProbeConnections(t *testing.T) {
+	e := setup(t)
+	groups, creds := e.ts.Services.Groups, e.ts.Services.Credentials
+	group := syntax.DID(e.org)
+	const missing = "missing"
+	shared := string(connectChat(t, e.ts, e.org, bob, "bob-key", true).ID)
+	answer := func(h http.HandlerFunc, in any) (int, string) {
+		t.Helper()
+		body, err := json.Marshal(in)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+		return w.Code, w.Body.String()
+	}
+	requireOneAnswer := func(want int, code string, connections ...string) {
+		t.Helper()
+		_, first := answer(e.ts.Handler(credential.VerifyWebhook),
+			habitat.NetworkHabitatCredentialVerifyWebhookInput{Connection: missing})
+		for _, connection := range connections {
+			status, body := answer(e.ts.Handler(credential.VerifyWebhook),
+				habitat.NetworkHabitatCredentialVerifyWebhookInput{Connection: connection})
+			require.Equal(t, want, status, connection)
+			require.Equal(t, first, body, connection)
+			for _, asked := range []string{"", host, "wrong.example.com"} {
+				status, body := answer(e.ts.Handler(credential.Proxy),
+					habitat.NetworkHabitatCredentialProxyInput{
+						Connection: connection, Method: "GET", Path: "/", Host: asked,
+					})
+				require.Equal(t, want, status, "%s at %q", connection, asked)
+				require.Equal(t, first, body, "%s at %q", connection, asked)
+				require.Contains(t, body, code)
+			}
+		}
+	}
+
+	for name, slice := range map[string]string{
+		"another connection": useScope + "&connection=elsewhere",
+		"another provider":   "credential:slack.com?action=proxy",
+	} {
+		installed, err := groups.Install(t.Context(), atgrp.InstallInput{
+			Group: group, ClientID: app, Scopes: []string{slice},
+			ApprovedBy: admin, ApprovedAt: time.Now(),
+		})
+		require.NoError(t, err, name)
+		e.session.Caller = authn.Installation{
+			Group: group, ID: installed.ID, ClientID: app,
+			Scopes: scope.Granted([]string{useScope, slice}, group),
+		}
+		requireOneAnswer(
+			http.StatusBadRequest, "ConnectionUnavailable", missing, e.conn, shared)
+	}
+	// Each try is on record, one with the wrong host too.
+	events, err := creds.ListEvents(
+		t.Context(), group, credentials.ConnectionID(e.conn), 100, time.Time{})
+	require.NoError(t, err)
+	denied := 0
+	for _, event := range events {
+		if event.Consumer == credentials.ConsumerID(app) && event.Outcome == "denied" {
+			denied++
+		}
+	}
+	require.Equal(t, 8, denied)
+
+	require.NoError(t, groups.SetInstallationPaused(t.Context(), group, app, true))
+	requireOneAnswer(http.StatusForbidden, "NotAuthorized", missing, e.conn, shared)
+	require.Empty(t, e.src.lastAuth)
 }

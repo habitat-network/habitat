@@ -99,6 +99,16 @@ func (p appPermit) Allows(
 	return c.Member == "", nil
 }
 
+// active reports whether the app may act for the group at all right now, which
+// a paused or removed one may not.
+func (a actingApp) active(ctx context.Context, s *services.Services) (bool, error) {
+	active, err := s.Groups.ActsForGroup(ctx, a.Group, a.Actor)
+	if err != nil {
+		return false, fmt.Errorf("check installation: %w", err)
+	}
+	return active, nil
+}
+
 // held is what the app may do right now, group-wide.
 func (p appPermit) held(ctx context.Context) (scope.Set, error) {
 	return p.s.Groups.SessionPermissions(ctx, p.app.Group, p.app.Actor, p.app.Scopes, "")
@@ -137,16 +147,16 @@ func orgApp(s *services.Services, w http.ResponseWriter, r *http.Request) (actin
 // on w. No rpc: scope is needed: the credential: scope is the permission.
 func groupUse(
 	s *services.Services, w http.ResponseWriter, r *http.Request, connection string,
-) (credentials.Use, bool) {
+) (actingApp, credentials.Use, bool) {
 	app, ok := orgApp(s, w, r)
 	if !ok {
-		return credentials.Use{}, false
+		return actingApp{}, credentials.Use{}, false
 	}
 	if connection == "" {
 		httpx.WriteInvalidRequest(r.Context(), w, "connection is required", nil)
-		return credentials.Use{}, false
+		return actingApp{}, credentials.Use{}, false
 	}
-	return credentials.Use{
+	return app, credentials.Use{
 		Org:        app.Group,
 		Connection: credentials.ConnectionID(connection),
 		Consumer:   credentials.ConsumerID(app.client),
@@ -169,14 +179,13 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if app.installed {
-		active, err := s.Groups.ActsForGroup(ctx, app.Group, app.Actor)
+		active, err := app.active(ctx, s)
 		if err != nil {
-			httpx.WriteServerError(ctx, w, fmt.Errorf("check installation: %w", err))
+			httpx.WriteServerError(ctx, w, err)
 			return
 		}
 		if !active {
-			httpx.WriteError(ctx, w, errNotAuthorized,
-				"the app's installation is not active", http.StatusForbidden)
+			writeInactive(w, r)
 			return
 		}
 	}
@@ -255,6 +264,38 @@ func usable(
 	}
 }
 
+// writeInactive answers an app whose installation may not act now.
+func writeInactive(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteError(r.Context(), w, errNotAuthorized,
+		"the app's installation is not active", http.StatusForbidden)
+}
+
+// writeAppUseError answers a refused or failed use by app. An installed app is
+// told the same of a connection it may not use as of one that does not exist,
+// so that it cannot confirm an ID it was not approved for: only the audit says
+// which it was.
+func writeAppUseError(
+	s *services.Services, w http.ResponseWriter, r *http.Request,
+	app actingApp, what string, err error,
+) {
+	if !app.installed ||
+		!errors.Is(err, credentials.ErrDenied) && !errors.Is(err, credentials.ErrNotFound) {
+		writeUseError(w, r, what, err)
+		return
+	}
+	ctx := r.Context()
+	active, err := app.active(ctx, s)
+	switch {
+	case err != nil:
+		httpx.WriteServerError(ctx, w, err)
+	case !active:
+		writeInactive(w, r)
+	default:
+		httpx.WriteError(ctx, w, errUnavailable,
+			"no active connection the app may use this way", http.StatusBadRequest)
+	}
+}
+
 // writeUseError answers a refused or failed use.
 func writeUseError(w http.ResponseWriter, r *http.Request, what string, err error) {
 	ctx := r.Context()
@@ -288,7 +329,7 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
 	}
-	use, ok := groupUse(s, w, r, input.Connection)
+	app, use, ok := groupUse(s, w, r, input.Connection)
 	if !ok {
 		return
 	}
@@ -301,9 +342,16 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "responseEncoding must be text or base64", nil)
 		return
 	}
+	if app.installed {
+		// Before the connection's hosts can shape the answer.
+		if _, err := s.Credentials.Transport(ctx, use); err != nil {
+			writeAppUseError(s, w, r, app, "proxy", err)
+			return
+		}
+	}
 	hosts, err := s.Credentials.ConnectionHosts(ctx, use.Org, use.Connection)
 	if err != nil {
-		writeUseError(w, r, "proxy", err)
+		writeAppUseError(s, w, r, app, "proxy", err)
 		return
 	}
 	host, ok := proxyHost(hosts, input.Host)
@@ -314,7 +362,7 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	}
 	transport, err := s.Credentials.Transport(ctx, use)
 	if err != nil {
-		writeUseError(w, r, "proxy", err)
+		writeAppUseError(s, w, r, app, "proxy", err)
 		return
 	}
 	var body io.Reader
@@ -331,7 +379,7 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		writeUseError(w, r, "proxy", err)
+		writeAppUseError(s, w, r, app, "proxy", err)
 		return
 	}
 	defer resp.Body.Close()
@@ -382,7 +430,7 @@ func VerifyWebhook(s *services.Services, w http.ResponseWriter, r *http.Request)
 		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
 		return
 	}
-	use, ok := groupUse(s, w, r, input.Connection)
+	app, use, ok := groupUse(s, w, r, input.Connection)
 	if !ok {
 		return
 	}
@@ -407,7 +455,7 @@ func VerifyWebhook(s *services.Services, w http.ResponseWriter, r *http.Request)
 			habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: false},
 		)
 	default:
-		writeUseError(w, r, "verify webhook", err)
+		writeAppUseError(s, w, r, app, "verify webhook", err)
 	}
 }
 

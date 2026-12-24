@@ -48,6 +48,34 @@ func accessHolder(
 	return caller, true
 }
 
+// mayNameSubject reports whether caller may name subject as the space whose
+// readers a relation is about, answering failures on w. An installed app may
+// name only a space it may read: relating another to a space it manages, or
+// asking whether one is related, would tell it who that space lets in.
+func mayNameSubject(
+	w http.ResponseWriter,
+	r *http.Request,
+	caller authn.Caller,
+	subject habitat_syntax.SpaceURI,
+) bool {
+	if !isInstalled(caller) {
+		return true
+	}
+	if err := caller.HoldAccess(r.Context(), subject, habitat_syntax.AccessRead); err != nil {
+		handlers.Fail(w, r, err)
+		return false
+	}
+	return true
+}
+
+// isInstalled reports whether caller is an app acting on its own, rather than
+// through someone's session.
+func isInstalled(caller authn.Caller) bool {
+	_, isGroup := caller.AsGroupActor()
+	_, isSession := caller.AsGroupSession()
+	return isGroup && !isSession
+}
+
 // holdsAccess reports whether caller holds a on space. A refusal, or a space
 // that is gone, is false; err is only what could not be decided.
 func holdsAccess(

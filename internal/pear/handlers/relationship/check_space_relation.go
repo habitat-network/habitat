@@ -27,8 +27,12 @@ func CheckSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	_, ok = accessHolder(s, w, r, space, habitat_syntax.AccessRead, handlers.AccountMethods...)
+	caller, ok := accessHolder(
+		s, w, r, space, habitat_syntax.AccessRead, handlers.AccountMethods...)
 	if !ok {
+		return
+	}
+	if !mayNameSubject(w, r, caller, subject) {
 		return
 	}
 	subjectAccess, err := habitat_syntax.ParseAccess(params.SubjectAccess)

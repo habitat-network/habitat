@@ -3,6 +3,7 @@ package atgrp
 import (
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
@@ -165,6 +166,39 @@ func TestInstallationActsOnlyWithinItsSlice(t *testing.T) {
 	require.NoError(t, s.DeleteSpaceAs(ctx, uri, app, token))
 	_, err = s.spaces.GetSpacePolicy(ctx, uri)
 	require.ErrorIs(t, err, spaces.ErrSpaceNotFound)
+}
+
+// The group's protocol records mean what they say only where the protocol puts
+// them, so an app may not write them elsewhere, whatever its slice names.
+func TestInstallationWritesNoProtocolRecords(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	ctx := t.Context()
+	docs, err := repo.CreateSpace(ctx, testGroup, channelType, "docs",
+		spaces.Policy{Type: spaces.PolicyRelationSpace})
+	require.NoError(t, err)
+	slice := "space:" + channelType + "?collection=*"
+	app := install(t, s, slice)
+	token := held([]string{slice})
+	write := func(by groupactor.Actor, collection syntax.NSID, action spaces.WriteAction) error {
+		return s.AuthorizeSessionWrites(ctx, docs, testGroup, by, token, []spaces.Write{
+			{Action: spaces.WriteCreate, Collection: "com.example.message", Rkey: "hello"},
+			{Action: action, Collection: collection, Rkey: "hello"},
+		})
+	}
+	for _, action := range []spaces.WriteAction{
+		spaces.WriteCreate, spaces.WriteUpdate, spaces.WritePut, spaces.WriteDelete,
+	} {
+		require.NoError(t, write(app, "com.example.message", action))
+		for _, collection := range []syntax.NSID{
+			RoleCollection, MembershipCollection, CredentialRolePolicyCollection,
+			"org.atgrp.about", "org.atgrp.config", "org.atgrp.invite",
+			"com.atproto.label.record", habitat_syntax.SpacePolicyCollection,
+		} {
+			require.ErrorIs(t, write(app, collection, action), ErrWriteForbidden, collection)
+			// A member's session is held to its scopes alone here, as before.
+			require.NoError(t, write(groupactor.Member{DID: creator}, collection, action))
+		}
+	}
 }
 
 func TestInstallingEndsTheAppsGroupSessions(t *testing.T) {

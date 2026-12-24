@@ -329,6 +329,30 @@ func TestQueriesListSubjectsExpandsRoles(t *testing.T) {
 	})
 }
 
+func TestQueriesListRolesAtTheAskedAccess(t *testing.T) {
+	dialects(t, func(t *testing.T, d *gorm.DB) {
+		docs, team := uri(owner, "docs"), uri(owner, "team")
+		seed(t, d,
+			authorityOf(docs),
+			userGrant(docs, read, alice),
+			roleGrant(docs, create, group, "writer"),
+			spaceGrantOf(docs, read, team, read),
+			roleGrant(team, read, group, "member"),
+			roleGrant(team, create, group, "admin"),
+		)
+		q := NewQueries(d)
+		for access, want := range map[habitat_syntax.Access][]RoleRef{
+			read:                        {{Group: group, Role: "member"}},
+			create:                      {{Group: group, Role: "writer"}},
+			habitat_syntax.AccessDelete: nil,
+		} {
+			got, err := q.ListRoles(t.Context(), docs, access)
+			require.NoError(t, err)
+			require.ElementsMatch(t, want, got, access)
+		}
+	})
+}
+
 func TestQueriesInheriting(t *testing.T) {
 	dialects(t, func(t *testing.T, d *gorm.DB) {
 		team, a, b, c := uri(owner, "team"), uri(owner, "a"), uri(owner, "b"), uri(owner, "c")

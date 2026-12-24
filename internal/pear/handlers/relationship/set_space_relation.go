@@ -40,6 +40,9 @@ func SetSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	if !mayNameSubject(w, r, caller, subject) {
+		return
+	}
 	subjectAccess, err := habitat_syntax.ParseAccess(input.SubjectAccess)
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to parse subjectAccess", err)

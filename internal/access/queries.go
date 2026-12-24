@@ -140,6 +140,12 @@ const (
 			WHERE g.subject_kind = 'role'
 		ORDER BY 1`
 
+	// listRolesSQL walks backward from the space and collects the roles of the
+	// rows at each node.
+	listRolesSQL = `WITH RECURSIVE ` + backwardNodes + `
+		SELECT DISTINCT g.subject AS "group", g.detail AS role
+		FROM nodes n JOIN ` + atNode + ` WHERE g.subject_kind = 'role' ORDER BY 1, 2`
+
 	// downstreamSQL walks forward from the space at every access and keeps
 	// every space reached but the start.
 	downstreamSQL = `WITH RECURSIVE down(s_owner, s_type, s_skey, depth) AS (
@@ -308,6 +314,21 @@ func (q *Queries) ListSubjects(
 		return nil, fmt.Errorf("list subjects: %w", err)
 	}
 	return dids, nil
+}
+
+// ListRoles returns the roles through which users hold a on space, directly or
+// through other spaces.
+func (q *Queries) ListRoles(
+	ctx context.Context,
+	space habitat_syntax.SpaceURI,
+	a habitat_syntax.Access,
+) ([]RoleRef, error) {
+	var roles []RoleRef
+	if err := q.db.WithContext(ctx).Raw(listRolesSQL, spaceArgs(space, a)).
+		Scan(&roles).Error; err != nil {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
+	return roles, nil
 }
 
 // Downstream returns every space whose access depends on who holds access to
