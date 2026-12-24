@@ -79,7 +79,11 @@ func (fakeGroups) RecordAppAccess(context.Context, syntax.DID, string, []string)
 	return nil
 }
 
-func (f fakeGroups) HasAppAccess(_ context.Context, group syntax.DID, clientID string) (bool, error) {
+func (f fakeGroups) HasAppAccess(
+	_ context.Context,
+	group syntax.DID,
+	clientID string,
+) (bool, error) {
 	return group == testGroup && slices.Contains(f.apps, clientID), nil
 }
 

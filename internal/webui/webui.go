@@ -223,7 +223,7 @@ type securityHeaders struct{}
 func (securityHeaders) Handle(r *web.Request, next web.Next) *web.Response {
 	res := next(r)
 	if res == nil {
-		return res
+		return nil
 	}
 	return res.
 		WithHeader("Content-Security-Policy", "frame-ancestors 'none'").

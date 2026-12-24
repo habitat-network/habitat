@@ -562,7 +562,9 @@ func TestWebhookRouteNamesTheAccountAndHabitatsApp(t *testing.T) {
 	s, _, _ := newStore(t)
 	params := credentials.Params{credtest.WebhookAccountParam: "acct-1"}
 
-	account, habitatApp := s.WebhookRoute(credentials.Connection{Provider: "fake.example", Params: params})
+	account, habitatApp := s.WebhookRoute(
+		credentials.Connection{Provider: "fake.example", Params: params},
+	)
 	require.Equal(t, credentials.SourceAccountID("acct-1"), account)
 	require.True(t, habitatApp)
 
@@ -572,7 +574,9 @@ func TestWebhookRouteNamesTheAccountAndHabitatsApp(t *testing.T) {
 	require.Equal(t, credentials.SourceAccountID("acct-1"), account)
 	require.False(t, habitatApp, "the org's own app has its own webhook URL")
 
-	account, habitatApp = s.WebhookRoute(credentials.Connection{Provider: "gone.example", Params: params})
+	account, habitatApp = s.WebhookRoute(
+		credentials.Connection{Provider: "gone.example", Params: params},
+	)
 	require.Empty(t, account)
 	require.False(t, habitatApp)
 }

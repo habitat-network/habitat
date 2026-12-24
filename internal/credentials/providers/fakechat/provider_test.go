@@ -34,7 +34,7 @@ func TestSubmitAndAuthorize(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []credentials.HostRule{"chat.example.com"}, hosts)
 
-	req, err := http.NewRequest(http.MethodGet, "https://chat.example.com/api/users", nil)
+	req, err := http.NewRequest(http.MethodGet, "https://chat.example.com/api/users", http.NoBody)
 	require.NoError(t, err)
 	require.NoError(t, provider{}.Authorize(req, src))
 	require.Equal(t, "Bearer k1", req.Header.Get("Authorization"))
@@ -69,5 +69,9 @@ func TestVerifyWebhook(t *testing.T) {
 		err := provider{}.VerifyWebhook(src, body, headers)
 		require.True(t, errors.Is(err, credentials.ErrInvalidSignature), name)
 	}
-	require.ErrorIs(t, provider{}.VerifyWebhook(src, []byte("tampered"), good), credentials.ErrInvalidSignature)
+	require.ErrorIs(
+		t,
+		provider{}.VerifyWebhook(src, []byte("tampered"), good),
+		credentials.ErrInvalidSignature,
+	)
 }

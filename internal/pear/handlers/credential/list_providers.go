@@ -40,12 +40,16 @@ func ListProviders(s *services.Services, w http.ResponseWriter, r *http.Request)
 		if p.Private {
 			continue
 		}
-		connect, available, err := connectOption(s.Credentials.MemberConnectOptionFor(ctx, org, p.ID))
+		connect, available, err := connectOption(
+			s.Credentials.MemberConnectOptionFor(ctx, org, p.ID),
+		)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("member connect option of %s: %w", p.ID, err))
 			return
 		}
-		orgConnect, orgAvailable, err := connectOption(s.Credentials.ConnectOptionFor(ctx, org, p.ID))
+		orgConnect, orgAvailable, err := connectOption(
+			s.Credentials.ConnectOptionFor(ctx, org, p.ID),
+		)
 		if err != nil {
 			httpx.WriteServerError(ctx, w, fmt.Errorf("org connect option of %s: %w", p.ID, err))
 			return

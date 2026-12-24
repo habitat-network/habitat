@@ -69,9 +69,6 @@ const (
 	AccountTypeParam  = "accountType"
 )
 
-// tokenField is the form field of a member's personal access token.
-const tokenField = "token"
-
 // jwtLifetime is how long an app JWT lasts; GitHub allows at most ten
 // minutes. It is backdated a minute for clock drift, as GitHub advises.
 const jwtLifetime = 9 * time.Minute
@@ -121,6 +118,8 @@ func New(cfg Config) credentials.Provider {
 	}
 	i := installer{web: cfg.WebHost, api: cfg.APIHost, now: cfg.Now}
 	hosts := []credentials.HostRule{credentials.HostRule(cfg.APIHost), mcpHost}
+	// A member's personal access token, or the app's installation token.
+	token := helpers.APIKey{Header: "Authorization", Format: "Bearer %s"}
 	return credentials.Provider{
 		ID:   ID,
 		Name: "GitHub",
@@ -129,9 +128,9 @@ func New(cfg Config) credentials.Provider {
 			return append([]credentials.HostRule{}, hosts...), nil
 		},
 		MCPURL:     MCPURL,
-		Authorizer: bearer{},
+		Authorizer: token,
 		Redirect:   i,
-		Form:       tokenForm{},
+		Form:       token,
 		Refresher:  i,
 		Verifier: helpers.HMACWebhook{
 			Header: "X-Hub-Signature-256", Prefix: "sha256=", SecretField: webhookSecretKey,
@@ -151,38 +150,6 @@ func New(cfg Config) credentials.Provider {
 			return credentials.SourceAccountID(delivery.Installation.ID.String())
 		},
 	}
-}
-
-// bearer sends the connection's token as a bearer token.
-type bearer struct{}
-
-func (bearer) Authorize(req *http.Request, src credentials.Source) error {
-	if len(src.Credential.Data) == 0 {
-		return errors.New("github: credential holds no token")
-	}
-	req.Header.Set("Authorization", "Bearer "+string(src.Credential.Data))
-	return nil
-}
-
-// tokenForm takes a member's personal access token.
-type tokenForm struct{}
-
-// Fields is one secret field, the token.
-func (tokenForm) Fields() []credentials.Field {
-	return []credentials.Field{{Name: tokenField, Label: "Personal access token", Secret: true}}
-}
-
-// Submit stores the token.
-func (tokenForm) Submit(
-	_ context.Context,
-	values map[string]string,
-	_ credentials.Client,
-) (credentials.Credential, credentials.Params, error) {
-	token := values[tokenField]
-	if token == "" {
-		return credentials.Credential{}, nil, errors.New("github: token is required")
-	}
-	return credentials.Credential{Data: []byte(token)}, nil, nil
 }
 
 // installer installs the app for an org connection and mints its tokens.
@@ -288,7 +255,7 @@ func (i installer) appCall(
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+i.api+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+i.api+path, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("github: build request: %w", err)
 	}

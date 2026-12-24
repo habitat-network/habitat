@@ -94,6 +94,7 @@ func (s *Store) ConnectWithForm(
 	if err := checkShared(p, in); err != nil {
 		return Connection{}, err
 	}
+	in.Params, _ = splitAccount(in.Params) // as connectTarget, not always called
 	// A member's form on a provider that connects the org by redirect (a
 	// GitHub token beside the org's App install) uses no client unless in
 	// names one; any other form uses the org's or Habitat's client when

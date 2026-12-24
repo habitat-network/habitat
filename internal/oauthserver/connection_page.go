@@ -402,7 +402,10 @@ func (o *OAuthServer) connectionPage(r *web.Request) *web.Response {
 		"share":      link.Share == "1",
 		"loginHost":  t.loginHost,
 		"returnHost": returnHost(t.returnTo),
-		"cancel":     finishURL(t.returnTo, connectOutcome{Provider: t.provider.ID, Error: codeCancelled}),
+		"cancel": finishURL(
+			t.returnTo,
+			connectOutcome{Provider: t.provider.ID, Error: codeCancelled},
+		),
 	}
 	if failed, ok := r.Session().Value[connectionError](connectionErrorKey); ok {
 		props["error"] = failed

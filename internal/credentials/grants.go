@@ -79,7 +79,12 @@ type Use struct {
 // takes effect on the next one. An ErrNotAuthorized refuses the use as false
 // does, and is returned to the user of the connection.
 type Permit interface {
-	Allows(ctx context.Context, provider ProviderID, connection ConnectionID, action Action) (bool, error)
+	Allows(
+		ctx context.Context,
+		provider ProviderID,
+		connection ConnectionID,
+		action Action,
+	) (bool, error)
 }
 
 // authorize checks that u may perform a on the connection and returns its

@@ -280,7 +280,11 @@ func TestWebhookEventAccountIsTheEventsTeam(t *testing.T) {
 
 func TestWebhookAccountIsTheWorkspaceID(t *testing.T) {
 	p := newProvider("slack.com")
-	require.Equal(t, credentials.SourceAccountID("T1"), p.WebhookAccount(credentials.Params{paramTeamID: "T1"}))
+	require.Equal(
+		t,
+		credentials.SourceAccountID("T1"),
+		p.WebhookAccount(credentials.Params{paramTeamID: "T1"}),
+	)
 	require.Empty(t, p.WebhookAccount(nil))
 }
 

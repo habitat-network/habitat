@@ -112,8 +112,7 @@ func newConnectionPage(t *testing.T, groups fakeGroups) connectionPage {
 	if groups.member == "" {
 		groups.member = testCreator
 	}
-	var f browserFixture
-	f = newBrowserFixture(t,
+	f := newBrowserFixture(t,
 		WithCredentialProviders(reg),
 		WithCredentials(store),
 		func(o *OAuthServer) { o.groups = pageGroups{groups} },
@@ -124,7 +123,11 @@ func newConnectionPage(t *testing.T, groups fakeGroups) connectionPage {
 }
 
 // link is a connection page link for testGroup.
-func (p connectionPage) link(provider credentials.ProviderID, owner string, extra url.Values) string {
+func (p connectionPage) link(
+	provider credentials.ProviderID,
+	owner string,
+	extra url.Values,
+) string {
 	q := url.Values{"provider": {string(provider)}, "org": {testGroup.String()}, "owner": {owner}}
 	for k, v := range extra {
 		q[k] = v

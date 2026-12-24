@@ -245,7 +245,10 @@ func (c connector) exchange(
 
 // credential stores tok, keeping oldRefresh when tok has no refresh token.
 // It expires only when Notion says so.
-func (c connector) credential(tok tokenResponse, oldRefresh string) (credentials.Credential, error) {
+func (c connector) credential(
+	tok tokenResponse,
+	oldRefresh string,
+) (credentials.Credential, error) {
 	t := &oauth2.Token{
 		AccessToken:  tok.AccessToken,
 		TokenType:    "Bearer",

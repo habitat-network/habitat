@@ -23,10 +23,12 @@ func connectChat(
 	t.Helper()
 	conn, err := ts.Services.Credentials.ConnectWithForm(t.Context(), credentials.ConnectInput{
 		Org: syntax.DID(org), Member: member, Provider: fakechat, Name: "chat " + key,
-		Params: credentials.Params{credentials.AccountParam: string(member) + "@chat"},
-		Actor:  member, Shared: shared,
+		Actor: member, Shared: shared,
 	}, map[string]string{"host": host, "apiKey": key})
 	require.NoError(t, err)
+	// The fake source reports no account, and a caller can't set one.
+	require.NoError(t, ts.DB.Table("credential_connections").Where("id = ?", conn.ID).
+		Update("account", string(member)+"@chat").Error)
 	return conn
 }
 

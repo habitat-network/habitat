@@ -48,7 +48,8 @@ func newSource(t *testing.T) (*source, *http.Client) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/oauth.v2.access" {
 			// Slack's token endpoint.
-			if r.FormValue("code") != "good" || (r.FormValue("client_id") != handlers_testutil.SlackClientID && r.FormValue("client_id") != orgSlackApp) {
+			if r.FormValue("code") != "good" ||
+				(r.FormValue("client_id") != handlers_testutil.SlackClientID && r.FormValue("client_id") != orgSlackApp) {
 				_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_code"}`))
 				return
 			}
@@ -312,7 +313,12 @@ func TestCredentialProxyRefusesBadRequests(t *testing.T) {
 		"unknown encoding": {Connection: conn, Method: "GET", Path: "/api/users", ResponseEncoding: "hex"},
 		"other host":       {Connection: conn, Method: "GET", Path: "//evil.example.com/x"},
 	} {
-		require.Equal(t, http.StatusBadRequest, xrpc.Procedure(ts.Handler(credential.Proxy), in, &out), name)
+		require.Equal(
+			t,
+			http.StatusBadRequest,
+			xrpc.Procedure(ts.Handler(credential.Proxy), in, &out),
+			name,
+		)
 	}
 	require.Empty(t, src.lastAuth)
 }
@@ -321,6 +327,13 @@ func TestCredentialProxyRefusesAccountSessions(t *testing.T) {
 	ts := handlers_testutil.NewOAuthServer(t, admin)
 	xrpc := httpx_testutil.NewTestXRPCClient(t)
 	var out struct{ Error string }
-	require.Equal(t, http.StatusUnauthorized, xrpc.Procedure(ts.Handler(credential.Proxy),
-		habitat.NetworkHabitatCredentialProxyInput{Connection: "c", Method: "GET", Path: "/"}, &out))
+	require.Equal(t, http.StatusUnauthorized, xrpc.Procedure(
+		ts.Handler(credential.Proxy),
+		habitat.NetworkHabitatCredentialProxyInput{
+			Connection: "c",
+			Method:     "GET",
+			Path:       "/",
+		},
+		&out,
+	))
 }

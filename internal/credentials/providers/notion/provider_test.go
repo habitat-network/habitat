@@ -81,11 +81,16 @@ func (f *fakeNotion) provider() credentials.Provider {
 
 // connect runs Begin then Complete against f as member, returning the
 // authorize URL and Complete's results.
-func (f *fakeNotion) connect(t *testing.T) (*url.URL, credentials.Credential, credentials.Params, error) {
+func (f *fakeNotion) connect(
+	t *testing.T,
+) (*url.URL, credentials.Credential, credentials.Params, error) {
 	t.Helper()
 	p := f.provider()
 	authURL, flow, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
-		State: "st", RedirectURI: redirectURI, Member: syntax.DID("did:plc:alice"), Client: client(t),
+		State:       "st",
+		RedirectURI: redirectURI,
+		Member:      syntax.DID("did:plc:alice"),
+		Client:      client(t),
 	})
 	require.NoError(t, err)
 	u, err := url.Parse(authURL)
@@ -137,7 +142,7 @@ func TestNotionConnect(t *testing.T) {
 	require.True(t, cred.ExpiresAt.IsZero(), "Notion's tokens do not expire unless it says so")
 
 	// The token goes out as a bearer token, whatever case Notion gave.
-	req := httptest.NewRequest(http.MethodGet, "https://api.notion.com/v1/search", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://api.notion.com/v1/search", http.NoBody)
 	require.NoError(t, f.provider().Authorizer.Authorize(req, credentials.Source{Credential: cred}))
 	require.Equal(t, "Bearer ntn_1", req.Header.Get("Authorization"))
 }
@@ -199,7 +204,11 @@ func TestNotionRefresh(t *testing.T) {
 
 // authorized is a client that applies cred to every request, as the store's
 // hook client does.
-func authorized(p credentials.Provider, base *http.Client, cred credentials.Credential) *http.Client {
+func authorized(
+	p credentials.Provider,
+	base *http.Client,
+	cred credentials.Credential,
+) *http.Client {
 	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		if err := p.Authorizer.Authorize(r, credentials.Source{Credential: cred}); err != nil {
@@ -227,7 +236,11 @@ func TestNotionAccountFromUsersMe(t *testing.T) {
 	require.False(t, ok)
 
 	p := f.provider()
-	got, err := p.AfterConnect.AfterConnect(t.Context(), authorized(p, f.srv.Client(), cred), params)
+	got, err := p.AfterConnect.AfterConnect(
+		t.Context(),
+		authorized(p, f.srv.Client(), cred),
+		params,
+	)
 	require.NoError(t, err)
 	require.Equal(t, "alice@acme.example", got[credentials.AccountParam])
 	require.Equal(t, "ws-1", got[paramWorkspaceID])
@@ -242,7 +255,11 @@ func TestNotionAccountFromUsersMe(t *testing.T) {
 
 	// No email anywhere: no account, and the connection still connects.
 	f.me = `{"object":"user","id":"bot-1","type":"bot","bot":{}}`
-	none, err := p.AfterConnect.AfterConnect(t.Context(), authorized(p, f.srv.Client(), cred), params)
+	none, err := p.AfterConnect.AfterConnect(
+		t.Context(),
+		authorized(p, f.srv.Client(), cred),
+		params,
+	)
 	require.NoError(t, err)
 	_, ok = none[credentials.AccountParam]
 	require.False(t, ok)

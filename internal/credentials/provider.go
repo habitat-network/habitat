@@ -232,7 +232,9 @@ func validate(p Provider) error {
 		return fmt.Errorf("credentials: provider %q connects by redirect with no App", p.ID)
 	case (p.WebhookAccount == nil) != (p.WebhookEventAccount == nil):
 		return fmt.Errorf(
-			"credentials: provider %q sets only one of WebhookAccount and WebhookEventAccount", p.ID)
+			"credentials: provider %q sets only one of WebhookAccount and WebhookEventAccount",
+			p.ID,
+		)
 	}
 	if p.MCPURL == "" {
 		return nil

@@ -157,7 +157,7 @@ func TestGitHubProviderCompleteMintsAnInstallationToken(t *testing.T) {
 		github.AccountTypeParam: "Organization",
 	}, params)
 
-	req := httptest.NewRequest(http.MethodGet, "https://api.github.com/orgs/acme", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://api.github.com/orgs/acme", http.NoBody)
 	require.NoError(t, p.Authorizer.Authorize(req, credentials.Source{Credential: cred}))
 	require.Equal(t, "Bearer ghs_1", req.Header.Get("Authorization"))
 }
@@ -202,7 +202,10 @@ func TestGitHubProviderVerifiesTheWebhookSignature(t *testing.T) {
 	body := []byte(`{"action":"opened","installation":{"id":42}}`)
 	mac := hmac.New(sha256.New, []byte("whsec"))
 	mac.Write(body)
-	src := credentials.Source{Client: app.client, Params: credentials.Params{github.InstallationParam: "42"}}
+	src := credentials.Source{
+		Client: app.client,
+		Params: credentials.Params{github.InstallationParam: "42"},
+	}
 
 	good := http.Header{"X-Hub-Signature-256": {"sha256=" + hex.EncodeToString(mac.Sum(nil))}}
 	require.NoError(t, p.Verifier.VerifyWebhook(src, body, good))
@@ -230,6 +233,10 @@ func TestGitHubProviderWebhookEventAccountIsTheDeliverysInstallation(t *testing.
 
 func TestGitHubProviderWebhookAccountIsTheInstallation(t *testing.T) {
 	p := newProvider("api.github.com")
-	require.Equal(t, credentials.SourceAccountID("42"), p.WebhookAccount(credentials.Params{github.InstallationParam: "42"}))
+	require.Equal(
+		t,
+		credentials.SourceAccountID("42"),
+		p.WebhookAccount(credentials.Params{github.InstallationParam: "42"}),
+	)
 	require.Empty(t, p.WebhookAccount(nil))
 }

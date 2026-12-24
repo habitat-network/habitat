@@ -154,7 +154,12 @@ func TestSetSharedOnlyByItsMember(t *testing.T) {
 func TestSharedRefusedOnProviderThatCannotShare(t *testing.T) {
 	s := newSharingStore(t, members{alice: true})
 	in := credentials.ConnectInput{
-		Org: orgA, Member: alice, Provider: "fake.example", Name: "mine", Actor: alice, Shared: true,
+		Org:      orgA,
+		Member:   alice,
+		Provider: "fake.example",
+		Name:     "mine",
+		Actor:    alice,
+		Shared:   true,
 	}
 	_, err := s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t"})
 	require.ErrorIs(t, err, credentials.ErrNotShareable)

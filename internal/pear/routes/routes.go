@@ -158,7 +158,10 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle(mcpgateway.OAuthCallbackPath, mcp.OAuthCallback).Methods(http.MethodGet)
 
 	// Credentials an app uses as the group, by its session's scopes
-	handle("/xrpc/network.habitat.credential.listUsable", credential.ListUsable).Methods(http.MethodGet)
+	handle(
+		"/xrpc/network.habitat.credential.listUsable",
+		credential.ListUsable,
+	).Methods(http.MethodGet)
 	handle("/xrpc/network.habitat.credential.proxy", credential.Proxy)
 	handle("/xrpc/network.habitat.credential.verifyWebhook", credential.VerifyWebhook)
 

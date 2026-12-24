@@ -66,7 +66,11 @@ func (p sessionPermit) Allows(
 	if !held.GrantsCredential(string(provider), scope.CredentialAction(action)) {
 		return false, credentials.ErrNotAuthorized
 	}
-	return held.AllowsCredential(string(provider), string(connection), scope.CredentialAction(action)), nil
+	return held.AllowsCredential(
+		string(provider),
+		string(connection),
+		scope.CredentialAction(action),
+	), nil
 }
 
 // held is what the session may do right now, group-wide.
@@ -77,7 +81,11 @@ func (p sessionPermit) held(ctx context.Context) (scope.Set, error) {
 
 // orgSession authenticates an app acting as a group through the group's
 // OAuth session. It answers failures on w.
-func orgSession(s *services.Services, w http.ResponseWriter, r *http.Request) (authn.GroupSession, bool) {
+func orgSession(
+	s *services.Services,
+	w http.ResponseWriter,
+	r *http.Request,
+) (authn.GroupSession, bool) {
 	caller, err := s.Authenticator.Authenticate(r, authn.ValidatorMethodOAuth)
 	if err != nil {
 		handlers.Fail(w, r, err)
@@ -85,7 +93,12 @@ func orgSession(s *services.Services, w http.ResponseWriter, r *http.Request) (a
 	}
 	session, ok := caller.AsGroupSession()
 	if !ok || session.ClientID == "" {
-		httpx.WriteUnauthorized(r.Context(), w, "only an app acting as a group uses its connections", nil)
+		httpx.WriteUnauthorized(
+			r.Context(),
+			w,
+			"only an app acting as a group uses its connections",
+			nil,
+		)
 		return authn.GroupSession{}, false
 	}
 	return session, true
@@ -214,7 +227,13 @@ func writeUseError(w http.ResponseWriter, r *http.Request, what string, err erro
 		errors.Is(err, credentials.ErrMethodNotAllowed):
 		httpx.WriteInvalidRequest(ctx, w, what, err)
 	default:
-		httpx.WriteError(ctx, w, "UpstreamFailure", fmt.Sprintf("%s: %v", what, err), http.StatusBadGateway)
+		httpx.WriteError(
+			ctx,
+			w,
+			"UpstreamFailure",
+			fmt.Sprintf("%s: %v", what, err),
+			http.StatusBadGateway,
+		)
 	}
 }
 
@@ -234,7 +253,8 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "path must start with a single /", nil)
 		return
 	}
-	if input.ResponseEncoding != "" && input.ResponseEncoding != "text" && input.ResponseEncoding != "base64" {
+	if input.ResponseEncoding != "" && input.ResponseEncoding != "text" &&
+		input.ResponseEncoding != "base64" {
 		httpx.WriteInvalidRequest(ctx, w, "responseEncoding must be text or base64", nil)
 		return
 	}
@@ -271,14 +291,20 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		writeUseError(w, r, "proxy", err)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var buf bytes.Buffer
 	if _, err := io.Copy(&buf, io.LimitReader(resp.Body, maxResponseBody+1)); err != nil {
 		writeUseError(w, r, "proxy: reading the source's response", err)
 		return
 	}
 	if buf.Len() > maxResponseBody {
-		httpx.WriteError(ctx, w, "UpstreamFailure", "the source's response is too large", http.StatusBadGateway)
+		httpx.WriteError(
+			ctx,
+			w,
+			"UpstreamFailure",
+			"the source's response is too large",
+			http.StatusBadGateway,
+		)
 		return
 	}
 	payload, encoding := buf.String(), "text"
@@ -296,7 +322,10 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, v := range values {
-			out.Headers = append(out.Headers, habitat.NetworkHabitatCredentialDefsHeader{Name: name, Value: v})
+			out.Headers = append(
+				out.Headers,
+				habitat.NetworkHabitatCredentialDefsHeader{Name: name, Value: v},
+			)
 		}
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK, out)
@@ -321,9 +350,19 @@ func VerifyWebhook(s *services.Services, w http.ResponseWriter, r *http.Request)
 	err := s.Credentials.VerifyWebhook(ctx, use, []byte(input.Body), headers)
 	switch {
 	case err == nil:
-		httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: true})
+		httpx.WriteJSON(
+			ctx,
+			w,
+			http.StatusOK,
+			habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: true},
+		)
 	case errors.Is(err, credentials.ErrInvalidSignature):
-		httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: false})
+		httpx.WriteJSON(
+			ctx,
+			w,
+			http.StatusOK,
+			habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: false},
+		)
 	default:
 		writeUseError(w, r, "verify webhook", err)
 	}

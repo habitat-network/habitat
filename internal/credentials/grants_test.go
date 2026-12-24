@@ -190,7 +190,10 @@ type permitFunc func(
 ) (bool, error)
 
 func (f permitFunc) Allows(
-	ctx context.Context, provider credentials.ProviderID, c credentials.ConnectionID, a credentials.Action,
+	ctx context.Context,
+	provider credentials.ProviderID,
+	c credentials.ConnectionID,
+	a credentials.Action,
 ) (bool, error) {
 	return f(ctx, provider, c, a)
 }

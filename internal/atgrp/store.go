@@ -354,7 +354,10 @@ var metadataPolicy = spaces.Policy{
 
 // ensureMetadataSpace creates group's metadata space if it has none yet:
 // groups made before it existed get it on first use. Run inside WithGroupTx.
-func (s *Store) ensureMetadataSpace(ctx context.Context, group syntax.DID) (habitat_syntax.SpaceURI, error) {
+func (s *Store) ensureMetadataSpace(
+	ctx context.Context,
+	group syntax.DID,
+) (habitat_syntax.SpaceURI, error) {
 	uri := MetadataSpace(group)
 	_, err := s.spaces.GetSpacePolicy(ctx, uri)
 	if errors.Is(err, spaces.ErrSpaceNotFound) {

@@ -26,7 +26,13 @@ func TestStoreAdmitWithEmailRecordsTheVerifiedEmail(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, spaces.PolicyAtgrp, policy.Type)
 	require.Contains(t, policy.Grants, spaces.AtgrpGrant{Role: MemberRole, Read: true})
-	rec, err := repo.GetRecord(ctx, MetadataSpace(group), group, EmailCollection, syntax.RecordKey(member))
+	rec, err := repo.GetRecord(
+		ctx,
+		MetadataSpace(group),
+		group,
+		EmailCollection,
+		syntax.RecordKey(member),
+	)
 	require.NoError(t, err)
 	var email habitat.NetworkHabitatMemberEmail
 	require.NoError(t, decodeRecord(rec.Value, EmailCollection, &email))
@@ -40,6 +46,12 @@ func TestStoreAdmitWithEmailRecordsTheVerifiedEmail(t *testing.T) {
 
 	// Leaving removes it with the membership.
 	require.NoError(t, store.DeleteMembership(ctx, group, member))
-	_, err = repo.GetRecord(ctx, MetadataSpace(group), group, EmailCollection, syntax.RecordKey(member))
+	_, err = repo.GetRecord(
+		ctx,
+		MetadataSpace(group),
+		group,
+		EmailCollection,
+		syntax.RecordKey(member),
+	)
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 }
