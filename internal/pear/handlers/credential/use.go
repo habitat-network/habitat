@@ -11,9 +11,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/groupactor"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/services"
@@ -32,11 +35,11 @@ var droppedResponseHeaders = map[string]bool{
 }
 
 // errUnavailable is the answer to any use pear refused: the connection is
-// missing or not active, or the session's credential scopes and its
-// authorizer's current roles do not both allow the action on it.
+// missing or not active, or the app's token and its live access do not both
+// allow the action on it.
 const errUnavailable = "ConnectionUnavailable"
 
-// errNotAuthorized is the answer when the session may use none of the
+// errNotAuthorized is the answer when the app may use none of the
 // provider's connections, whatever their state: see
 // credentials.ErrNotAuthorized.
 const errNotAuthorized = "NotAuthorized"
@@ -47,15 +50,28 @@ var useActions = []credentials.Action{
 	credentials.ActionProxy, credentials.ActionToken, credentials.ActionVerify,
 }
 
-// sessionPermit lets an app's org session use what both its token's
-// credential scopes and its authorizer's current roles allow, asked again on
-// every use.
-type sessionPermit struct {
-	s       *services.Services
-	session authn.GroupSession
+// actingApp is an app acting as a group, which uses the group's connections.
+type actingApp struct {
+	authn.GroupActor
+	client groupactor.ClientID
+	// member authorized the app's session. An installed app has none.
+	member syntax.DID
+	// installed is set for an app acting on its own. The connections members
+	// share with the group's connectors are not for it: an admin approves the
+	// connections it may use by name, and those come and go with the members.
+	installed bool
 }
 
-func (p sessionPermit) Allows(
+// appPermit lets an app use what both its token's credential scopes and its
+// live access allow, which for a session is its authorizer's current roles
+// and for an installed app is what was approved. It is asked again on every
+// use.
+type appPermit struct {
+	s   *services.Services
+	app actingApp
+}
+
+func (p appPermit) Allows(
 	ctx context.Context, provider credentials.ProviderID, connection credentials.ConnectionID,
 	action credentials.Action,
 ) (bool, error) {
@@ -66,39 +82,63 @@ func (p sessionPermit) Allows(
 	if !held.GrantsCredential(string(provider), scope.CredentialAction(action)) {
 		return false, credentials.ErrNotAuthorized
 	}
-	return held.AllowsCredential(string(provider), string(connection), scope.CredentialAction(action)), nil
+	if !held.AllowsCredential(
+		string(provider),
+		string(connection),
+		scope.CredentialAction(action),
+	) {
+		return false, nil
+	}
+	if !p.app.installed {
+		return true, nil
+	}
+	c, err := p.s.Credentials.GetConnection(ctx, p.app.Group, connection)
+	if err != nil {
+		return false, err
+	}
+	return c.Member == "", nil
 }
 
-// held is what the session may do right now, group-wide.
-func (p sessionPermit) held(ctx context.Context) (scope.Set, error) {
-	return p.s.Groups.SessionPermissions(
-		ctx, p.session.Group, p.session.Actor(), p.session.Scopes, "")
+// held is what the app may do right now, group-wide.
+func (p appPermit) held(ctx context.Context) (scope.Set, error) {
+	return p.s.Groups.SessionPermissions(ctx, p.app.Group, p.app.Actor, p.app.Scopes, "")
 }
 
-// orgSession authenticates an app acting as a group through the group's
-// OAuth session. It answers failures on w.
-func orgSession(s *services.Services, w http.ResponseWriter, r *http.Request) (authn.GroupSession, bool) {
+// orgApp authenticates an app acting as a group, through the group's OAuth
+// session or as installed there. It answers failures on w.
+func orgApp(s *services.Services, w http.ResponseWriter, r *http.Request) (actingApp, bool) {
 	caller, err := s.Authenticator.Authenticate(r, authn.ValidatorMethodOAuth)
 	if err != nil {
 		handlers.Fail(w, r, err)
-		return authn.GroupSession{}, false
+		return actingApp{}, false
 	}
-	session, ok := caller.AsGroupSession()
-	if !ok || session.ClientID == "" {
-		httpx.WriteUnauthorized(r.Context(), w, "only an app acting as a group uses its connections", nil)
-		return authn.GroupSession{}, false
+	acting, _ := caller.AsGroupActor()
+	app := actingApp{GroupActor: acting}
+	switch actor := acting.Actor.(type) {
+	case groupactor.Member:
+		app.client, app.member = actor.ClientID, actor.DID
+	case groupactor.Installation:
+		app.client, app.installed = actor.ClientID, true
 	}
-	return session, true
+	if app.client == "" {
+		httpx.WriteUnauthorized(
+			r.Context(),
+			w,
+			"only an app acting as a group uses its connections",
+			nil,
+		)
+		return actingApp{}, false
+	}
+	return app, true
 }
 
-// groupUse authenticates an app's org session and names the use of
-// connection it asks for, authorized by the session's scopes and its
-// authorizer's roles. It answers failures on w. No rpc: scope is needed: the
-// credential: scope is the permission.
+// groupUse authenticates an app acting as a group and names the use of
+// connection it asks for, authorized as [appPermit] says. It answers failures
+// on w. No rpc: scope is needed: the credential: scope is the permission.
 func groupUse(
 	s *services.Services, w http.ResponseWriter, r *http.Request, connection string,
 ) (credentials.Use, bool) {
-	session, ok := orgSession(s, w, r)
+	app, ok := orgApp(s, w, r)
 	if !ok {
 		return credentials.Use{}, false
 	}
@@ -107,40 +147,52 @@ func groupUse(
 		return credentials.Use{}, false
 	}
 	return credentials.Use{
-		Org:        session.Group,
+		Org:        app.Group,
 		Connection: credentials.ConnectionID(connection),
-		Consumer:   credentials.ConsumerID(session.ClientID),
-		Actor:      session.Authorizer,
-		Permit:     sessionPermit{s: s, session: session},
+		Consumer:   credentials.ConsumerID(app.client),
+		Actor:      app.member,
+		Permit:     appPermit{s: s, app: app},
 	}, true
 }
 
 // ListUsable implements network.habitat.credential.listUsable: the
-// group's active connections the calling session may use, each with the
-// actions it may take and the provider supports, then the member connections
-// members shared with the group's connectors that the session may proxy
-// through, each with its member. Asked for one provider's, it refuses a
-// session that may proxy through none of them, so that a caller can tell that
-// from no connections.
+// group's active connections the calling app may use, each with the actions it
+// may take and the provider supports, then, for an app's session, the member
+// connections members shared with the group's connectors that it may proxy
+// through, each with its member. Asked for one provider's, it refuses an app
+// that may proxy through none of them, so that a caller can tell that from no
+// connections. An installed app that is paused or removed is refused too.
 func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	session, ok := orgSession(s, w, r)
+	app, ok := orgApp(s, w, r)
 	if !ok {
 		return
 	}
-	held, err := sessionPermit{s: s, session: session}.held(ctx)
+	if app.installed {
+		active, err := s.Groups.ActsForGroup(ctx, app.Group, app.Actor)
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("check installation: %w", err))
+			return
+		}
+		if !active {
+			httpx.WriteError(ctx, w, errNotAuthorized,
+				"the app's installation is not active", http.StatusForbidden)
+			return
+		}
+	}
+	held, err := appPermit{s: s, app: app}.held(ctx)
 	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("session permissions: %w", err))
+		httpx.WriteServerError(ctx, w, fmt.Errorf("app permissions: %w", err))
 		return
 	}
 	asked := credentials.ProviderID(r.URL.Query().Get("provider"))
 	if asked != "" && (!s.Credentials.Supports(asked, credentials.ActionProxy) ||
 		!held.GrantsCredential(string(asked), scope.CredentialProxy)) {
 		httpx.WriteError(ctx, w, errNotAuthorized,
-			"the session may use no connection of "+string(asked), http.StatusForbidden)
+			"the app may use no connection of "+string(asked), http.StatusForbidden)
 		return
 	}
-	conns, err := s.Credentials.ListConnections(ctx, session.Group, "")
+	conns, err := s.Credentials.ListConnections(ctx, app.Group, "")
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list connections: %w", err))
 		return
@@ -164,7 +216,11 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		}
 		out.Connections = append(out.Connections, usable(s.Credentials, c, actions))
 	}
-	shared, err := s.Credentials.ListSharedConnections(ctx, session.Group)
+	if app.installed {
+		httpx.WriteJSON(ctx, w, http.StatusOK, out)
+		return
+	}
+	shared, err := s.Credentials.ListSharedConnections(ctx, app.Group)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("list shared connections: %w", err))
 		return
@@ -183,7 +239,7 @@ func ListUsable(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(ctx, w, http.StatusOK, out)
 }
 
-// usable is how listUsable shows c, with the actions the session may take,
+// usable is how listUsable shows c, with the actions the app may take,
 // with how the app routes the source's webhooks to it.
 func usable(
 	store *credentials.Store,
@@ -214,7 +270,13 @@ func writeUseError(w http.ResponseWriter, r *http.Request, what string, err erro
 		errors.Is(err, credentials.ErrMethodNotAllowed):
 		httpx.WriteInvalidRequest(ctx, w, what, err)
 	default:
-		httpx.WriteError(ctx, w, "UpstreamFailure", fmt.Sprintf("%s: %v", what, err), http.StatusBadGateway)
+		httpx.WriteError(
+			ctx,
+			w,
+			"UpstreamFailure",
+			fmt.Sprintf("%s: %v", what, err),
+			http.StatusBadGateway,
+		)
 	}
 }
 
@@ -234,7 +296,8 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "path must start with a single /", nil)
 		return
 	}
-	if input.ResponseEncoding != "" && input.ResponseEncoding != "text" && input.ResponseEncoding != "base64" {
+	if input.ResponseEncoding != "" && input.ResponseEncoding != "text" &&
+		input.ResponseEncoding != "base64" {
 		httpx.WriteInvalidRequest(ctx, w, "responseEncoding must be text or base64", nil)
 		return
 	}
@@ -278,7 +341,13 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if buf.Len() > maxResponseBody {
-		httpx.WriteError(ctx, w, "UpstreamFailure", "the source's response is too large", http.StatusBadGateway)
+		httpx.WriteError(
+			ctx,
+			w,
+			"UpstreamFailure",
+			"the source's response is too large",
+			http.StatusBadGateway,
+		)
 		return
 	}
 	payload, encoding := buf.String(), "text"
@@ -296,7 +365,10 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, v := range values {
-			out.Headers = append(out.Headers, habitat.NetworkHabitatCredentialDefsHeader{Name: name, Value: v})
+			out.Headers = append(
+				out.Headers,
+				habitat.NetworkHabitatCredentialDefsHeader{Name: name, Value: v},
+			)
 		}
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK, out)
@@ -321,9 +393,19 @@ func VerifyWebhook(s *services.Services, w http.ResponseWriter, r *http.Request)
 	err := s.Credentials.VerifyWebhook(ctx, use, []byte(input.Body), headers)
 	switch {
 	case err == nil:
-		httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: true})
+		httpx.WriteJSON(
+			ctx,
+			w,
+			http.StatusOK,
+			habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: true},
+		)
 	case errors.Is(err, credentials.ErrInvalidSignature):
-		httpx.WriteJSON(ctx, w, http.StatusOK, habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: false})
+		httpx.WriteJSON(
+			ctx,
+			w,
+			http.StatusOK,
+			habitat.NetworkHabitatCredentialVerifyWebhookOutput{Valid: false},
+		)
 	default:
 		writeUseError(w, r, "verify webhook", err)
 	}

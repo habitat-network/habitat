@@ -200,3 +200,55 @@ func TestInstallingEndsTheAppsGroupSessions(t *testing.T) {
 	requireActs(groupactor.Member{ClientID: otherApp}, false, "no member")
 	requireActs(groupactor.Member{DID: testGroup}, false, "the group itself")
 }
+
+// Each checks its actor itself, since a pause or an installation can land
+// between the caller's own check and the change.
+func TestGroupChangesRefuseAnActorThatMayNotAct(t *testing.T) {
+	s, _ := canonicalMembers(t)
+	ctx := t.Context()
+	slice := "space:" + channelType + "?collection=*&manage=create&manage=update&manage=delete"
+	token := held([]string{slice})
+	uri, err := s.CreateSpace(ctx, testGroup, channelType, "one", memberPolicy)
+	require.NoError(t, err)
+	message := spaces.Write{
+		Action: spaces.WriteCreate, Collection: "com.example.message", Rkey: "hello",
+		Value: spaces_testutil.MustMarshalRecord(t, map[string]any{
+			"$type": "com.example.message", "text": "hello",
+		}),
+	}
+	changes := []struct {
+		name string
+		do   func(groupactor.Actor) error
+	}{
+		{"write", func(by groupactor.Actor) error {
+			_, err := s.ApplyGroupWrites(ctx, uri, by, token, []spaces.Write{message})
+			return err
+		}},
+		{"create", func(by groupactor.Actor) error {
+			_, err := s.CreateSpaceAs(ctx, testGroup, by, token, channelType, "two", memberPolicy)
+			return err
+		}},
+		{"update", func(by groupactor.Actor) error {
+			return s.UpdateSpacePolicyAs(ctx, uri, by, token, memberPolicy)
+		}},
+		{"delete", func(by groupactor.Actor) error {
+			return s.DeleteSpaceAs(ctx, uri, by, token)
+		}},
+	}
+	app := install(t, s, slice)
+	require.NoError(t, s.SetInstallationPaused(ctx, testGroup, testApp, true))
+	for name, actor := range map[string]groupactor.Actor{
+		"the app's old session": groupactor.Member{DID: creator, ClientID: testApp},
+		"a paused installation": app,
+	} {
+		for _, change := range changes {
+			require.ErrorIs(t, change.do(actor), ErrWriteForbidden, "%s: %s", name, change.name)
+		}
+	}
+
+	// Resumed, the installation may make every one of them.
+	require.NoError(t, s.SetInstallationPaused(ctx, testGroup, testApp, false))
+	for _, change := range changes {
+		require.NoError(t, change.do(app), change.name)
+	}
+}

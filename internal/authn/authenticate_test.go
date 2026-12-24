@@ -12,12 +12,16 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/did"
 	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/telemetry"
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
@@ -281,4 +285,24 @@ func TestAuthenticatorNamesTheCaller(t *testing.T) {
 func pathRequest(r *http.Request, path string) *http.Request {
 	r.URL.Path = path
 	return r
+}
+
+func TestAuthenticatorNamesAnInstallationOnTheSpan(t *testing.T) {
+	h := setupHost(t)
+	app := h.install(t, fullScopes(h.group), docsSlice...)
+	authenticator := authn.NewAuthenticator(h.access, fakeOAuth{"app": app}, nil, nil)
+	recorder := tracetest.NewSpanRecorder()
+	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)).Tracer("test")
+	ctx, span := tracer.Start(t.Context(), "request")
+	_, err := authenticator.Authenticate(
+		oauthRequest("app").WithContext(ctx), authn.ValidatorMethodOAuth)
+	require.NoError(t, err)
+	span.End()
+
+	require.Len(t, recorder.Ended(), 1)
+	require.Subset(t, recorder.Ended()[0].Attributes(), []attribute.KeyValue{
+		telemetry.Org(h.group),
+		attribute.String("habitat.app.client_id", string(testApp)),
+		attribute.String("habitat.app.installation_id", string(app.ID)),
+	})
 }

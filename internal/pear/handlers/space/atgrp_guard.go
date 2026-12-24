@@ -35,6 +35,10 @@ import (
 // there too waits on the clients: the app's group token names only some of
 // the collections it writes in those spaces.
 //
+// An installed app's writes are checked record by record in every space: no
+// client depends on less, and its slice names the collections an admin
+// approved.
+//
 // A member writing in their own name is checked only in a group's
 // configuration spaces, where nothing but their confirmation may be written;
 // other spaces rely on the policy's write grant.
@@ -59,25 +63,26 @@ func guardWrites(
 	if account, isAccount := caller.(authn.Account); isAccount {
 		token = account.Scopes
 	}
-	if session, isSession := caller.AsGroupSession(); isSession {
-		if groupPolicy && space.SpaceAuthority() == session.Group {
+	if acting, ok := caller.AsGroupActor(); ok {
+		own := space.SpaceAuthority() == acting.Group
+		if groupPolicy && own {
 			results, err = s.Groups.ApplyGroupWrites(
-				ctx, space, session.Actor(), session.Scopes, writes,
+				ctx, space, acting.Actor, acting.Scopes, writes,
 			)
 			if !writeAtgrpError(s, w, r, err) {
 				return nil, false, false
 			}
 			return results, true, true
 		}
-		if space.SpaceAuthority() != session.Group {
+		if _, isSession := caller.AsGroupSession(); !own || !isSession {
 			err = s.Groups.AuthorizeSessionWrites(
-				ctx, space, session.Group, session.Actor(), session.Scopes, writes,
+				ctx, space, acting.Group, acting.Actor, acting.Scopes, writes,
 			)
 			if !writeAtgrpError(s, w, r, err) {
 				return nil, false, false
 			}
 		}
-		token = session.Scopes
+		token = acting.Scopes
 	}
 	if groupPolicy && habitat_syntax.IsAtgrpConfigurationSpaceType(space.SpaceType()) {
 		err = s.Groups.AuthorizePersonalRecordWrites(ctx, space, repo, token, writes)

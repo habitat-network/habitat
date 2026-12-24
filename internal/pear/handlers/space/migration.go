@@ -54,6 +54,12 @@ func ClearRecords(s *services.Services, w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if _, ok := caller.Subject(); !ok {
+		// An installed app deletes the records it means to, and does not move
+		// the group's repo between hosts.
+		handlers.Fail(w, r, authn.ErrNoCredential)
+		return
+	}
 	if err := caller.RemoveFromRepo(ctx, spaceURI, repo); err != nil {
 		handlers.Fail(w, r, err)
 		return

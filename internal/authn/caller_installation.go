@@ -2,6 +2,8 @@ package authn
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
@@ -57,7 +59,11 @@ func (c Installation) bind(access *Access) Caller {
 }
 
 func (c Installation) spanAttributes() []attribute.KeyValue {
-	return []attribute.KeyValue{telemetry.Org(c.Group)}
+	return []attribute.KeyValue{
+		telemetry.Org(c.Group),
+		telemetry.AppClientIDKey.String(string(c.ClientID)),
+		telemetry.InstallationIDKey.String(string(c.ID)),
+	}
 }
 
 // ReadSpace implements [Caller].
@@ -71,9 +77,15 @@ func (c Installation) DelegateRead(_ context.Context, space habitat_syntax.Space
 	return c.groupActor().refused(space, "an installed app is not issued delegation tokens")
 }
 
-// Reads implements [Caller].
+// Reads implements [Caller]. An app that is paused or removed is told that it
+// is refused, not that there is nothing to read, or it would drop what it
+// holds of spaces that are still there.
 func (c Installation) Reads(ctx context.Context) (ReadGrant, error) {
-	return c.groupActor().reads(ctx, c.access)
+	grant, err := c.groupActor().reads(ctx, c.access)
+	if errors.Is(err, ErrDenied) {
+		return ReadGrant{}, fmt.Errorf("%w: %w", ErrSessionRefused, err)
+	}
+	return grant, err
 }
 
 // WriteRepo implements [Caller]. An installation writes only the group's repo.

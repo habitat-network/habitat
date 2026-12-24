@@ -33,6 +33,10 @@ func UploadBlob(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		handlers.Fail(w, r, authn.ErrNoCredential)
 		return
 	}
+	if err := notInstalled(ctx, s, caller); err != nil {
+		handlers.Fail(w, r, err)
+		return
+	}
 	mimeType := r.Header.Get("Content-Type")
 	if mimeType == "" {
 		mimeType = "application/octet-stream"

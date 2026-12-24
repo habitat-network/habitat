@@ -7,7 +7,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/api/habitat"
-	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/services"
@@ -23,8 +22,12 @@ func ListRelatedSpaces(s *services.Services, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if _, ok := caller.Subject(); !ok {
-		handlers.Fail(w, r, authn.ErrNoCredential)
-		return
+		// An installed app that is paused or removed is refused, rather than
+		// answered with no spaces.
+		if _, err := caller.Reads(ctx); err != nil {
+			handlers.Fail(w, r, err)
+			return
+		}
 	}
 	var params habitat.NetworkHabitatRelationshipListRelatedSpacesParams
 	if err := decoder.Decode(&params, r.URL.Query()); err != nil {

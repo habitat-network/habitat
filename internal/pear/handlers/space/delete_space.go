@@ -53,8 +53,8 @@ func DeleteSpace(s *services.Services, w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteSpace deletes a space. A group space is deleted as the group by a
-// session whose authorizer's live roles allow it, through the group store,
-// which also removes its index entry.
+// session whose authorizer's live roles allow it, or an installed app whose
+// slice does, through the group store, which also removes its index entry.
 func deleteSpace(
 	s *services.Services,
 	ctx context.Context,
@@ -66,10 +66,10 @@ func deleteSpace(
 		return err
 	}
 	if current.Type == spaces.PolicyAtgrp {
-		// Only a group session deletes a group's space: any other caller
-		// names no authorizer, which the store refuses.
-		session, _ := caller.AsGroupSession()
-		return s.Groups.DeleteSpaceAs(ctx, uri, session.Actor(), session.Scopes)
+		// Any other caller names nobody acting for the group, which the
+		// store refuses.
+		acting, _ := caller.AsGroupActor()
+		return s.Groups.DeleteSpaceAs(ctx, uri, acting.Actor, acting.Scopes)
 	}
 	return s.SpaceLifecycle.Delete(ctx, uri)
 }

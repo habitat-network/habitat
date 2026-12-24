@@ -154,13 +154,14 @@ func (s *Store) AuthorizeGroupRecordWrites(
 	return plan, err
 }
 
-// AuthorizeSessionWrites checks writes that actor makes to the group's
-// repo in a space of another authority: someone's inbox, where the group
-// writes its invites, or any space on this host or another that lets the
-// group write. Each record must be one that both token and
-// the actor's live access allow in space; a put, which is not resolved here,
-// must be allowed as a create and as an update. The group's own spaces under a group policy go
-// through [Store.ApplyGroupWrites] instead.
+// AuthorizeSessionWrites checks writes that actor makes to the group's repo
+// in a space of another authority: someone's inbox, where the group writes
+// its invites, or any space on this host or another that lets the group
+// write. It also checks an installation's in the group's own spaces that are
+// not under a group policy. Each record must be one that both token and the
+// actor's live access allow in space; a put, which is not resolved here, must
+// be allowed as a create and as an update. The group's own spaces under a
+// group policy go through [Store.ApplyGroupWrites] instead.
 func (s *Store) AuthorizeSessionWrites(
 	ctx context.Context,
 	space habitat_syntax.SpaceURI,

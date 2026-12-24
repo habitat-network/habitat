@@ -180,8 +180,8 @@ func setPolicy(
 		)
 	}
 	// A group's policy is changed as the group by a session whose authorizer's
-	// live roles allow it. Any other caller names no authorizer, which the
-	// store refuses.
-	session, _ := caller.AsGroupSession()
-	return s.Groups.UpdateSpacePolicyAs(ctx, uri, session.Actor(), session.Scopes, policy)
+	// live roles allow it, or an installed app whose slice does. Any other
+	// caller names nobody acting for the group, which the store refuses.
+	acting, _ := caller.AsGroupActor()
+	return s.Groups.UpdateSpacePolicyAs(ctx, uri, acting.Actor, acting.Scopes, policy)
 }

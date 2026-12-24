@@ -69,7 +69,7 @@ type Use struct {
 	Actor syntax.DID
 	// Permit, when set, authorizes the use instead of a grant row: an app's
 	// org session, whose credential scopes and authorizer's live roles say
-	// what it may do. The connection's other checks (active, consumer not
+	// what it may do, or an installed app, whose approved scopes do. The connection's other checks (active, consumer not
 	// paused, member still in the org) apply either way.
 	Permit Permit
 }
@@ -79,7 +79,12 @@ type Use struct {
 // takes effect on the next one. An ErrNotAuthorized refuses the use as false
 // does, and is returned to the user of the connection.
 type Permit interface {
-	Allows(ctx context.Context, provider ProviderID, connection ConnectionID, action Action) (bool, error)
+	Allows(
+		ctx context.Context,
+		provider ProviderID,
+		connection ConnectionID,
+		action Action,
+	) (bool, error)
 }
 
 // authorize checks that u may perform a on the connection and returns its

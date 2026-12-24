@@ -23,12 +23,16 @@ var (
 	ErrDenied = errors.New("access denied")
 	// ErrSessionRefused is the [ErrDenied] of a group session asked about a
 	// space of its own group that its token and its authorizer's current
-	// roles do not both let it act on, and of an installed app likewise.
-	// Whoever answers it may say so, where any other denial hides the space:
+	// roles do not both let it act on, and of an installed app likewise. It
+	// is also the answer to an app that is paused or removed and asks to read
+	// across spaces. Whoever answers it may say so, where any other denial hides the space:
 	// it is decided the same way whether or not the space exists. What it is
 	// wrapped with may differ between the two, so only this error's own text
 	// belongs in an answer.
-	ErrSessionRefused = fmt.Errorf("%w: the group session is not allowed this", ErrDenied)
+	ErrSessionRefused = fmt.Errorf(
+		"%w: the app acting for the group is not allowed this",
+		ErrDenied,
+	)
 	// ErrSpaceNotFound means the space asked about does not exist on this
 	// host or was deleted. It wraps spaces.ErrSpaceNotFound or
 	// spacepolicy.ErrSpaceDeleted, whichever it was.
@@ -122,9 +126,13 @@ type ReadGrant struct {
 	Reader syntax.DID
 	// Limit is how much of each such space the credential covers.
 	Limit ReadLimit
-	// OneSpace is set when Reader may read more than Limit covers, so an
-	// index that matches only what Reader may read must be asked about one
-	// space, which the caller was checked to read.
+	// OneSpace is set for a caller acting for a group, whose Reader may read
+	// more than Limit covers, so an index that matches only what Reader may
+	// read must be asked about one space, which the caller was checked to
+	// read. It is not set for an account, though its Limit is its token's
+	// scopes and may cover less too: only streams hold a personal session to
+	// its read scopes (see [EnforceAccountScopes]), so it searches all that
+	// its account may read.
 	OneSpace bool
 	// ExpiresAt is when the credential expires, which ends a stream opened
 	// with it. It is zero for a credential that is checked another way.

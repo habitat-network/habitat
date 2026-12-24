@@ -26,12 +26,13 @@ import (
 //	denied                                      400 SpaceNotFound
 //	anything else                               500 ServerError
 //
-// In particular a caller the space does not admit is told the space is not there, and a
-// lookup that failed is a server error, never a denial.
+// In particular a caller the space does not admit is told the space is not
+// there, and a lookup that failed is a server error, never a denial.
 //
 // A group session or installed app refused in its own group's space is told
 // that instead, because it takes SpaceNotFound to mean the space was deleted
-// and what it held is gone. The answer is the same for a space that never existed, so it gives nothing away.
+// and what it held is gone. The answer is the same for a space that never
+// existed, so it gives nothing away.
 func Fail(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
 	switch {

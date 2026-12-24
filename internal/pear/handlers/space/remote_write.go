@@ -33,6 +33,16 @@ func hostedHere(
 	return hosted, true
 }
 
+// writesAs is the account whose repo and spaces caller writes: the group's for
+// a caller acting for one, and its own for any other. It is for asking the
+// caller what it may do there, never permission by itself.
+func writesAs(caller authn.Caller) (syntax.DID, bool) {
+	if acting, ok := caller.AsGroupActor(); ok {
+		return acting.Group, acting.Group != ""
+	}
+	return caller.Subject()
+}
+
 // repoWriter authenticates the request as an OAuth session and checks that
 // it acts as repo, the repo the request names. It answers failures on w.
 func repoWriter(
@@ -47,7 +57,7 @@ func repoWriter(
 		handlers.Fail(w, r, err)
 		return nil, "", false
 	}
-	subject, ok := caller.Subject()
+	subject, ok := writesAs(caller)
 	if !ok {
 		handlers.Fail(w, r, authn.ErrNoCredential)
 		return nil, "", false

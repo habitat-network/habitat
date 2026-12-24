@@ -32,6 +32,11 @@ const (
 	OrgKey = attribute.Key("habitat.org")
 	// AuthMethodKey names the method that authenticated a request.
 	AuthMethodKey = attribute.Key("habitat.auth.method")
+	// AppClientIDKey is the OAuth client ID of an installed app making a
+	// request.
+	AppClientIDKey = attribute.Key("habitat.app.client_id")
+	// InstallationIDKey is the ID of the app's installation on the org.
+	InstallationIDKey = attribute.Key("habitat.app.installation_id")
 )
 
 // EndUser identifies the authenticated caller of a request.

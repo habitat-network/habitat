@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,8 @@ func newSource(t *testing.T) (*source, *http.Client) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/oauth.v2.access" {
 			// Slack's token endpoint.
-			if r.FormValue("code") != "good" || (r.FormValue("client_id") != handlers_testutil.SlackClientID && r.FormValue("client_id") != orgSlackApp) {
+			if r.FormValue("code") != "good" ||
+				(r.FormValue("client_id") != handlers_testutil.SlackClientID && r.FormValue("client_id") != orgSlackApp) {
 				_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_code"}`))
 				return
 			}
@@ -263,6 +265,81 @@ func TestCredentialUseFollowsTheAuthorizersRoles(t *testing.T) {
 	require.Empty(t, e.listOf(t, fakechat))
 }
 
+func TestInstallationUsesNamedConnections(t *testing.T) {
+	e := setup(t)
+	groups, creds := e.ts.Services.Groups, e.ts.Services.Credentials
+	group := syntax.DID(e.org)
+	named := e.conn
+	other, err := creds.ConnectWithForm(t.Context(), credentials.ConnectInput{
+		Org: group, Provider: fakechat, Name: "other", Actor: admin,
+	}, map[string]string{"host": host, "apiKey": "k2", "webhookSecret": secret})
+	require.NoError(t, err)
+	shared := connectChat(t, e.ts, e.org, bob, "bob-key", true)
+	unnamed := []string{string(other.ID), string(shared.ID), "missing"}
+
+	// install approves scopes for the app, whose token claims every connection.
+	install := func(scopes ...string) {
+		t.Helper()
+		installed, err := groups.Install(t.Context(), atgrp.InstallInput{
+			Group: group, ClientID: app, Scopes: scopes, ApprovedBy: admin, ApprovedAt: time.Now(),
+		})
+		require.NoError(t, err)
+		e.session.Caller = authn.Installation{
+			Group: group, ID: installed.ID, ClientID: app,
+			Scopes: scope.Granted([]string{useScope}, group),
+		}
+	}
+	requireRefused := func(connection string) {
+		t.Helper()
+		e.src.lastAuth, e.conn = "", connection
+		status, _, code := e.proxy(t)
+		require.Equal(t, http.StatusBadRequest, status, connection)
+		require.Equal(t, "ConnectionUnavailable", code, connection)
+		require.Empty(t, e.src.lastAuth, connection)
+	}
+
+	install(useScope + "&connection=" + named)
+	listed := e.list(t)
+	require.Len(t, listed, 1)
+	require.Equal(t, named, listed[0].Id)
+	require.Equal(t, []string{"proxy", "verify"}, listed[0].Actions)
+	status, _, _ := e.proxy(t)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, "Bearer k1", e.src.lastAuth)
+	events, err := creds.ListEvents(
+		t.Context(), group, credentials.ConnectionID(named), 1, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, string(credentials.ActionProxy), events[0].Action)
+	require.Equal(t, credentials.ConsumerID(app), events[0].Consumer)
+	require.Empty(t, events[0].Actor)
+	status, valid := e.verify(t, `{"type":"message.created"}`)
+	require.Equal(t, http.StatusOK, status)
+	require.True(t, valid)
+	for _, connection := range unnamed {
+		requireRefused(connection)
+	}
+
+	// Not even a scope that covers a member's shared connection reaches it.
+	for _, scopes := range []string{useScope, useScope + "&connection=" + string(shared.ID)} {
+		install(scopes)
+		for _, c := range e.list(t) {
+			require.Empty(t, c.Member, scopes)
+		}
+		requireRefused(string(shared.ID))
+	}
+
+	// An app that may not act now is told so, not that its connections are gone.
+	install(useScope + "&connection=" + named)
+	e.conn = named
+	require.NoError(t, groups.SetInstallationPaused(t.Context(), group, app, true))
+	require.Equal(t, "NotAuthorized", e.listOf(t, ""))
+	require.Equal(t, "NotAuthorized", e.listOf(t, fakechat))
+	status, _, code := e.proxy(t)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Equal(t, "NotAuthorized", code)
+}
+
 func TestCredentialListUsableOfAProvider(t *testing.T) {
 	e := setup(t)
 	list := func(provider string) []habitat.NetworkHabitatCredentialDefsConnection {
@@ -312,7 +389,12 @@ func TestCredentialProxyRefusesBadRequests(t *testing.T) {
 		"unknown encoding": {Connection: conn, Method: "GET", Path: "/api/users", ResponseEncoding: "hex"},
 		"other host":       {Connection: conn, Method: "GET", Path: "//evil.example.com/x"},
 	} {
-		require.Equal(t, http.StatusBadRequest, xrpc.Procedure(ts.Handler(credential.Proxy), in, &out), name)
+		require.Equal(
+			t,
+			http.StatusBadRequest,
+			xrpc.Procedure(ts.Handler(credential.Proxy), in, &out),
+			name,
+		)
 	}
 	require.Empty(t, src.lastAuth)
 }
@@ -321,6 +403,13 @@ func TestCredentialProxyRefusesAccountSessions(t *testing.T) {
 	ts := handlers_testutil.NewOAuthServer(t, admin)
 	xrpc := httpx_testutil.NewTestXRPCClient(t)
 	var out struct{ Error string }
-	require.Equal(t, http.StatusUnauthorized, xrpc.Procedure(ts.Handler(credential.Proxy),
-		habitat.NetworkHabitatCredentialProxyInput{Connection: "c", Method: "GET", Path: "/"}, &out))
+	require.Equal(t, http.StatusUnauthorized, xrpc.Procedure(
+		ts.Handler(credential.Proxy),
+		habitat.NetworkHabitatCredentialProxyInput{
+			Connection: "c",
+			Method:     "GET",
+			Path:       "/",
+		},
+		&out,
+	))
 }

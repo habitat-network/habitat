@@ -71,7 +71,7 @@ func CreateSpace(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		handlers.Fail(w, r, err)
 		return
 	}
-	subject, ok := caller.Subject()
+	subject, ok := writesAs(caller)
 	if !ok {
 		handlers.Fail(w, r, authn.ErrNoCredential)
 		return
@@ -92,12 +92,12 @@ func CreateSpace(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	var uri habitat_syntax.SpaceURI
 	if policy.Type == spaces.PolicyAtgrp {
 		// Only a group creates spaces under a group policy, through a
-		// session whose authorizer's live roles allow it. The store checks
-		// that again with the write, and a subject that isn't a group has
-		// no members space.
-		session, _ := caller.AsGroupSession()
+		// session whose authorizer's live roles allow it or an installed
+		// app whose slice does. The store checks that again with the write,
+		// and a subject that isn't a group has no members space.
+		acting, _ := caller.AsGroupActor()
 		uri, err = s.Groups.CreateSpaceAs(
-			ctx, subject, session.Actor(), session.Scopes, spaceType, skey, policy,
+			ctx, subject, acting.Actor, acting.Scopes, spaceType, skey, policy,
 		)
 		if errors.Is(err, spaces.ErrSpaceNotFound) {
 			httpx.WriteInvalidRequest(ctx, w, "the caller is not a group", err)

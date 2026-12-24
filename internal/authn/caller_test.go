@@ -1367,7 +1367,7 @@ func TestInstallationReadLimitFollowsRemoval(t *testing.T) {
 	require.NoError(t, h.groups.RemoveInstallation(ctx, h.group, testApp))
 	require.Equal(t, scope.ReadNone, reads(), "a read under way stops too")
 	_, err = app.Reads(ctx)
-	require.ErrorIs(t, err, authn.ErrDenied)
+	require.ErrorIs(t, err, authn.ErrSessionRefused, "not told that its spaces are gone")
 }
 
 func TestInstallationNamesNoAccount(t *testing.T) {

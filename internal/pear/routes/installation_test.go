@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +22,8 @@ import (
 
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/forwarding"
 	"github.com/habitat-network/habitat/internal/groupactor"
@@ -45,8 +48,10 @@ const (
 	otherApp     groupactor.ClientID = "https://other.example.com/client-metadata.json"
 
 	noteType = syntax.NSID("network.habitat.note")
-	leaver   = syntax.DID("did:plc:leaver")
-	proxied  = syntax.DID("did:web:proxied.example.com")
+	// outsideType is a type of space the installed app was not approved for.
+	outsideType = syntax.NSID("network.habitat.private")
+	leaver      = syntax.DID("did:plc:leaver")
+	proxied     = syntax.DID("did:web:proxied.example.com")
 
 	// mintable is a method the group's admin may have service auth signed for.
 	mintable = "network.habitat.llm.addConnection"
@@ -78,10 +83,31 @@ type routeCase struct {
 	// request. They are not set for a route that allows installations.
 	normal       authn.Caller
 	normalStatus int
-	// status is what an allowed installation gets, and removedStatus what it
-	// gets once removed.
-	status, removedStatus int
+	// status is what an allowed installation gets.
+	status int
+	// outside is the same request about something outside the slice. It need
+	// not be set for a request that names a space, which is sent again naming
+	// one outside.
+	outside request
+	// refusal is the error outside answers, NotAuthorized unless set.
+	refusal string
+	// list is set instead of outside for a route that answers with whichever
+	// spaces the caller may read: which of them its answer names.
+	list listing
 }
+
+// listing is what a route that names no space must answer.
+type listing int
+
+const (
+	// namesSpaces is a route whose request names what it is about.
+	namesSpaces listing = iota
+	// listsSpaces is a route whose answer holds the spaces of the slice alone.
+	listsSpaces
+	// opensStream is a route whose answer is a stream, which
+	// TestStreamEndsForARemovedApp in the space handlers reads.
+	opensStream
+)
 
 type request struct {
 	method string
@@ -108,6 +134,28 @@ func post(body map[string]any) request {
 	return request{method: http.MethodPost, body: raw}
 }
 
+// about returns r naming space instead of the space it names, and whether it
+// names one.
+func (r request) about(t *testing.T, space habitat_syntax.SpaceURI) (request, bool) {
+	t.Helper()
+	if r.query.Has("space") {
+		r.query = maps.Clone(r.query)
+		r.query.Set("space", space.String())
+		return r, true
+	}
+	if r.body == nil {
+		return r, false
+	}
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(r.body, &body))
+	if _, ok := body["space"]; !ok {
+		return r, false
+	}
+	body["space"] = space
+	r.body = post(body).body
+	return r, true
+}
+
 func (r request) at(path string) request { r.path = path; return r }
 
 func (r request) with(name, value string) request {
@@ -128,7 +176,7 @@ func refused(r request, normal authn.Caller, normalStatus int) routeCase {
 func allowed(r request) routeCase {
 	return routeCase{
 		access: allowsInstallation, request: r,
-		status: http.StatusOK, removedStatus: http.StatusForbidden,
+		status: http.StatusOK, refusal: "NotAuthorized",
 	}
 }
 
@@ -148,6 +196,11 @@ func (p *presents) VerifyToken(context.Context, string) (authn.Caller, error) {
 	}
 	return p.caller, nil
 }
+
+// roundTripper is the source an app's proxied requests reach.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // noMatches is a search index that finds nothing.
 type noMatches struct{ search.Index }
@@ -177,6 +230,12 @@ type pear struct {
 	room, scratch, doomed, relations habitat_syntax.SpaceURI
 	bond                             string
 	blob                             string
+	// outside is a space of the group outside the slice that holds what room
+	// does, and outsideBond a relation in another.
+	outside     habitat_syntax.SpaceURI
+	outsideBond string
+	// connection is the one the slice names, and outsideConnection another.
+	connection, outsideConnection string
 	// calls counts what reached the service named by proxied.
 	calls int
 }
@@ -198,7 +257,13 @@ func newPear(t *testing.T) *pear {
 		},
 	})
 
+	source := roundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r,
+		}, nil
+	})
 	ts := handlers_testutil.NewTestServer(t,
+		handlers_testutil.WithCredentialClient(&http.Client{Transport: source}),
 		handlers_testutil.WithVerifier(authn.ValidatorMethodOAuth, p.oauth),
 		handlers_testutil.WithVerifier(authn.ValidatorMethodServiceAuth, p.serviceAuth),
 		handlers_testutil.WithVerifier(authn.ValidatorMethodSpaceCredential, p.spaceCredential),
@@ -210,11 +275,20 @@ func newPear(t *testing.T) *pear {
 	admin := handlers_testutil.Admin
 	p.group = syntax.DID(handlers_testutil.NewTestGroup(t, ts, "gardeners", admin))
 	handlers_testutil.AdmitToGroup(t, ts, p.group.String(), leaver)
+	connect := func(name string) string {
+		conn, err := s.Credentials.ConnectWithForm(ctx, credentials.ConnectInput{
+			Org: p.group, Provider: fakechat.ID, Name: name, Actor: admin,
+		}, map[string]string{"host": "chat.example.com", "apiKey": "k", "webhookSecret": "s"})
+		require.NoError(t, err)
+		return string(conn.ID)
+	}
+	p.connection, p.outsideConnection = connect("chat"), connect("other")
 	slice := []string{
 		"space:" + handlers_testutil.DocsType.String() + "?collection=*",
 		"space:" + handlers_testutil.DocsType.String() +
 			"?manage=create&manage=update&manage=delete",
-		"credential:slack?action=proxy&action=token&action=verify",
+		"credential:" + string(fakechat.ID) + "?action=proxy&action=verify&connection=" +
+			p.connection,
 	}
 	app, err := s.Groups.Install(ctx, atgrp.InstallInput{
 		Group: p.group, ClientID: installedApp, Scopes: slice,
@@ -224,7 +298,9 @@ func newPear(t *testing.T) *pear {
 	// The tokens claim everything, so nothing is refused for want of a scope.
 	everything := scope.Granted(append([]string{
 		"atproto", "rpc:" + mintable + "?aud=*", "space:*?action=read",
-		"space:*?collection=*&manage=create&manage=update&manage=delete",
+		"space:" + outsideType.String() + "?collection=*",
+		"space:" + outsideType.String() + "?manage=create&manage=update&manage=delete",
+		"credential:" + string(fakechat.ID) + "?action=proxy&action=verify",
 	}, slice...), p.group)
 	p.installation = authn.Installation{
 		Group: p.group, ID: app.ID, ClientID: app.ClientID, Scopes: everything,
@@ -237,33 +313,43 @@ func newPear(t *testing.T) *pear {
 	p.account = authn.Account{DID: admin, Scopes: everything}
 	p.service = authn.Service{DID: admin}
 
-	create := func(skey habitat_syntax.SpaceKey, policy string) habitat_syntax.SpaceURI {
+	create := func(
+		spaceType syntax.NSID, skey habitat_syntax.SpaceKey, policy string,
+	) habitat_syntax.SpaceURI {
 		uri, err := ts.SpaceStore.CreateSpace(
-			ctx, p.group, handlers_testutil.DocsType, skey, spaces.Policy{Type: policy})
+			ctx, p.group, spaceType, skey, spaces.Policy{Type: policy})
 		require.NoError(t, err)
 		return uri
 	}
-	p.room = create("room", spaces.PolicyMemberSpace)
-	p.scratch = create("scratch", spaces.PolicyMemberSpace)
-	p.doomed = create("doomed", spaces.PolicyMemberSpace)
-	p.relations = create("relations", spaces.PolicyRelationSpace)
+	docs := handlers_testutil.DocsType
+	p.room = create(docs, "room", spaces.PolicyMemberSpace)
+	p.scratch = create(docs, "scratch", spaces.PolicyMemberSpace)
+	p.doomed = create(docs, "doomed", spaces.PolicyMemberSpace)
+	p.relations = create(docs, "relations", spaces.PolicyRelationSpace)
+	p.outside = create(outsideType, "room", spaces.PolicyMemberSpace)
+	outsideRelations := create(outsideType, "relations", spaces.PolicyRelationSpace)
 	require.NoError(t, ts.MemberManager.PutMember(
 		ctx, p.scratch, leaver, memberspace.Member{Read: true, Write: true}))
 	c, _, err := s.BlobStore.PutBlob(ctx, "text/plain", []byte("hello"))
 	require.NoError(t, err)
 	p.blob = c.String()
-	_, _, err = ts.SpaceStore.PutRecord(ctx, p.room, p.group, noteType, "note",
-		spaces_testutil.MustMarshalRecord(t, map[string]any{
-			"$type": noteType.String(), "file": map[string]any{
-				"$type": "blob", "ref": map[string]any{"$link": p.blob},
-				"mimeType": "text/plain", "size": 5,
-			},
-		}))
-	require.NoError(t, err)
-	bond, err := ts.Relations.SetUserRelation(
-		ctx, p.relations, leaver, []habitat_syntax.Access{habitat_syntax.AccessRead})
-	require.NoError(t, err)
-	p.bond = bond.AtSpace().String()
+	for _, space := range []habitat_syntax.SpaceURI{p.room, p.outside} {
+		_, _, err = ts.SpaceStore.PutRecord(ctx, space, p.group, noteType, "note",
+			spaces_testutil.MustMarshalRecord(t, map[string]any{
+				"$type": noteType.String(), "file": map[string]any{
+					"$type": "blob", "ref": map[string]any{"$link": p.blob},
+					"mimeType": "text/plain", "size": 5,
+				},
+			}))
+		require.NoError(t, err)
+	}
+	relate := func(space habitat_syntax.SpaceURI) string {
+		bond, err := ts.Relations.SetUserRelation(
+			ctx, space, leaver, []habitat_syntax.Access{habitat_syntax.AccessRead})
+		require.NoError(t, err)
+		return bond.AtSpace().String()
+	}
+	p.bond, p.outsideBond = relate(p.relations), relate(outsideRelations)
 
 	// What pear serves beyond the handlers.
 	const origin = "https://pear.example.com"
@@ -346,6 +432,36 @@ func (p *pear) requireRefused(t *testing.T, c routeCase) {
 	require.NotContains(t, got.body, "SpaceNotFound")
 }
 
+// requireSlice checks that an allowed route keeps an installation to its
+// slice.
+func (p *pear) requireSlice(t *testing.T, c routeCase) {
+	t.Helper()
+	switch c.list {
+	case opensStream:
+	case listsSpaces:
+		in, out := p.room.AtSpace().String(), p.outside.AtSpace().String()
+		got := p.send(t, c.request, p.installation)
+		require.Contains(t, got.body, in)
+		require.NotContains(t, got.body, out)
+		// The group itself may read both.
+		got = p.send(t, c.request, p.session)
+		require.Contains(t, got.body, in)
+		require.Contains(t, got.body, out)
+	case namesSpaces:
+		outside := c.outside
+		if outside.method == "" {
+			var ok bool
+			outside, ok = c.request.about(t, p.outside)
+			require.True(t, ok, "say what of this route is outside the slice")
+		}
+		outside.path = c.request.path
+		got := p.send(t, outside, p.installation)
+		require.Contains(
+			t, []int{http.StatusForbidden, http.StatusBadRequest}, got.status, got.body)
+		require.Contains(t, got.body, c.refusal)
+	}
+}
+
 // routeCases lists every route pear serves by its path. A route that is not
 // here fails [TestInstallationRefusedUnlessListed]: decide whether an
 // installed app may call it, and refuse it if unsure.
@@ -381,25 +497,49 @@ func (p *pear) routeCases() map[string]routeCase {
 	}
 	record := map[string]any{"$type": noteType, "text": "hi"}
 	inRepo := get("space", room, "repo", group)
-	// Reading across spaces is about no one space, so a removed app is
-	// answered as any caller who may not read: 400 SpaceNotFound.
-	acrossSpaces := func(r request, status int) routeCase {
-		return routeCase{
-			access: allowsInstallation, request: r, status: status, removedStatus: badRequest,
+	lists := func(r request) routeCase {
+		c := allowed(r)
+		c.list = listsSpaces
+		return c
+	}
+	stream := func(r request) routeCase {
+		c := allowed(r)
+		c.status, c.list = http.StatusSwitchingProtocols, opensStream
+		return c
+	}
+	// apart is a route whose request names something other than a space.
+	apart := func(r, outside request) routeCase {
+		c := allowed(r)
+		c.outside = outside
+		return c
+	}
+	// uses is a method that uses a connection.
+	uses := func(more map[string]any) routeCase {
+		of := func(connection string) request {
+			body := map[string]any{"connection": connection}
+			maps.Copy(body, more)
+			return post(body)
 		}
+		c := apart(of(p.connection), of(p.outsideConnection))
+		c.refusal = "ConnectionUnavailable"
+		return c
+	}
+	createSpace := func(spaceType syntax.NSID) request {
+		return post(map[string]any{
+			"spaceType": spaceType, "skey": "created",
+			"policy": map[string]any{"$type": spaces.PolicyMemberSpace},
+		})
 	}
 
 	return map[string]routeCase{
 		// Spaces
-		// Refused until search is limited to a space of the slice.
-		"/xrpc/network.habitat.space.searchRecords": refused(
-			get("q", "hello", "space", room), p.session, ok),
-		"/xrpc/network.habitat.space.getSnapshot": acrossSpaces(get(), ok),
-		"/xrpc/network.habitat.space.subscribe": acrossSpaces(
+		"/xrpc/network.habitat.space.searchRecords": allowed(
+			get("q", "hello", "space", room)),
+		"/xrpc/network.habitat.space.getSnapshot": lists(get()),
+		"/xrpc/network.habitat.space.subscribe": stream(
 			get().with("Connection", "Upgrade").with("Upgrade", "websocket").
 				with("Sec-WebSocket-Version", "13").
-				with("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
-			http.StatusSwitchingProtocols),
+				with("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")),
 		"/xrpc/network.habitat.repo.uploadBlob": refused(
 			request{method: http.MethodPost, body: []byte("hello")}, p.session, ok),
 
@@ -428,13 +568,13 @@ func (p *pear) routeCases() map[string]routeCase {
 			ofOrg(map[string]any{"shared": true}), notFound),
 		"/xrpc/network.habitat.credential.listClients":  method(get("org", group), ok),
 		"/xrpc/network.habitat.credential.deleteClient": method(ofOrg(nil), notFound),
-		"/xrpc/network.habitat.credential.listUsable":   refused(get(), p.session, ok),
-		"/xrpc/network.habitat.credential.proxy": refused(post(map[string]any{
-			"connection": "missing", "method": "GET", "path": "/",
-		}), p.session, badRequest),
-		"/xrpc/network.habitat.credential.verifyWebhook": refused(post(map[string]any{
-			"connection": "missing", "body": "", "headers": []any{},
-		}), p.session, badRequest),
+		// The slice is for no connection of any other provider.
+		"/xrpc/network.habitat.credential.listUsable": apart(
+			get(), get("provider", "slack.com")),
+		"/xrpc/network.habitat.credential.proxy": uses(
+			map[string]any{"method": "GET", "path": "/"}),
+		"/xrpc/network.habitat.credential.verifyWebhook": uses(
+			map[string]any{"body": "", "headers": []any{}}),
 
 		// MCP gateway
 		"/xrpc/network.habitat.mcp.addServer": method(post(map[string]any{
@@ -474,8 +614,8 @@ func (p *pear) routeCases() map[string]routeCase {
 			"space": relations, "subject": room, "subjectAccess": "read",
 			"access": []string{"read"},
 		})),
-		"/xrpc/network.habitat.relationship.deleteRelation": allowed(
-			post(map[string]any{"uri": p.bond})),
+		"/xrpc/network.habitat.relationship.deleteRelation": apart(
+			post(map[string]any{"uri": p.bond}), post(map[string]any{"uri": p.outsideBond})),
 		"/xrpc/network.habitat.relationship.listRelations": allowed(get("space", relations)),
 		"/xrpc/network.habitat.relationship.checkUserRelation": allowed(
 			get("space", relations, "subject", admin, "access", "read")),
@@ -483,33 +623,33 @@ func (p *pear) routeCases() map[string]routeCase {
 			"space", relations, "subject", room, "subjectAccess", "read", "access", "read")),
 		"/xrpc/network.habitat.relationship.resolveRelations": allowed(
 			get("space", relations, "access", "read")),
-		"/xrpc/network.habitat.relationship.listRelatedSpaces": refused(
-			get("did", group, "access", "read"), p.session, ok),
+		"/xrpc/network.habitat.relationship.listRelatedSpaces": lists(
+			get("did", group, "access", "read")),
 		"/xrpc/network.habitat.relationship.resolveSpaces": allowed(get("space", relations)),
 
 		// The permissioned-data proposal's methods
-		"/xrpc/com.atproto.space.listSpaces": refused(get(), p.session, ok),
+		"/xrpc/com.atproto.space.listSpaces": lists(get()),
 		"/xrpc/com.atproto.space.listWriters": refused( // only for space credentials
 			get("space", room), authn.SpaceCredential{Space: p.room}, ok),
 		"/xrpc/com.atproto.space.removeWriter": refused(
 			post(map[string]any{"space": scratch, "repo": admin}), p.session, ok),
-		"/xrpc/com.atproto.space.putRecord": refused(
-			note(map[string]any{"record": record}), p.session, ok),
-		"/xrpc/com.atproto.space.createRecord": refused(
-			note(map[string]any{"record": record, "rkey": "created"}), p.session, ok),
-		"/xrpc/com.atproto.space.applyWrites": refused(note(map[string]any{
+		"/xrpc/com.atproto.space.putRecord": allowed(
+			note(map[string]any{"record": record})),
+		"/xrpc/com.atproto.space.createRecord": allowed(
+			note(map[string]any{"record": record, "rkey": "created"})),
+		"/xrpc/com.atproto.space.applyWrites": allowed(note(map[string]any{
 			"writes": []any{map[string]any{
 				"$type":      "com.atproto.space.applyWrites#create",
 				"collection": noteType, "rkey": "applied", "value": record,
 			}},
-		}), p.session, ok),
+		})),
 		"/xrpc/com.atproto.space.getRecord": allowed(get(
 			"space", room, "repo", group, "collection", noteType.String(), "rkey", "note")),
 		"/xrpc/com.atproto.space.getBlob": allowed(
 			get("space", room, "repo", group, "cid", p.blob)),
 		"/xrpc/com.atproto.space.listBlobs":       allowed(inRepo),
 		"/xrpc/com.atproto.space.listRecords":     allowed(inRepo),
-		"/xrpc/com.atproto.space.deleteRecord":    refused(note(nil), p.session, ok),
+		"/xrpc/com.atproto.space.deleteRecord":    allowed(note(nil)),
 		"/xrpc/com.atproto.space.listRepoOps":     allowed(inRepo),
 		"/xrpc/com.atproto.space.getLatestCommit": allowed(inRepo),
 		"/xrpc/com.atproto.space.getRepo":         allowed(inRepo),
@@ -533,10 +673,8 @@ func (p *pear) routeCases() map[string]routeCase {
 		"/xrpc/com.atproto.repo.uploadBlob": refused(
 			request{method: http.MethodPost, body: []byte("hello")}, p.session, ok),
 		"/xrpc/com.atproto.server.getSession": refused(get(), p.session, ok),
-		"/xrpc/com.atproto.space.createSpace": refused(post(map[string]any{
-			"spaceType": handlers_testutil.DocsType, "skey": "created",
-			"policy": map[string]any{"$type": spaces.PolicyMemberSpace},
-		}), p.session, ok),
+		"/xrpc/com.atproto.space.createSpace": apart(
+			createSpace(handlers_testutil.DocsType), createSpace(outsideType)),
 		// These ask only ManageSpace, which holds an app to its slice.
 		"/xrpc/com.atproto.space.updateSpace": allowed(post(map[string]any{
 			"space":  scratch,
@@ -626,11 +764,18 @@ func TestInstallationRefusedUnlessListed(t *testing.T) {
 	p := newPear(t)
 	cases := p.routeCases()
 
-	served := map[string]bool{}
+	// The routes pear registers more than once, for different hosts and
+	// headers. Every one of them must be what is listed for the path. Any
+	// other path registered twice may answer an app where the table was not
+	// asked.
+	repeated := map[string]int{
+		"/.well-known/did.json": 3, "/.well-known/atproto-did": 2,
+	}
+	served := map[string]int{}
 	require.NoError(t, p.router.Walk(func(r *mux.Route, _ *mux.Router, _ []*mux.Route) error {
 		path, err := r.GetPathTemplate()
 		require.NoError(t, err)
-		served[path] = true
+		served[path]++
 		return nil
 	}))
 	var unlisted, gone []string
@@ -640,13 +785,16 @@ func TestInstallationRefusedUnlessListed(t *testing.T) {
 		}
 	}
 	for path := range cases {
-		if !served[path] {
+		if served[path] == 0 {
 			gone = append(gone, path)
 		}
 	}
 	slices.Sort(unlisted)
 	require.Empty(t, unlisted, "decide whether an installed app may call these routes")
 	require.Empty(t, gone, "these routes are listed but not served")
+	for path, n := range served {
+		require.Equal(t, max(1, repeated[path]), n, "%s is registered %d times", path, n)
+	}
 
 	for path, c := range cases {
 		if c.access == takesNoToken {
@@ -668,11 +816,9 @@ func TestInstallationRefusedUnlessListed(t *testing.T) {
 				p.requireRefused(t, c)
 				return
 			}
+			p.requireSlice(t, c)
 			got := p.send(t, c.request, p.removed)
-			require.Equal(t, c.removedStatus, got.status, got.body)
-			if got.status == http.StatusBadRequest {
-				require.Contains(t, got.body, "SpaceNotFound", "refused, not malformed")
-			}
+			require.Equal(t, http.StatusForbidden, got.status, got.body)
 			got = p.send(t, c.request, p.installation)
 			require.Equal(t, c.status, got.status, got.body)
 		})
@@ -684,9 +830,9 @@ func TestInstallationRefusedUnlessListed(t *testing.T) {
 func TestInstallationIsNotProxied(t *testing.T) {
 	p := newPear(t)
 	for _, method := range []string{
-		mintable,                              // one the group's admin may call
-		"com.atproto.space.getRecord",         // one an installation may call here
-		"network.habitat.space.searchRecords", // one refused here
+		mintable,                               // one the group's admin may call
+		"com.atproto.space.getRecord",          // one an installation may call here
+		"com.atproto.space.getDelegationToken", // one refused here
 	} {
 		call := post(nil).at("/xrpc/"+method).with("Atproto-Proxy", proxied.String()+"#svc")
 		got := p.send(t, call, p.installation)
