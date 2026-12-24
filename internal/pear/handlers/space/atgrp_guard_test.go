@@ -161,6 +161,39 @@ func TestServerAtgrpGuardRefusesUnsupportedWriters(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, g.put(members, owner, atgrp.RoleCollection, "helper"))
 }
 
+// Only pear writes installations: an admin's session can neither make one nor
+// delete the record that keeps a removed app out.
+func TestInstallationRecordIsReserved(t *testing.T) {
+	g := newGroupWrites(t)
+	members := atgrp.MembersSpace(g.group)
+	const app = "https://app.example.com/client-metadata.json"
+	rkey, err := habitat_syntax.AppAccessRkey(app)
+	require.NoError(t, err)
+
+	g.asGroup(owner)
+	for _, collection := range []syntax.NSID{
+		habitat_syntax.AppAccessCollection, habitat_syntax.InstallationCollection,
+	} {
+		w := g.post(g.ts.Handler(spacehandler.PutRecord), map[string]any{
+			"space": members.String(), "repo": g.group.String(),
+			"collection": collection, "rkey": rkey,
+			"record": map[string]any{"$type": collection, "clientId": app},
+		})
+		require.Equal(t, http.StatusBadRequest, w.Code, collection)
+		require.Contains(t, w.Body.String(), "must be managed via", collection)
+	}
+
+	_, err = g.groups.Install(t.Context(), atgrp.InstallInput{
+		Group: g.group, ClientID: app, Scopes: []string{"space:com.example.docs?action=read"},
+		ApprovedBy: owner, ApprovedAt: time.Now(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusBadRequest,
+		g.delete(members, g.group, habitat_syntax.InstallationCollection, rkey.String()))
+	_, err = g.groups.InstalledApp(t.Context(), g.group, app)
+	require.NoError(t, err)
+}
+
 func TestServerAtgrpGroupSessionDeletesAreChecked(t *testing.T) {
 	g := newGroupWrites(t)
 	members := atgrp.MembersSpace(g.group)

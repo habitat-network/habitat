@@ -87,12 +87,16 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 		"network.habitat.credential.listConnections",
 		"network.habitat.credential.disconnect",
 		"network.habitat.credential.setShared",
+		"network.habitat.app.listInstallations",
 	} {
 		require.True(t, allows(plain, method), method)
 	}
 	for _, method := range []syntax.NSID{
 		"network.habitat.credential.listClients",
 		"network.habitat.credential.deleteClient",
+		"network.habitat.app.install",
+		"network.habitat.app.setInstallationPaused",
+		"network.habitat.app.removeInstallation",
 	} {
 		require.False(t, allows(plain, method), method)
 		require.True(t, allows(creator, method), method)

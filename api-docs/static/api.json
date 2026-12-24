@@ -9524,6 +9524,54 @@
           }
         }
       },
+      "network.habitat.app.installation": {
+        "type": "object",
+        "required": [
+          "id",
+          "clientId",
+          "scopes",
+          "status",
+          "approvedBy",
+          "approvedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names this installation. Approving the app again keeps it; installing the app after a removal makes a new one.",
+            "minLength": 1
+          },
+          "clientId": {
+            "type": "string",
+            "description": "The app's OAuth client_id.",
+            "minLength": 1
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "description": "Only an active installation gives the app any access."
+          },
+          "approvedBy": {
+            "type": "string",
+            "description": "The member who last approved the app, for display. The installation does not depend on their access.",
+            "format": "did"
+          },
+          "approvedAt": {
+            "type": "string",
+            "description": "When the app was last approved.",
+            "format": "date-time"
+          },
+          "removedAt": {
+            "type": "string",
+            "description": "When the installation was removed. Absent unless status is removed.",
+            "format": "date-time"
+          }
+        }
+      },
       "network.habitat.apps.app": {
         "type": "object",
         "required": [
@@ -23401,6 +23449,9 @@
     },
     {
       "name": "network.habitat.admin"
+    },
+    {
+      "name": "network.habitat.app"
     },
     {
       "name": "network.habitat.apps"

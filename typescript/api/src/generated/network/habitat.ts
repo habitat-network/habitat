@@ -4,6 +4,7 @@
 
 export * as actor from "./habitat/actor.js";
 export * as admin from "./habitat/admin.js";
+export * as app from "./habitat/app.js";
 export * as apps from "./habitat/apps.js";
 export * as authGroup from "./habitat/authGroup.js";
 export * as authMember from "./habitat/authMember.js";

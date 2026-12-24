@@ -24,9 +24,12 @@ var (
 		"network.habitat.mcp.updateServer",
 		"network.habitat.mcp.removeServer",
 	}
-	// ConfigureMethods configure a group's LLM connections, search and
-	// credential clients.
+	// ConfigureMethods configure a group's installed apps, LLM connections,
+	// search and credential clients.
 	ConfigureMethods = []string{
+		string(installMethod),
+		"network.habitat.app.removeInstallation",
+		"network.habitat.app.setInstallationPaused",
 		"network.habitat.credential.listClients",
 		"network.habitat.credential.deleteClient",
 		"network.habitat.llm.addConnection",
@@ -37,8 +40,10 @@ var (
 		"network.habitat.search.removeCollection",
 	}
 	// MemberMethods use what a group has configured: its credential
-	// connections, MCP servers, LLM connections and search.
+	// connections, MCP servers, LLM connections and search. They also list its
+	// installed apps.
 	MemberMethods = []string{
+		"network.habitat.app.listInstallations",
 		"network.habitat.credential.disconnect",
 		"network.habitat.credential.listConnections",
 		"network.habitat.credential.listProviders",

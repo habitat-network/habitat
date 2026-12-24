@@ -9,6 +9,11 @@ import (
 // grant records are written into. See ReservedCollections.
 const AppAccessCollection syntax.NSID = "network.habitat.space.appAccess"
 
+// InstallationCollection holds, in a group's members space, the apps its
+// admins approved to act on their own. Reserved, so that nobody grants an app
+// access with an ordinary record write. See ReservedCollections.
+const InstallationCollection syntax.NSID = "network.habitat.app.installation"
+
 // CredentialRolePolicyCollection holds, for each role of a group, the
 // credential: permissions it grants. It is not reserved: members write it
 // through the group's record writes, as they write the role records beside it.
@@ -34,6 +39,7 @@ var (
 		UserRelationCollection:      struct{}{},
 		SpaceRelationCollection:     struct{}{},
 		AppAccessCollection:         struct{}{},
+		InstallationCollection:      struct{}{},
 		AtgrpSpaceCollection:        struct{}{},
 		SpacePolicyCollection:       struct{}{},
 		MemberspaceMemberCollection: struct{}{},

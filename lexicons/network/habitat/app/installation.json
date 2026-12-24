@@ -1,0 +1,54 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.app.installation",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An app a group's admin approved to act on its own, with the scopes it was approved for. Owned by the group's repo in its members space, where only the host writes it; one anywhere else means nothing. The record key is 'sha256:' followed by the hex SHA-256 of the client_id, as for network.habitat.space.appAccess, so clientId is what names the app. A removed installation keeps its record.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["id", "clientId", "scopes", "status", "approvedBy", "approvedAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names this installation. Approving the app again keeps it; installing the app after a removal makes a new one.",
+            "minLength": 1
+          },
+          "clientId": {
+            "type": "string",
+            "description": "The app's OAuth client_id.",
+            "minLength": 1
+          },
+          "scopes": {
+            "type": "array",
+            "description": "The OAuth scopes the app was approved for, replaced each time it is approved.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "description": "Only an active installation gives the app any access.",
+            "enum": ["active", "paused", "removed"]
+          },
+          "approvedBy": {
+            "type": "string",
+            "format": "did",
+            "description": "The member who last approved the app, for display. The installation does not depend on their access."
+          },
+          "approvedAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When the app was last approved."
+          },
+          "removedAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When the installation was removed. Absent unless status is removed."
+          }
+        }
+      }
+    }
+  }
+}
