@@ -30,6 +30,9 @@ var (
 	// ErrRemovedSinceApproval is returned for an approval given before the
 	// app was removed.
 	ErrRemovedSinceApproval = errors.New("app was removed after it was approved")
+	// ErrApprovalSuperseded is returned for an approval older than the one an
+	// installed app has.
+	ErrApprovalSuperseded = errors.New("a newer approval has replaced this one")
 )
 
 // InstallationStatus is whether an installation gives its app access: only an
@@ -65,7 +68,8 @@ type InstallInput struct {
 
 // Install records an approval. For an app already installed it replaces the
 // scopes and approver and keeps the rest, so a paused app stays paused. After
-// a removal it makes a new installation, unless the approval came first.
+// a removal it makes a new installation. An approval older than the removal or
+// than the app's current approval is refused.
 func (s *Store) Install(ctx context.Context, in InstallInput) (InstalledApp, error) {
 	if err := CheckInstallationScopes(in.Group, in.Scopes); err != nil {
 		return InstalledApp{}, err
@@ -97,6 +101,8 @@ func (s *Store) Install(ctx context.Context, in InstallInput) (InstalledApp, err
 				return ErrRemovedSinceApproval
 			}
 			app = newInstallation(in.ClientID)
+		case in.ApprovedAt.Before(app.ApprovedAt):
+			return ErrApprovalSuperseded
 		}
 		app.Scopes = append([]string{}, in.Scopes...)
 		app.ApprovedBy = in.ApprovedBy
@@ -250,6 +256,12 @@ func readInstalledApp(record *spaces.Record) (InstalledApp, error) {
 		Scopes:     stored.Scopes,
 		Status:     InstallationStatus(stored.Status),
 		ApprovedBy: syntax.DID(stored.ApprovedBy),
+	}
+	switch app.Status {
+	case InstallationActive, InstallationPaused, InstallationRemoved:
+	default:
+		return InstalledApp{}, fmt.Errorf(
+			"%w: installation status %q", ErrInvalidRecord, stored.Status)
 	}
 	var err error
 	if app.ApprovedAt, err = time.Parse(time.RFC3339, stored.ApprovedAt); err != nil {

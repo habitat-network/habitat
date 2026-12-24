@@ -181,6 +181,59 @@ func TestRemovalBeatsAnEarlierApproval(t *testing.T) {
 	require.Equal(t, removed, after)
 }
 
+// An approval redeemed late never replaces a newer one, even when the app was
+// removed and installed again in between.
+func TestInstallRefusesASupersededApproval(t *testing.T) {
+	s, _ := testGroupStore(t)
+	ctx := t.Context()
+	wide := approval(readDocs, readCalls)
+	_, err := s.Install(ctx, wide)
+	require.NoError(t, err)
+	refused := func(want InstalledApp) {
+		t.Helper()
+		_, err := s.Install(ctx, wide)
+		require.ErrorIs(t, err, ErrApprovalSuperseded)
+		got, err := s.InstalledApp(ctx, testGroup, testApp)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+
+	narrow := approval(readDocs)
+	narrow.ApprovedAt = wide.ApprovedAt.Add(time.Nanosecond)
+	app, err := s.Install(ctx, narrow)
+	require.NoError(t, err)
+	refused(app)
+	// The same approval again is not an older one.
+	_, err = s.Install(ctx, narrow)
+	require.NoError(t, err)
+
+	require.NoError(t, s.RemoveInstallation(ctx, testGroup, testApp))
+	removed, err := s.InstalledApp(ctx, testGroup, testApp)
+	require.NoError(t, err)
+	narrow.ApprovedAt = removed.RemovedAt.Add(time.Second)
+	app, err = s.Install(ctx, narrow)
+	require.NoError(t, err)
+	refused(app)
+}
+
+func TestInstalledAppRefusesAnUnknownStatus(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	rkey, err := habitat_syntax.AppAccessRkey(string(testApp))
+	require.NoError(t, err)
+	for _, status := range []string{"", "Active", "suspended"} {
+		_, _, err = repo.PutRecord(
+			ctx, MembersSpace(testGroup), testGroup, habitat_syntax.InstallationCollection, rkey,
+			spaces_testutil.MustMarshalRecord(t, habitat_api.NetworkHabitatAppInstallation{
+				Id: "one", ClientId: string(testApp), Scopes: []string{readDocs}, Status: status,
+				ApprovedBy: creator.String(), ApprovedAt: time.Now().UTC().Format(time.RFC3339),
+			}))
+		require.NoError(t, err)
+		_, err = s.InstalledApp(ctx, testGroup, testApp)
+		require.ErrorIs(t, err, ErrInvalidRecord, status)
+	}
+}
+
 // Only the group's own record in its members space installs an app.
 func TestInstallationRecordCountsOnlyInTheMembersSpace(t *testing.T) {
 	s, repo := testGroupStore(t)
