@@ -41,8 +41,12 @@ func CheckInstallationScopes(group syntax.DID, requested []string) error {
 }
 
 // installationPermissions is what stored scopes grant an installation on
-// group. It drops whatever CheckInstallationScopes would refuse.
+// group. It drops whatever CheckInstallationScopes would refuse, and grants
+// nothing without a group.
 func installationPermissions(group syntax.DID, stored []string) scope.Set {
+	if group == "" {
+		return scope.Set{}
+	}
 	var held []scope.Scope
 	for _, s := range groupPermissions(group, stored).Scopes() {
 		if installationMayHold(group, s) {
@@ -63,16 +67,25 @@ func installationMayHold(group syntax.DID, s scope.Scope) bool {
 			group != "" && s.Authority != scope.Selector(group) {
 			return false
 		}
-		if !s.Manage && !s.Action.IsWrite() {
-			return true
+		switch s.Action {
+		case scope.ActionRead, scope.ActionReadSelf:
+			return !s.Manage
+		case scope.ActionCreate, scope.ActionUpdate, scope.ActionDelete:
+			// Writing or managing. No app changes roles, members or its own
+			// access, and a wildcard type covers the spaces that hold them.
+			return s.Type != scope.Any &&
+				!habitat_syntax.IsAtgrpConfigurationSpaceType(syntax.NSID(s.Type))
+		default:
+			return false
 		}
-		// No app changes roles, members or its own access, and a wildcard
-		// type covers the spaces that hold them.
-		return s.Type != scope.Any &&
-			!habitat_syntax.IsAtgrpConfigurationSpaceType(syntax.NSID(s.Type))
 	case scope.Credential:
-		// Credentials are for use only.
-		return s.Action != scope.CredentialManage
+		// Credentials of named providers, for use only.
+		switch s.Action {
+		case scope.CredentialProxy, scope.CredentialToken, scope.CredentialVerify:
+			return s.Provider != scope.Any
+		default:
+			return false
+		}
 	default:
 		// Including rpc: scopes, which would add nothing: pear decides method
 		// calls by the spaces the caller may manage.

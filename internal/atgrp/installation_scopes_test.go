@@ -41,7 +41,12 @@ func TestCheckInstallationScopes(t *testing.T) {
 		{scope: channel + "?manage=create"},
 		{scope: "rpc:network.habitat.relationship.setUserRelation?aud=*", refused: true},
 		{scope: "credential:openai.com?action=proxy"},
+		{scope: "credential:openai.com?action=token"},
 		{scope: "credential:openai.com?action=manage", refused: true},
+		{scope: "credential:*?action=proxy", refused: true},
+		{scope: "credential:*?action=token", refused: true},
+		// Expands to configuration writes and rpc: scopes.
+		{scope: "include:org.atgrp.authManageAdmin", refused: true},
 		{scope: "nonsense:x", refused: true},
 		{scope: "space:not a scope", refused: true},
 	} {
@@ -63,6 +68,9 @@ func TestInstallationPermissionsDropRefusedScopes(t *testing.T) {
 	permissions := installationPermissions(installationGroup, []string{
 		"space:*?action=create",
 		"space:org.atgrp.members?collection=org.atgrp.role&action=update",
+		"space:org.atgrp.meta?manage=update",
+		"credential:openai.com?action=manage",
+		"credential:openai.com?action=proxy",
 		"space:network.habitat.slack.channel?authority=did:plc:other&action=read",
 		"space:network.habitat.slack.channel?action=read",
 	})
@@ -81,4 +89,41 @@ func TestInstallationPermissionsDropRefusedScopes(t *testing.T) {
 		require.False(t, permissions.AllowsRecord(
 			MembersSpace(installationGroup), RoleCollection, action), action)
 	}
+
+	meta := habitat_syntax.ConstructSpaceURI(
+		installationGroup, habitat_syntax.AtgrpMetaSpaceType, "self")
+	require.False(t, permissions.AllowsManage(meta, scope.ActionUpdate))
+	require.True(t, permissions.AllowsCredential("openai.com", "c1", scope.CredentialProxy))
+	require.False(t, permissions.AllowsCredential("openai.com", "c1", scope.CredentialManage))
+}
+
+func TestInstallationPermissionsFilterPermissionSets(t *testing.T) {
+	permissions := installationPermissions(
+		installationGroup, []string{"include:org.atgrp.authManageAdmin"})
+
+	meta := habitat_syntax.ConstructSpaceURI(
+		installationGroup, habitat_syntax.AtgrpMetaSpaceType, "self")
+	members := MembersSpace(installationGroup)
+	require.True(t, permissions.AllowsRecord(meta, "", scope.ActionRead))
+	require.True(t, permissions.AllowsRecord(members, "", scope.ActionRead))
+	require.False(t, permissions.AllowsRecord(meta, "org.atgrp.about", scope.ActionUpdate))
+	require.False(t, permissions.AllowsRecord(members, RoleCollection, scope.ActionCreate))
+	require.False(t, permissions.AllowsManage(members, scope.ActionUpdate))
+	// What is left is only reads of the group's own spaces.
+	for _, s := range permissions.Scopes() {
+		space, ok := s.(scope.Space)
+		require.True(t, ok, "%v", s)
+		require.Equal(t, scope.Selector(installationGroup), space.Authority)
+		require.Equal(t, scope.ActionRead, space.Action)
+		require.False(t, space.Manage)
+	}
+}
+
+func TestInstallationPermissionsNeedAGroup(t *testing.T) {
+	permissions := installationPermissions("", []string{
+		"space:network.habitat.slack.channel?authority=did:plc:other&action=read",
+		"credential:openai.com?action=proxy",
+	})
+	require.Empty(t, permissions.Scopes())
+	require.False(t, permissions.IsAll())
 }
