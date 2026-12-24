@@ -1,0 +1,443 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.permissionProfile",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Gong permission profile: which calls, deals, emails and statistics its users may see (GET /v2/all-permission-profiles), and the users who have it (GET /v2/permission-profile/users). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the profile's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "callsAccess": {
+            "type": "ref",
+            "ref": "#callAccessWithPermissionLevel"
+          },
+          "libraryFolderAccess": {
+            "type": "ref",
+            "ref": "#libraryFolderAccess"
+          },
+          "dealsAccess": {
+            "type": "ref",
+            "ref": "#dealsAccessWithPermissionLevel"
+          },
+          "forecastPermissions": {
+            "type": "ref",
+            "ref": "#forecastPermissions"
+          },
+          "coachingAccess": {
+            "type": "ref",
+            "ref": "#coachingAccessWithPermissionLevel"
+          },
+          "insightsAccess": {
+            "type": "ref",
+            "ref": "#insightsAccessWithPermissionLevel"
+          },
+          "usageAccess": {
+            "type": "ref",
+            "ref": "#usageAccessWithPermissionLevel"
+          },
+          "emailsAccess": {
+            "type": "ref",
+            "ref": "#emailsAccessWithPermissionLevel"
+          },
+          "scoreCalls": {
+            "type": "boolean"
+          },
+          "overrideScore": {
+            "type": "boolean"
+          },
+          "downloadCallMedia": {
+            "type": "boolean"
+          },
+          "shareCallsWithCustomers": {
+            "type": "boolean"
+          },
+          "manuallyScheduleAndUploadCalls": {
+            "type": "boolean"
+          },
+          "privateCalls": {
+            "type": "boolean"
+          },
+          "deleteCalls": {
+            "type": "boolean"
+          },
+          "trimCalls": {
+            "type": "boolean"
+          },
+          "listenInCalls": {
+            "type": "boolean"
+          },
+          "deleteEmails": {
+            "type": "boolean"
+          },
+          "callsAndSearch": {
+            "type": "boolean"
+          },
+          "library": {
+            "type": "boolean"
+          },
+          "deals": {
+            "type": "boolean"
+          },
+          "createEditAndDeleteDealsBoards": {
+            "type": "boolean"
+          },
+          "account": {
+            "type": "boolean"
+          },
+          "coaching": {
+            "type": "boolean"
+          },
+          "usage": {
+            "type": "boolean"
+          },
+          "teamStats": {
+            "type": "boolean"
+          },
+          "initiatives": {
+            "type": "boolean"
+          },
+          "market": {
+            "type": "boolean"
+          },
+          "activity": {
+            "type": "boolean"
+          },
+          "forecast": {
+            "type": "boolean"
+          },
+          "forecastManage": {
+            "type": "boolean"
+          },
+          "forecastExport": {
+            "type": "boolean"
+          },
+          "engageManageCompanyTemplates": {
+            "type": "boolean"
+          },
+          "engageManageCompanySequences": {
+            "type": "boolean"
+          },
+          "engageCreateAndManageRulesets": {
+            "type": "boolean"
+          },
+          "engageSnoozeFlowToDosForOthers": {
+            "type": "boolean"
+          },
+          "engageAllowCrmFieldsViewChange": {
+            "type": "boolean"
+          },
+          "viewEngageAnalyticsActivity": {
+            "type": "boolean"
+          },
+          "viewEngageAnalyticsPerformance": {
+            "type": "boolean"
+          },
+          "viewEngageAnalyticsFlows": {
+            "type": "boolean"
+          },
+          "manageGeneralBusinessSettings": {
+            "type": "boolean"
+          },
+          "manageScorecards": {
+            "type": "boolean"
+          },
+          "exportCallsAndCoachingDataToCSV": {
+            "type": "boolean"
+          },
+          "crmDataInlineEditing": {
+            "type": "boolean"
+          },
+          "crmDataImport": {
+            "type": "boolean"
+          },
+          "viewRevenueAnalytics": {
+            "type": "boolean"
+          },
+          "manageRevenueAnalytics": {
+            "type": "boolean"
+          },
+          "engageReassignFlowToDosToOthers": {
+            "type": "boolean"
+          },
+          "engageAssignFlowToDosToOthers": {
+            "type": "boolean"
+          },
+          "dealsDataExport": {
+            "type": "boolean"
+          },
+          "aiBuilder": {
+            "type": "boolean"
+          },
+          "orchestrateCreateAndManagePlays": {
+            "type": "boolean"
+          },
+          "workspaceId": {
+            "type": "string",
+            "description": "The id of the workspace the profile is in."
+          },
+          "userIds": {
+            "type": "array",
+            "description": "The ids of the active users who have the profile.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "callAccessWithPermissionLevel": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "libraryFolderAccess": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": ["none", "all", "specific-folders"]
+        },
+        "libraryFolderIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "managePublicFolder": {
+          "type": "boolean"
+        },
+        "manageStreams": {
+          "type": "boolean"
+        },
+        "manageFolderCalls": {
+          "type": "boolean"
+        },
+        "shareFoldersAndStreams": {
+          "type": "boolean"
+        }
+      }
+    },
+    "dealsAccessWithPermissionLevel": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "forecastPermissions": {
+      "type": "object",
+      "properties": {
+        "forecastAccess": {
+          "type": "ref",
+          "ref": "#forecastAccess"
+        },
+        "forecastEditSubmissions": {
+          "type": "ref",
+          "ref": "#forecastEditSubmissions"
+        },
+        "forecastEditTargets": {
+          "type": "ref",
+          "ref": "#forecastEditTargets"
+        }
+      }
+    },
+    "forecastAccess": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "forecastEditSubmissions": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "forecastEditTargets": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "coachingAccessWithPermissionLevel": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "insightsAccessWithPermissionLevel": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "usageAccessWithPermissionLevel": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "emailsAccessWithPermissionLevel": {
+      "type": "object",
+      "properties": {
+        "permissionLevel": {
+          "type": "string",
+          "knownValues": [
+            "all",
+            "managers-team",
+            "report-to-them",
+            "own",
+            "account",
+            "none"
+          ]
+        },
+        "teamLeadIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

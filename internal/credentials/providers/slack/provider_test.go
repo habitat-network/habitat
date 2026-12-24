@@ -229,8 +229,8 @@ func sign(secret, ts string, body []byte) string {
 
 func TestVerifyWebhook(t *testing.T) {
 	p := newProvider("slack.com").Verifier
-	src := credentials.Source{Client: client(t)}
-	body := []byte(`{"type":"event_callback"}`)
+	src := credentials.Source{Client: client(t), Params: credentials.Params{paramTeamID: "T1"}}
+	body := []byte(`{"type":"event_callback","team_id":"T1"}`)
 	ts := strconv.FormatInt(now.Unix(), 10)
 	headers := func(ts, sig string) http.Header {
 		return http.Header{"X-Slack-Request-Timestamp": {ts}, "X-Slack-Signature": {sig}}
@@ -258,6 +258,30 @@ func TestVerifyWebhook(t *testing.T) {
 		p.VerifyWebhook(credentials.Source{Client: noSigning},
 			body, headers(ts, sign("", ts, body))),
 		credentials.ErrInvalidSignature)
+}
+
+// Every org that connects through Habitat's Slack app shares its signing
+// secret, so a signature alone doesn't say whose event it is. The provider
+// reads the workspace an event names; the store refuses one that is not
+// the connection's own.
+func TestWebhookEventAccountIsTheEventsTeam(t *testing.T) {
+	p := newProvider("slack.com")
+	for name, c := range map[string]struct {
+		body string
+		want credentials.SourceAccountID
+	}{
+		"a workspace":  {`{"team_id":"T1"}`, "T1"},
+		"no workspace": {`{"type":"event_callback"}`, ""},
+		"not json":     {`team_id=T1`, ""},
+	} {
+		require.Equal(t, c.want, p.WebhookEventAccount([]byte(c.body)), name)
+	}
+}
+
+func TestWebhookAccountIsTheWorkspaceID(t *testing.T) {
+	p := newProvider("slack.com")
+	require.Equal(t, credentials.SourceAccountID("T1"), p.WebhookAccount(credentials.Params{paramTeamID: "T1"}))
+	require.Empty(t, p.WebhookAccount(nil))
 }
 
 func TestHosts(t *testing.T) {

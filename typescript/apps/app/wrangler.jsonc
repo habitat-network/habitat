@@ -17,8 +17,237 @@
       { "name": "DOC", "class_name": "DocRoom" },
       { "name": "USER_HOST", "class_name": "UserHost" },
       { "name": "GROUP_HOST", "class_name": "GroupHost" },
+      // The reference connector (src/server/connectors/reference.ts): one
+      // object per group that added it, holding the connector's state, and
+      // a singleton listing those groups for the cron trigger.
+      {
+        "name": "REFERENCE_CONNECTOR",
+        "class_name": "ReferenceConnectorGroup",
+      },
+      {
+        "name": "REFERENCE_CONNECTOR_REGISTRY",
+        "class_name": "ReferenceConnectorRegistry",
+      },
+      // The Slack connector (src/server/connectors/slack.ts), likewise.
+      { "name": "SLACK_CONNECTOR", "class_name": "SlackConnectorGroup" },
+      {
+        "name": "SLACK_CONNECTOR_REGISTRY",
+        "class_name": "SlackConnectorRegistry",
+      },
+      // The GitHub connector (src/server/connectors/github.ts), likewise.
+      { "name": "GITHUB_CONNECTOR", "class_name": "GitHubConnectorGroup" },
+      {
+        "name": "GITHUB_CONNECTOR_REGISTRY",
+        "class_name": "GitHubConnectorRegistry",
+      },
+      // The Google Drive connector (src/server/connectors/drive.ts), likewise.
+      { "name": "DRIVE_CONNECTOR", "class_name": "DriveConnectorGroup" },
+      {
+        "name": "DRIVE_CONNECTOR_REGISTRY",
+        "class_name": "DriveConnectorRegistry",
+      },
+      // The Notion connector (src/server/connectors/notion.ts), likewise.
+      { "name": "NOTION_CONNECTOR", "class_name": "NotionConnectorGroup" },
+      {
+        "name": "NOTION_CONNECTOR_REGISTRY",
+        "class_name": "NotionConnectorRegistry",
+      },
+      // The Gong connector (src/server/connectors/gong.ts), likewise.
+      { "name": "GONG_CONNECTOR", "class_name": "GongConnectorGroup" },
+      {
+        "name": "GONG_CONNECTOR_REGISTRY",
+        "class_name": "GongConnectorRegistry",
+      },
+      // The Salesforce connector (src/server/connectors/salesforce.ts), likewise.
+      {
+        "name": "SALESFORCE_CONNECTOR",
+        "class_name": "SalesforceConnectorGroup",
+      },
+      {
+        "name": "SALESFORCE_CONNECTOR_REGISTRY",
+        "class_name": "SalesforceConnectorRegistry",
+      },
     ],
   },
+  // Each connector's two lanes: access work sets readers, content
+  // work writes records. Each retries with backoff and dead-letters after
+  // max_retries (docs/superpowers/specs/2026-12-15-external-connectors-design.md).
+  "queues": {
+    "producers": [
+      {
+        "binding": "REFERENCE_CONNECTOR_ACCESS",
+        "queue": "connector-reference-access",
+      },
+      {
+        "binding": "REFERENCE_CONNECTOR_CONTENT",
+        "queue": "connector-reference-content",
+      },
+      {
+        "binding": "SLACK_CONNECTOR_ACCESS",
+        "queue": "connector-slack-access",
+      },
+      {
+        "binding": "SLACK_CONNECTOR_CONTENT",
+        "queue": "connector-slack-content",
+      },
+      {
+        "binding": "GITHUB_CONNECTOR_ACCESS",
+        "queue": "connector-github-access",
+      },
+      {
+        "binding": "GITHUB_CONNECTOR_CONTENT",
+        "queue": "connector-github-content",
+      },
+      {
+        "binding": "DRIVE_CONNECTOR_ACCESS",
+        "queue": "connector-drive-access",
+      },
+      {
+        "binding": "DRIVE_CONNECTOR_CONTENT",
+        "queue": "connector-drive-content",
+      },
+      {
+        "binding": "NOTION_CONNECTOR_ACCESS",
+        "queue": "connector-notion-access",
+      },
+      {
+        "binding": "NOTION_CONNECTOR_CONTENT",
+        "queue": "connector-notion-content",
+      },
+      {
+        "binding": "GONG_CONNECTOR_ACCESS",
+        "queue": "connector-gong-access",
+      },
+      {
+        "binding": "GONG_CONNECTOR_CONTENT",
+        "queue": "connector-gong-content",
+      },
+      {
+        "binding": "SALESFORCE_CONNECTOR_ACCESS",
+        "queue": "connector-salesforce-access",
+      },
+      {
+        "binding": "SALESFORCE_CONNECTOR_CONTENT",
+        "queue": "connector-salesforce-content",
+      },
+    ],
+    "consumers": [
+      {
+        "queue": "connector-reference-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-reference-access-dlq",
+      },
+      {
+        "queue": "connector-reference-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-reference-content-dlq",
+      },
+      {
+        "queue": "connector-slack-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-slack-access-dlq",
+      },
+      {
+        "queue": "connector-slack-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-slack-content-dlq",
+      },
+      {
+        "queue": "connector-github-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-github-access-dlq",
+      },
+      {
+        "queue": "connector-github-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-github-content-dlq",
+      },
+      {
+        "queue": "connector-drive-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-drive-access-dlq",
+      },
+      {
+        "queue": "connector-drive-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-drive-content-dlq",
+      },
+      {
+        "queue": "connector-notion-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-notion-access-dlq",
+      },
+      {
+        "queue": "connector-notion-content",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-notion-content-dlq",
+      },
+      {
+        "queue": "connector-gong-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-gong-access-dlq",
+      },
+      // One message at a time: a tick runs for minutes, and those of a batch
+      // would share one invocation's memory, time and subrequests.
+      {
+        "queue": "connector-gong-content",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-gong-content-dlq",
+      },
+      {
+        "queue": "connector-salesforce-access",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-salesforce-access-dlq",
+      },
+      // One at a time, as Gong's. A tick stops after 4 minutes, and a consumer
+      // may run for 15. One that was killed holds its lease for 10: a message
+      // that comes again before then ends at once, and the cron goes on.
+      {
+        "queue": "connector-salesforce-content",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 10,
+        "dead_letter_queue": "connector-salesforce-content-dlq",
+      },
+    ],
+  },
+  // Subrequests one invocation may make, calls to Durable Objects included;
+  // the default is 10,000. A tick of the Gong connector makes about 40
+  // requests to Gong, and thousands to pear and to its own store while a
+  // first sync writes new calls and their transcripts: it could reach that.
+  // The limit is for every invocation of this Worker. Setting one over 50
+  // needs a paid plan, which allows up to 10 million.
+  "limits": { "subrequests": 50000 },
+  // The connectors' periodic crawl, which reconciles what webhooks missed,
+  // and the Drive connector's poll of Drive's changes feed, and the Notion,
+  // Gong and Salesforce connectors' syncs (src/server/entry.ts).
+  "triggers": { "crons": ["*/30 * * * *", "*/5 * * * *"] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["DocRoom"] },
     { "tag": "v2", "new_sqlite_classes": ["OrgStream"] },
@@ -31,6 +260,40 @@
       "new_sqlite_classes": ["UserHost"],
       "renamed_classes": [{ "from": "OrgStream", "to": "GroupHost" }],
       "deleted_classes": ["SessionHost"],
+    },
+    {
+      "tag": "v5",
+      "new_sqlite_classes": [
+        "ReferenceConnectorGroup",
+        "ReferenceConnectorRegistry",
+      ],
+    },
+    {
+      "tag": "v6",
+      "new_sqlite_classes": ["SlackConnectorGroup", "SlackConnectorRegistry"],
+    },
+    {
+      "tag": "v7",
+      "new_sqlite_classes": ["GitHubConnectorGroup", "GitHubConnectorRegistry"],
+    },
+    {
+      "tag": "v8",
+      "new_sqlite_classes": ["DriveConnectorGroup", "DriveConnectorRegistry"],
+    },
+    {
+      "tag": "v9",
+      "new_sqlite_classes": ["NotionConnectorGroup", "NotionConnectorRegistry"],
+    },
+    {
+      "tag": "v10",
+      "new_sqlite_classes": ["GongConnectorGroup", "GongConnectorRegistry"],
+    },
+    {
+      "tag": "v11",
+      "new_sqlite_classes": [
+        "SalesforceConnectorGroup",
+        "SalesforceConnectorRegistry",
+      ],
     },
   ],
   "d1_databases": [
@@ -62,6 +325,13 @@
     // PDS. Empty means the Habitat resolver.
     "APP_HANDLE_RESOLVER": "",
     "APP_PLC_URL": "",
+    // The connectors this deployment runs, comma separated (see
+    // src/server/connectors/catalog.ts). Their credential scopes go on the
+    // group's sign-in and the registered client metadata, and pear refuses
+    // a sign-in that names a provider it doesn't offer, so only list
+    // connectors whose provider pear has. The e2e test bed adds
+    // "reference", whose fake source pear offers only there.
+    "APP_CONNECTORS": "slack",
   },
   // Preview builds (Workers Builds on non-production branches) reuse the
   // production values. That includes the production D1 database, so
@@ -73,6 +343,7 @@
       "APP_RUN_DOMAIN": "apps.habitat.network",
       "APP_HANDLE_RESOLVER": "",
       "APP_PLC_URL": "",
+      "APP_CONNECTORS": "slack",
     },
     "d1_databases": [
       {

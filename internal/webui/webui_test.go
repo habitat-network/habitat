@@ -297,3 +297,16 @@ func TestNewRequiresSessions(t *testing.T) {
 
 	require.Error(t, err)
 }
+
+func TestKernelPagesRefuseFramingAndReferrers(t *testing.T) {
+	client := webtest.New(t, newBuiltUI(t))
+	for _, res := range []*webtest.Response{
+		client.Get(base + "/ui/login/test").AssertOK(),
+		client.Get(base + "/ui/login/fail").AssertBadRequest(),
+		client.WithHeader("Sec-Fetch-Site", "cross-site").
+			Post(base+"/ui/login/test", nil).AssertForbidden(),
+	} {
+		res.AssertHeader("Content-Security-Policy", "frame-ancestors 'none'").
+			AssertHeader("Referrer-Policy", "no-referrer")
+	}
+}

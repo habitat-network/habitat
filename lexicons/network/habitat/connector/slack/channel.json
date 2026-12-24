@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.slack.channel",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A Slack channel mirrored by the Slack connector. The space key is the Slack channel id. The space is owned by the organization; its readers are the channel's members (a public channel: every linked Slack user).",
+      "key": "any",
+      "title": "Slack channel",
+      "collections": [
+        "network.habitat.connector.slack.message",
+        "network.habitat.connector.slack.reply",
+        "network.habitat.connector.slack.conversation"
+      ]
+    }
+  }
+}

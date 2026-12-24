@@ -43,7 +43,7 @@ type Provider = { $type?: "network.habitat.credential.listProviders#provider";
   "name":string;
 
   /**
-   * How an account is connected: redirect to the vendor's sign-in, or a form.
+   * How a member connects their own account: redirect to the vendor's sign-in, or a form.
    */
   "connect":"redirect" | "form" | l.UnknownString;
 
@@ -53,12 +53,22 @@ type Provider = { $type?: "network.habitat.credential.listProviders#provider";
   "mcp":boolean;
 
   /**
-   * False when the provider needs an OAuth client and neither the org nor Habitat has one.
+   * False when a member's connection needs an OAuth client and neither the org nor Habitat has one.
    */
-  "available":boolean };
+  "available":boolean;
+
+  /**
+   * How the org's connection is made: redirect to the vendor's sign-in or install, or a form.
+   */
+  "orgConnect":"redirect" | "form" | l.UnknownString;
+
+  /**
+   * False when the org's connection needs an OAuth client and neither the org nor Habitat has one.
+   */
+  "orgAvailable":boolean };
 
 export type { Provider };
 
-const provider = /*#__PURE__*/ l.typedObject<Provider>($nsid, "provider", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"connect":/*#__PURE__*/ l.string<{"knownValues":["redirect","form"]}>(),"mcp":/*#__PURE__*/ l.boolean(),"available":/*#__PURE__*/ l.boolean()}));
+const provider = /*#__PURE__*/ l.typedObject<Provider>($nsid, "provider", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string(),"name":/*#__PURE__*/ l.string(),"connect":/*#__PURE__*/ l.string<{"knownValues":["redirect","form"]}>(),"mcp":/*#__PURE__*/ l.boolean(),"available":/*#__PURE__*/ l.boolean(),"orgConnect":/*#__PURE__*/ l.string<{"knownValues":["redirect","form"]}>(),"orgAvailable":/*#__PURE__*/ l.boolean()}));
 
 export { provider };

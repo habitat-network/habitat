@@ -1,0 +1,22 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.slack.identity",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One Slack user linked to a member. The record key is the Slack user id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["sourceId", "did"],
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "description": "The Slack user id (U…/W…)."
+          },
+          "did": { "type": "string", "format": "did" }
+        }
+      }
+    }
+  }
+}

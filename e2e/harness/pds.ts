@@ -169,10 +169,35 @@ function xrpc(base: string, nsid: string, body: unknown, token?: string) {
  * credential. Signs in with the account's password, as an app would with
  * its saved session.
  */
-export async function pdsDelegationToken(
+export function pdsDelegationToken(
   address: string,
   account: Pick<PdsAccount, "handle" | "password">,
   space: string,
+): Promise<string> {
+  const method = "com.atproto.space.getDelegationToken";
+  return pdsToken(address, account, method, { space });
+}
+
+/**
+ * Service auth from the account's PDS (com.atproto.server.getServiceAuth),
+ * with which it calls the method `lxm` of the service `aud` as itself.
+ */
+export function pdsServiceAuth(
+  address: string,
+  account: Pick<PdsAccount, "handle" | "password">,
+  aud: string,
+  lxm: string,
+): Promise<string> {
+  const method = "com.atproto.server.getServiceAuth";
+  return pdsToken(address, account, method, { aud, lxm });
+}
+
+/** The token that a method of the account's PDS answers with. */
+async function pdsToken(
+  address: string,
+  account: Pick<PdsAccount, "handle" | "password">,
+  method: string,
+  params: Record<string, string>,
 ): Promise<string> {
   const base = `http://${address}`;
   const session = await xrpc(base, "com.atproto.server.createSession", {
@@ -183,10 +208,9 @@ export async function pdsDelegationToken(
     throw new Error(`createSession ${session.status}: ${await session.text()}`);
   const { accessJwt } = (await session.json()) as { accessJwt: string };
   const res = await fetch(
-    `${base}/xrpc/com.atproto.space.getDelegationToken?${new URLSearchParams({ space })}`,
+    `${base}/xrpc/${method}?${new URLSearchParams(params)}`,
     { headers: { authorization: `Bearer ${accessJwt}` } },
   );
-  if (!res.ok)
-    throw new Error(`getDelegationToken ${res.status}: ${await res.text()}`);
+  if (!res.ok) throw new Error(`${method} ${res.status}: ${await res.text()}`);
   return ((await res.json()) as { token: string }).token;
 }

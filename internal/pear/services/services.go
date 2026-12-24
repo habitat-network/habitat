@@ -28,13 +28,17 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
 	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gong"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
+	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/salesforce"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/db"
 	"github.com/habitat-network/habitat/internal/decisions"
@@ -422,19 +426,33 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 	// The providers an app may request credentials of at sign-in are the ones
 	// the credential store serves.
-	credentialRegistry, err := credentials.NewRegistry(append(
-		google.Providers(),
-		slack.New(slack.Config{}), github.New(),
+	hosts := cfg.SourceHosts
+	providers := append(
+		google.Providers(google.Config{Host: hosts.Google}),
+		slack.New(slack.Config{Host: hosts.Slack}),
+		notion.New(notion.Config{Host: hosts.Notion}),
+		salesforce.New(salesforce.Config{Host: hosts.Salesforce}),
+		gong.New(gong.Config{Host: hosts.Gong}),
+		github.New(github.Config{WebHost: hosts.GitHubWeb, APIHost: hosts.GitHubAPI}),
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
-	)...)
+	)
+	if cfg.CredentialTestProviders {
+		providers = append(providers, fakechat.New())
+	}
+	credentialRegistry, err := credentials.NewRegistry(providers...)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}
 	s.CredentialProviders = credentialRegistry
 	// The store for third-party credentials. Member connections need the
 	// member to still be in the org, which Groups answers. Sources are
-	// public hosts, except for pear's own consumers, which use outbound.
+	// public hosts, except for pear's own consumers, which use outbound;
+	// with AllowPrivateNets, apps' requests may reach private hosts too.
+	external := httpx.NewPublicClient()
+	if cfg.AllowPrivateNets {
+		external = outbound
+	}
 	s.Credentials, err = credentials.NewStore(
 		s.DB,
 		cfg.CredentialSealer,
@@ -442,7 +460,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		credentialRegistry,
 		credentials.WithMembership(s.Groups),
 		credentials.WithClients(habitatCredentialClients(cfg)),
-		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
+		credentials.WithHTTPClients(external, outbound),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup credential store: %w", err)
@@ -651,6 +669,28 @@ func habitatCredentialClients(cfg Config) map[credentials.AppID]credentials.Clie
 		clients[slack.App] = credentials.Client{ID: sl.ClientID, Secrets: map[string]string{
 			helpers.ClientSecretKey: sl.Secret,
 			slack.SigningSecretKey:  sl.SigningSecret,
+		}}
+	}
+	if n := cfg.CredentialNotion; n.ClientID != "" {
+		clients[notion.App] = credentials.Client{ID: n.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: n.Secret,
+		}}
+	}
+	if sf := cfg.CredentialSalesforce; sf.ClientID != "" {
+		clients[salesforce.App] = credentials.Client{ID: sf.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: sf.Secret,
+		}}
+	}
+	if g := cfg.CredentialGong; g.ClientID != "" {
+		clients[gong.App] = credentials.Client{ID: g.ClientID, Secrets: map[string]string{
+			helpers.ClientSecretKey: g.Secret,
+		}}
+	}
+	if gh := cfg.CredentialGitHub; gh.ClientID != "" {
+		clients[github.App] = credentials.Client{ID: gh.ClientID, Secrets: map[string]string{
+			github.PrivateKeyKey:    gh.PrivateKey,
+			github.WebhookSecretKey: gh.WebhookSecret,
+			github.SlugKey:          gh.Slug,
 		}}
 	}
 	return clients

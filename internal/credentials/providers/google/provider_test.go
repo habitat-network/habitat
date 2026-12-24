@@ -28,7 +28,7 @@ const (
 )
 
 func TestProvidersRegister(t *testing.T) {
-	ps := google.Providers()
+	ps := google.Providers(google.Config{})
 	_, err := credentials.NewRegistry(ps...)
 	require.NoError(t, err)
 
@@ -65,7 +65,14 @@ func TestScopesFollowOwner(t *testing.T) {
 	}{
 		{
 			id: google.Drive,
+			// An org's Drive connection serves a connector, which also
+			// reads the domain's users and groups.
 			org: []string{"openid", "email",
+				"https://www.googleapis.com/auth/drive.readonly",
+				"https://www.googleapis.com/auth/drive.file",
+				"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+				"https://www.googleapis.com/auth/admin.directory.user.readonly"},
+			member: []string{"openid", "email",
 				"https://www.googleapis.com/auth/drive.readonly",
 				"https://www.googleapis.com/auth/drive.file"},
 			apiHost: "www.googleapis.com",
@@ -111,8 +118,13 @@ func TestScopesFollowOwner(t *testing.T) {
 				require.Equal(t, "accounts.google.com", parsed.Host)
 				require.Equal(t, "/o/oauth2/v2/auth", parsed.Path)
 				q := parsed.Query()
-				// The org and member scopes of every product are the same.
-				require.Equal(t, tc.org, strings.Fields(q.Get("scope")), owner)
+				// A product's member scopes are its org scopes unless it
+				// names its own.
+				want := tc.org
+				if owner != "" && tc.member != nil {
+					want = tc.member
+				}
+				require.Equal(t, want, strings.Fields(q.Get("scope")), owner)
 				require.Equal(t, "offline", q.Get("access_type"))
 				require.Equal(t, "consent", q.Get("prompt"))
 				require.Equal(t, client, q.Get("client_id"))
@@ -125,6 +137,22 @@ func TestScopesFollowOwner(t *testing.T) {
 			}
 			require.False(t, matches(hosts, "oauth2.googleapis.com"))
 		})
+	}
+}
+
+func TestFakeHostServesEverything(t *testing.T) {
+	for _, p := range google.Providers(google.Config{Host: "fakegoogle.test"}) {
+		u, _, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
+			State: "st", RedirectURI: cbURL, Client: credentials.Client{ID: client},
+		})
+		require.NoError(t, err)
+		parsed, err := url.Parse(u)
+		require.NoError(t, err)
+		require.Equal(t, "fakegoogle.test", parsed.Host, p.ID)
+		hosts, err := p.Hosts(nil)
+		require.NoError(t, err)
+		require.Equal(t, []credentials.HostRule{"fakegoogle.test"}, hosts, p.ID)
+		require.Empty(t, p.MCPURL, p.ID)
 	}
 }
 
@@ -172,7 +200,7 @@ func TestAccountNeedsEmail(t *testing.T) {
 
 func provider(t *testing.T, id credentials.ProviderID) credentials.Provider {
 	t.Helper()
-	for _, p := range google.Providers() {
+	for _, p := range google.Providers(google.Config{}) {
 		if p.ID == id {
 			return p
 		}
@@ -256,7 +284,7 @@ func (g *fakeGoogle) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func newStore(t *testing.T, g *fakeGoogle) *credentials.Store {
 	t.Helper()
-	reg, err := credentials.NewRegistry(google.Providers()...)
+	reg, err := credentials.NewRegistry(google.Providers(google.Config{})...)
 	require.NoError(t, err)
 	hc := &http.Client{Transport: g}
 	s, err := credentials.NewStore(

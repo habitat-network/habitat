@@ -21,4 +21,7 @@ type CredentialInfo struct {
 	// Authorizer is the member who authorized a group's OAuth session, the one
 	// whose roles bound its scopes; empty for any other credential.
 	Authorizer syntax.DID
+	// ClientID is the OAuth client the token was issued to; empty for a
+	// credential that is not an OAuth access token.
+	ClientID string
 }

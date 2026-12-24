@@ -64,13 +64,14 @@ var identityScopes = []string{"openid", "email"}
 var authParams = map[string]string{"access_type": "offline", "prompt": "consent"}
 
 // product is one Google product. Its scopes, besides identityScopes, are
-// asked for by org and member connections alike.
+// for an org connection and for a member's; no memberScopes means a member
+// is asked for orgScopes too.
 type product struct {
-	id     credentials.ProviderID
-	name   string
-	scopes []string
-	hosts  []credentials.HostRule
-	mcpURL string
+	id                      credentials.ProviderID
+	name                    string
+	orgScopes, memberScopes []string
+	hosts                   []credentials.HostRule
+	mcpURL                  string
 }
 
 // products are Google's products. Scopes are the ones each product's MCP
@@ -81,7 +82,16 @@ var products = []product{
 	{
 		id:   Drive,
 		name: "Google Drive",
-		scopes: []string{
+		// The org's connection is a connector's: it also reads the
+		// domain's users and its groups' members, from the Directory API,
+		// to map Drive's sharing to members.
+		orgScopes: []string{
+			"https://www.googleapis.com/auth/drive.readonly",
+			"https://www.googleapis.com/auth/drive.file",
+			"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+			"https://www.googleapis.com/auth/admin.directory.user.readonly",
+		},
+		memberScopes: []string{
 			"https://www.googleapis.com/auth/drive.readonly",
 			"https://www.googleapis.com/auth/drive.file",
 		},
@@ -92,7 +102,7 @@ var products = []product{
 	{
 		id:   Calendar,
 		name: "Google Calendar",
-		scopes: []string{
+		orgScopes: []string{
 			"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 			"https://www.googleapis.com/auth/calendar.events.freebusy",
 			"https://www.googleapis.com/auth/calendar.events.readonly",
@@ -107,7 +117,7 @@ var products = []product{
 	{
 		id:   Mail,
 		name: "Gmail",
-		scopes: []string{
+		orgScopes: []string{
 			"https://www.googleapis.com/auth/gmail.readonly",
 			"https://www.googleapis.com/auth/gmail.compose",
 			"https://www.googleapis.com/auth/gmail.modify",
@@ -118,32 +128,61 @@ var products = []product{
 	// https://docs.cloud.google.com/sdk/use-gcloud-mcp: the server's one
 	// scope, and its one host.
 	{
-		id:     Cloud,
-		name:   "Google Cloud",
-		scopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
-		hosts:  []credentials.HostRule{"cloudcli.googleapis.com"},
-		mcpURL: CloudMCPURL,
+		id:        Cloud,
+		name:      "Google Cloud",
+		orgScopes: []string{"https://www.googleapis.com/auth/cloud-platform"},
+		hosts:     []credentials.HostRule{"cloudcli.googleapis.com"},
+		mcpURL:    CloudMCPURL,
 	},
 }
 
+// Config is where Google is.
+type Config struct {
+	// Host, if set, serves Google's OAuth pages, token endpoint, userinfo
+	// and every product's API: a fake Google in a test bed. Empty is
+	// Google's own hosts.
+	Host string
+}
+
+// endpoints are where a provider signs in and reads the account.
+type endpoints struct{ auth, token, userinfo string }
+
+func (c Config) endpoints() endpoints {
+	if c.Host == "" {
+		return endpoints{auth: authURL, token: tokenURL, userinfo: userinfoURL}
+	}
+	return endpoints{
+		auth:     "https://" + c.Host + "/o/oauth2/v2/auth",
+		token:    "https://" + c.Host + "/token",
+		userinfo: "https://" + c.Host + "/v1/userinfo",
+	}
+}
+
 // Providers returns one provider per Google product.
-func Providers() []credentials.Provider {
+func Providers(cfg Config) []credentials.Provider {
 	out := make([]credentials.Provider, 0, len(products))
 	for _, p := range products {
-		out = append(out, newProvider(p))
+		out = append(out, newProvider(p, cfg))
 	}
 	return out
 }
 
-func newProvider(p product) credentials.Provider {
-	o := helpers.OAuth2{
-		AuthURL:    authURL,
-		TokenURL:   tokenURL,
-		Scopes:     append(slices.Clone(identityScopes), p.scopes...),
-		AuthStyle:  oauth2.AuthStyleInParams,
-		AuthParams: authParams,
+func newProvider(p product, cfg Config) credentials.Provider {
+	member := p.memberScopes
+	if member == nil {
+		member = p.orgScopes
 	}
+	ep := cfg.endpoints()
+	c := connector{org: oauth(ep, p.orgScopes), member: oauth(ep, member)}
+	// Tokens are refreshed, exported and sent the same way whoever owns
+	// them; only Begin differs.
+	tokens := c.org
 	hosts := append([]credentials.HostRule{userinfoHost}, p.hosts...)
+	mcpURL := p.mcpURL
+	if cfg.Host != "" {
+		// A fake Google serves the APIs; it has no MCP server.
+		hosts, mcpURL = []credentials.HostRule{credentials.HostRule(cfg.Host)}, ""
+	}
 	return credentials.Provider{
 		ID:   p.id,
 		Name: p.name,
@@ -151,13 +190,43 @@ func newProvider(p product) credentials.Provider {
 		Hosts: func(credentials.Params) ([]credentials.HostRule, error) {
 			return slices.Clone(hosts), nil
 		},
-		MCPURL:       p.mcpURL,
-		Authorizer:   o,
-		Redirect:     o,
-		Refresher:    o,
-		Exporter:     o,
-		AfterConnect: accountHook{},
+		MCPURL:       mcpURL,
+		Authorizer:   tokens,
+		Redirect:     c,
+		Refresher:    tokens,
+		Exporter:     tokens,
+		AfterConnect: accountHook{url: ep.userinfo},
 	}
+}
+
+func oauth(ep endpoints, scopes []string) helpers.OAuth2 {
+	return helpers.OAuth2{
+		AuthURL:    ep.auth,
+		TokenURL:   ep.token,
+		Scopes:     append(append([]string{}, identityScopes...), scopes...),
+		AuthStyle:  oauth2.AuthStyleInParams,
+		AuthParams: authParams,
+	}
+}
+
+// connector asks for the org scopes on an org connection and the member
+// scopes on a member's.
+type connector struct{ org, member helpers.OAuth2 }
+
+func (c connector) Begin(ctx context.Context, in credentials.BeginInput) (string, []byte, error) {
+	if in.Member != "" {
+		return c.member.Begin(ctx, in)
+	}
+	return c.org.Begin(ctx, in)
+}
+
+// Complete exchanges the code. The token request carries no scopes, so it
+// is the same for either owner.
+func (c connector) Complete(
+	ctx context.Context,
+	in credentials.CompleteInput,
+) (credentials.Credential, credentials.Params, error) {
+	return c.org.Complete(ctx, in)
 }
 
 // maxUserinfoBytes bounds the userinfo response read.
@@ -167,15 +236,15 @@ const maxUserinfoBytes = 1 << 20
 var ErrNoEmail = errors.New("google: account has no verified email")
 
 // accountHook sets credentials.AccountParam to the signed-in account's
-// email, read from Google's userinfo endpoint with the new token.
-type accountHook struct{}
+// email, read from Google's userinfo endpoint (url) with the new token.
+type accountHook struct{ url string }
 
-func (accountHook) AfterConnect(
+func (h accountHook) AfterConnect(
 	ctx context.Context,
 	client *http.Client,
 	params credentials.Params,
 ) (credentials.Params, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, userinfoURL, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("google: build userinfo request: %w", err)
 	}

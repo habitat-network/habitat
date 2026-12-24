@@ -1,0 +1,164 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.product2",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A product the organization sells. Mirrored from Salesforce's Product2 object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "BillingPolicyId": {
+            "type": "string",
+            "description": "A Salesforce record id (BillingPolicy)."
+          },
+          "CanUseQuantitySchedule": {
+            "type": "boolean"
+          },
+          "CanUseRevenueSchedule": {
+            "type": "boolean"
+          },
+          "ConfigureDuringSale": {
+            "type": "string"
+          },
+          "ConnectionReceivedId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ConnectionSentId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "DisplayUrl": {
+            "type": "string"
+          },
+          "ExternalDataSourceId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ExternalId": {
+            "type": "string"
+          },
+          "Family": {
+            "type": "string"
+          },
+          "IsActive": {
+            "type": "boolean"
+          },
+          "IsArchived": {
+            "type": "boolean"
+          },
+          "IsAssetizable": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsSerialized": {
+            "type": "boolean"
+          },
+          "IsSoldOnlyWithOtherProds": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NumberOfQuantityInstallments": {
+            "type": "integer"
+          },
+          "NumberOfRevenueInstallments": {
+            "type": "integer"
+          },
+          "ProductClass": {
+            "type": "string"
+          },
+          "ProductCode": {
+            "type": "string"
+          },
+          "QuantityInstallmentPeriod": {
+            "type": "string"
+          },
+          "QuantityScheduleType": {
+            "type": "string"
+          },
+          "QuantityUnitOfMeasure": {
+            "type": "string"
+          },
+          "RecalculateTotalPrice": {
+            "type": "boolean"
+          },
+          "RevenueInstallmentPeriod": {
+            "type": "string"
+          },
+          "RevenueScheduleType": {
+            "type": "string"
+          },
+          "StockCheckMethod": {
+            "type": "string"
+          },
+          "StockKeepingUnit": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TaxPolicyId": {
+            "type": "string",
+            "description": "A Salesforce record id (TaxPolicy)."
+          },
+          "TransferRecordMode": {
+            "type": "string"
+          },
+          "Type": {
+            "type": "string"
+          },
+          "UnitOfMeasureId": {
+            "type": "string",
+            "description": "A Salesforce record id (UnitOfMeasure)."
+          }
+        }
+      }
+    }
+  }
+}

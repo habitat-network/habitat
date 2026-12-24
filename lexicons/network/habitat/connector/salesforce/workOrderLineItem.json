@@ -1,0 +1,244 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.workOrderLineItem",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A task on a work order. Mirrored from Salesforce's WorkOrderLineItem object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "Address": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "AssetId": {
+            "type": "string",
+            "description": "A Salesforce record id (Asset)."
+          },
+          "AssetWarrantyId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "City": {
+            "type": "string"
+          },
+          "Country": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "Discount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Duration": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "DurationInMinutes": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "DurationType": {
+            "type": "string"
+          },
+          "EndDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "GeocodeAccuracy": {
+            "type": "string"
+          },
+          "IsClosed": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsGeneratedFromMaintenancePlan": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Latitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "LineItemNumber": {
+            "type": "string"
+          },
+          "ListPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "LocationId": {
+            "type": "string",
+            "description": "A Salesforce record id (Location)."
+          },
+          "Longitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "MaintenancePlanId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "MaintenanceWorkRuleId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "MinimumCrewSize": {
+            "type": "integer"
+          },
+          "OrderId": {
+            "type": "string",
+            "description": "A Salesforce record id (Order)."
+          },
+          "ParentWorkOrderLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id (WorkOrderLineItem)."
+          },
+          "PostalCode": {
+            "type": "string"
+          },
+          "PricebookEntryId": {
+            "type": "string",
+            "description": "A Salesforce record id (PricebookEntry)."
+          },
+          "Priority": {
+            "type": "string"
+          },
+          "Product2Id": {
+            "type": "string",
+            "description": "A Salesforce record id (Product2)."
+          },
+          "ProductServiceCampaignId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ProductServiceCampaignItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Quantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "RecommendedCrewSize": {
+            "type": "integer"
+          },
+          "ReturnOrderId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ReturnOrderLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RootWorkOrderLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id (WorkOrderLineItem)."
+          },
+          "ServiceAppointmentCount": {
+            "type": "integer"
+          },
+          "ServiceDocumentTemplate": {
+            "type": "string"
+          },
+          "ServiceReportTemplateId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ServiceTerritoryId": {
+            "type": "string",
+            "description": "A Salesforce record id (ServiceTerritory)."
+          },
+          "StartDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "State": {
+            "type": "string"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "StatusCategory": {
+            "type": "string"
+          },
+          "Street": {
+            "type": "string"
+          },
+          "Subject": {
+            "type": "string"
+          },
+          "Subtotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SuggestedMaintenanceDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TotalPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "UnitPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "WorkOrderId": {
+            "type": "string",
+            "description": "A Salesforce record id (WorkOrder)."
+          },
+          "WorkTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id (WorkType)."
+          }
+        }
+      }
+    }
+  }
+}

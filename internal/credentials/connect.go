@@ -28,6 +28,11 @@ const (
 	// report the vendor account (a Slack team name, a Google email). The
 	// store moves it to Connection.Account and never stores it in params.
 	AccountParam = "account"
+
+	// LoginHostParam is the params key of the host a redirect flow signs in
+	// at, for a provider that has a choice (Provider.CheckLoginHost). A
+	// connection keeps it, so that reconnecting signs in there again.
+	LoginHostParam = "loginHost"
 )
 
 var (
@@ -48,9 +53,22 @@ type ConnectInput struct {
 	Client ClientID
 	Name   string
 	Params Params
+	// Shared lets the org's connectors proxy through the new connection
+	// (see Store.SetShared). Only a member connection of a Shareable provider
+	// may be shared; asking it of any other is ErrNotShareable. A reconnect
+	// keeps the connection's sharing as it is and ignores Shared.
+	Shared bool
 	// Reconnect, when set, replaces the credential on that connection.
 	Reconnect ConnectionID
 	Actor     syntax.DID
+}
+
+// checkShared refuses in.Shared on a connection that cannot be shared.
+func checkShared(p Provider, in ConnectInput) error {
+	if in.Shared && in.Reconnect == "" && (in.Member == "" || !p.Shareable) {
+		return ErrNotShareable
+	}
+	return nil
 }
 
 // flowRecord is what a redirect flow keeps between Start and Complete.
@@ -69,9 +87,31 @@ func (s *Store) ConnectWithForm(
 	in ConnectInput,
 	values map[string]string,
 ) (Connection, error) {
-	p, client, err := s.connectTarget(ctx, &in)
-	if err != nil {
+	p, ok := s.reg.Get(in.Provider)
+	if !ok {
+		return Connection{}, ErrUnknownProvider
+	}
+	if err := checkShared(p, in); err != nil {
 		return Connection{}, err
+	}
+	// connectTarget drops a caller's AccountParam, but not every form gets
+	// there.
+	in.Params, _ = splitAccount(in.Params)
+	// A member's form on a provider that connects the org by redirect (a
+	// GitHub token beside the org's App install) uses no client unless in
+	// names one; any other form uses the org's or Habitat's client when
+	// there is one.
+	var client Client
+	if in.Client != "" || in.Member == "" || p.Redirect == nil {
+		var err error
+		_, client, err = s.connectTarget(ctx, &in)
+		if errors.Is(err, ErrNoClient) {
+			// A form takes its credential from the person, not a client.
+			client, err = Client{}, nil
+		}
+		if err != nil {
+			return Connection{}, err
+		}
 	}
 	if p.Form == nil {
 		return Connection{}, ErrNotSupported
@@ -101,6 +141,12 @@ func (s *Store) StartConnection(
 	if p.Redirect == nil {
 		return "", ErrNotSupported
 	}
+	if err := checkShared(p, in); err != nil {
+		return "", err
+	}
+	if in.Params, err = s.withLoginHost(ctx, p, in); err != nil {
+		return "", err
+	}
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", fmt.Errorf("credentials: generate state: %w", err)
@@ -126,6 +172,33 @@ func (s *Store) StartConnection(
 		return "", fmt.Errorf("credentials: store connect flow: %w", err)
 	}
 	return authURL, nil
+}
+
+// withLoginHost is in's params, with the login host of the connection it
+// reconnects when it names none. Without it, a sandbox's connection would
+// sign in to production, and fail as ErrHostChanged.
+func (s *Store) withLoginHost(
+	ctx context.Context,
+	p Provider,
+	in ConnectInput,
+) (Params, error) {
+	if in.Reconnect == "" || p.CheckLoginHost == nil || in.Params[LoginHostParam] != "" {
+		return in.Params, nil
+	}
+	conn, err := s.GetConnection(ctx, in.Org, in.Reconnect)
+	if err != nil {
+		return nil, err
+	}
+	// reconnect refuses these too, but only after the sign-in, which would
+	// already have shown the connection's host.
+	if conn.Member != in.Member || conn.Provider != in.Provider {
+		return nil, ErrNotFound
+	}
+	host := conn.Params[LoginHostParam]
+	if host == "" {
+		return in.Params, nil
+	}
+	return mergeParams(in.Params, Params{LoginHostParam: host}), nil
 }
 
 // CompleteConnection finishes, for caller, the flow started with state. The
@@ -253,6 +326,9 @@ func (s *Store) finishConnect(
 	if in.Reconnect == "" && in.Name == "" {
 		return Connection{}, errors.New("credentials: connection name is required")
 	}
+	if err := checkShared(p, in); err != nil {
+		return Connection{}, err
+	}
 	if p.AfterConnect != nil {
 		var err error
 		if params, err = s.afterConnect(ctx, p, client, in.Member, cred, params); err != nil {
@@ -283,6 +359,7 @@ func (s *Store) finishConnect(
 		ClientID:  string(in.Client),
 		Name:      in.Name,
 		Account:   account,
+		Shared:    in.Shared,
 		Params:    pj,
 		Status:    string(StatusActive),
 		CreatedAt: now,

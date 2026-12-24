@@ -1,0 +1,77 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.coaching",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A manager's coaching of the people on their team over a range of dates (GET /v2/coaching). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is chosen by the connector from the manager and the range.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["manager"],
+        "properties": {
+          "manager": {
+            "type": "ref",
+            "ref": "#coachingUser"
+          },
+          "directReportsMetrics": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#coachingRepData"
+            }
+          },
+          "fromDateTime": {
+            "type": "string",
+            "description": "The start of the range, inclusive."
+          },
+          "toDateTime": {
+            "type": "string",
+            "description": "The end of the range, exclusive."
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The time zone of the range."
+          },
+          "workspaceId": {
+            "type": "string",
+            "description": "The workspace the coaching was in."
+          }
+        }
+      }
+    },
+    "coachingUser": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "emailAddress": {
+          "type": "string"
+        },
+        "firstName": {
+          "type": "string"
+        },
+        "lastName": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "coachingRepData": {
+      "type": "object",
+      "properties": {
+        "report": {
+          "type": "ref",
+          "ref": "#coachingUser"
+        },
+        "metrics": {
+          "type": "unknown",
+          "description": "The ids of the coached calls, as a list for each kind of coaching activity."
+        }
+      }
+    }
+  }
+}

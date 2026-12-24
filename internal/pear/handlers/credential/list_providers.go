@@ -40,27 +40,39 @@ func ListProviders(s *services.Services, w http.ResponseWriter, r *http.Request)
 		if p.Private {
 			continue
 		}
-		connect := string(credentials.ConnectForm)
-		available := true
-		if p.Redirect != nil {
-			connect = string(credentials.ConnectRedirect)
-			_, err := s.Credentials.ConnectOptionFor(ctx, org, p.ID)
-			switch {
-			case errors.Is(err, credentials.ErrNoClient):
-				available = false
-			case err != nil:
-				httpx.WriteServerError(ctx, w, fmt.Errorf("connect option of %s: %w", p.ID, err))
-				return
-			}
+		connect, available, err := connectOption(s.Credentials.MemberConnectOptionFor(ctx, org, p.ID))
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("member connect option of %s: %w", p.ID, err))
+			return
+		}
+		orgConnect, orgAvailable, err := connectOption(s.Credentials.ConnectOptionFor(ctx, org, p.ID))
+		if err != nil {
+			httpx.WriteServerError(ctx, w, fmt.Errorf("org connect option of %s: %w", p.ID, err))
+			return
 		}
 		out = append(out, habitat.NetworkHabitatCredentialListProvidersProvider{
-			Id:        string(p.ID),
-			Name:      p.Name,
-			Connect:   connect,
-			Mcp:       p.MCPURL != "",
-			Available: available,
+			Id:           string(p.ID),
+			Name:         p.Name,
+			Connect:      connect,
+			Mcp:          p.MCPURL != "",
+			Available:    available,
+			OrgConnect:   orgConnect,
+			OrgAvailable: orgAvailable,
 		})
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK,
 		habitat.NetworkHabitatCredentialListProvidersOutput{Providers: out})
+}
+
+// connectOption turns a store answer into the wire's connect and available
+// fields: a provider with no client to connect through is listed, but not
+// available.
+func connectOption(opt credentials.ConnectOption, err error) (string, bool, error) {
+	switch {
+	case errors.Is(err, credentials.ErrNoClient):
+		return string(credentials.ConnectRedirect), false, nil
+	case err != nil:
+		return "", false, err
+	}
+	return string(opt.Kind), true, nil
 }

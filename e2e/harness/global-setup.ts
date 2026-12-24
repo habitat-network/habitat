@@ -36,5 +36,19 @@ export default async function globalSetup() {
   if (pear.pdsAddress) process.env.E2E_PDS_ADDRESS = pear.pdsAddress;
   if (pear.jetstreamSpacesAddress)
     process.env.E2E_JETSTREAM_SPACES_ADDRESS = pear.jetstreamSpacesAddress;
+  if (pear.fakeSourceAddress)
+    process.env.E2E_FAKE_SOURCE_ADDRESS = pear.fakeSourceAddress;
+  if (pear.fakeSlackAddress)
+    process.env.E2E_FAKE_SLACK_ADDRESS = pear.fakeSlackAddress;
+  if (pear.fakeGitHubAddress)
+    process.env.E2E_FAKE_GITHUB_ADDRESS = pear.fakeGitHubAddress;
+  if (pear.fakeDriveAddress)
+    process.env.E2E_FAKE_DRIVE_ADDRESS = pear.fakeDriveAddress;
+  if (pear.fakeNotionAddress)
+    process.env.E2E_FAKE_NOTION_ADDRESS = pear.fakeNotionAddress;
+  if (pear.fakeGongAddress)
+    process.env.E2E_FAKE_GONG_ADDRESS = pear.fakeGongAddress;
+  if (pear.fakeSalesforceAddress)
+    process.env.E2E_FAKE_SALESFORCE_ADDRESS = pear.fakeSalesforceAddress;
   return () => pear.stop();
 }

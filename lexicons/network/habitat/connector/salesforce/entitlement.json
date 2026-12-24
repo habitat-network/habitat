@@ -1,0 +1,128 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.entitlement",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The customer support an account, asset or contact is entitled to. Mirrored from Salesforce's Entitlement object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "AssetId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "AssetWarrantyID": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "BusinessHoursId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CasesPerEntitlement": {
+            "type": "integer"
+          },
+          "ContractLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "EndDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsPerIncident": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LocationID": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Name": {
+            "type": "string"
+          },
+          "RemainingCases": {
+            "type": "integer"
+          },
+          "RemainingWorkOrders": {
+            "type": "integer"
+          },
+          "ServiceContractId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SlaProcessId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "StartDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Status": {
+            "type": "string"
+          },
+          "SvcApptBookingWindows": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SvcApptBookingWindowsId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Type": {
+            "type": "string"
+          },
+          "WorkOrdersPerEntitlement": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

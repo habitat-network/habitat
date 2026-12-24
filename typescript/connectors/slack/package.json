@@ -1,0 +1,31 @@
+{
+  "name": "@habitat-network/connector-slack",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Slack connector for Habitat: mirrors a Slack workspace's channels into group spaces.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./testing": {
+      "types": "./src/testing/fake-slack.ts",
+      "import": "./src/testing/fake-slack.ts"
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@habitat-network/connector-sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@habitat-network/connector-testkit": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

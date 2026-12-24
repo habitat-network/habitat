@@ -26,7 +26,7 @@
 ## Deviations from the spec (deliberate; flag in review if unwanted)
 
 1. **`ResolveEmailIdentity` is a method on `identity.EmailResolver`** instead of a free function that takes three store parameters. Both `identity.Server` and `oauthserver.OAuthServer` need the same logic injected, so it's a single dependency (`oauthserver` sees it through a small `EmailIdentityResolver` interface, which keeps `oauthserver` from importing `internal/identity`).
-2. **First-sign-in steps a–c run in one DB transaction.** This uses the new `opensocial.Store.WithTx`, `emaildomain.Store.WithTx`/`Transaction`, and the existing `hive.WithTx`. A failure part-way through, or two simultaneous first sign-ins with the *same* email, can then no longer leave a ghost member or a dangling identity. On a duplicate-email race the loser re-reads and returns the winner's DID.
+2. **First-sign-in steps a–c run in one DB transaction.** This uses the new `opensocial.Store.WithTx`, `emaildomain.Store.WithTx`/`Transaction`, and the existing `hive.WithTx`. A failure part-way through, or two simultaneous first sign-ins with the _same_ email, can then no longer leave a ghost member or a dangling identity. On a duplicate-email race the loser re-reads and returns the winner's DID.
 3. **Google `Authorize` gets the provisioned email as `login_hint`**, not `""`, so Google preselects the right account. `Exchange` still verifies it.
 4. **Emails and domains are lowercased** at parse/store time. Google-returned emails are compared case-insensitively.
 5. **`createOrg` rejects a domain that's already mapped with 409 `DomainTaken` before minting the org**, so a rejected call doesn't leave an orphan org in the common case.
@@ -42,7 +42,7 @@
 
 ## Known risks carried over from the spec (not addressed by this plan)
 
-- Provisioning happens at *resolution* time, before any Google verification (spec, "Identity resolution"). So anyone who types `anything@acme.com` into the login form, or hits the public `resolveIdentity`/`resolveHandle` XRPC, mints an identity and membership. The first such unverified email becomes the org's admin, even if nobody owns that address.
+- Provisioning happens at _resolution_ time, before any Google verification (spec, "Identity resolution"). So anyone who types `anything@acme.com` into the login form, or hits the public `resolveIdentity`/`resolveHandle` XRPC, mints an identity and membership. The first such unverified email becomes the org's admin, even if nobody owns that address.
 - Mapping a public-mail domain (e.g. `gmail.com`) is not prevented.
 - A lost race between two concurrent `createOrg` calls for the same domain still leaves one orphan org (the 409 pre-check narrows but doesn't close this window).
 
@@ -50,38 +50,40 @@
 
 ## File Structure
 
-| File | Responsibility |
-|---|---|
-| Create `internal/emaildomain/email.go` | `Email` / `LoginMethod` types, `ParseEmail`, `Domain()` / `LocalPart()` |
-| Create `internal/emaildomain/store.go` | gorm models `domainMapping`, `memberEmail`; `Store` with lookup/provision/mapping methods, `WithTx`, `Transaction` |
-| Create `internal/emaildomain/email_test.go`, `store_test.go` | tests |
-| Modify `internal/spaces/store.go` | export `LockRepo` on the `Store` interface |
-| Create `internal/spaces/lock_repo_test.go` | test |
-| Modify `internal/opensocial/store.go` | `createOrgShell` refactor, `NewOrgWithoutCreator`, `putMembership`, `WithTx` |
-| Create `internal/opensocial/provision.go` | `ProvisionMember` |
-| Create `internal/opensocial/provision_test.go`; modify `store_test.go` | tests |
-| Create `internal/identity/email.go` | `EmailResolver`, handle generation |
-| Modify `internal/identity/server.go` | `WithEmailResolver` option, email fallback in `ResolveIdentity` / `ResolveHandle` |
-| Create `internal/identity/email_test.go` | resolver + server tests |
-| Modify `internal/login/router.go`; `login_router_test.go` | `EmailStore` field + email branch |
-| Modify `internal/oauthserver/oauth_server.go`; `oauth_server_test.go` | `EmailIdentityResolver`, `resolveLoginHint(ctx, …)` fallback, new ctor param |
-| Create `internal/oauthserver/login_hint_test.go` | test |
-| Create `lexicons/network/habitat/emaildomain/createOrg.json` | lexicon (then `moon :generate`) |
-| Create `internal/pearserver/emaildomain_create_org.go`, `emaildomain_create_org_test.go` | handler + tests |
-| Modify `internal/pearserver/server.go`, `internal/pearserver/testutil/server.go` | `emailDomainStore` dependency |
-| Modify `cmd/pear/main.go` | wiring + route |
-| Modify `CLAUDE.md` | list the new `emaildomain` package |
+| File                                                                                     | Responsibility                                                                                                     |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Create `internal/emaildomain/email.go`                                                   | `Email` / `LoginMethod` types, `ParseEmail`, `Domain()` / `LocalPart()`                                            |
+| Create `internal/emaildomain/store.go`                                                   | gorm models `domainMapping`, `memberEmail`; `Store` with lookup/provision/mapping methods, `WithTx`, `Transaction` |
+| Create `internal/emaildomain/email_test.go`, `store_test.go`                             | tests                                                                                                              |
+| Modify `internal/spaces/store.go`                                                        | export `LockRepo` on the `Store` interface                                                                         |
+| Create `internal/spaces/lock_repo_test.go`                                               | test                                                                                                               |
+| Modify `internal/opensocial/store.go`                                                    | `createOrgShell` refactor, `NewOrgWithoutCreator`, `putMembership`, `WithTx`                                       |
+| Create `internal/opensocial/provision.go`                                                | `ProvisionMember`                                                                                                  |
+| Create `internal/opensocial/provision_test.go`; modify `store_test.go`                   | tests                                                                                                              |
+| Create `internal/identity/email.go`                                                      | `EmailResolver`, handle generation                                                                                 |
+| Modify `internal/identity/server.go`                                                     | `WithEmailResolver` option, email fallback in `ResolveIdentity` / `ResolveHandle`                                  |
+| Create `internal/identity/email_test.go`                                                 | resolver + server tests                                                                                            |
+| Modify `internal/login/router.go`; `login_router_test.go`                                | `EmailStore` field + email branch                                                                                  |
+| Modify `internal/oauthserver/oauth_server.go`; `oauth_server_test.go`                    | `EmailIdentityResolver`, `resolveLoginHint(ctx, …)` fallback, new ctor param                                       |
+| Create `internal/oauthserver/login_hint_test.go`                                         | test                                                                                                               |
+| Create `lexicons/network/habitat/emaildomain/createOrg.json`                             | lexicon (then `moon :generate`)                                                                                    |
+| Create `internal/pearserver/emaildomain_create_org.go`, `emaildomain_create_org_test.go` | handler + tests                                                                                                    |
+| Modify `internal/pearserver/server.go`, `internal/pearserver/testutil/server.go`         | `emailDomainStore` dependency                                                                                      |
+| Modify `cmd/pear/main.go`                                                                | wiring + route                                                                                                     |
+| Modify `CLAUDE.md`                                                                       | list the new `emaildomain` package                                                                                 |
 
 ---
 
 ### Task 1: `internal/emaildomain` package
 
 **Files:**
+
 - Create: `internal/emaildomain/email.go`
 - Create: `internal/emaildomain/store.go`
 - Test: `internal/emaildomain/email_test.go`, `internal/emaildomain/store_test.go`
 
 **Interfaces:**
+
 - Consumes: `db_testutil.NewDB(t) *gorm.DB` (`internal/db/testutil`). Its SQLite DSN uses `_txlock=immediate` and `TranslateError: true`, so duplicate keys surface as `gorm.ErrDuplicatedKey`.
 - Produces:
   - `type Email string`; `func ParseEmail(s string) (Email, error)`; `func (e Email) Domain() string`; `func (e Email) LocalPart() string`; `var ErrInvalidEmail`
@@ -507,10 +509,12 @@ git commit -m "Add emaildomain store for email-domain sign-in"
 ### Task 2: `opensocial.Store.NewOrgWithoutCreator` and `WithTx`
 
 **Files:**
+
 - Modify: `internal/opensocial/store.go:66-200` (`NewOrg`)
 - Test: `internal/opensocial/store_test.go` (append)
 
 **Interfaces:**
+
 - Consumes: the existing `hive.Hive.WithTx(tx) Hive` and `spaces.Store.WithTx(tx) spaces.Store`
 - Produces:
   - `func (s *Store) NewOrgWithoutCreator(ctx context.Context, handle string) (string, error)`: returns the org DID string, like `NewOrg`
@@ -699,12 +703,14 @@ git commit -m "Add opensocial NewOrgWithoutCreator and Store.WithTx"
 ### Task 3: `spaces.Store.LockRepo` and `opensocial.Store.ProvisionMember`
 
 **Files:**
+
 - Modify: `internal/spaces/store.go` (the `Store` interface near line 92; the implementation next to `lockRepo` at line 441)
 - Create: `internal/spaces/lock_repo_test.go`
 - Create: `internal/opensocial/provision.go`
 - Test: `internal/opensocial/provision_test.go`
 
 **Interfaces:**
+
 - Consumes: `putMembership` and `NewOrgWithoutCreator` (Task 2)
 - Produces:
   - `spaces.Store.LockRepo(ctx context.Context, space habitat_syntax.SpaceURI, repo syntax.DID) error`
@@ -1011,11 +1017,13 @@ git commit -m "Add opensocial ProvisionMember with first-member-is-admin"
 ### Task 4: `identity.EmailResolver` and the resolve endpoints' email fallback
 
 **Files:**
+
 - Create: `internal/identity/email.go`
 - Modify: `internal/identity/server.go` (`Server` struct at :36, options at :46, `ResolveHandle` at :201, `ResolveIdentity` at :228)
 - Test: `internal/identity/email_test.go`
 
 **Interfaces:**
+
 - Consumes: from Task 1, `emaildomain.Store` (`GetDID`, `LookupDomain`, `Transaction`, `WithTx`, `Provision`, `ErrEmailProvisioned`), `emaildomain.Email`, and `emaildomain.ParseEmail`. From Tasks 2–3, `opensocial.Store.WithTx` and `ProvisionMember`. From hive, `Hive.MintIdentity(ctx, handlePrefix, subdomain)` (prefix must match `^[a-zA-Z0-9]{1,50}$`; `hive.ErrNotCreated` on a taken handle), `Hive.LookupDID`, and `Hive.WithTx`.
 - Produces:
   - `func NewEmailResolver(emailStore *emaildomain.Store, h hive.Hive, opensocialStore *opensocial.Store) *EmailResolver`
@@ -1553,10 +1561,12 @@ git commit -m "Resolve work emails to provisioned identities in identity server"
 ### Task 5: `org.LoginRouter` email branch
 
 **Files:**
+
 - Modify: `internal/login/router.go`
 - Test: `internal/login/router_test.go` (append)
 
 **Interfaces:**
+
 - Consumes: `emaildomain.Store.GetLoginMethod`, `GetEmail`, `emaildomain.LoginMethodGoogle` (Task 1); `login_testutil.PassthroughProvider`, whose `Authorize` sets `LoginID = loginHint` when `LoginID` is empty and whose `Exchange` returns `LoginID`
 - Produces: a new `LoginRouter` field `EmailStore *emaildomain.Store`. `nil` disables the email branch, which keeps existing callers and tests working.
 
@@ -1727,11 +1737,13 @@ git commit -m "Route email-provisioned DIDs through Google in LoginRouter"
 ### Task 6: OAuth login hint accepts a work email
 
 **Files:**
+
 - Modify: `internal/oauthserver/oauth_server.go` (`OAuthServer` struct, `NewOAuthServer`, `resolveLoginHint` at :355 and its 3 callers)
 - Modify: `internal/oauthserver/oauth_server_test.go` (every `NewOAuthServer(` call)
 - Create: `internal/oauthserver/login_hint_test.go`
 
 **Interfaces:**
+
 - Consumes: `emaildomain.Email`, `emaildomain.ParseEmail` (Task 1). `*identity.EmailResolver` from Task 4 satisfies the new interface structurally (Task 8 passes it in).
 - Produces:
   - `type EmailIdentityResolver interface { ResolveEmailIdentity(ctx context.Context, email emaildomain.Email) (*identity.Identity, error) }` (indigo `identity`)
@@ -1882,6 +1894,7 @@ git commit -m "Accept work-email login hints in OAuth server"
 ### Task 7: `network.habitat.emaildomain.createOrg` endpoint
 
 **Files:**
+
 - Create: `lexicons/network/habitat/emaildomain/createOrg.json`
 - Generated (by `moon :generate`; commit them, don't edit): `api/habitat/emaildomain_createOrg.go`, `typescript/api/src/generated/...`, `typescript/xrpc-openapi-gen/spec/api.json`, `api-docs/static/api.json`
 - Create: `internal/pearserver/emaildomain_create_org.go`
@@ -1889,6 +1902,7 @@ git commit -m "Accept work-email login hints in OAuth server"
 - Test: `internal/pearserver/emaildomain_create_org_test.go`
 
 **Interfaces:**
+
 - Consumes: `opensocial.Store.NewOrgWithoutCreator` (Task 2); `emaildomain.Store.LookupDomain`, `CreateDomainMapping`, `ErrDomainTaken`, `LoginMethodGoogle` (Task 1); `parseHandle(ctx, w, handle) bool` (`internal/pearserver/opensocial_create_org.go:48`); `httpx.WriteError(ctx, w, name, msg, code)`
 - Produces:
   - `habitat.NetworkHabitatEmaildomainCreateOrgInput{Handle, Domain string}` / `...Output{Org string}` (generated)
@@ -1902,48 +1916,51 @@ git commit -m "Accept work-email login hints in OAuth server"
 
 ```json
 {
-    "lexicon": 1,
-    "id": "network.habitat.emaildomain.createOrg",
-    "defs": {
-        "main": {
-            "type": "procedure",
-            "description": "Create a new opensocial-backed org mapped to an email domain. The org starts with no members: the first user to sign in with a Google-verified email at the domain becomes its admin, and later ones become members. Requires OAuth or service-auth.",
-            "input": {
-                "encoding": "application/json",
-                "schema": {
-                    "type": "object",
-                    "required": ["handle", "domain"],
-                    "properties": {
-                        "handle": {
-                            "type": "string",
-                            "description": "Subdomain handle for the org (alphanumeric, 1-50 chars)."
-                        },
-                        "domain": {
-                            "type": "string",
-                            "description": "Email domain whose users sign in to this org, e.g. \"acme.com\"."
-                        }
-                    }
-                }
+  "lexicon": 1,
+  "id": "network.habitat.emaildomain.createOrg",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Create a new opensocial-backed org mapped to an email domain. The org starts with no members: the first user to sign in with a Google-verified email at the domain becomes its admin, and later ones become members. Requires OAuth or service-auth.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["handle", "domain"],
+          "properties": {
+            "handle": {
+              "type": "string",
+              "description": "Subdomain handle for the org (alphanumeric, 1-50 chars)."
             },
-            "output": {
-                "encoding": "application/json",
-                "schema": {
-                    "type": "object",
-                    "required": ["org"],
-                    "properties": {
-                        "org": {
-                            "type": "string",
-                            "format": "did",
-                            "description": "DID of the created org."
-                        }
-                    }
-                }
-            },
-            "errors": [
-                { "name": "DomainTaken", "description": "The email domain is already mapped to an org." }
-            ]
+            "domain": {
+              "type": "string",
+              "description": "Email domain whose users sign in to this org, e.g. \"acme.com\"."
+            }
+          }
         }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the created org."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "DomainTaken",
+          "description": "The email domain is already mapped to an org."
+        }
+      ]
     }
+  }
 }
 ```
 
@@ -1962,6 +1979,7 @@ In `internal/pearserver/server.go`, add the import `"github.com/habitat-network/
 Add `emailDomainStore *emaildomain.Store,` as the new last parameter of `New`, and set `emailDomainStore: emailDomainStore,` in the `&PearServer{...}` literal.
 
 In `internal/pearserver/testutil/server.go`:
+
 - add the import `"github.com/habitat-network/habitat/internal/emaildomain"`
 - add the field `EmailDomainStore *emaildomain.Store` to `TestServer` (after `PDSForwarding`)
 - just before `ts.Server = pearserver.New(`, insert:
@@ -2178,10 +2196,12 @@ git commit -m "Add network.habitat.emaildomain.createOrg endpoint"
 ### Task 8: Wire it up in `cmd/pear` and verify end to end
 
 **Files:**
+
 - Modify: `cmd/pear/main.go` (around :266 `loginRouter`, :318 `opensocialStore`, :325 `NewOAuthServer`, :380 `pearserver.New`, :426 routes, :446 `habitat_identity.NewServer`)
 - Modify: `CLAUDE.md` (package list)
 
 **Interfaces:**
+
 - Consumes: everything above. In particular `emaildomain.NewStore`, `habitat_identity.NewEmailResolver`, `habitat_identity.WithEmailResolver`, the new last parameters of `NewOAuthServer` and `pearserver.New`, `org.LoginRouter.EmailStore`, and `PearServer.CreateEmailDomainOrg`
 - Produces: a running pear that serves email-domain sign-in
 

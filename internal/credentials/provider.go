@@ -60,6 +60,10 @@ type Source struct {
 	Client     Client
 }
 
+// SourceAccountID is a source's own ID for an account, as its webhooks name
+// it: a Slack team ID, a GitHub App installation ID.
+type SourceAccountID string
+
 // AppID names the OAuth app a provider signs in through.
 type AppID string
 
@@ -78,6 +82,10 @@ type Provider struct {
 	// Private providers serve pear's own gateways. Apps cannot request them
 	// and role policies naming them grant nothing.
 	Private bool
+	// Shareable providers' member connections may be shared, by their
+	// member, with the org's connectors: an app's org session may then proxy
+	// requests through them (Store.SetShared).
+	Shareable bool
 
 	// Hosts the connection's credential may be sent to.
 	Hosts func(Params) ([]HostRule, error)
@@ -89,13 +97,30 @@ type Provider struct {
 	// How an account is connected. At least one is set.
 	Redirect RedirectConnector
 	Form     FormConnector
+	// CheckLoginHost refuses a LoginHostParam the provider would not sign in
+	// at. Nil when the provider has no choice of host: a caller must then
+	// pass none.
+	CheckLoginHost func(host string) error
 
-	Refresher    Refresher
-	Exporter     TokenExporter
-	Verifier     WebhookVerifier
-	TLS          TLSConfigurer
-	AfterConnect ConnectHook
-	Disconnecter Disconnecter
+	Refresher Refresher
+	Exporter  TokenExporter
+	// Verifier checks a webhook is the source's (its signature). It does
+	// not check whose it is: Habitat's app is every org's, and signs every
+	// org's webhooks with one secret, so the store compares the account
+	// the webhook names (WebhookEventAccount) with the connection's.
+	Verifier WebhookVerifier
+	// WebhookAccount is the source's ID of the account a connection holds,
+	// as its webhooks name it, or "" for none. An app routes the webhooks
+	// of Habitat's shared app by it. Nil when the source's webhooks name no
+	// account.
+	WebhookAccount func(Params) SourceAccountID
+	// WebhookEventAccount is the account a webhook body names, or "" for
+	// none. Set exactly when WebhookAccount is: after the Verifier accepts
+	// a webhook, the store refuses one that names another account.
+	WebhookEventAccount func(body []byte) SourceAccountID
+	TLS                 TLSConfigurer
+	AfterConnect        ConnectHook
+	Disconnecter        Disconnecter
 }
 
 type RedirectConnector interface {
@@ -205,6 +230,9 @@ func validate(p Provider) error {
 		return fmt.Errorf("credentials: provider %q has no connector", p.ID)
 	case p.Redirect != nil && p.App == "" && !p.Private:
 		return fmt.Errorf("credentials: provider %q connects by redirect with no App", p.ID)
+	case (p.WebhookAccount == nil) != (p.WebhookEventAccount == nil):
+		return fmt.Errorf(
+			"credentials: provider %q sets only one of WebhookAccount and WebhookEventAccount", p.ID)
 	}
 	if p.MCPURL == "" {
 		return nil

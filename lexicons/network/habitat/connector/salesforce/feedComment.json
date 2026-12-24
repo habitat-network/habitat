@@ -1,0 +1,107 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.feedComment",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A comment on a Chatter feed item. Mirrored from Salesforce's FeedComment object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "CommentBody": {
+            "type": "string"
+          },
+          "CommentType": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "FeedItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "HasEntityLinks": {
+            "type": "boolean"
+          },
+          "InsertedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsRichText": {
+            "type": "boolean"
+          },
+          "IsVerified": {
+            "type": "boolean"
+          },
+          "LastEditById": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "LastEditDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RelatedRecordId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Revision": {
+            "type": "integer"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ThreadChildrenCount": {
+            "type": "integer"
+          },
+          "ThreadLastUpdatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ThreadLevel": {
+            "type": "integer"
+          },
+          "ThreadParentId": {
+            "type": "string",
+            "description": "A Salesforce record id (FeedComment)."
+          }
+        }
+      }
+    }
+  }
+}

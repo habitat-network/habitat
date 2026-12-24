@@ -36,22 +36,22 @@
 
 ## File Structure
 
-| File | Responsibility |
-| --- | --- |
-| `internal/encrypt/sealer.go` | Tink keyset wrapper: seal and open with associated data, keyset generation and rotation |
-| `internal/credentials/doc.go` | Package comment summarising the spec |
-| `internal/credentials/provider.go` | `Provider`, optional interfaces, `Credential`, `Params`, `HostRule`, `Registry` |
-| `internal/credentials/models.go` | GORM rows and `Models()` |
-| `internal/credentials/store.go` | `Store`, `NewStore`, options, integrations and connections CRUD |
-| `internal/credentials/connect.go` | Form and redirect connect flows |
-| `internal/credentials/grants.go` | Grants and the access check |
-| `internal/credentials/events.go` | Audit events: write, buffer, list, prune |
-| `internal/credentials/refresh.go` | Lease and refresh |
-| `internal/credentials/use.go` | `Transport`, `AccessToken`, `VerifyWebhook` |
-| `internal/credentials/jobs.go` | River workers: idle refresh, re-encrypt, prune |
-| `internal/credentials/helpers/` | `OAuth2`, `APIKey`, `Basic`, `HMACWebhook` |
-| `internal/credentials/providers/genericapikey/` | The admin-configurable API key provider |
-| `internal/credentials/credtest/` | `FakeProvider` for tests here and in later phases |
+| File                                            | Responsibility                                                                          |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `internal/encrypt/sealer.go`                    | Tink keyset wrapper: seal and open with associated data, keyset generation and rotation |
+| `internal/credentials/doc.go`                   | Package comment summarising the spec                                                    |
+| `internal/credentials/provider.go`              | `Provider`, optional interfaces, `Credential`, `Params`, `HostRule`, `Registry`         |
+| `internal/credentials/models.go`                | GORM rows and `Models()`                                                                |
+| `internal/credentials/store.go`                 | `Store`, `NewStore`, options, integrations and connections CRUD                         |
+| `internal/credentials/connect.go`               | Form and redirect connect flows                                                         |
+| `internal/credentials/grants.go`                | Grants and the access check                                                             |
+| `internal/credentials/events.go`                | Audit events: write, buffer, list, prune                                                |
+| `internal/credentials/refresh.go`               | Lease and refresh                                                                       |
+| `internal/credentials/use.go`                   | `Transport`, `AccessToken`, `VerifyWebhook`                                             |
+| `internal/credentials/jobs.go`                  | River workers: idle refresh, re-encrypt, prune                                          |
+| `internal/credentials/helpers/`                 | `OAuth2`, `APIKey`, `Basic`, `HMACWebhook`                                              |
+| `internal/credentials/providers/genericapikey/` | The admin-configurable API key provider                                                 |
+| `internal/credentials/credtest/`                | `FakeProvider` for tests here and in later phases                                       |
 
 `MCPOAuth` and the `mcp` provider are phase 2: they are lifted out of `internal/mcpgateway/oauth.go` when the gateway moves.
 
@@ -60,11 +60,13 @@
 ### Task 1: Sealer on Tink
 
 **Files:**
+
 - Create: `internal/encrypt/sealer.go`
 - Modify: `go.mod`, `go.sum` (`go get github.com/tink-crypto/tink-go/v2@v2.9.0`), `cmd/keygen/main.go`
 - Test: `internal/encrypt/sealer_test.go`
 
 **Interfaces:**
+
 - Consumes from Tink v2.9.0: `aead.New(*keyset.Handle) (tink.AEAD, error)`, `aead.XChaCha20Poly1305KeyTemplate()`, `tink.AEAD.Encrypt(plaintext, associatedData)` / `Decrypt`, `insecurecleartextkeyset.Read(keyset.NewJSONReader(r))` / `Write`, `keyset.NewManager()` / `NewManagerFromHandle`, `Manager.Add`, `Manager.SetPrimary`, `Handle.KeysetInfo().PrimaryKeyId`.
 - Produces:
   ```go
@@ -95,10 +97,12 @@
 ### Task 2: Provider interfaces, registry, fake provider
 
 **Files:**
+
 - Create: `internal/credentials/doc.go`, `internal/credentials/provider.go`, `internal/credentials/credtest/fake.go`
 - Test: `internal/credentials/provider_test.go`
 
 **Interfaces:**
+
 - Produces (in `provider.go`); the optional interfaces are exactly those in the spec's "Providers are code", with these concrete types:
   ```go
   type ProviderID string
@@ -167,11 +171,13 @@
 ### Task 3: Models, store, integrations and connections
 
 **Files:**
+
 - Create: `internal/credentials/models.go`, `internal/credentials/store.go`
 - Modify: `cmd/pear/migrations/models.go` (add `credentials.Models()`), generated SQL under `cmd/pear/migrations/{postgres,sqlite}/`
 - Test: `internal/credentials/store_test.go`
 
 **Interfaces:**
+
 - Consumes: `encrypt.Sealer` (Task 1), `Registry` (Task 2).
 - Produces tables (all IDs are `uuid.NewString()`):
   - `credential_integrations`: `id` PK, `org_did`, `provider`, `name`, `client_id`, `scopes` (JSON), `config` (JSON), `secret_enc`, timestamps. Unique `(org_did, name)`.
@@ -179,6 +185,7 @@
   - `credential_grants`: PK `(connection_id, consumer)`, `actions` (JSON list), `granted_by`, `created_at`.
   - `credential_events`: `id` PK, `at` (indexed), `org_did` (indexed), `connection_id`, `consumer`, `actor_did`, `action`, `outcome`, `method`, `host`, `path`, `detail`.
 - Produces:
+
   ```go
   type ConnectionID string
   type IntegrationID string
@@ -205,6 +212,7 @@
   func (s *Store) DeleteConnection(ctx context.Context, org syntax.DID, id ConnectionID) error                  // runs Disconnecter best-effort, deletes grants, records "disconnect"
   var ErrNotFound, ErrIntegrationInUse, ErrUnknownProvider, ErrNameTaken error
   ```
+
   Unexported, used by later tasks: `(s *Store) loadSource(ctx, row connectionRow) (Provider, Source, error)` (decrypts credential and integration, falls back to a preset when `integration_id` is empty) and `(s *Store) saveCredential(tx *gorm.DB, id ConnectionID, c Credential) error`. Associated data is `credential_connections|<id>|credential_enc` and `credential_integrations|<id>|secret_enc`.
 
 - [ ] **Step 1: Write failing tests**: `TestPutIntegrationHidesSecret` (returned and listed values have `HasSecret` true; the raw row's `secret_enc` is non-empty and does not contain the plaintext); `TestPutIntegrationKeepsSecretWhenEmpty`; `TestIntegrationUnknownProvider` → `ErrUnknownProvider`; `TestConnectionOrgIsolation` (a connection of org A is `ErrNotFound` for org B); `TestCiphertextBoundToRow` (copy `credential_enc` from one connection row to another with raw SQL, then `loadSource` on the second fails); `TestDeleteIntegrationInUse`.
@@ -219,10 +227,12 @@
 ### Task 4: Connecting an account
 
 **Files:**
+
 - Create: `internal/credentials/connect.go`
 - Test: `internal/credentials/connect_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 3 store; `keyval.EncryptedStore` (`PutEncrypted`, `ConsumeEncrypted`).
 - Produces:
   ```go
@@ -259,11 +269,13 @@
 ### Task 5: Grants, access check and audit
 
 **Files:**
+
 - Create: `internal/credentials/grants.go`, `internal/credentials/events.go`
 - Modify: `internal/credentials/connect.go` (use `Grant` and `record`)
 - Test: `internal/credentials/grants_test.go`, `internal/credentials/events_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   type ConsumerID string
@@ -304,10 +316,12 @@
 ### Task 6: Refresh
 
 **Files:**
+
 - Create: `internal/credentials/refresh.go`
 - Test: `internal/credentials/refresh_test.go`
 
 **Interfaces:**
+
 - Consumes: `loadSource`, `saveCredential` (Task 3), `record` (Task 5).
 - Produces:
   ```go
@@ -335,10 +349,12 @@
 ### Task 7: Using a credential
 
 **Files:**
+
 - Create: `internal/credentials/use.go`
 - Test: `internal/credentials/use_test.go`
 
 **Interfaces:**
+
 - Consumes: `authorize` (Task 5), `fresh` (Task 6).
 - Produces:
   ```go
@@ -372,10 +388,12 @@
 ### Task 8: Helpers and the generic API key provider
 
 **Files:**
+
 - Create: `internal/credentials/helpers/oauth2.go`, `apikey.go`, `basic.go`, `hmac.go`, `internal/credentials/providers/genericapikey/provider.go`
 - Test: one `_test.go` beside each
 
 **Interfaces:**
+
 - Consumes: the interfaces of Task 2.
 - Produces (package `helpers`; each is a value a provider embeds):
   ```go
@@ -402,11 +420,13 @@
 ### Task 9: Jobs and wiring
 
 **Files:**
+
 - Create: `internal/credentials/jobs.go`
 - Modify: `internal/jobs/jobs.go` (periodic jobs), `cmd/pear/flags.go`, `cmd/pear/components.go`
 - Test: `internal/credentials/jobs_test.go`, `internal/jobs/jobs_test.go`, `cmd/pear/pear_test.go`
 
 **Interfaces:**
+
 - Consumes: everything above.
 - Produces:
   ```go

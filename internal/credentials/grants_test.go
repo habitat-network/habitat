@@ -85,7 +85,7 @@ func TestAuthorizeOrgConnectionNeedsNoGrant(t *testing.T) {
 func TestAuthorizeExternalConsumerDeniedMemberConnection(t *testing.T) {
 	s, _, _ := newStore(t, credentials.WithMembership(members{alice: true}))
 	id := newConn(t, s, orgA, alice, "fake.example")
-	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "not_owner")
+	requireDenied(t, s, use(orgA, id, externalApp), credentials.ActionProxy, "not_shared")
 }
 
 func TestAuthorizeInternalConsumerDeniedOtherMember(t *testing.T) {
@@ -182,4 +182,72 @@ func TestDeleteConnectionRecordsDisconnectDetail(t *testing.T) {
 	require.Equal(t, "disconnect", ev.Action)
 	require.Equal(t, "disconnect_skipped", ev.Detail)
 	require.Equal(t, alice, ev.Actor)
+}
+
+// permitFunc is a [credentials.Permit] from a function.
+type permitFunc func(
+	ctx context.Context, provider credentials.ProviderID, c credentials.ConnectionID, a credentials.Action,
+) (bool, error)
+
+func (f permitFunc) Allows(
+	ctx context.Context, provider credentials.ProviderID, c credentials.ConnectionID, a credentials.Action,
+) (bool, error) {
+	return f(ctx, provider, c, a)
+}
+
+// proxyOnly permits proxy on any connection and records what it was asked.
+func proxyOnly(asked *[]string) credentials.Permit {
+	return permitFunc(func(
+		_ context.Context, p credentials.ProviderID, c credentials.ConnectionID, a credentials.Action,
+	) (bool, error) {
+		*asked = append(*asked, string(p)+" "+string(c)+" "+string(a))
+		return a == credentials.ActionProxy, nil
+	})
+}
+
+func TestAuthorizeByPermitNeedsNoGrantRow(t *testing.T) {
+	s, _, _ := newStore(t)
+	id := newConn(t, s, orgA, "", "fake.example")
+	var asked []string
+	u := use(orgA, id, "app:x")
+	u.Permit = proxyOnly(&asked)
+	got, err := s.Authorize(t.Context(), u, credentials.ActionProxy)
+	require.NoError(t, err)
+	require.Equal(t, id, got)
+	require.Equal(t, []string{"fake.example " + string(id) + " proxy"}, asked)
+	requireDenied(t, s, u, credentials.ActionToken, "scope_or_role_missing")
+}
+
+func TestAuthorizeByPermitKeepsTheConnectionChecks(t *testing.T) {
+	s, db, _ := newStore(t, credentials.WithConsumerStatus(pausedSet{"app:paused": true}))
+	id := newConn(t, s, orgA, "", "fake.example")
+	var asked []string
+	paused := use(orgA, id, "app:paused")
+	paused.Permit = proxyOnly(&asked)
+	requireDenied(t, s, paused, credentials.ActionProxy, "paused")
+
+	u := use(orgA, id, "app:x")
+	u.Permit = proxyOnly(&asked)
+	require.NoError(t, db.Exec(
+		"UPDATE credential_connections SET status = ? WHERE id = ?", "revoked", id).Error)
+	requireDenied(t, s, u, credentials.ActionProxy, "inactive")
+
+	other := use(orgB, id, "app:x")
+	other.Permit = proxyOnly(&asked)
+	requireDenied(t, s, other, credentials.ActionProxy, "not_found")
+}
+
+func TestAuthorizeByPermitFailureIsAnError(t *testing.T) {
+	s, _, _ := newStore(t)
+	id := newConn(t, s, orgA, "", "fake.example")
+	u := use(orgA, id, "app:x")
+	u.Permit = permitFunc(func(
+		context.Context, credentials.ProviderID, credentials.ConnectionID, credentials.Action,
+	) (bool, error) {
+		return false, context.DeadlineExceeded
+	})
+	_, err := s.Authorize(t.Context(), u, credentials.ActionProxy)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, credentials.ErrDenied)
+	require.Equal(t, "error", lastEvent(t, s, orgA).Outcome)
 }

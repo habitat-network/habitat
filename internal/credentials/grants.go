@@ -33,6 +33,12 @@ const (
 // ErrDenied is returned (wrapped) when a use is not allowed.
 var ErrDenied = errors.New("credentials: denied")
 
+// ErrNotAuthorized is an ErrDenied that says nothing about the connection: the
+// consumer may use none of the provider's connections this way now, as when
+// the member who authorized its session lost the role. A connector that took
+// it for a connection gone would remove what it mirrored through it.
+var ErrNotAuthorized = fmt.Errorf("%w: not authorized", ErrDenied)
+
 // Denial reasons, recorded as the Detail of the denied event.
 const (
 	denyNotFound        = "not_found"
@@ -41,6 +47,17 @@ const (
 	denyNotOwner        = "not_owner"
 	denyNotMember       = "not_member"
 	denyPrivateProvider = "private_provider"
+	// denyNotShared: an external consumer and a member connection its
+	// member has not shared (or whose provider cannot be shared).
+	denyNotShared = "not_shared"
+	// denySharedProxyOnly: a shared member connection asked for anything
+	// but proxy, so its token never leaves pear.
+	denySharedProxyOnly = "shared_proxy_only"
+	// denyPermitRequired: a shared member connection used without an org
+	// session's Permit.
+	denyPermitRequired = "permit_required"
+	// denyScope: a Use with a Permit whose scopes or roles do not allow it.
+	denyScope = "scope_or_role_missing"
 )
 
 // Use names one use of a connection by a consumer.
@@ -50,6 +67,19 @@ type Use struct {
 	Consumer   ConsumerID
 	// Actor is the user on whose behalf the consumer acts. It may be empty.
 	Actor syntax.DID
+	// Permit, when set, authorizes the use instead of a grant row: an app's
+	// org session, whose credential scopes and authorizer's live roles say
+	// what it may do. The connection's other checks (active, consumer not
+	// paused, member still in the org) apply either way.
+	Permit Permit
+}
+
+// Permit decides whether a use of connection, a connection of provider, may
+// perform action. It is asked on every use, so a change of scope or role
+// takes effect on the next one. An ErrNotAuthorized refuses the use as false
+// does, and is returned to the user of the connection.
+type Permit interface {
+	Allows(ctx context.Context, provider ProviderID, connection ConnectionID, action Action) (bool, error)
 }
 
 // authorize checks that u may perform a on the connection and returns its
@@ -79,6 +109,20 @@ func (s *Store) authorize(ctx context.Context, u Use, a Action) (connectionRow, 
 		return fail(err)
 	}
 
+	if u.Permit != nil {
+		ok, err := u.Permit.Allows(ctx, ProviderID(row.Provider), ConnectionID(row.ID), a)
+		if errors.Is(err, ErrNotAuthorized) {
+			_, _ = deny(denyScope)
+			return connectionRow{}, err
+		}
+		if err != nil {
+			return fail(err)
+		}
+		if !ok {
+			return deny(denyScope)
+		}
+	}
+
 	if Status(row.Status) != StatusActive {
 		return deny(denyInactive)
 	}
@@ -93,8 +137,18 @@ func (s *Store) authorize(ctx context.Context, u Use, a Action) (connectionRow, 
 
 	internal := u.Consumer.Internal()
 	if row.MemberDID != "" {
-		if !internal || u.Actor != syntax.DID(row.MemberDID) {
+		// Pear's own consumers use a member connection only as its member.
+		// Anyone else uses it only if the member shared it: proxy only,
+		// through an org session's Permit.
+		switch {
+		case internal && u.Actor != syntax.DID(row.MemberDID):
 			return deny(denyNotOwner)
+		case !internal && (!row.Shared || !s.shareable(ProviderID(row.Provider))):
+			return deny(denyNotShared)
+		case !internal && a != ActionProxy:
+			return deny(denySharedProxyOnly)
+		case !internal && u.Permit == nil:
+			return deny(denyPermitRequired)
 		}
 		if s.members == nil {
 			return deny(denyNotMember)

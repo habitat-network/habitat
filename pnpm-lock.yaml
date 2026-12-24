@@ -264,6 +264,30 @@ importers:
       '@effect/platform-cloudflare':
         specifier: 4.2.0
         version: 4.2.0(effect@4.2.0)
+      '@habitat-network/connector-drive':
+        specifier: workspace:*
+        version: link:../../connectors/drive
+      '@habitat-network/connector-github':
+        specifier: workspace:*
+        version: link:../../connectors/github
+      '@habitat-network/connector-gong':
+        specifier: workspace:*
+        version: link:../../connectors/gong
+      '@habitat-network/connector-notion':
+        specifier: workspace:*
+        version: link:../../connectors/notion
+      '@habitat-network/connector-reference':
+        specifier: workspace:*
+        version: link:../../connectors/reference
+      '@habitat-network/connector-salesforce':
+        specifier: workspace:*
+        version: link:../../connectors/salesforce
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../../connectors/sdk
+      '@habitat-network/connector-slack':
+        specifier: workspace:*
+        version: link:../../connectors/slack
       '@habitat-network/habitat':
         specifier: workspace:*
         version: link:../../habitat
@@ -381,7 +405,7 @@ importers:
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: ^1.26.0
-        version: 1.70.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))(workerd@1.20260815.1)(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@22.20.7)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))))
+        version: 1.70.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))(workerd@1.20261129.1)(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@22.20.7)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))))
       '@cloudflare/vitest-pool-workers':
         specifier: ^0.23.0
         version: 0.23.0(@cloudflare/workers-types@5.20261201.1)(@vitest/runner@4.1.12)(@vitest/snapshot@4.1.12)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))
@@ -618,6 +642,222 @@ importers:
       vite-tsconfig-paths:
         specifier: 'catalog:'
         version: 6.1.1(supports-color@10.2.2)(typescript@7.0.2)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/drive:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@habitat-network/connector-testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/fake-source:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/github:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@habitat-network/connector-testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/gong:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@habitat-network/connector-testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/notion:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@habitat-network/connector-testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/reference:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@habitat-network/connector-fake-source':
+        specifier: workspace:*
+        version: link:../fake-source
+      '@habitat-network/connector-testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/salesforce:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@atproto/lexicon':
+        specifier: 'catalog:'
+        version: 0.7.23
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@habitat-network/connector-testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/sdk:
+    dependencies:
+      '@atproto/jwk-jose':
+        specifier: ^0.2.5
+        version: 0.2.5
+      '@atproto/oauth-client':
+        specifier: ^0.10.0
+        version: 0.10.0
+      internal:
+        specifier: workspace:*
+        version: link:../../internal
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/slack:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@habitat-network/connector-testkit':
+        specifier: workspace:*
+        version: link:../testkit
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
+
+  typescript/connectors/testkit:
+    dependencies:
+      '@habitat-network/connector-sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20261129.1
+        version: 5.20261201.1
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))
@@ -13491,32 +13731,11 @@ snapshots:
     optionalDependencies:
       workerd: 1.20260815.1
 
-  '@cloudflare/unenv-preset@2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260815.1)':
-    dependencies:
-      unenv: 2.0.0-rc.24
-    optionalDependencies:
-      workerd: 1.20260815.1
-
   '@cloudflare/unenv-preset@2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)':
     dependencies:
       unenv: 2.0.0-rc.24
     optionalDependencies:
       workerd: 1.20261129.1
-
-  '@cloudflare/vite-plugin@1.70.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))(workerd@1.20260815.1)(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@22.20.7)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))))':
-    dependencies:
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260815.1)
-      miniflare: 5.20261123.1-beta(@types/node@22.20.7)
-      unenv: 2.0.0-rc.24
-      vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@22.20.7)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))
-      ws: 8.22.0
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - kerberos
-      - utf-8-validate
-      - workerd
 
   '@cloudflare/vite-plugin@1.70.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))(workerd@1.20261129.1)(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@22.20.7)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@30.1.3(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))))':
     dependencies:

@@ -60,7 +60,7 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 // the group, made through the creator.
 func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
+	browser := flowOwner(r)
 	form, err := r.Bind[groupForm]()
 	if err != nil {
 		return web.Fail(err)
@@ -228,6 +228,7 @@ func (o *OAuthServer) completeGroupCreate(
 	// callback is the PDS, so the errors are flashed here instead. The
 	// creator has signed in, so they are remembered either way.
 	sendBack := func(field, message string) *web.Response {
+		o.signIn(r, creator)
 		r.Session().FlashErrors("", validation.Errors{{Field: field, Messages: []string{message}}})
 		return seeOther(pagePath(createGroupPath, hop.RequestKey)).
 			WithCookie(o.loginHint.set(ctx, o.directory, creator))

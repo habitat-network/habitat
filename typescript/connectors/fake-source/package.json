@@ -1,0 +1,10 @@
+{
+  "name": "@habitat-network/connector-fake-source",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A fake chat source for connector tests: source API, admin API, signed webhooks and fault injection.",
+  "type": "module",
+  "exports": { ".": { "types": "./src/server.ts", "import": "./src/server.ts" } },
+  "scripts": { "start": "node --experimental-strip-types src/main.ts", "test": "vitest run", "typecheck": "tsc --noEmit -p ." },
+  "devDependencies": { "@types/node": "catalog:", "typescript": "catalog:", "vitest": "catalog:" }
+}

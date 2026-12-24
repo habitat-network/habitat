@@ -56,6 +56,13 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(createGroupPath, o.createGroupPage)
 	rt.Get(MCPAuthorizePagePath, o.mcpPage)
 	rt.Get(disambiguationPath, o.disambiguatePage)
+
+	rt.Get(sessionSignInPath, o.sessionSignInPage)
+	rt.Post(sessionSignInPath, o.sessionSignIn)
+	rt.Post(sessionSignOutPath, o.sessionSignOut)
+	rt.Get(connectionPagePath, o.connectionPage)
+	rt.Post(connectionPagePath, o.connectionSubmit)
+	rt.Get(connectionDonePath, o.connectionDonePage)
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey
@@ -71,7 +78,7 @@ func (o *OAuthServer) pageRequest(
 	r *web.Request, requestKey string,
 ) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
-	if requestKey == "" || !o.flows.owns(ctx, requestKey, r.Session().ID()) {
+	if requestKey == "" || !o.flows.owns(ctx, requestKey, flowOwner(r)) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
@@ -190,7 +197,7 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
 	c := display(requester)
-	hint := o.flows.hint(ctx, requestKey, r.Session().ID())
+	hint := o.flows.hint(ctx, requestKey, flowOwner(r))
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
@@ -213,7 +220,7 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	c := display(requester)
-	hint := o.flows.hint(r.Context(), requestKey, r.Session().ID())
+	hint := o.flows.hint(r.Context(), requestKey, flowOwner(r))
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.displayName(),
@@ -234,7 +241,7 @@ func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
 	return inertia.Render("login/mcp", inertia.Props{
 		"request":    requestKey,
 		"clientName": display(requester).displayName(),
-		"loginHint":  o.flows.hint(r.Context(), requestKey, r.Session().ID()).Display,
+		"loginHint":  o.flows.hint(r.Context(), requestKey, flowOwner(r)).Display,
 	})
 }
 

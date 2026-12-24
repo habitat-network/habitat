@@ -4,6 +4,7 @@ package credtest
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -33,6 +34,9 @@ type FakeProvider struct {
 	BeginFunc func(credentials.BeginInput)
 }
 
+// WebhookAccountParam is the param the fake's WebhookAccount reads.
+const WebhookAccountParam = "webhookAccount"
+
 func NewFake(id credentials.ProviderID, host string) *FakeProvider {
 	return &FakeProvider{PID: id, Host: host}
 }
@@ -48,16 +52,28 @@ func (errNotExportable) Error() string { return "credtest: token export disabled
 // through the app "fake".
 func (f *FakeProvider) Provider() credentials.Provider {
 	return credentials.Provider{
-		ID:           f.PID,
-		Name:         "Fake",
-		App:          "fake",
-		Hosts:        f.Hosts,
-		Authorizer:   f,
-		Redirect:     f,
-		Form:         f,
-		Refresher:    f,
-		Exporter:     f,
-		Verifier:     f,
+		ID:         f.PID,
+		Name:       "Fake",
+		App:        "fake",
+		Hosts:      f.Hosts,
+		Authorizer: f,
+		Redirect:   f,
+		Form:       f,
+		Refresher:  f,
+		Exporter:   f,
+		Verifier:   f,
+		WebhookAccount: func(p credentials.Params) credentials.SourceAccountID {
+			return credentials.SourceAccountID(p[WebhookAccountParam])
+		},
+		WebhookEventAccount: func(body []byte) credentials.SourceAccountID {
+			var event struct {
+				Account string `json:"account"`
+			}
+			if err := json.Unmarshal(body, &event); err != nil {
+				return ""
+			}
+			return credentials.SourceAccountID(event.Account)
+		},
 		TLS:          f,
 		AfterConnect: f,
 		Disconnecter: f,

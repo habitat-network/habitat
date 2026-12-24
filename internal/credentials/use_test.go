@@ -410,12 +410,25 @@ func TestAccessTokenNonExpiringRefused(t *testing.T) {
 	require.Empty(t, tok.AccessToken)
 }
 
-func TestVerifyWebhook(t *testing.T) {
+// verifyEnv is a useEnv whose connection holds account A1, with a verifier
+// that accepts every signature.
+func verifyEnv(t *testing.T) *useEnv {
+	t.Helper()
 	e := newUseEnv(t, externalApp)
-	body := []byte(`{"event":"push"}`)
+	id, err := e.s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "acct",
+		credentials.Params{credtest.WebhookAccountParam: "A1"},
+		credentials.Credential{Data: []byte("tok-1"), ExpiresAt: time.Now().Add(time.Hour)})
+	require.NoError(t, err)
+	e.u = use(orgA, id, externalApp)
+	e.fake.WebhookSecretOK = true
+	return e
+}
+
+func TestVerifyWebhook(t *testing.T) {
+	e := verifyEnv(t)
+	body := []byte(`{"account":"A1"}`)
 	headers := http.Header{"X-Signature": {"sig"}}
 
-	e.fake.WebhookSecretOK = true
 	require.NoError(t, e.s.VerifyWebhook(t.Context(), e.u, body, headers))
 	ev := lastEvent(t, e.s, orgA)
 	require.Equal(t, "verify", ev.Action)
@@ -427,6 +440,36 @@ func TestVerifyWebhook(t *testing.T) {
 	ev = lastEvent(t, e.s, orgA)
 	require.Equal(t, "verify", ev.Action)
 	require.Equal(t, "denied", ev.Outcome)
+	require.Equal(t, "invalid_signature", ev.Detail)
+}
+
+func TestVerifyWebhookRefusesAnotherAccountsEvent(t *testing.T) {
+	e := verifyEnv(t)
+	err := e.s.VerifyWebhook(t.Context(), e.u, []byte(`{"account":"A2"}`), nil)
+	require.ErrorIs(t, err, credentials.ErrInvalidSignature)
+	ev := lastEvent(t, e.s, orgA)
+	require.Equal(t, "denied", ev.Outcome)
+	require.Equal(t, "wrong_account", ev.Detail)
+}
+
+func TestVerifyWebhookRefusesAnEventNamingNoAccount(t *testing.T) {
+	e := verifyEnv(t)
+	err := e.s.VerifyWebhook(t.Context(), e.u, []byte(`{}`), nil)
+	require.ErrorIs(t, err, credentials.ErrInvalidSignature)
+	require.Equal(t, "wrong_account", lastEvent(t, e.s, orgA).Detail)
+}
+
+func TestVerifyWebhookRefusesAConnectionWithNoAccount(t *testing.T) {
+	e := newUseEnv(t, externalApp)
+	e.fake.WebhookSecretOK = true
+	err := e.s.VerifyWebhook(t.Context(), e.u, []byte(`{"account":"A1"}`), nil)
+	require.ErrorIs(t, err, credentials.ErrInvalidSignature)
+	require.Equal(t, "wrong_account", lastEvent(t, e.s, orgA).Detail)
+}
+
+func TestVerifyWebhookAcceptsItsOwnAccountsEvent(t *testing.T) {
+	e := verifyEnv(t)
+	require.NoError(t, e.s.VerifyWebhook(t.Context(), e.u, []byte(`{"account":"A1"}`), nil))
 }
 
 func TestTransportBodyTooLarge(t *testing.T) {
@@ -513,4 +556,23 @@ func TestTransportRefreshDenialRecorded(t *testing.T) {
 	require.Equal(t, "denied", evs[0].Outcome)
 	require.Equal(t, "refresh_failed", evs[0].Detail)
 	require.Equal(t, credentials.ConsumerMCPGateway, evs[0].Consumer)
+}
+
+func TestWebhookRouteNamesTheAccountAndHabitatsApp(t *testing.T) {
+	s, _, _ := newStore(t)
+	params := credentials.Params{credtest.WebhookAccountParam: "acct-1"}
+
+	account, habitatApp := s.WebhookRoute(credentials.Connection{Provider: "fake.example", Params: params})
+	require.Equal(t, credentials.SourceAccountID("acct-1"), account)
+	require.True(t, habitatApp)
+
+	account, habitatApp = s.WebhookRoute(credentials.Connection{
+		Provider: "fake.example", Client: "org-client", Params: params,
+	})
+	require.Equal(t, credentials.SourceAccountID("acct-1"), account)
+	require.False(t, habitatApp, "the org's own app has its own webhook URL")
+
+	account, habitatApp = s.WebhookRoute(credentials.Connection{Provider: "gone.example", Params: params})
+	require.Empty(t, account)
+	require.False(t, habitatApp)
 }

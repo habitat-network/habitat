@@ -104,6 +104,46 @@ export class ChalkApp {
   }
 
   /**
+   * Authorizes the group's connectors from its Connectors page as `admin`:
+   * the app signs in as the group again, asking for the connectors'
+   * credential scopes. The admin signs in at their PDS when asked (a browser
+   * signed in there goes straight on), then on pear's consent page
+   * `atConsent` connects or picks the sources (`consent.provider(id)` is one
+   * provider's row), and Authorize brings the browser back to the
+   * Connectors page.
+   */
+  async authorizeConnectors(
+    admin: PdsAccount,
+    atConsent: (consent: {
+      page: Page;
+      /** A provider's entry at consent, by the name consent shows. */
+      provider: (name: string) => ReturnType<Page["locator"]>;
+    }) => Promise<void>,
+  ) {
+    const { page } = this;
+    await page.getByRole("button", { name: "Authorize connectors" }).click();
+    // Pear's group sign-in names the admin and sends them to their PDS.
+    await page.waitForURL(`${PEAR_ORIGIN}/**`);
+    await expect(page.getByLabel("Handle")).toHaveValue(admin.handle);
+    await page.getByRole("button", { name: "Continue" }).click();
+    await this.pdsSignIn(admin);
+    await page.waitForURL(`${PEAR_ORIGIN}/**`);
+    await expect(
+      page.getByRole("heading", { name: "Connected accounts" }),
+    ).toBeVisible();
+    await atConsent({
+      page,
+      provider: (name) =>
+        page
+          .getByRole("listitem")
+          .filter({ has: page.getByText(name, { exact: true }) }),
+    });
+    await page.getByRole("button", { name: "Authorize", exact: true }).click();
+    await page.waitForURL(/\/connectors(\?.*)?$/, { timeout: 30_000 });
+    await this.landed();
+  }
+
+  /**
    * Opens every page of the group (and the app's own pages, which are not
    * about one group) and expects each to load with its title and without
    * errors, as the signed-in member. A member may not be able to change
@@ -161,7 +201,7 @@ export class ChalkApp {
    * The PDS's own sign-in and consent pages. A browser already signed in to
    * the PDS skips the password and goes straight to consent.
    */
-  private async pdsSignIn(account: PdsAccount) {
+  async pdsSignIn(account: PdsAccount) {
     const { page } = this;
     await page.waitForURL(`${PDS_ORIGIN}/**`);
     const password = page.locator('input[type="password"]');

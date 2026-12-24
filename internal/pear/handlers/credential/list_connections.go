@@ -68,6 +68,7 @@ func ListConnections(s *services.Services, w http.ResponseWriter, r *http.Reques
 			Owner:     owner,
 			Status:    string(c.Status),
 			OwnClient: c.Client != "",
+			Shared:    c.Shared,
 		})
 	}
 	httpx.WriteJSON(ctx, w, http.StatusOK,

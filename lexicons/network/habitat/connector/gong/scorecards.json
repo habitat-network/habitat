@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.scorecards",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "Answered Gong scorecards that the Gong connector mirrors and the same members read. The space key is a hash (the first 128 bits of SHA-256, in hex) of the call's workspace, private flag and people, of whom the scorecard's visibility names, and of the user it names, if any. Its readers are those the visibility names who can also read the call: every reader of the call, the managers above the scored user, them and the scored user, or the person who filled it in. The space is owned by the organization and has read relations to its readers.",
+      "key": "any",
+      "title": "Gong scorecards",
+      "collections": ["network.habitat.connector.gong.answeredScorecard"]
+    }
+  }
+}

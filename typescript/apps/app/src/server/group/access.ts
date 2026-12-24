@@ -113,6 +113,11 @@ export interface GroupCapabilities extends atgrp.Capabilities {
   // Add, update and remove the group's MCP servers: the role grants rpc:
   // permission for Habitat's MCP configuration methods.
   configureMcp: boolean;
+  // configureConnectors: turn the group's connectors on and link the
+  // source's users to members. Connectors run on the group's one session,
+  // which only an admin authorizes (requireGroupAdmin), and pear narrows
+  // its connector scopes to what that admin's roles may grant.
+  configureConnectors: boolean;
 }
 
 // MCP_CONFIGURE_METHOD stands for the MCP configuration methods, which the
@@ -127,6 +132,7 @@ export function groupCapabilities(
     ...atgrp.capabilities(org, a),
     configureMcp:
       a.member && a.permissions.allowsRpc(MCP_CONFIGURE_METHOD, "*"),
+    configureConnectors: a.member && isGroupAdmin(org, a),
   };
 }
 
@@ -180,6 +186,8 @@ const refusals: Record<keyof GroupCapabilities, string> = {
   invite: "Your roles don't let you invite people to this group.",
   createSpaces: "Your roles don't let you create spaces in this group.",
   configureMcp: "Your roles don't let you configure this group's MCP servers.",
+  configureConnectors:
+    "Your roles don't let you configure this group's connectors.",
 };
 
 // requireAssignable fails with Forbidden unless access may assign every one

@@ -19,6 +19,58 @@ https://chalk.habitat-e2e.dev {
 	reverse_proxy chalk:5181
 }
 
+# The fake chat source (compose.yaml `fake-source`), which pear's credential
+# proxy calls for the reference connector.
+https://fakechat.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-source:4000
+}
+
+# The fake Slack (compose.yaml `fake-slack`): its OAuth pages, which the
+# browser visits, and its Web API, which pear's credential proxy calls.
+https://fakeslack.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-slack:4100
+}
+
+# The fake GitHub (compose.yaml `fake-github`): the App's install page, which
+# the browser visits, and the App and REST APIs, which pear calls.
+https://fakegithub.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-github:4200
+}
+
+# The fake Google (compose.yaml `fake-drive`): the consent page, which the
+# browser visits, and the token endpoint, Drive and the Directory API, which
+# pear calls.
+https://fakedrive.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-drive:4300
+}
+
+# The fake Notion (compose.yaml `fake-notion`): the OAuth authorize page,
+# which the browser visits, and the token endpoint and API, which pear
+# calls.
+https://fakenotion.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-notion:4310
+}
+
+# The fake Gong (compose.yaml `fake-gong`): the OAuth authorize page, which
+# the browser visits, and the token endpoint and API, which pear calls.
+https://fakegong.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-gong:4320
+}
+
+# The fake Salesforce (compose.yaml `fake-salesforce`): the OAuth authorize
+# page, which the browser visits, and the token endpoint and API, which pear
+# calls.
+https://fakesalesforce.habitat-e2e.dev {
+	tls /certs/cert.pem /certs/key.pem
+	reverse_proxy fake-salesforce:4330
+}
+
 # Apps deployed in the Habitat app, each on its own subdomain; the app's
 # worker runs them (APP_RUN_DOMAIN in compose.yaml).
 https://*.apps.habitat-e2e.dev {

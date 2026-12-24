@@ -40,6 +40,45 @@ services:
       # The app's space syncer registers for notifications at its own origin,
       # which is on this private network.
       HABITAT_ALLOW_PRIVATE_NETWORKS: "true"
+      # The fake chat provider in the credential store, which the reference
+      # connector's source (`fake-source`) is reached through.
+      HABITAT_CREDENTIAL_TEST_PROVIDERS: "true"
+      # The Slack provider's OAuth pages and Web API are the fake Slack's
+      # (`fake-slack`).
+      HABITAT_SLACK_HOST: fakeslack.habitat-e2e.dev
+      # The GitHub provider's install page and API are the fake GitHub's
+      # (`fake-github`), both on one host.
+      HABITAT_GITHUB_WEB_HOST: fakegithub.habitat-e2e.dev
+      HABITAT_GITHUB_API_HOST: fakegithub.habitat-e2e.dev
+      # The Drive provider's consent page, token endpoint and APIs are the
+      # fake Google's (`fake-drive`).
+      HABITAT_GOOGLE_HOST: fakedrive.habitat-e2e.dev
+      # The Notion provider's OAuth pages and API are the fake Notion's
+      # (`fake-notion`).
+      HABITAT_NOTION_HOST: fakenotion.habitat-e2e.dev
+      # The Gong provider's OAuth pages, token endpoint and company API are
+      # the fake Gong's (`fake-gong`).
+      HABITAT_GONG_HOST: fakegong.habitat-e2e.dev
+      # The Salesforce provider's sign-in and API are the fake Salesforce's
+      # (`fake-salesforce`).
+      HABITAT_SALESFORCE_HOST: fakesalesforce.habitat-e2e.dev
+      # Habitat's own clients for those sources (harness/pear.ts), the ones
+      # the fakes accept.
+      HABITAT_CREDENTIAL_SLACK_CLIENT_ID: ${HABITAT_CREDENTIAL_SLACK_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET:?}
+      HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET: ${HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET:?}
+      HABITAT_CREDENTIAL_GITHUB_CLIENT_ID: ${HABITAT_CREDENTIAL_GITHUB_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_GITHUB_SLUG: ${HABITAT_CREDENTIAL_GITHUB_SLUG:?}
+      HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET: ${HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET:?}
+      HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY: ${HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY:?}
+      HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET:?}
+      HABITAT_CREDENTIAL_NOTION_CLIENT_ID: ${HABITAT_CREDENTIAL_NOTION_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET: ${HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET:?}
+      HABITAT_CREDENTIAL_GONG_CLIENT_ID: ${HABITAT_CREDENTIAL_GONG_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_GONG_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GONG_CLIENT_SECRET:?}
+      HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID:?}
+      HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET:?}
     # The server does not migrate on startup, so migrate first.
     command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
     dns: [10.231.17.53]
@@ -72,6 +111,9 @@ services:
       # client, so sign-in goes straight to the members' PDS.
       APP_HANDLE_RESOLVER: https://pds.habitat-e2e.dev
       APP_PLC_URL: https://plc.habitat-e2e.dev
+      # Every connector: pear offers the reference connector's fake source
+      # (fakechat.test) only in the test bed.
+      APP_CONNECTORS: slack,github,drive,notion,gong,salesforce,reference
       # The worker (workerd) and node trust the test bed's self-signed certificate,
       # which serves pear, the PDS and the PLC directory.
       SSL_CERT_FILE: /certs/cert.pem
@@ -82,6 +124,151 @@ services:
       - ./certs:/certs:ro
     depends_on:
       pear: { condition: service_started }
+
+  # The fake chat source the reference connector mirrors
+  # (typescript/connectors/fake-source): its API at
+  # https://fakechat.habitat-e2e.dev, which pear's credential proxy calls with
+  # the connection's API key, and an unauthenticated admin API the tests seed
+  # it through (published port). It sends signed webhooks to the app.
+  fake-source:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "src/main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4000"
+      # Webhooks go to the app through caddy, with the test bed's certificate.
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+    ports: ["4000"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/fake-source:/src:ro
+      - ./certs:/certs:ro
+
+  # A fake Slack (typescript/connectors/slack/src/testing/server.ts) for the
+  # Slack connector: OAuth install pages and Web API at
+  # https://fakeslack.habitat-e2e.dev, which the browser and pear's
+  # credential proxy reach, and an admin API (published port) the tests
+  # change the workspace through. It delivers the Events API requests a
+  # change causes to the Request URL the test sets, signed with the app's
+  # signing secret: Habitat's own Slack app (harness/pear.ts).
+  fake-slack:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4100"
+      SLACK_CLIENT_ID: ${HABITAT_CREDENTIAL_SLACK_CLIENT_ID:?}
+      SLACK_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET:?}
+      SLACK_SIGNING_SECRET: ${HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET:?}
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+    ports: ["4100"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/slack/src:/src:ro
+      - ./certs:/certs:ro
+
+  # A fake GitHub (typescript/connectors/github/src/testing/server.ts) for
+  # the GitHub connector: the App's install page, the App API pear's
+  # provider calls and the REST API at https://fakegithub.habitat-e2e.dev,
+  # and an admin API (this port, published) that changes the organization
+  # and delivers the webhooks, signed with the secret below, to the URL the
+  # test sets. The App is Habitat's own (harness/pear.ts).
+  fake-github:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4200"
+      GITHUB_CLIENT_ID: ${HABITAT_CREDENTIAL_GITHUB_CLIENT_ID:?}
+      GITHUB_APP_SLUG: ${HABITAT_CREDENTIAL_GITHUB_SLUG:?}
+      GITHUB_WEBHOOK_SECRET: ${HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET:?}
+      GITHUB_PRIVATE_KEY: ${HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY:?}
+      # The install page returns to pear's credential callback.
+      GITHUB_SETUP_URL: https://${HABITAT_DOMAIN:?}/oauth/credential-callback
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+    ports: ["4200"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/github/src:/src:ro
+      - ./certs:/certs:ro
+
+  # A fake Google (typescript/connectors/drive/src/testing/server.ts) for
+  # the Drive connector: the consent page, token endpoint, Drive and the
+  # Directory API at https://fakedrive.habitat-e2e.dev, and an admin API
+  # (this port, published) that changes the domain. The OAuth client
+  # is Habitat's own (harness/pear.ts).
+  fake-drive:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4300"
+      GOOGLE_CLIENT_ID: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID:?}
+      GOOGLE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET:?}
+    ports: ["4300"]
+    dns: [10.231.17.53]
+    volumes:
+      - ../typescript/connectors/drive/src:/src:ro
+
+  # A fake Notion (typescript/connectors/notion/src/testing/server.ts) for
+  # the Notion connector: the OAuth authorize page, token endpoint and API
+  # at https://fakenotion.habitat-e2e.dev, and an admin API (this port,
+  # published) that adds users and pages and picks pages in a user's page
+  # picker. The OAuth client is Habitat's own (harness/pear.ts).
+  fake-notion:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4310"
+      NOTION_CLIENT_ID: ${HABITAT_CREDENTIAL_NOTION_CLIENT_ID:?}
+      NOTION_CLIENT_SECRET: ${HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET:?}
+    ports: ["4310"]
+    volumes:
+      - ../typescript/connectors/notion/src:/src:ro
+
+  # A fake Gong (typescript/connectors/gong/src/testing/server.ts) for the
+  # Gong connector: the OAuth authorize page, token endpoint and the
+  # company's API at https://fakegong.habitat-e2e.dev, and an admin API
+  # (this port, published) that adds users, permission profiles and calls,
+  # and makes a call private. The OAuth client is Habitat's own
+  # (harness/pear.ts).
+  fake-gong:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4320"
+      GONG_CLIENT_ID: ${HABITAT_CREDENTIAL_GONG_CLIENT_ID:?}
+      GONG_CLIENT_SECRET: ${HABITAT_CREDENTIAL_GONG_CLIENT_SECRET:?}
+    ports: ["4320"]
+    volumes:
+      - ../typescript/connectors/gong/src:/src:ro
+
+  # A fake Salesforce (typescript/connectors/salesforce/src/testing/server.ts)
+  # for the Salesforce connector: the OAuth authorize page, token endpoint
+  # and API at https://fakesalesforce.habitat-e2e.dev, and an admin API (this
+  # port, published) that adds orgs, users and records, shares and edits
+  # records, and sets who signs in next. The OAuth client is Habitat's own
+  # (harness/pear.ts).
+  fake-salesforce:
+    image: node:26-slim
+    working_dir: /src
+    command: ["node", "testing/server-main.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "4330"
+      SALESFORCE_CLIENT_ID: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID:?}
+      SALESFORCE_CLIENT_SECRET: ${HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET:?}
+    ports: ["4330"]
+    volumes:
+      - ../typescript/connectors/salesforce/src:/src:ro
 
   caddy:
     image: caddy:2-alpine
@@ -102,6 +289,13 @@ services:
         aliases:
           - habitat-e2e.dev
           - chalk.habitat-e2e.dev
+          - fakechat.habitat-e2e.dev
+          - fakeslack.habitat-e2e.dev
+          - fakegithub.habitat-e2e.dev
+          - fakedrive.habitat-e2e.dev
+          - fakenotion.habitat-e2e.dev
+          - fakegong.habitat-e2e.dev
+          - fakesalesforce.habitat-e2e.dev
           - pds.habitat-e2e.dev
           - dave.pds.habitat-e2e.dev
           - erin.pds.habitat-e2e.dev
@@ -251,13 +445,18 @@ volumes:
 
 networks:
   default:
-    # Fixed addresses for caddy and the wildcard DNS (see `dns`).
+    # Fixed addresses for caddy and the wildcard DNS (see `dns`). Docker
+    # doesn't keep fixed addresses from the containers it numbers itself, so
+    # those get the upper half: with enough services, one would take
+    # caddy's.
     ipam:
       config:
         - subnet: 10.231.17.0/24
+          ip_range: 10.231.17.128/25
   # Only caddy, the DNS and jetstream-spaces (see there). Any range outside
   # the reserved ones works: nothing on it is reached from outside the test bed.
   sync:
     ipam:
       config:
         - subnet: 11.231.17.0/24
+          ip_range: 11.231.17.128/25

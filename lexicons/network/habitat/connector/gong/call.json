@@ -1,0 +1,675 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.call",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Gong call (POST /v2/calls/extensive): its details, participants, linked CRM objects, and Gong's analysis of it. The media URLs, which expire within hours, are left out; the transcript is a transcript record. It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the call's id (metaData.id).",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["metaData"],
+        "properties": {
+          "metaData": {
+            "type": "ref",
+            "ref": "#callBasicData"
+          },
+          "context": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#callContext"
+            }
+          },
+          "parties": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#party"
+            }
+          },
+          "content": {
+            "type": "ref",
+            "ref": "#content"
+          },
+          "interaction": {
+            "type": "ref",
+            "ref": "#interactionMeasures"
+          },
+          "collaboration": {
+            "type": "ref",
+            "ref": "#collaboration"
+          }
+        }
+      }
+    },
+    "callBasicData": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "scheduled": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "started": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "duration": {
+          "type": "integer",
+          "description": "In seconds."
+        },
+        "primaryUserId": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "knownValues": ["Inbound", "Outbound", "Conference", "Unknown"]
+        },
+        "system": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "knownValues": ["Internal", "External", "Unknown"]
+        },
+        "media": {
+          "type": "string",
+          "knownValues": ["Video", "Audio"]
+        },
+        "language": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "sdrDisposition": {
+          "type": "string"
+        },
+        "clientUniqueId": {
+          "type": "string"
+        },
+        "customData": {
+          "type": "string",
+          "description": "Metadata from the system that added the call."
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "meetingUrl": {
+          "type": "string"
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
+        "calendarEventId": {
+          "type": "string"
+        }
+      }
+    },
+    "callContext": {
+      "type": "object",
+      "properties": {
+        "system": {
+          "type": "string",
+          "knownValues": [
+            "Salesforce",
+            "HubSpot",
+            "MicrosoftDynamic",
+            "Generic"
+          ]
+        },
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#externalCallObject"
+          }
+        }
+      }
+    },
+    "externalCallObject": {
+      "type": "object",
+      "properties": {
+        "objectType": {
+          "type": "string",
+          "knownValues": ["Opportunity", "Account"]
+        },
+        "objectId": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#contextField"
+          }
+        },
+        "timing": {
+          "type": "string",
+          "knownValues": ["Now", "TimeOfCall"]
+        }
+      }
+    },
+    "contextField": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "description": "The field's value; one that is not text is written as text."
+        }
+      }
+    },
+    "party": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "emailAddress": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "userId": {
+          "type": "string"
+        },
+        "speakerId": {
+          "type": "string"
+        },
+        "context": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#partyContext"
+          }
+        },
+        "affiliation": {
+          "type": "string",
+          "knownValues": ["Internal", "External", "Unknown"]
+        },
+        "phoneNumber": {
+          "type": "string"
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "knownValues": ["Invitee", "Attendee"]
+          }
+        }
+      }
+    },
+    "partyContext": {
+      "type": "object",
+      "properties": {
+        "system": {
+          "type": "string",
+          "knownValues": [
+            "Salesforce",
+            "HubSpot",
+            "MicrosoftDynamic",
+            "Generic"
+          ]
+        },
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#externalPartyObject"
+          }
+        }
+      }
+    },
+    "externalPartyObject": {
+      "type": "object",
+      "properties": {
+        "objectType": {
+          "type": "string",
+          "knownValues": ["Contact", "User", "Lead"]
+        },
+        "objectId": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#partyContextField"
+          }
+        },
+        "timing": {
+          "type": "string",
+          "knownValues": ["Now", "TimeOfCall"]
+        }
+      }
+    },
+    "partyContextField": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "description": "The field's value; one that is not text is written as text."
+        }
+      }
+    },
+    "content": {
+      "type": "object",
+      "properties": {
+        "structure": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#structure"
+          }
+        },
+        "trackers": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#tracker"
+          }
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#topic"
+          }
+        },
+        "brief": {
+          "type": "string"
+        },
+        "outline": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#callOutlineSection"
+          }
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#callHighlightsSection"
+          }
+        },
+        "callOutcome": {
+          "type": "ref",
+          "ref": "#callOutcome"
+        },
+        "keyPoints": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#callKeyPoint"
+          }
+        }
+      }
+    },
+    "structure": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "integer"
+        }
+      }
+    },
+    "tracker": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string",
+          "knownValues": ["KEYWORD", "SMART"]
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#occurrences"
+          }
+        },
+        "phrases": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#trackerPhrases"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#trackerEvidenceSegment"
+          }
+        },
+        "summary": {
+          "type": "ref",
+          "ref": "#trackerSummary"
+        }
+      }
+    },
+    "occurrences": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "speakerId": {
+          "type": "string"
+        }
+      }
+    },
+    "trackerPhrases": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#occurrences"
+          }
+        },
+        "phrase": {
+          "type": "string"
+        }
+      }
+    },
+    "trackerEvidenceSegment": {
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "score": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "speakerId": {
+          "type": "string"
+        }
+      }
+    },
+    "trackerSummary": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#trackerSummaryItem"
+          }
+        }
+      }
+    },
+    "trackerSummaryItem": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "topic": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "integer"
+        }
+      }
+    },
+    "callOutlineSection": {
+      "type": "object",
+      "properties": {
+        "section": {
+          "type": "string"
+        },
+        "startTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "duration": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#callOutlineItem"
+          }
+        }
+      }
+    },
+    "callOutlineItem": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "startTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        }
+      }
+    },
+    "callHighlightsSection": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#callHighlightsItem"
+          }
+        }
+      }
+    },
+    "callHighlightsItem": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "startTimes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          }
+        }
+      }
+    },
+    "callOutcome": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "callKeyPoint": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "interactionMeasures": {
+      "type": "object",
+      "properties": {
+        "speakers": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#userSpeaker"
+          }
+        },
+        "interactionStats": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#interactionStats"
+          }
+        },
+        "video": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#videoInteraction"
+          }
+        },
+        "questions": {
+          "type": "ref",
+          "ref": "#questions"
+        }
+      }
+    },
+    "userSpeaker": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "userId": {
+          "type": "string"
+        },
+        "talkTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        }
+      }
+    },
+    "interactionStats": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        }
+      }
+    },
+    "videoInteraction": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "duration": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        }
+      }
+    },
+    "questions": {
+      "type": "object",
+      "properties": {
+        "companyCount": {
+          "type": "integer"
+        },
+        "nonCompanyCount": {
+          "type": "integer"
+        }
+      }
+    },
+    "collaboration": {
+      "type": "object",
+      "properties": {
+        "publicComments": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#comment"
+          }
+        }
+      }
+    },
+    "comment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "audioStartTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "audioEndTime": {
+          "type": "string",
+          "description": "A decimal, as a string."
+        },
+        "commenterUserId": {
+          "type": "string"
+        },
+        "comment": {
+          "type": "string"
+        },
+        "posted": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "inReplyTo": {
+          "type": "string"
+        },
+        "duringCall": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

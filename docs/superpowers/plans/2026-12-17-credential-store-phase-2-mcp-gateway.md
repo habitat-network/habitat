@@ -4,7 +4,7 @@
 
 **Goal:** Move the MCP gateway's client secrets and member tokens into the credential store, delete the token vault and the generation trick, and keep every `network.habitat.mcp.*` method's shape.
 
-**Architecture:** Each OAuth MCP server becomes an org *integration* of a new `mcp` provider. The integration holds the discovered endpoints in `Config`, the client ID and the sealed client secret; a preset server's integration names a preset and stores no secret. Each member's sign-in (OAuth or personal access token) becomes a *member connection* of that provider, granted to `pear:mcp-gateway` on creation (phase 1 already does that). `mcp_servers` keeps the non-secret server config and gains `integration_id`. The gateway reaches servers through `credentials.Store.Transport`, so refresh, the cross-instance lease, host checks and audit are the store's. Existing data is copied by an idempotent step that `pear migrate` runs after goose; the old columns and vault entries stay readable by the previous revision during rollout and are dropped in a later release.
+**Architecture:** Each OAuth MCP server becomes an org _integration_ of a new `mcp` provider. The integration holds the discovered endpoints in `Config`, the client ID and the sealed client secret; a preset server's integration names a preset and stores no secret. Each member's sign-in (OAuth or personal access token) becomes a _member connection_ of that provider, granted to `pear:mcp-gateway` on creation (phase 1 already does that). `mcp_servers` keeps the non-secret server config and gains `integration_id`. The gateway reaches servers through `credentials.Store.Transport`, so refresh, the cross-instance lease, host checks and audit are the store's. Existing data is copied by an idempotent step that `pear migrate` runs after goose; the old columns and vault entries stay readable by the previous revision during rollout and are dropped in a later release.
 
 **Tech Stack:** Go, GORM, Atlas migrations (Postgres + SQLite), `golang.org/x/oauth2`, `github.com/modelcontextprotocol/go-sdk` (already used by mcpgateway), testify `require`.
 
@@ -24,7 +24,7 @@
 
 ## Review Focus
 
-- A member who signed in before the move must still be connected after `pear migrate`, with no action of theirs; a token whose stored generation no longer matches its server row must *not* be moved.
+- A member who signed in before the move must still be connected after `pear migrate`, with no action of theirs; a token whose stored generation no longer matches its server row must _not_ be moved.
 - The OAuth callback page has no pear session: completing a flow must work from the state alone, and a state must complete at most once.
 - Removing a server must remove every member's connection to it, so re-adding the same name never reuses an old token (what the generation trick guarded).
 - A refresh token rejected with `invalid_grant` must show the member as not connected (`connected=false`), not as an error, and a transient token-endpoint outage must keep them connected.
@@ -35,12 +35,14 @@
 ### Task 1: Store additions for gateways
 
 **Files:**
+
 - Modify: `internal/credentials/store.go`, `internal/credentials/models.go`, `internal/credentials/connect.go`
 - Create: `internal/credentials/import.go`
 - Test: `internal/credentials/import_test.go`, `internal/credentials/connect_test.go`, `internal/credentials/store_test.go`
 - Migrations: `cmd/pear/migrations/{postgres,sqlite}/<ts>_credential_integration_preset.sql`, both `atlas.sum`
 
 **Interfaces:**
+
 - Produces:
   - `type PresetID string`
   - `func WithPresetSecrets(m map[PresetID]PresetApp) Option` with `type PresetApp struct { ClientID string; Secret IntegrationSecret }`
@@ -65,7 +67,7 @@ Run: `go test ./internal/credentials/ -run 'Import|ByState|Preset|ListIntegratio
 Expected: compile errors for the missing names.
 
 - [ ] **Step 3: Implement**
-  Add a `Preset string` column (`size:64;not null;default:''`) to `integrationRow`. `ImportConnection` reuses `finishConnect`, so a provider's `ConnectHook` runs as on any connect. `CompleteConnectionByState` shares `CompleteConnection`'s body through an unexported helper that takes an optional caller.
+      Add a `Preset string` column (`size:64;not null;default:''`) to `integrationRow`. `ImportConnection` reuses `finishConnect`, so a provider's `ConnectHook` runs as on any connect. `CompleteConnectionByState` shares `CompleteConnection`'s body through an unexported helper that takes an optional caller.
 
 - [ ] **Step 4: Generate the migration**
 
@@ -84,10 +86,12 @@ Expected: PASS, 0 issues.
 ### Task 2: `MCPOAuth` helper (discovery and client registration)
 
 **Files:**
+
 - Create: `internal/credentials/helpers/mcpoauth.go`, `internal/credentials/helpers/mcpoauth_test.go`
 - Source to lift: `internal/mcpgateway/oauth.go` (`discoverOAuth`, `probeChallenges`, `protectedResourceMetadata`, `lenientProtectedResourceMetadata`, metadata lookup, DCR, `tokenAuthMethod`) and its tests in `internal/mcpgateway/oauth_test.go`.
 
 **Interfaces:**
+
 - Produces:
   - `type MCPOAuthEndpoints struct { Resource, Issuer, AuthURL, TokenURL string; IssParameterSupported bool; AuthStyle oauth2.AuthStyle; Scopes []string }`
   - `type MCPOAuthClient struct { ID, Secret string }`
@@ -107,10 +111,12 @@ Expected: PASS, 0 issues.
 ### Task 3: The `mcp` provider
 
 **Files:**
+
 - Create: `internal/credentials/providers/mcp/provider.go`, `internal/credentials/providers/mcp/provider_test.go`
 - Source to lift: `oauthConfig.authorizationURL`, `checkIssuer`, `exchange`, `refresh` and `errInvalidGrant` handling from `internal/mcpgateway/oauth.go`; `storedToken.needsRefresh` semantics.
 
 **Interfaces:**
+
 - Produces: `const ID credentials.ProviderID = "mcp"`; `func New() credentials.Provider`. The value implements `Provider`, `RedirectConnector`, `Refresher` and `FormConnector`.
   - `Hosts(params, _)`: the host of `params["url"]` (required, absolute `http`/`https` URL). Loopback and private hosts are allowed (internal consumers only).
   - `Begin`: PKCE S256 (verifier in the flow bytes), `resource` (RFC 8707), `access_type=offline`, `prompt=consent`, scopes from the integration config. Endpoints come from `MCPOAuthEndpointsFrom(in.Integration.Config)`.
@@ -138,12 +144,14 @@ Expected: PASS, 0 issues.
 ### Task 4: MCP servers as integrations
 
 **Files:**
+
 - Modify: `internal/mcpgateway/store.go`, `internal/mcpgateway/presets.go`, `internal/mcpgateway/oauth.go` (delete what Task 2 moved; keep only what Task 5 still needs, if anything), `internal/mcpgateway/mcpgateway.go` (`IsConfigError` keeps mapping discovery errors)
 - Modify: `internal/pear/services/services.go` (build `s.Credentials` before the gateways; register `mcp.New()` in the registry; pass presets with `credentials.WithPresetSecrets`), `internal/pear/handlers/testutil/server.go`
 - Test: `internal/mcpgateway/store_test.go`, `internal/mcpgateway/store_internal_test.go`
 - Migrations: `<ts>_mcp_server_integration.sql`, both dialects, `atlas.sum`
 
 **Interfaces:**
+
 - Produces:
   - `func NewStore(db *gorm.DB, creds *credentials.Store, encKV keyval.EncryptedStore, orgs OrgMemberships, client *http.Client, callbackURL string, opts ...Option) (Store, error)`. The `key []byte` parameter is gone; `encKV` stays until Task 5 removes the vault.
   - `serverRow.IntegrationID string` (`column:integration_id;size:64;not null;default:''`). The legacy fields stay with a `// Legacy:` comment.
@@ -152,7 +160,8 @@ Expected: PASS, 0 issues.
 - Consumes: Task 1 (`PresetID`, `WithPresetSecrets`, `ListIntegrationConnections`), Task 2 (`DiscoverMCPOAuth`, `MCPOAuthEndpoints.Config`), Task 3 (`mcp.ID`).
 
 Behaviour:
-- `AddServer` (OAuth): discover, then `creds.PutIntegration(org, NewIntegration{Provider: mcp.ID, Name: "mcp:"+name, ClientID, Scopes, Config: endpoints.Config() plus "url", Secret (CBOR map `{"client_secret": …}` as `helpers.OAuth2` reads it, omitted for public clients and presets), Preset, Actor})`, then insert the row with `IntegrationID`. If the row insert fails, delete the integration.
+
+- `AddServer` (OAuth): discover, then `creds.PutIntegration(org, NewIntegration{Provider: mcp.ID, Name: "mcp:"+name, ClientID, Scopes, Config: endpoints.Config() plus "url", Secret (CBOR map `{"client_secret": …}`as`helpers.OAuth2` reads it, omitted for public clients and presets), Preset, Actor})`, then insert the row with `IntegrationID`. If the row insert fails, delete the integration.
 - `RemoveServer`: delete every connection from `ListIntegrationConnections`, then `DeleteIntegration`, then the row.
 - Token and manual servers have no integration (`IntegrationID ""`).
 
@@ -168,6 +177,7 @@ Behaviour:
 ### Task 5: Member sign-ins as connections; delete the vault
 
 **Files:**
+
 - Modify: `internal/mcpgateway/store.go`, `internal/mcpgateway/session.go`, `internal/mcpgateway/mcpgateway.go`
 - Delete: `internal/mcpgateway/vault.go`, `internal/mcpgateway/vault_test.go`, the rest of `internal/mcpgateway/oauth.go` and `refresh_test.go`, every read of `Generation`
 - Modify: `internal/pear/handlers/mcp/*` only if an error mapping changes; `internal/pear/handlers/testutil/server.go`; `services.go` (drop `encKV` from `mcpgateway.NewStore`)
@@ -175,6 +185,7 @@ Behaviour:
 - Test: `internal/mcpgateway/store_test.go`, `store_internal_test.go`, `mcpgateway_test.go`
 
 **Interfaces:**
+
 - Produces:
   - `func NewStore(db *gorm.DB, creds *credentials.Store, orgs OrgMemberships, client *http.Client, callbackURL string, opts ...Option) (Store, error)`.
   - `type Downstream struct { URL string; Client *http.Client }`; the `Headers` field is removed. For a connected server, `Client.Transport` is `creds.Transport(ctx, credentials.Use{Org, Connection, Consumer: credentials.ConsumerMCPGateway, Actor: did})` and `Client.CheckRedirect` returns `http.ErrUseLastResponse`. For a manual server it is the gateway's `client`. `WithSession` uses `Client` as the go-sdk transport's `HTTPClient`.
@@ -182,6 +193,7 @@ Behaviour:
 - Consumes: Task 1 (`CompleteConnectionByState`), Task 3, Task 4.
 
 Behaviour:
+
 - `StartAuthorization`: `creds.StartConnection(ConnectInput{Org, Member: did, Provider: mcp.ID, Integration: row.IntegrationID, Name, Params{"url": row.URL}, Reconnect: existing connection ID if any, Actor: did}, callbackURL)`.
 - `CompleteAuthorization(ctx, state, code, iss)`: build `url.Values{"code", "iss", "state"}` and call `CompleteConnectionByState`. Map `credentials.ErrFlowNotFound` to the error the handler maps today.
 - `ConnectWithToken`: `ConnectWithForm(…, {"token": token})`, or reconnect if a connection exists.
@@ -200,15 +212,18 @@ Behaviour:
 ### Task 6: Move existing MCP credentials during `pear migrate`
 
 **Files:**
+
 - Create: `internal/mcpgateway/legacy.go`, `internal/mcpgateway/legacy_test.go`
 - Modify: `cmd/pear/commands.go` (`migrate` calls the move after `migrations.Run`, next to `BackfillMembers`), `internal/pear/services/config.go` / `services.go` if the legacy key must reach the gateway
 - Test: `cmd/pear/migrate_test.go` if it covers `migrate`
 
 **Interfaces:**
+
 - Produces: `func (s *store) MoveLegacyCredentials(ctx context.Context, legacyKey []byte) error` on the `Store` interface. Idempotent; safe to run with every migration.
 - Consumes: Task 1 (`ImportConnection`, `PresetID`), Task 4 (`IntegrationID`), Task 5 (connection names).
 
 Behaviour:
+
 - For each `mcp_servers` row with `auth_type = oauth` and `integration_id = ''`: decrypt `oauth_client_secret_enc` with `encrypt.DecryptCBOR(…, legacyKey)`, build endpoints from the legacy `oauth_*` columns, `PutIntegration` (as a preset, with no secret, when the row's client ID equals a configured preset's client ID), set `integration_id`.
 - For each `key_values` row in namespace `mcp_oauth_tokens` (key `org|server|did`): read it with the legacy encrypted keyval; skip it if its `Generation` differs from the server row's or the server is gone; skip it if the member already has a connection named `"mcp:"+server`; otherwise `ImportConnection` with `Credential{Data: CBOR(OAuth2Token), ExpiresAt: Expiry}` and `Params{"url": row.URL}`. Token servers import the same way with no integration.
 - Leave the legacy columns and keyval rows untouched.

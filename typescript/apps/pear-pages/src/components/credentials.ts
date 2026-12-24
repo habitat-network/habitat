@@ -11,6 +11,8 @@ export type CredentialEntry = {
   state: "ready" | "needsSetup" | "needsManager" | "unavailable";
   note?: string;
   connections: { id: string; name: string; account: string }[];
+  /** The app may also read with members' own accounts they share. */
+  membersShare?: boolean;
   connect?: {
     kind: "form" | "redirect";
     fields?: {

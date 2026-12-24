@@ -7,6 +7,7 @@
 **Architecture:** `internal/webui` builds a standalone `*web.Kernel` (no `laravel.New`). Its middleware group is `StartSession` over a keyval-backed `session.Store`, then `ValidateCSRFToken`, then `inertia.Middleware`. The Kernel is mounted on pear's existing gorilla/mux router, but only on the paths it routes. `internal/oauthserver` registers its browser handlers on the Kernel's router as `func(*web.Request) *web.Response`. Flow state that parallel sign-ins share lives in keyval, keyed per request and bound to the Laravel session ID. pear-pages becomes an Inertia React app whose pages receive their data as props.
 
 **Tech Stack:**
+
 - Go 1.27: `go.laravel.com` v0.4.0, using only the packages `web`, `routing`, `middleware`, `session`, `inertia` and `config`; `ory/fosite`; `internal/keyval`.
 - React 19 with `@inertiajs/react`, Vite, Tailwind, and the `internal` UI components.
 - vitest; Playwright e2e in `e2e/`.
@@ -41,29 +42,32 @@
    - `/mcp/oauth/authorize`, `/mcp/oauth/authorize/submit`
 
    Machine-facing endpoints stay on gorilla/mux unchanged: `/oauth/par`, `/oauth/token`, `/oauth/forget-login`, metadata, MCP register/token, XRPC.
+
 2. **Sessions are server-side.** `webui.KeyvalSessions` stores payloads in keyval namespace `ui_sessions`, and the cookie carries only the 40-character session ID.
 
-   | Cookie setting | Value |
-   |---|---|
-   | Name | `pear_session` |
-   | Lifetime | 30 minutes |
-   | `Secure` | true |
-   | `HttpOnly` | true |
-   | `SameSite` | Lax |
+   | Cookie setting | Value          |
+   | -------------- | -------------- |
+   | Name           | `pear_session` |
+   | Lifetime       | 30 minutes     |
+   | `Secure`       | true           |
+   | `HttpOnly`     | true           |
+   | `SameSite`     | Lax            |
 
    Lax is enough because the PDS and Google callbacks are top-level GET navigations.
+
 3. **Flow state is per request, not per browser.** A Laravel session is one record per browser, saved whole at the end of each request, so parallel flows would still overwrite each other. Each piece of state gets its own keyval key in namespace `oauth_flows`, has a 10-minute TTL, and records the session ID it belongs to:
 
-   | Key | Holds | Removed |
-   |---|---|---|
-   | `bind:<requestKey>` | session ID | stays until its 10-minute TTL |
-   | `hop:<state>` | `loginHop` | taken with `Consume` |
+   | Key                  | Holds        | Removed                       |
+   | -------------------- | ------------ | ----------------------------- |
+   | `bind:<requestKey>`  | session ID   | stays until its 10-minute TTL |
+   | `hop:<state>`        | `loginHop`   | taken with `Consume`          |
    | `proof:<requestKey>` | `loginProof` | stays until its 10-minute TTL |
-   | `hint:<requestKey>` | `signInHint` | stays until its 10-minute TTL |
+   | `hint:<requestKey>`  | `signInHint` | stays until its 10-minute TTL |
 
    The request key travels in page URLs as `?request=<key>`. A step whose record belongs to another session fails, as do steps whose record is missing.
    - **Binding.** `/oauth/authorize` and `/mcp/oauth/authorize` bind the request to the current session and overwrite any earlier binding, so the latest browser to start owns the flow.
    - **What stays in the Laravel session:** only its CSRF token, flash data and validation errors.
+
 4. **Pages get their data as props.**
    - The GET JSON endpoints are deleted: `GET /oauth/consent`, `GET /oauth/opensocial`, `GET /oauth/create-group`, and the MCP page's search params.
    - `createGroupForm` is deleted too. Inertia's `useForm` keeps what the person typed, and the server returns field errors with `web.Invalid`.
@@ -143,12 +147,14 @@ typescript/apps/pear-pages/
 ### Task 1: Standalone Kernel and keyval session store in `internal/webui`
 
 **Files:**
+
 - Modify: `go.mod`, `go.sum` (add `go.laravel.com v0.4.0`)
 - Rewrite: `internal/webui/webui.go`
 - Create: `internal/webui/sessions.go`, `internal/webui/views.go`, `internal/webui/app.html`
 - Rewrite: `internal/webui/webui_test.go`
 
 **Interfaces:**
+
 - Consumes: `keyval.Store` (`Put`, `Get`, `Delete`, `ErrNotFound`).
 - Produces:
   - `type Options struct { DevServer string; PublicDir string; Sessions session.Store; Routes func(rt *routing.Router) }`. `PublicDir` holds the build at `PublicDir/ui`; it is ignored when `DevServer` is set. Tests pass a `t.TempDir()` holding `ui/.vite/manifest.json`.
@@ -178,6 +184,7 @@ typescript/apps/pear-pages/
   - `TestRootViewWritesManifestTags`: the HTML contains `<script type="module" src="/ui/assets/main.js">`.
   - `TestNewFailsWithoutManifest`: an empty `PublicDir` and no `DevServer` → `New` returns an error wrapping `vite.ErrNoManifest`.
   - `TestRootViewDevModeLoadsViteClient`: with `DevServer` set and an empty `PublicDir`, the HTML contains `/ui/@react-refresh`, `/ui/@vite/client` and `/ui/src/main.tsx`, and the Inertia version is `"dev"`.
+
 - [ ] **Step 3: Run them to verify they fail.** Run `go test ./internal/webui/...`. Expected: compile errors (`New`, `Options`, `KeyvalSessions` undefined).
 - [ ] **Step 4: Implement `KeyvalSessions`** in `sessions.go`.
   - `Read` returns `nil, nil` on `keyval.ErrNotFound`.
@@ -206,22 +213,24 @@ typescript/apps/pear-pages/
 ### Task 2: Per-request flow state in keyval
 
 **Files:**
+
 - Create: `internal/oauthserver/flows.go`, `internal/oauthserver/flows_test.go`
 
 **Interfaces:**
+
 - Consumes: `keyval.Store` (`Put`, `Get`, `Consume`); the existing `loginHop`, `loginProof` and `signInHint` types (unchanged JSON shapes).
 - Produces: `type flowStore struct{ kv keyval.Store }` with TTL `flowTTL = 10 * time.Minute`, and these methods. `browser` is `r.Session().ID()`.
 
-  | Method | Behaviour |
-  |---|---|
-  | `bind(ctx, requestKey, browser string) error` | Binds the request to this session, overwriting any earlier binding. |
-  | `owns(ctx, requestKey, browser string) bool` | True only if the request is bound to this session. |
-  | `saveHop(ctx, state, browser string, hop loginHop) error` | Errors when `state == ""`. |
-  | `takeHop(ctx, state, browser string) (loginHop, bool)` | `Consume`s the hop. False when it's missing, belongs to another session, or `hop.Subject == ""`. |
-  | `saveProof(ctx, browser string, p loginProof) error` | Keyed by `p.RequestKey`. |
-  | `proof(ctx, requestKey, browser string) (loginProof, bool)` | |
-  | `saveHint(ctx, requestKey, browser string, h signInHint) error` | A zero hint deletes the record. |
-  | `hint(ctx, requestKey, browser string) signInHint` | Zero when missing or foreign. |
+  | Method                                                          | Behaviour                                                                                        |
+  | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+  | `bind(ctx, requestKey, browser string) error`                   | Binds the request to this session, overwriting any earlier binding.                              |
+  | `owns(ctx, requestKey, browser string) bool`                    | True only if the request is bound to this session.                                               |
+  | `saveHop(ctx, state, browser string, hop loginHop) error`       | Errors when `state == ""`.                                                                       |
+  | `takeHop(ctx, state, browser string) (loginHop, bool)`          | `Consume`s the hop. False when it's missing, belongs to another session, or `hop.Subject == ""`. |
+  | `saveProof(ctx, browser string, p loginProof) error`            | Keyed by `p.RequestKey`.                                                                         |
+  | `proof(ctx, requestKey, browser string) (loginProof, bool)`     |                                                                                                  |
+  | `saveHint(ctx, requestKey, browser string, h signInHint) error` | A zero hint deletes the record.                                                                  |
+  | `hint(ctx, requestKey, browser string) signInHint`              | Zero when missing or foreign.                                                                    |
 
 - [ ] **Step 1: Write failing tests** in `flows_test.go`, using `keyval_testutil.New(t)`:
   - `TestFlowStoreBindAndOwns`: after `bind(k, "A")`, `owns(k, "A")` is true and `owns(k, "B")` is false. After `bind(k, "B")`, `owns(k, "A")` is false.
@@ -247,6 +256,7 @@ typescript/apps/pear-pages/
 This task moves every handler that used `sessionStore` in one step, because the flows pass through each other (authorize → opensocial or create-group → callback → consent; MCP → callback → consent), and a half-moved flow can't complete.
 
 **Files:**
+
 - Create: `internal/oauthserver/browser.go`, `internal/oauthserver/browser_test.go`
 - Modify: `internal/oauthserver/oauth_server.go` (authorize, callback, consent, continueToConsent, finishAuthorize, retrieveAuthorizeRequest, opensocial; delete `sessionStore`, `sessionName`, the cookie-key constants, `saveLoginHop`/`takeLoginHop`/`loadLoginHops`)
 - Modify: `internal/oauthserver/group_create.go` (delete `createGroupForm`, `loadCreateGroupForm`, `sendBackToCreateGroup`, the session versions of `loadSignInHint`/`saveSignInHint`), `internal/oauthserver/mcp.go`
@@ -254,28 +264,30 @@ This task moves every handler that used `sessionStore` in one step, because the 
 - Modify tests: `oauth_server_test.go`, `group_create_test.go`, `group_login_test.go`, `mcp_test.go`, `login_hint_cookie_test.go`, `login_hint_test.go`
 
 **Interfaces:**
+
 - Consumes:
   - `webui.New`, `webui.Options`, `webui.KeyvalSessions` (Task 1), used by tests only;
   - `flowStore` (Task 2), built in `NewOAuthServer` from `kv.Namespace("oauth_flows")`. `NewOAuthServer`'s parameters are unchanged.
 - Produces:
   - `func (o *OAuthServer) BrowserRoutes(rt *routing.Router)`, which registers:
 
-    | Method | Path | Handler |
-    |---|---|---|
-    | GET, POST | `/oauth/authorize` | `authorize` |
-    | GET | `/oauth-callback` | `callback` |
-    | POST | `/oauth/consent` | `consent` |
-    | POST | `/oauth/opensocial` | `opensocial` |
-    | POST | `/oauth/create-group` | `createGroup` (only when `o.groupCreator != nil`) |
-    | GET | `/mcp/oauth/authorize` | `mcpAuthorize` |
-    | POST | `/mcp/oauth/authorize/submit` | `mcpAuthorizeSubmit` |
-    | GET | `/ui/login/consent` | `consentPage` |
-    | GET | `/ui/login/opensocial` | `opensocialPage` |
-    | GET | `/ui/login/create-group` | `createGroupPage` |
-    | GET | `/ui/login/mcp` | `mcpPage` |
-    | GET | `/ui/login/disambiguate` | `disambiguatePage` |
+    | Method    | Path                          | Handler                                           |
+    | --------- | ----------------------------- | ------------------------------------------------- |
+    | GET, POST | `/oauth/authorize`            | `authorize`                                       |
+    | GET       | `/oauth-callback`             | `callback`                                        |
+    | POST      | `/oauth/consent`              | `consent`                                         |
+    | POST      | `/oauth/opensocial`           | `opensocial`                                      |
+    | POST      | `/oauth/create-group`         | `createGroup` (only when `o.groupCreator != nil`) |
+    | GET       | `/mcp/oauth/authorize`        | `mcpAuthorize`                                    |
+    | POST      | `/mcp/oauth/authorize/submit` | `mcpAuthorizeSubmit`                              |
+    | GET       | `/ui/login/consent`           | `consentPage`                                     |
+    | GET       | `/ui/login/opensocial`        | `opensocialPage`                                  |
+    | GET       | `/ui/login/create-group`      | `createGroupPage`                                 |
+    | GET       | `/ui/login/mcp`               | `mcpPage`                                         |
+    | GET       | `/ui/login/disambiguate`      | `disambiguatePage`                                |
 
     All handlers have the type `web.Handler`.
+
   - `func pagePath(path, requestKey string) string` returns e.g. `/ui/login/consent?request=<key>`. It replaces the bare `consentPath`, `opensocialPath`, `createGroupPath` and `disambiguationPath` redirects. Keep those constants as the path part.
   - In `authorize_response.go`:
     - `func authorizeRedirect(ar fosite.AuthorizeRequester, resp fosite.AuthorizeResponder) (string, *web.Response)` mirrors `(*fosite.Fosite).WriteAuthorizeResponse` (v0.49.0, `authorize_write.go`):
@@ -293,22 +305,22 @@ This task moves every handler that used `sessionStore` in one step, because the 
   - `loginHintCookie.set(ctx, dir, did) *http.Cookie` and `loginHintCookie.clear() *http.Cookie`. `HandleForgetLogin` stays a net/http handler and calls `http.SetCookie(w, o.loginHint.clear())`.
   - Page props. Each page handler first checks `o.flows.owns(ctx, request, r.Session().ID())` and that the PAR session exists, else returns `web.Abortf(400, "This sign-in request expired. Go back to the app you came from and try again.")`.
 
-    | Page component | Props |
-    |---|---|
-    | `login/consent` | `request`, plus today's GET `/oauth/consent` JSON fields (`scopes`, `described`, `spaceTypes`, `clientId`, `clientName`, `clientUri`, `logoUri`, `tosUri`, `policyUri`) |
-    | `login/opensocial` | `request`, `orgProfile`, `clientName`, `clientUri`, `logoUri`, `member`, `memberFixed` |
-    | `login/create-group` | `request`, `clientName`, `clientUri`, `logoUri`, `creator`, `creatorFixed` |
-    | `login/mcp` | `request`, `clientName`, `loginHint` (the request's `login_hint`, else the remembered login, unless `asksForAccount`) |
-    | `login/disambiguate` | `request` |
+    | Page component       | Props                                                                                                                                                                   |
+    | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `login/consent`      | `request`, plus today's GET `/oauth/consent` JSON fields (`scopes`, `described`, `spaceTypes`, `clientId`, `clientName`, `clientUri`, `logoUri`, `tosUri`, `policyUri`) |
+    | `login/opensocial`   | `request`, `orgProfile`, `clientName`, `clientUri`, `logoUri`, `member`, `memberFixed`                                                                                  |
+    | `login/create-group` | `request`, `clientName`, `clientUri`, `logoUri`, `creator`, `creatorFixed`                                                                                              |
+    | `login/mcp`          | `request`, `clientName`, `loginHint` (the request's `login_hint`, else the remembered login, unless `asksForAccount`)                                                   |
+    | `login/disambiguate` | `request`                                                                                                                                                               |
 
   - Form fields:
 
-    | Endpoint | Fields |
-    |---|---|
-    | consent | `request` |
-    | opensocial | `request`, `handle` |
-    | create-group | `request`, `handle`, `displayName`, `description`, `creator` |
-    | MCP submit | `request`, `handle` |
+    | Endpoint     | Fields                                                                           |
+    | ------------ | -------------------------------------------------------------------------------- |
+    | consent      | `request`                                                                        |
+    | opensocial   | `request`, `handle`                                                              |
+    | create-group | `request`, `handle`, `displayName`, `description`, `creator`                     |
+    | MCP submit   | `request`, `handle`                                                              |
     | disambiguate | a GET to `/oauth/authorize` with `request_uri=<request>&disambiguation=<handle>` |
 
     Each POST handler checks `owns` first. Field errors are `web.Invalid(field, message)`, with the messages from Global Constraints.
@@ -316,16 +328,16 @@ This task moves every handler that used `sessionStore` in one step, because the 
 - [ ] **Step 1: Add the test helper** in `browser_test.go`: `newBrowser(t, o *OAuthServer) http.Handler`. It returns `webui.New(webui.Options{Sessions: webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute), Routes: o.BrowserRoutes, PublicDir: dir})`, where `dir := t.TempDir()` holds `ui/.vite/manifest.json` with `{"src/main.tsx":{"file":"assets/main.js"}}`. Wrap it so every request to a Kernel route has `Sec-Fetch-Site: same-origin` unless the test set one.
 - [ ] **Step 2: Rewrite the end-to-end tests to drive the Kernel.** Every `httptest.NewTLSServer(...switch r.URL.Path...)` in `oauth_server_test.go`, `group_create_test.go`, `group_login_test.go` and `mcp_test.go` becomes a mux. In that mux, the browser paths go to `newBrowser(t, oauthServer)`, and `/oauth/par`, `/oauth/token`, metadata and `/resource` stay on their net/http handlers. Replace each page stand-in like this:
 
-  | Today | After |
-  |---|---|
+  | Today                                                                       | After                                                                                                                          |
+  | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
   | `/ui/login/disambiguate` redirects to `/oauth/authorize?disambiguation=...` | The test GETs the page (`request` prop), then GETs `/oauth/authorize?request_uri=<request>&disambiguation=example.handle.com`. |
-  | `GET /oauth/consent` JSON | The test GETs `/ui/login/consent?request=<key>` with `X-Inertia: true` and asserts `props.scopes`. |
-  | Teapot `/ui/login/consent` | Removed. |
-  | Opensocial and create-group JSON GETs | The page GETs with `X-Inertia: true`. |
-  | Their form POSTs | Form posts with `request`, plus `X-Inertia: true`. They assert 409 and an `X-Inertia-Location` that points at the PDS. |
-  | MCP submit JSON body, `{redirect}` response | Form post `request`, `handle` with `X-Inertia: true`; asserts 409 `X-Inertia-Location`. |
-  | MCP error cases | Assert a 302 back, then the next page visit's `props.errors.handle` equals the exact message. |
-  | `oauth_server_test.go:1651` (reads `sessionStore` directly) | Asserts through `o.flows` instead. |
+  | `GET /oauth/consent` JSON                                                   | The test GETs `/ui/login/consent?request=<key>` with `X-Inertia: true` and asserts `props.scopes`.                             |
+  | Teapot `/ui/login/consent`                                                  | Removed.                                                                                                                       |
+  | Opensocial and create-group JSON GETs                                       | The page GETs with `X-Inertia: true`.                                                                                          |
+  | Their form POSTs                                                            | Form posts with `request`, plus `X-Inertia: true`. They assert 409 and an `X-Inertia-Location` that points at the PDS.         |
+  | MCP submit JSON body, `{redirect}` response                                 | Form post `request`, `handle` with `X-Inertia: true`; asserts 409 `X-Inertia-Location`.                                        |
+  | MCP error cases                                                             | Assert a 302 back, then the next page visit's `props.errors.handle` equals the exact message.                                  |
+  | `oauth_server_test.go:1651` (reads `sessionStore` directly)                 | Asserts through `o.flows` instead.                                                                                             |
 
   Keep every existing assertion about codes, scopes, subjects, tokens and status codes. Add these tests:
   - `TestParallelAuthorizeFlowsBothComplete`: one cookie jar. Start PAR flow A, start PAR flow B, finish B's callback and consent, then finish A's. Both clients get codes for their own request.
@@ -333,6 +345,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
   - `TestCallbackUnknownStateRendersErrorPage`: `GET /oauth-callback?state=nope` → 400. With `Accept: text/html` the body is the `Error` page; with `Accept: application/json` it's JSON.
   - `TestStaleAuthSessionCookieDoesNotBreakAuthorize`: a request carrying an old `auth-session=garbage` cookie completes the flow.
   - `TestLoginHintCookieSetOnCallback`: the callback response sets `habitat_login_hint` with the same attributes as today.
+
 - [ ] **Step 2b: Write the parity test** in `authorize_response_test.go`: `TestAuthorizeResponsesMatchFosite`. It is table-driven over:
   - response mode: default, query, fragment;
   - a redirect URI with and without its own query (including a key that the response also sets, such as `state`);
@@ -341,6 +354,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
 
   For each case, run `o.provider.WriteAuthorizeResponse` or `WriteAuthorizeError` into `httptest.NewRecorder()`. Serve pear's `*web.Response` through a one-route `web.Kernel`. Compare the status, the parsed `Location` (scheme, host, path, query values and fragment values compared as sets, since key order differs), `Cache-Control`, `Pragma`, any custom headers, and the JSON body for invalid URIs. Ignore the `Content-Type` charset suffix.
   - Add `TestLeaveUsesInertiaLocation`: with `X-Inertia: true`, `leave` gives 409 and an `X-Inertia-Location` equal to the URL; without it, the 303 is returned unchanged.
+
 - [ ] **Step 3: Run them to verify they fail.** Run `go test ./internal/oauthserver/...`. Expected: compile errors (`BrowserRoutes`, `newBrowser`, `authorizeRedirect`, `authorizeError` undefined).
 - [ ] **Step 4: Implement `authorize_response.go`** (`authorizeRedirect`, `authorizeError`, `leave`) and run `go test ./internal/oauthserver/ -run 'AuthorizeResponsesMatchFosite|LeaveUsesInertiaLocation'`. Expected: PASS. Then implement `browser.go`: `BrowserRoutes`, the five page handlers and `pagePath`.
 - [ ] **Step 5: Convert `authorize`, `callback`, `consent` and `continueToConsent`** in `oauth_server.go to `web.Handler`.
@@ -370,10 +384,12 @@ This task moves every handler that used `sessionStore` in one step, because the 
 ### Task 4: Mount the UI in pear
 
 **Files:**
+
 - Modify: `cmd/pear/main.go` (lines ~239-257, ~276-280), `cmd/pear/components.go`, `internal/pearapp/pearapp.go`
 - Modify: `cmd/pear/pear_test.go` (startup check)
 
 **Interfaces:**
+
 - Consumes: `webui.New`/`Options`/`KeyvalSessions` (Task 1); `(*OAuthServer).BrowserRoutes` (Task 3).
 - Produces: `pearapp.App.UISessions session.Store`, built in `components.go` as `webui.KeyvalSessions(kv.Namespace("ui_sessions"), 30*time.Minute)` and passed to `pearapp.New`.
 
@@ -396,6 +412,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
 ### Task 5: pear-pages as an Inertia React app
 
 **Files:**
+
 - Modify: `typescript/apps/pear-pages/package.json`, `vite.config.ts`, `src/main.tsx`, `pnpm-workspace.yaml` (catalog: `@inertiajs/react`)
 - Create: `src/pages/Error.tsx`, `src/pages/login/{consent,opensocial,create-group,mcp,disambiguate}.tsx`
 - Delete: `index.html`, `src/router.tsx`, `src/routeTree.gen.ts`, `src/routes/**` (including `admin/*` and `login/habitat.tsx`)
@@ -403,17 +420,18 @@ This task moves every handler that used `sessionStore` in one step, because the 
 - Test: `src/pages/login/create-group.test.tsx`, `src/pages/login/mcp.test.tsx`
 
 **Interfaces:**
+
 - Consumes: the page props and form fields from Task 3's Interfaces block, exactly as named there.
 - Produces:
   - `main.tsx` calls `createInertiaApp`, resolving `./pages/**/*.tsx` via `import.meta.glob`. Every page gets `BrandShell` as its default layout. The page title is `"<title> · Habitat"` (set with Inertia's `<Head>`).
   - The page components are listed in this table.
 
-    | Page | Behaviour |
-    |---|---|
-    | `login/consent` | Today's UI. A native `<form method="POST" action="/oauth/consent">` with hidden `request` and `_token`. The CSRF token is read from the `XSRF-TOKEN` cookie, or the form relies on `Sec-Fetch-Site`; use the hidden field. |
-    | `login/opensocial`, `login/create-group`, `login/mcp` | Built on Inertia `useForm`, posting to the Task 3 endpoints with `request` included. `errors.<field>` show under their fields. |
-    | `login/disambiguate` | A native GET form to `/oauth/authorize` with hidden `request_uri` and a `disambiguation` input. |
-    | `Error` | Uses today's `ErrorPage` copy, driven by `error.status` and `error.message`. |
+    | Page                                                  | Behaviour                                                                                                                                                                                                                  |
+    | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `login/consent`                                       | Today's UI. A native `<form method="POST" action="/oauth/consent">` with hidden `request` and `_token`. The CSRF token is read from the `XSRF-TOKEN` cookie, or the form relies on `Sec-Fetch-Site`; use the hidden field. |
+    | `login/opensocial`, `login/create-group`, `login/mcp` | Built on Inertia `useForm`, posting to the Task 3 endpoints with `request` included. `errors.<field>` show under their fields.                                                                                             |
+    | `login/disambiguate`                                  | A native GET form to `/oauth/authorize` with hidden `request_uri` and a `disambiguation` input.                                                                                                                            |
+    | `Error`                                               | Uses today's `ErrorPage` copy, driven by `error.status` and `error.message`.                                                                                                                                               |
 
 - [ ] **Step 1: Write failing tests** with vitest and Testing Library, mocking `@inertiajs/react`'s `useForm` and `usePage`:
   - `mcp.test.tsx` `"shows the server's handle error"`: given `errors.handle = "Couldn't sign in with that handle. Check it and try again."`, that text is visible. The input's placeholder is `alice.example.com` and the button is named `Continue`.
@@ -436,6 +454,7 @@ This task moves every handler that used `sessionStore` in one step, because the 
 ### Task 6: End-to-end, dev loop and docs
 
 **Files:**
+
 - Modify: `cmd/pear/Dockerfile` (the UI stage builds with `--outDir /app/public/ui`; drop the overlay into the Go build stage; the final stage adds `COPY --from=ui /app/public/ui /app/public/ui`; update the stage comments, which describe embedding), `docker-compose.yml` (the `pear-pages` service still runs `vite dev`; no change unless the port or base changes), `internal/webui/webui.go` package doc, `internal/oauthserver/README.md` (the session section), `typescript/apps/pear-pages/vite.config.ts` comment
 - Test: `e2e/tests/groups.spec.ts` (existing; run as-is)
 

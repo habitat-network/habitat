@@ -42,6 +42,7 @@ var (
 		"network.habitat.credential.disconnect",
 		"network.habitat.credential.listConnections",
 		"network.habitat.credential.listProviders",
+		"network.habitat.credential.setShared",
 		"network.habitat.llm.listConnections",
 		"network.habitat.mcp.debug",
 		"network.habitat.mcp.disconnectServer",

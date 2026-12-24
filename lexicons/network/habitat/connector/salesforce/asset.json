@@ -1,0 +1,288 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.asset",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A product a customer owns. Mirrored from Salesforce's Asset object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "Address": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "AssetLevel": {
+            "type": "integer"
+          },
+          "AssetProvidedById": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "AssetServicedById": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "AssetTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id (AssetType)."
+          },
+          "Availability": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AverageUptimePerDay": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AveragetimeBetweenFailure": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AveragetimetoRepair": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "City": {
+            "type": "string"
+          },
+          "ConsequenceOfFailure": {
+            "type": "string"
+          },
+          "ContactId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact)."
+          },
+          "Country": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "CurrentAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "CurrentLifecycleEndDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrentMrr": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "CurrentQuantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "DigitalAssetStatus": {
+            "type": "string"
+          },
+          "ExternalIdentifier": {
+            "type": "string"
+          },
+          "GeocodeAccuracy": {
+            "type": "string"
+          },
+          "HasLifecycleManagement": {
+            "type": "boolean"
+          },
+          "InstallDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "IsCompetitorProduct": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsInternal": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Latitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "LifecycleEndDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LifecycleStartDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LocationId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Longitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ManufactureDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Name": {
+            "type": "string"
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id (Asset)."
+          },
+          "PostalCode": {
+            "type": "string"
+          },
+          "Price": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PricingSource": {
+            "type": "string"
+          },
+          "Product2Id": {
+            "type": "string",
+            "description": "A Salesforce record id (Product2)."
+          },
+          "ProductCode": {
+            "type": "string"
+          },
+          "ProductDescription": {
+            "type": "string"
+          },
+          "ProductFamily": {
+            "type": "string"
+          },
+          "PurchaseDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Quantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QuantityIncreasePricingType": {
+            "type": "string"
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id (RecordType)."
+          },
+          "Reliability": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "RenewalPricingType": {
+            "type": "string"
+          },
+          "RenewalTerm": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "RenewalTermUnit": {
+            "type": "string"
+          },
+          "SalesStoreId": {
+            "type": "string",
+            "description": "A Salesforce record id (RetailStore, WebStore)."
+          },
+          "SerialNumber": {
+            "type": "string"
+          },
+          "State": {
+            "type": "string"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "StatusReason": {
+            "type": "string"
+          },
+          "StockKeepingUnit": {
+            "type": "string"
+          },
+          "Street": {
+            "type": "string"
+          },
+          "SumDowntime": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SumUnplannedDowntime": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TotalLifecycleAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "UptimeRecordEnd": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "UptimeRecordStart": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "UsageEndDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Uuid": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

@@ -41,6 +41,9 @@ type Groups interface {
 	RecordAppAccess(
 		ctx context.Context, group syntax.DID, clientID string, scopes []string,
 	) error
+	// HasAppAccess reports whether group has approved clientID: it has the
+	// app-access record RecordAppAccess writes.
+	HasAppAccess(ctx context.Context, group syntax.DID, clientID string) (bool, error)
 }
 
 // isGroupAccount reports whether did is a group, so signs in through one of

@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.slack.identities",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "The Slack connector's map from Slack user ids to members. Every member of the organization can read it.",
+      "key": "any",
+      "title": "Slack identities",
+      "collections": ["network.habitat.connector.slack.identity"]
+    }
+  }
+}

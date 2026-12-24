@@ -1,0 +1,208 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.object",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Salesforce object's schema, standard or custom, from the REST API's describe call: what the fields of its records mean. The record key is the object's API name. Describe properties not listed here are left out.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["name", "label", "custom", "fields"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The object's API name, such as Account or Invoice__c; the record key."
+          },
+          "label": {
+            "type": "string",
+            "description": "The object's name for people."
+          },
+          "labelPlural": {
+            "type": "string"
+          },
+          "keyPrefix": {
+            "type": "string",
+            "description": "The first three characters of the ids of the object's records."
+          },
+          "custom": {
+            "type": "boolean"
+          },
+          "customSetting": {
+            "type": "boolean"
+          },
+          "queryable": {
+            "type": "boolean"
+          },
+          "replicateable": {
+            "type": "boolean"
+          },
+          "searchable": {
+            "type": "boolean"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#field"
+            }
+          },
+          "recordTypeInfos": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#recordTypeInfo"
+            }
+          },
+          "childRelationships": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#childRelationship"
+            }
+          }
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The field's API name."
+        },
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "knownValues": [
+            "string",
+            "boolean",
+            "int",
+            "long",
+            "double",
+            "date",
+            "datetime",
+            "time",
+            "base64",
+            "id",
+            "reference",
+            "currency",
+            "textarea",
+            "percent",
+            "phone",
+            "url",
+            "email",
+            "combobox",
+            "picklist",
+            "multipicklist",
+            "encryptedstring",
+            "address",
+            "location",
+            "anyType"
+          ],
+          "description": "Salesforce's field type."
+        },
+        "inlineHelpText": {
+          "type": "string"
+        },
+        "length": {
+          "type": "integer"
+        },
+        "precision": {
+          "type": "integer"
+        },
+        "scale": {
+          "type": "integer"
+        },
+        "custom": {
+          "type": "boolean"
+        },
+        "calculated": {
+          "type": "boolean"
+        },
+        "nameField": {
+          "type": "boolean"
+        },
+        "nillable": {
+          "type": "boolean"
+        },
+        "relationshipName": {
+          "type": "string"
+        },
+        "referenceTo": {
+          "type": "array",
+          "description": "The objects a reference field may point at.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "picklistValues": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#picklistValue"
+          }
+        }
+      }
+    },
+    "picklistValue": {
+      "type": "object",
+      "required": ["value"],
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "defaultValue": {
+          "type": "boolean"
+        }
+      }
+    },
+    "recordTypeInfo": {
+      "type": "object",
+      "required": ["recordTypeId"],
+      "properties": {
+        "recordTypeId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "developerName": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "master": {
+          "type": "boolean"
+        }
+      }
+    },
+    "childRelationship": {
+      "type": "object",
+      "required": ["childSObject", "field"],
+      "properties": {
+        "childSObject": {
+          "type": "string",
+          "description": "The API name of the object whose records point here."
+        },
+        "field": {
+          "type": "string",
+          "description": "The field they point with."
+        },
+        "relationshipName": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -85,13 +85,19 @@ func (*fakeCreator) RecordAppAccess(context.Context, syntax.DID, string, []strin
 	return nil
 }
 
+func (*fakeCreator) HasAppAccess(context.Context, syntax.DID, string) (bool, error) {
+	return false, nil
+}
+
 // createGroupRun is how a prompt=create authorization request ended.
 type createGroupRun struct {
 	status int
 	body   string
 	// token is the access token the client got, if any.
-	token  string
-	server *OAuthServer
+	token string
+	// clientID is the client's ID, its metadata URL.
+	clientID string
+	server   *OAuthServer
 	// prefilled is the creator the create-group page was told to prefill,
 	// and prefillFixed whether it may change it.
 	prefilled    string
@@ -183,6 +189,7 @@ func runCreateGroup(
 	}))
 	t.Cleanup(client.Close)
 	config.ClientID = client.URL + "/client-metadata.json"
+	run.clientID = config.ClientID
 	config.RedirectURL = client.URL + "/oauth-callback"
 
 	authURL := config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) +
@@ -258,6 +265,9 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, testGroup, session.Group)
 		require.Equal(t, testCreator, session.Authorizer)
+		// And the app it was issued to, the consumer of the group's
+		// credential store connections.
+		require.Equal(t, run.clientID, session.ClientID)
 		subject, ok := caller.Subject()
 		require.True(t, ok)
 		require.Equal(t, testGroup, subject)

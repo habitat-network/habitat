@@ -208,3 +208,29 @@ func TestEventBufferCapped(t *testing.T) {
 	require.NoError(t, gdb.Table("credential_events").Where("path = ?", "/49").Count(&oldest).Error)
 	require.Zero(t, oldest)
 }
+
+func TestRecordBuffersAnInternalConsumersVerifiedWebhook(t *testing.T) {
+	s, _, _ := newStore(t)
+	id := newConn(t, s, orgA, "", "fake.example")
+	ev := credentials.Event{
+		Org: orgA, Connection: id, Consumer: credentials.ConsumerMCPGateway,
+		Action: "verify", Outcome: "ok",
+	}
+	s.Record(t.Context(), ev)
+	evs, err := s.ListEvents(t.Context(), orgA, id, 10, time.Time{})
+	require.NoError(t, err)
+	require.Empty(t, evs, "a verified webhook waits for the flush")
+
+	denied := ev
+	denied.Outcome = "denied"
+	s.Record(t.Context(), denied)
+	evs, err = s.ListEvents(t.Context(), orgA, id, 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, evs, 1, "a denied verify is written at once")
+	require.Equal(t, "denied", evs[0].Outcome)
+
+	require.NoError(t, s.Flush(t.Context()))
+	evs, err = s.ListEvents(t.Context(), orgA, id, 10, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, evs, 2)
+}

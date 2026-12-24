@@ -14,12 +14,20 @@ import (
 	"github.com/habitat-network/habitat/internal/scope"
 )
 
-// Credentials is what consent needs from the credential store.
+// Credentials is what consent and the connection page need from the
+// credential store.
 type Credentials interface {
 	ListConnections(ctx context.Context, org, member syntax.DID) ([]credentials.Connection, error)
 	ConnectOptionFor(
 		ctx context.Context, org syntax.DID, provider credentials.ProviderID,
 	) (credentials.ConnectOption, error)
+	MemberConnectOptionFor(
+		ctx context.Context, org syntax.DID, provider credentials.ProviderID,
+	) (credentials.ConnectOption, error)
+	GetConnection(
+		ctx context.Context, org syntax.DID, id credentials.ConnectionID,
+	) (credentials.Connection, error)
+	ListClients(ctx context.Context, org syntax.DID) ([]credentials.OrgClient, error)
 	Supports(provider credentials.ProviderID, action credentials.Action) bool
 	// ProviderName is the provider's display name, or "" for an unknown one.
 	ProviderName(provider credentials.ProviderID) string
@@ -74,6 +82,11 @@ type credentialEntry struct {
 	Note    string   `json:"note,omitempty"`
 	// Connections are the org connections the member may choose among.
 	Connections []credentialConnection `json:"connections"`
+	// MembersShare is set for a shareable provider: the app may also use the
+	// members' own connections they share with the org, now and later. Such
+	// an entry is ready without an org connection, and choosing connections
+	// does not narrow its scope.
+	MembersShare bool `json:"membersShare,omitempty"`
 	// Connect is set when the member holds manage and can connect the
 	// provider here: the first connection, or another one.
 	Connect *credentialConnect `json:"connect,omitempty"`
@@ -258,7 +271,8 @@ func (o *OAuthServer) grantedEntry(
 				credentialConnection{ID: string(c.ID), Name: c.Name, Account: c.Account})
 		}
 	}
-	ready := len(entry.Connections) > 0
+	entry.MembersShare = o.membersShare(provider, actions)
+	ready := len(entry.Connections) > 0 || entry.MembersShare
 	entry.State = entryNeedsManager
 	if ready {
 		entry.State = entryReady
@@ -355,6 +369,11 @@ func narrowProvider(
 	if !ok || entry.State != entryReady || g == nil {
 		return nil, nil
 	}
+	if entry.MembersShare {
+		// Members share their connections after consent too, so the scope
+		// stays as the roles hold it; they still bound every use.
+		return g.raws, nil
+	}
 	selected := offered
 	if chooses {
 		selected = slices.DeleteFunc(slices.Clone(offered), func(id string) bool {
@@ -390,4 +409,15 @@ func narrowProvider(
 		}
 	}
 	return scope.Format(perms, ""), nil
+}
+
+// membersShare reports whether provider's members may share their own
+// connections with the org's apps, and the app asked for proxy, the only
+// action a shared connection serves.
+func (o *OAuthServer) membersShare(provider string, actions []scope.CredentialAction) bool {
+	if o.credentialProviders == nil || !slices.Contains(actions, scope.CredentialProxy) {
+		return false
+	}
+	p, ok := o.credentialProviders.Get(credentials.ProviderID(provider))
+	return ok && p.Shareable
 }

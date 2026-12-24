@@ -6,6 +6,10 @@ import {
 } from "internal/oauthClient";
 import type { DidString } from "@atproto/syntax";
 import { getDb } from "@/db";
+import {
+  connectorScopes,
+  enabledConnectors,
+} from "@/server/connectors/catalog";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
 // sign in with their own handle, and the resulting session is stored under
@@ -38,7 +42,7 @@ import { getDb } from "@/db";
 // ("Unable to retrieve space declarations"). Pear, the host of a group's
 // account, expands the sets from the copies bundled with it (lexicons/).
 //
-// The registered client metadata lists the union (CLIENT_SCOPE): pear refuses
+// The registered client metadata lists the union (clientScope): pear refuses
 // a request, or a refresh of a session, outside what the client registered.
 const READ_SPACES = "space:*?authority=*&action=read";
 
@@ -109,30 +113,61 @@ export const GROUP_SCOPE = [
   ...ATGRP_WRITE_SCOPES,
 ].join(" ");
 
-export const CLIENT_SCOPE = [
-  ...new Set([...MEMBER_SCOPE.split(" "), ...GROUP_SCOPE.split(" ")]),
-].join(" ");
+// ConnectorEnv is the configuration the connector scopes come from.
+export type ConnectorEnv = Pick<Env, "APP_BASE_URL"> & {
+  readonly APP_CONNECTORS: string;
+};
 
-// scopeFor is the scope a sign-in flow asks for.
-// OAuthAppState rides through the OAuth round-trip in the `state` param and
-// tells /oauth/callback which flow just finished: a member signing in, or
-// an admin connecting a group (see startGroupConnect in fns/auth.ts).
-// "create" is a member creating an org.atgrp group (prompt=create), whose
-// session the app keeps as the group's own.
-export type OAuthAppState =
-  | { kind: "member" }
-  | { kind: "org"; orgDid: string; memberDid: DidString }
-  | { kind: "create"; memberDid: DidString };
-
-export function scopeFor(kind: "member" | "org" | "create") {
-  return kind === "member" ? MEMBER_SCOPE : GROUP_SCOPE;
+// groupScope is GROUP_SCOPE with the credential scopes of the connectors the
+// deployment runs (src/server/connectors/catalog.ts): they ride on the
+// group's one session, so the admin who authorizes it also grants the
+// connectors their sources, narrowed by pear to what that admin may grant.
+export function groupScope(env: ConnectorEnv): string {
+  return [
+    GROUP_SCOPE,
+    ...connectorScopes(enabledConnectors(env.APP_CONNECTORS)),
+  ].join(" ");
 }
 
-export function clientMetadata(baseUrl: string) {
+// clientScope is every scope the client may ask for, which its registered
+// metadata lists.
+export function clientScope(env: ConnectorEnv): string {
+  return [
+    ...new Set([...MEMBER_SCOPE.split(" "), ...groupScope(env).split(" ")]),
+  ].join(" ");
+}
+
+// OAuthAppState rides through the OAuth round-trip in the `state` param and
+// tells /oauth/callback which flow just finished: a member signing in, or
+// an admin connecting a group (see startGroupConnect in fns/auth.ts), which
+// may return to the connectors page (returnTo). "create" is a member
+// creating an org.atgrp group (prompt=create), whose session the app keeps
+// as the group's own.
+export type OAuthAppState =
+  | { kind: "member" }
+  | {
+      kind: "org";
+      orgDid: string;
+      memberDid: DidString;
+      returnTo?: "connectors";
+    }
+  | { kind: "create"; memberDid: DidString };
+
+// scopeFor is the scope a sign-in flow asks for. A group create asks for no
+// connector scopes: a new group has no connections to grant.
+export function scopeFor(
+  kind: "member" | "org" | "create",
+  env: ConnectorEnv,
+): string {
+  if (kind === "member") return MEMBER_SCOPE;
+  return kind === "org" ? groupScope(env) : GROUP_SCOPE;
+}
+
+export function clientMetadata(env: ConnectorEnv) {
   return buildClientMetadata({
-    baseUrl,
+    baseUrl: env.APP_BASE_URL,
     name: "Habitat",
-    scope: CLIENT_SCOPE,
+    scope: clientScope(env),
   });
 }
 
@@ -143,7 +178,7 @@ export function clientMetadata(baseUrl: string) {
 export function createOAuthClient(env: Env) {
   const db = getDb(env);
   return buildOAuthClient({
-    clientMetadata: clientMetadata(env.APP_BASE_URL),
+    clientMetadata: clientMetadata(env),
     stateStore: new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY),
     sessionStore: new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY),
     habitatUrl: env.APP_HABITAT_URL,

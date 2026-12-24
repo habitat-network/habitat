@@ -13,6 +13,11 @@ import (
 // a group session.
 const authorizerClaim = "authorizer"
 
+// clientIDClaim is the access token claim naming the client the token was
+// issued to (RFC 9068's client_id). The token is self-contained, so
+// introspection loads no client: this is how a request names its app.
+const clientIDClaim = "client_id"
+
 // session is the single fosite.Session implementation used by every grant type
 // Habitat's OAuth server supports: authorization code, refresh token, and
 // RFC 7523 (JWT bearer).
@@ -59,8 +64,12 @@ func (s *session) GetJWTClaims() jwt.JWTClaimsContainer {
 		ExpiresAt: s.AccessTokenExpiresAt,
 		Audience:  []string{s.ClientID},
 	}
+	claims.Extra = map[string]any{}
 	if s.Authorizer != "" {
-		claims.Extra = map[string]any{authorizerClaim: s.Authorizer}
+		claims.Extra[authorizerClaim] = s.Authorizer
+	}
+	if s.ClientID != "" {
+		claims.Extra[clientIDClaim] = s.ClientID
 	}
 	return claims
 }

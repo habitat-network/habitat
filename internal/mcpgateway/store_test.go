@@ -111,7 +111,7 @@ func newCredentials(
 	su setup,
 ) (*credentials.Registry, *credentials.Store) {
 	t.Helper()
-	providers := append(google.Providers(), mcp.New(), slack.New(slack.Config{}), github.New())
+	providers := append(google.Providers(google.Config{}), mcp.New(), slack.New(slack.Config{}), github.New(github.Config{}))
 	reg, err := credentials.NewRegistry(append(providers, su.providers...)...)
 	require.NoError(t, err)
 	opts := []credentials.Option{

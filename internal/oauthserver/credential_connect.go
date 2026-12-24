@@ -80,7 +80,7 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	if option.Kind == credentials.ConnectRedirect {
 		return o.startCredentialRedirect(r, form, in)
 	}
-	names, err := o.freeNames(ctx, org, form.Provider)
+	names, err := o.freeNames(ctx, org, "", form.Provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}
@@ -129,11 +129,12 @@ func (o *OAuthServer) requireConnectable(
 
 // freeNames returns the names a new connection of provider may take, in
 // order of preference: the provider ID, then "-2" to "-9" suffixes, leaving
-// out those org's connections already use.
+// out those the owner's connections already use: member's, or for member ""
+// the org's own.
 func (o *OAuthServer) freeNames(
-	ctx context.Context, org syntax.DID, provider string,
+	ctx context.Context, org, member syntax.DID, provider string,
 ) ([]string, error) {
-	conns, err := o.credentials.ListConnections(ctx, org, "")
+	conns, err := o.credentials.ListConnections(ctx, org, member)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +163,7 @@ func (o *OAuthServer) startCredentialRedirect(
 	in credentials.ConnectInput,
 ) *web.Response {
 	ctx := r.Context()
-	names, err := o.freeNames(ctx, in.Org, form.Provider)
+	names, err := o.freeNames(ctx, in.Org, "", form.Provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}
@@ -184,9 +185,9 @@ func (o *OAuthServer) startCredentialRedirect(
 	if state == "" {
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
-	if err := o.flows.saveCredentialState(
-		ctx, r.Session().ID(), form.Request, state, form.Provider,
-	); err != nil {
+	if err := o.flows.saveCredentialState(ctx, flowOwner(r), state, credentialFlow{
+		RequestKey: form.Request, Provider: form.Provider,
+	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
 	return leave(r, authURL, seeOther(authURL))
@@ -198,10 +199,13 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	ctx := r.Context()
 	query := r.URL.Query()
 	state := query.Get("state")
-	browser := r.Session().ID()
+	browser := flowOwner(r)
 	flow, ok := o.flows.credentialState(ctx, browser, state)
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
+	}
+	if flow.Page != nil {
+		return o.finishPageConnection(r, state, flow)
 	}
 	requestKey, provider := flow.RequestKey, flow.Provider
 	if flow.Used {

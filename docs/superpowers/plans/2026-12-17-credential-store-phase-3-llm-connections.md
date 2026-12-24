@@ -33,10 +33,12 @@
 ### Task 1: LLM providers
 
 **Files:**
+
 - Create: `internal/credentials/providers/openai/provider.go`, `internal/credentials/providers/anthropic/provider.go`, `internal/credentials/providers/google/provider.go`, `internal/credentials/providers/ollama/provider.go`, and a `provider_test.go` in each (or one table test in `internal/credentials/providers/llm_test.go` if a shared package is clearer)
 - Modify: `internal/pear/services/services.go` (register the four providers)
 
 **Interfaces:**
+
 - Produces, per package: `const ID credentials.ProviderID` = `"openai"`, `"anthropic"`, `"google"`, `"ollama"`; `func New() credentials.Provider`. Each implements `Provider` and `FormConnector`.
   - `Hosts(params, _)`: the host of `params["baseUrl"]` when set (absolute `http`/`https` URL; IP literals and ports allowed), else the default: OpenAI `api.openai.com`, Anthropic `api.anthropic.com`, Google `generativelanguage.googleapis.com` (Google rejects a `baseUrl`). Ollama requires `baseUrl`.
   - `Authorize`: OpenAI `Authorization: Bearer <key>`; Anthropic `x-api-key: <key>`; Google `x-goog-api-key: <key>` (confirm against the genai client langchaingo v0.1.15 uses before writing the test; if it authenticates with the `key` query parameter only, still send the header, which the API accepts); Ollama sets nothing when the key is empty.
@@ -54,6 +56,7 @@
 ### Task 2: LLM gateway on the credential store
 
 **Files:**
+
 - Modify: `internal/llmgateway/store.go`, `internal/llmgateway/model.go`
 - Create: `internal/llmgateway/transport.go` (the auth-stripping wrapper)
 - Modify: `internal/pear/services/services.go`, `internal/pear/handlers/testutil/server.go`
@@ -61,6 +64,7 @@
 - Migrations: `<ts>_llm_connection_credential.sql`, both dialects, `atlas.sum`
 
 **Interfaces:**
+
 - Produces:
   - `func NewStore(db *gorm.DB, creds *credentials.Store, newModel ModelFactory) (*Store, error)`; the `key` parameter is gone.
   - `connectionRow.CredentialID string` (`column:credential_id;size:64;not null;default:''`); `APIKeyEnc` stays with a `// Legacy:` comment.
@@ -69,6 +73,7 @@
 - Consumes: Task 1 provider IDs; phase 2 Task 4's ordering of `s.Credentials` before the gateways in `services.go`.
 
 Behaviour:
+
 - `Add`: validate as today; `creds.ConnectWithForm(ConnectInput{Org, Provider, Name: "llm:"+name, Params{"baseUrl": …} (omitted when empty), Actor}, {"apiKey": key})`, then `Grant(org, id, ConsumerLLMGateway, [ActionProxy], actor)`, then insert the row with `CredentialID`. If a later step fails, delete the credential connection. `Add` needs the actor: add `Actor syntax.DID` to `NewConnection` and `ConnectionUpdate`, set by the handlers from the caller.
 - `Update`: a new key with the same base URL → reconnect (`ConnectInput.Reconnect`), keeping the grant; a new base URL (with its required key) → create a new credential connection and grant, point the row at it, delete the old one.
 - `Remove`: delete the row and the credential connection.
@@ -87,10 +92,12 @@ Behaviour:
 ### Task 3: Move existing LLM keys during `pear migrate`
 
 **Files:**
+
 - Create: `internal/llmgateway/legacy.go`, `internal/llmgateway/legacy_test.go`
 - Modify: `cmd/pear/commands.go` (call after the MCP move from phase 2 Task 6)
 
 **Interfaces:**
+
 - Produces: `func (s *Store) MoveLegacyKeys(ctx context.Context, legacyKey []byte) error`. Idempotent.
 - Consumes: phase 2 Task 1 `ImportConnection`; Task 2's `CredentialID` and naming.
 

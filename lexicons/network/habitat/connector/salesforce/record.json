@@ -1,0 +1,56 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.record",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A record of any Salesforce object without a collection of its own: an org's custom objects (ending in __c) and the standard objects this connector does not name. It holds the object's fields as Salesforce's REST API returns them, with fields that have no value left out and decimals kept as strings. attributes.type names the object, which the object record with that name describes. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["attributes", "Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "Name": {
+            "type": "string",
+            "description": "The record's name, for objects that have one."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (Group, User)."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

@@ -19,6 +19,10 @@ type metrics struct {
 
 	// HandleToken
 	refreshTokenRequestCtr metric.Int64Counter
+
+	// pear's browser session
+	sessionSignInCtr  metric.Int64Counter
+	sessionSignOutCtr metric.Int64Counter
 }
 
 func newMetrics(meter metric.Meter) (*metrics, error) {
@@ -67,7 +71,27 @@ func newMetrics(meter metric.Meter) (*metrics, error) {
 		return nil, err
 	}
 
+	sessionSignInCtr, err := meter.Int64Counter(
+		"oauth.session.sign_in",
+		metric.WithUnit("Item"),
+		metric.WithDescription("counts sign-ins of pear's browser session"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	sessionSignOutCtr, err := meter.Int64Counter(
+		"oauth.session.sign_out",
+		metric.WithUnit("Item"),
+		metric.WithDescription("counts sign-outs of pear's browser session"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	return &metrics{
+		sessionSignInCtr:       sessionSignInCtr,
+		sessionSignOutCtr:      sessionSignOutCtr,
 		authorizeErrCtr:        authorizeErrCtr,
 		authorizeSuccessCtr:    authorizeSuccessCtr,
 		callbackErrCtr:         callbackErrCtr,
@@ -115,4 +139,12 @@ func (m *metrics) callbackSuccess() {
 		context.Background(),
 		1,
 	)
+}
+
+func (m *metrics) sessionSignIn(ctx context.Context) {
+	m.sessionSignInCtr.Add(ctx, 1)
+}
+
+func (m *metrics) sessionSignOut(ctx context.Context) {
+	m.sessionSignOutCtr.Add(ctx, 1)
 }

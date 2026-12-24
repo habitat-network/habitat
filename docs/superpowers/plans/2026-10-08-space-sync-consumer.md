@@ -68,11 +68,13 @@ typescript/internal/
 ### Task 1: Package scaffold, core types, errors, wire decoders, config
 
 **Files:**
+
 - Modify: `typescript/internal/package.json`
 - Create: `typescript/internal/src/spaceSync/types.ts`, `errors.ts`, `wire.ts`, `config.ts`, `index.ts`
 - Test: `typescript/internal/src/spaceSync/wire.test.ts`
 
 **Interfaces:**
+
 - Produces:
   - `types.ts`: `SpaceState`, `RepoState`, `Change`, `RepoBatch`, `SyncEvent`, `ListedRepo`
   - `errors.ts`: `InvalidSpaceRefError`, `IdentityError`, `CredentialError` (with `reason`), `XrpcError`, `RepoVerificationError`, `RepoSyncError`, `SinkError`, `StoreError`, `NotificationAuthError`, `errorMessage(e: unknown): string`
@@ -166,13 +168,22 @@ export type RepoBatch =
       readonly rev: string;
       readonly records: Stream.Stream<VerifiedRecord, RepoVerificationError>;
     }
-  | { readonly _tag: "RepoRemoved"; readonly space: SpaceRef; readonly did: Did }
+  | {
+      readonly _tag: "RepoRemoved";
+      readonly space: SpaceRef;
+      readonly did: Did;
+    }
   | { readonly _tag: "SpaceDeleted"; readonly space: SpaceRef };
 
 /** What SpaceSyncer.events publishes after a batch is committed. */
 export type SyncEvent =
   | Extract<RepoBatch, { _tag: "Ops" | "RepoRemoved" | "SpaceDeleted" }>
-  | { readonly _tag: "Reset"; readonly space: SpaceRef; readonly did: Did; readonly rev: string };
+  | {
+      readonly _tag: "Reset";
+      readonly space: SpaceRef;
+      readonly did: Did;
+      readonly rev: string;
+    };
 
 /** A writer as reported by listRepos. */
 export interface ListedRepo {
@@ -192,21 +203,33 @@ export class InvalidSpaceRefError extends Schema.TaggedError<InvalidSpaceRefErro
   { space: Schema.String },
 ) {}
 
-export class IdentityError extends Schema.TaggedError<IdentityError>()("IdentityError", {
-  did: Schema.String,
-  message: Schema.String,
-}) {}
+export class IdentityError extends Schema.TaggedError<IdentityError>()(
+  "IdentityError",
+  {
+    did: Schema.String,
+    message: Schema.String,
+  },
+) {}
 
 /**
  * Failure to obtain or use a space credential. Only `SpaceDeleted` says anything
  * about the space itself (proposal: "A renewal that fails for any other reason
  * says nothing about the space").
  */
-export class CredentialError extends Schema.TaggedError<CredentialError>()("CredentialError", {
-  space: Schema.String,
-  reason: Schema.Literals(["SpaceDeleted", "SpaceNotFound", "NotAuthorized", "NoDelegation", "Transport"]),
-  message: Schema.String,
-}) {}
+export class CredentialError extends Schema.TaggedError<CredentialError>()(
+  "CredentialError",
+  {
+    space: Schema.String,
+    reason: Schema.Literals([
+      "SpaceDeleted",
+      "SpaceNotFound",
+      "NotAuthorized",
+      "NoDelegation",
+      "Transport",
+    ]),
+    message: Schema.String,
+  },
+) {}
 
 /** A non-2xx (or unreadable) XRPC response. `status: 0` means the request never completed. */
 export class XrpcError extends Schema.TaggedError<XrpcError>()("XrpcError", {
@@ -223,12 +246,15 @@ export class RepoVerificationError extends Schema.TaggedError<RepoVerificationEr
 ) {}
 
 /** Recovery itself failed; the repo is retried on a later pass. */
-export class RepoSyncError extends Schema.TaggedError<RepoSyncError>()("RepoSyncError", {
-  space: Schema.String,
-  did: Schema.String,
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
+export class RepoSyncError extends Schema.TaggedError<RepoSyncError>()(
+  "RepoSyncError",
+  {
+    space: Schema.String,
+    did: Schema.String,
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
 
 export class SinkError extends Schema.TaggedError<SinkError>()("SinkError", {
   message: Schema.String,
@@ -261,7 +287,12 @@ import { it } from "@effect/vitest";
 import { toBase64 } from "@atproto/lex";
 import { Effect, Exit, Schema } from "effect";
 import { describe, expect } from "vitest";
-import { ListRepoOpsOutput, NotifyWriteInput, lexJson, parseSpaceRef } from "./wire";
+import {
+  ListRepoOpsOutput,
+  NotifyWriteInput,
+  lexJson,
+  parseSpaceRef,
+} from "./wire";
 
 const SPACE = "at://did:plc:alice/space/com.example.board/main";
 
@@ -269,7 +300,11 @@ describe("parseSpaceRef", () => {
   it.effect("splits a space ref into authority, type and skey", () =>
     Effect.gen(function* () {
       const ref = yield* parseSpaceRef(SPACE);
-      expect(ref).toEqual({ authority: "did:plc:alice", type: "com.example.board", skey: "main" });
+      expect(ref).toEqual({
+        authority: "did:plc:alice",
+        type: "com.example.board",
+        skey: "main",
+      });
     }),
   );
 
@@ -290,14 +325,31 @@ describe("parseSpaceRef", () => {
 describe("wire decoding", () => {
   it.effect("decodes listRepoOps JSON with $bytes into a signed commit", () =>
     Effect.gen(function* () {
-      const bytes = (n: number) => ({ $bytes: toBase64(new Uint8Array(32).fill(n)) });
+      const bytes = (n: number) => ({
+        $bytes: toBase64(new Uint8Array(32).fill(n)),
+      });
       const json = {
         ops: [
-          { rev: "3l2", collection: "com.example.post", rkey: "1", cid: null, prev: "bafyprev" },
+          {
+            rev: "3l2",
+            collection: "com.example.post",
+            rkey: "1",
+            cid: null,
+            prev: "bafyprev",
+          },
         ],
-        commit: { ver: 1, hash: bytes(1), ikm: bytes(2), sig: bytes(3), mac: bytes(4), rev: "3l2" },
+        commit: {
+          ver: 1,
+          hash: bytes(1),
+          ikm: bytes(2),
+          sig: bytes(3),
+          mac: bytes(4),
+          rev: "3l2",
+        },
       };
-      const out = yield* Schema.decodeUnknownEffect(ListRepoOpsOutput)(lexJson(json));
+      const out = yield* Schema.decodeUnknownEffect(ListRepoOpsOutput)(
+        lexJson(json),
+      );
       expect(out.commit?.hash).toBeInstanceOf(Uint8Array);
       expect(out.commit?.hash[0]).toBe(1);
       expect(out.ops[0].cid).toBeNull();
@@ -314,7 +366,9 @@ describe("wire decoding", () => {
         hash: { $bytes: toBase64(new Uint8Array(32)) },
         spaceRev: "3l3",
       };
-      const input = yield* Schema.decodeUnknownEffect(NotifyWriteInput)(lexJson(body));
+      const input = yield* Schema.decodeUnknownEffect(NotifyWriteInput)(
+        lexJson(body),
+      );
       expect(input.spaceRev).toBe("3l3");
       expect(input.prevSpaceRev).toBeUndefined();
       expect(input.hash).toBeInstanceOf(Uint8Array);
@@ -380,7 +434,9 @@ export const ListRepoOpsOutput = Schema.Struct({
 
 export const RegisterNotifyOutput = Schema.Struct({ expiresAt: Schema.String });
 
-export const GetSpaceCredentialOutput = Schema.Struct({ credential: Schema.String });
+export const GetSpaceCredentialOutput = Schema.Struct({
+  credential: Schema.String,
+});
 
 export const NotifyWriteInput = Schema.Struct({
   space: Schema.String,
@@ -401,13 +457,22 @@ export const lexJson = (json: unknown): unknown =>
 export const invalidResponse =
   (method: string) =>
   (error: Schema.SchemaError): XrpcError =>
-    new XrpcError({ method, status: 200, error: "InvalidResponse", message: error.message });
+    new XrpcError({
+      method,
+      status: 200,
+      error: "InvalidResponse",
+      message: error.message,
+    });
 
-const SPACE_REF = /^at:\/\/(did:[a-z]+:[a-zA-Z0-9._:%-]+)\/space\/([a-zA-Z][a-zA-Z0-9.-]*)\/([A-Za-z0-9._:~-]{1,512})$/;
+const SPACE_REF =
+  /^at:\/\/(did:[a-z]+:[a-zA-Z0-9._:%-]+)\/space\/([a-zA-Z][a-zA-Z0-9.-]*)\/([A-Za-z0-9._:~-]{1,512})$/;
 
 export const parseSpaceRef = (
   space: string,
-): Effect.Effect<{ authority: string; type: string; skey: string }, InvalidSpaceRefError> => {
+): Effect.Effect<
+  { authority: string; type: string; skey: string },
+  InvalidSpaceRefError
+> => {
   const match = SPACE_REF.exec(space);
   return match
     ? Effect.succeed({ authority: match[1], type: match[2], skey: match[3] })
@@ -495,10 +560,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 2: Identity service
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/Identity.ts`
 - Test: `typescript/internal/src/spaceSync/Identity.test.ts`
 
 **Interfaces:**
+
 - Consumes: `SpaceSyncConfig` (`plcUrl`), `IdentityError`.
 - Produces: `ResolvedIdentity { did; pds; signingKey /* did:key */; spaceHost }`, `identityFromDoc(did, doc: DidDocument): Effect<ResolvedIdentity, IdentityError>`, `class Identity` with `resolve(did) → Effect<ResolvedIdentity, IdentityError>` and `static layer: Layer<Identity>`.
 
@@ -518,14 +585,27 @@ import { Identity, identityFromDoc } from "./Identity";
 
 const DID = "did:plc:aliceaaaaaaaaaaaaaaaaaaa";
 
-const docWith = async (extra: Partial<DidDocument> = {}): Promise<DidDocument> => {
+const docWith = async (
+  extra: Partial<DidDocument> = {},
+): Promise<DidDocument> => {
   const key = await Secp256k1Keypair.create();
   return {
     id: DID,
     verificationMethod: [
-      { id: `${DID}#atproto`, type: "Multikey", controller: DID, publicKeyMultibase: key.did().slice("did:key:".length) },
+      {
+        id: `${DID}#atproto`,
+        type: "Multikey",
+        controller: DID,
+        publicKeyMultibase: key.did().slice("did:key:".length),
+      },
     ],
-    service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: "https://pds.test" }],
+    service: [
+      {
+        id: "#atproto_pds",
+        type: "AtprotoPersonalDataServer",
+        serviceEndpoint: "https://pds.test",
+      },
+    ],
     ...extra,
   } as DidDocument;
 };
@@ -546,45 +626,72 @@ describe("identityFromDoc", () => {
       const base = yield* Effect.promise(() => docWith());
       const doc = {
         ...base,
-        service: [...(base.service ?? []), { id: "#atproto_space_host", type: "AtprotoSpaceHost", serviceEndpoint: "https://spaces.test" }],
+        service: [
+          ...(base.service ?? []),
+          {
+            id: "#atproto_space_host",
+            type: "AtprotoSpaceHost",
+            serviceEndpoint: "https://spaces.test",
+          },
+        ],
       } as DidDocument;
-      expect((yield* identityFromDoc(DID, doc)).spaceHost).toBe("https://spaces.test");
+      expect((yield* identityFromDoc(DID, doc)).spaceHost).toBe(
+        "https://spaces.test",
+      );
     }),
   );
 
-  it.effect("errors instead of falling back when #atproto_space_host is malformed", () =>
-    Effect.gen(function* () {
-      const base = yield* Effect.promise(() => docWith());
-      const doc = {
-        ...base,
-        service: [...(base.service ?? []), { id: "#atproto_space_host", type: "Wrong", serviceEndpoint: "https://spaces.test" }],
-      } as DidDocument;
-      const exit = yield* Effect.exit(identityFromDoc(DID, doc));
-      expect(Exit.isFailure(exit)).toBe(true);
-    }),
+  it.effect(
+    "errors instead of falling back when #atproto_space_host is malformed",
+    () =>
+      Effect.gen(function* () {
+        const base = yield* Effect.promise(() => docWith());
+        const doc = {
+          ...base,
+          service: [
+            ...(base.service ?? []),
+            {
+              id: "#atproto_space_host",
+              type: "Wrong",
+              serviceEndpoint: "https://spaces.test",
+            },
+          ],
+        } as DidDocument;
+        const exit = yield* Effect.exit(identityFromDoc(DID, doc));
+        expect(Exit.isFailure(exit)).toBe(true);
+      }),
   );
 });
 
 describe("Identity.layer", () => {
-  it.effect("resolves did:plc through the configured PLC directory and caches", () =>
-    Effect.gen(function* () {
-      const doc = yield* Effect.promise(() => docWith());
-      let hits = 0;
-      server.use(
-        http.get("https://plc.test/:did", () => {
-          hits++;
-          return HttpResponse.json(doc);
-        }),
-      );
-      const identity = yield* Identity;
-      expect((yield* identity.resolve(DID)).pds).toBe("https://pds.test");
-      yield* identity.resolve(DID);
-      expect(hits).toBe(1);
-    }).pipe(
-      Effect.provide(
-        Identity.layer.pipe(Layer.provide(spaceSyncConfigLayer({ serviceDid: "did:web:s.test", plcUrl: "https://plc.test" }))),
+  it.effect(
+    "resolves did:plc through the configured PLC directory and caches",
+    () =>
+      Effect.gen(function* () {
+        const doc = yield* Effect.promise(() => docWith());
+        let hits = 0;
+        server.use(
+          http.get("https://plc.test/:did", () => {
+            hits++;
+            return HttpResponse.json(doc);
+          }),
+        );
+        const identity = yield* Identity;
+        expect((yield* identity.resolve(DID)).pds).toBe("https://pds.test");
+        yield* identity.resolve(DID);
+        expect(hits).toBe(1);
+      }).pipe(
+        Effect.provide(
+          Identity.layer.pipe(
+            Layer.provide(
+              spaceSyncConfigLayer({
+                serviceDid: "did:web:s.test",
+                plcUrl: "https://plc.test",
+              }),
+            ),
+          ),
+        ),
       ),
-    ),
   );
 });
 ```
@@ -598,7 +705,12 @@ Expected: FAIL. Cannot resolve `./Identity`.
 
 ```ts
 import { getServiceEndpoint } from "@atproto/common-web";
-import { type DidDocument, IdResolver, getKey, getPds } from "@atproto/identity";
+import {
+  type DidDocument,
+  IdResolver,
+  getKey,
+  getPds,
+} from "@atproto/identity";
 import { Cache, Context, Duration, Effect, Exit, Layer } from "effect";
 import { SpaceSyncConfig } from "./config";
 import { IdentityError, errorMessage } from "./errors";
@@ -617,7 +729,10 @@ const hasEntry = (
   entries: ReadonlyArray<{ readonly id: string }> | undefined,
   did: string,
   fragment: string,
-): boolean => (entries ?? []).some((entry) => entry.id === fragment || entry.id === `${did}${fragment}`);
+): boolean =>
+  (entries ?? []).some(
+    (entry) => entry.id === fragment || entry.id === `${did}${fragment}`,
+  );
 
 /**
  * Applies the proposal's fallback rules: a missing #atproto_space_host falls back
@@ -629,13 +744,28 @@ export const identityFromDoc = (
 ): Effect.Effect<ResolvedIdentity, IdentityError> =>
   Effect.gen(function* () {
     const pds = getPds(doc);
-    if (!pds) return yield* new IdentityError({ did, message: "missing #atproto_pds service" });
+    if (!pds)
+      return yield* new IdentityError({
+        did,
+        message: "missing #atproto_pds service",
+      });
     const signingKey = getKey(doc);
-    if (!signingKey) return yield* new IdentityError({ did, message: "missing #atproto signing key" });
+    if (!signingKey)
+      return yield* new IdentityError({
+        did,
+        message: "missing #atproto signing key",
+      });
     let spaceHost = pds;
     if (hasEntry(doc.service, doc.id, "#atproto_space_host")) {
-      const endpoint = getServiceEndpoint(doc, { id: "#atproto_space_host", type: "AtprotoSpaceHost" });
-      if (!endpoint) return yield* new IdentityError({ did, message: "malformed #atproto_space_host service" });
+      const endpoint = getServiceEndpoint(doc, {
+        id: "#atproto_space_host",
+        type: "AtprotoSpaceHost",
+      });
+      if (!endpoint)
+        return yield* new IdentityError({
+          did,
+          message: "malformed #atproto_space_host service",
+        });
       spaceHost = endpoint;
     }
     return { did, pds, signingKey, spaceHost };
@@ -643,7 +773,11 @@ export const identityFromDoc = (
 
 export class Identity extends Context.Service<
   Identity,
-  { readonly resolve: (did: string) => Effect.Effect<ResolvedIdentity, IdentityError> }
+  {
+    readonly resolve: (
+      did: string,
+    ) => Effect.Effect<ResolvedIdentity, IdentityError>;
+  }
 >()("internal/spaceSync/Identity") {
   static readonly layer = Layer.effect(
     Identity,
@@ -654,12 +788,17 @@ export class Identity extends Context.Service<
         (did: string) =>
           Effect.tryPromise({
             try: () => resolver.did.ensureResolve(did),
-            catch: (error) => new IdentityError({ did, message: `could not resolve: ${errorMessage(error)}` }),
+            catch: (error) =>
+              new IdentityError({
+                did,
+                message: `could not resolve: ${errorMessage(error)}`,
+              }),
           }).pipe(Effect.flatMap((doc) => identityFromDoc(did, doc))),
         {
           capacity: 10_000,
           // Never cache failures: a transient PLC outage must not stick for 10 minutes.
-          timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero),
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero,
         },
       );
       return Identity.of({ resolve: (did) => Cache.get(cache, did) });
@@ -687,10 +826,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 3: Fake network test harness (PLC + space host + repo hosts on msw)
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/test/fakeNetwork.ts`
 - Test: `typescript/internal/src/spaceSync/fakeNetwork.test.ts`
 
 **Interfaces:**
+
 - Consumes: `@atproto/space` provider helpers (real crypto).
 - Produces (used by every later test):
   - `PLC_URL = "https://plc.test"`, `SPACE_TYPE = "com.example.board"`
@@ -722,14 +863,19 @@ describe("FakeNetwork", () => {
 
     const key = await P256Keypair.create();
     const delegation = await net.delegationToken(alice, space.ref);
-    const credRes = await fetch(`${alice.pds}/xrpc/com.atproto.space.getSpaceCredential`, {
-      method: "POST",
-      headers: {
-        ...(await createSpaceSigHeaders(key, { authorization: `Bearer ${delegation}` })),
-        "content-type": "application/json",
+    const credRes = await fetch(
+      `${alice.pds}/xrpc/com.atproto.space.getSpaceCredential`,
+      {
+        method: "POST",
+        headers: {
+          ...(await createSpaceSigHeaders(key, {
+            authorization: `Bearer ${delegation}`,
+          })),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ space: space.ref }),
       },
-      body: JSON.stringify({ space: space.ref }),
-    });
+    );
     expect(credRes.status).toBe(200);
     const { credential } = (await credRes.json()) as { credential: string };
 
@@ -743,11 +889,14 @@ describe("FakeNetwork", () => {
       }),
     });
     expect(repoRes.status).toBe(200);
-    const repo = await verifyRepoCarFull([new Uint8Array(await repoRes.arrayBuffer())], {
-      space: space.ref,
-      author: bob.did,
-      didKey: bob.keypair.did(),
-    });
+    const repo = await verifyRepoCarFull(
+      [new Uint8Array(await repoRes.arrayBuffer())],
+      {
+        space: space.ref,
+        author: bob.did,
+        didKey: bob.keypair.did(),
+      },
+    );
     expect(repo.records.map((r) => r.rkey)).toEqual(["b"]);
     expect(repo.commit.rev).toBe(space.repoRevOf(bob.did));
   });
@@ -763,7 +912,12 @@ describe("FakeNetwork", () => {
     const { credential } = (await (
       await fetch(`${alice.pds}/xrpc/com.atproto.space.getSpaceCredential`, {
         method: "POST",
-        headers: { ...(await createSpaceSigHeaders(key, { authorization: `Bearer ${delegation}` })), "content-type": "application/json" },
+        headers: {
+          ...(await createSpaceSigHeaders(key, {
+            authorization: `Bearer ${delegation}`,
+          })),
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ space: space.ref }),
       })
     ).json()) as { credential: string };
@@ -845,7 +999,8 @@ class FakeRepo {
 const xrpcError = (status: number, error: string, message = error) =>
   HttpResponse.json({ error, message }, { status });
 
-const json = (value: unknown) => HttpResponse.json(lexToJson(value as LexValue) as never);
+const json = (value: unknown) =>
+  HttpResponse.json(lexToJson(value as LexValue) as never);
 
 export class FakeSpace {
   readonly ref: string;
@@ -876,7 +1031,12 @@ export class FakeSpace {
     this.ref = `at://${authority.did}/space/${SPACE_TYPE}/${skey}`;
   }
 
-  async write(author: FakeAccount, collection: string, rkey: string, record: LexMap | null) {
+  async write(
+    author: FakeAccount,
+    collection: string,
+    rkey: string,
+    record: LexMap | null,
+  ) {
     let repo = this.repos.get(author.did);
     if (!repo) {
       repo = new FakeRepo();
@@ -887,7 +1047,11 @@ export class FakeSpace {
     if (prev) repo.commit.remove(prev.collection, prev.rkey, prev.cid);
     let cid: string | null = null;
     if (record) {
-      const serialized = await serializeRecord(collection as NsidString, rkey as RecordKeyString, record);
+      const serialized = await serializeRecord(
+        collection as NsidString,
+        rkey as RecordKeyString,
+        record,
+      );
       repo.records.set(path, { ...serialized, record });
       repo.commit.add(serialized.collection, serialized.rkey, serialized.cid);
       cid = serialized.cid.toString();
@@ -895,7 +1059,13 @@ export class FakeSpace {
       repo.records.delete(path);
     }
     repo.rev = TID.nextStr(repo.rev || undefined);
-    repo.oplog.push({ rev: repo.rev, collection, rkey, cid, prev: prev?.cid.toString() ?? null });
+    repo.oplog.push({
+      rev: repo.rev,
+      collection,
+      rkey,
+      cid,
+      prev: prev?.cid.toString() ?? null,
+    });
     repo.spaceRev = TID.nextStr(repo.rev);
     return { repoRev: repo.rev, spaceRev: repo.spaceRev };
   }
@@ -921,7 +1091,12 @@ export class FakeSpace {
   /** path → cid string, i.e. what a correct sink should hold for this repo. */
   expectedView(did: string): Map<string, string> {
     const repo = this.repos.get(did);
-    return new Map([...(repo?.records ?? new Map()).entries()].map(([path, r]) => [path, r.cid.toString()]));
+    return new Map(
+      [...(repo?.records ?? new Map()).entries()].map(([path, r]) => [
+        path,
+        r.cid.toString(),
+      ]),
+    );
   }
 
   /** JSON body of the notifyWrite a space host would forward for this repo's latest write. */
@@ -944,8 +1119,14 @@ export class FakeNetwork {
 
   async createAccount(name: string): Promise<FakeAccount> {
     const keypair = await Secp256k1Keypair.create();
-    const id = (name.toLowerCase().replace(/[^a-z]/g, "") + "a".repeat(24)).slice(0, 24);
-    const account = { did: `did:plc:${id}`, keypair, pds: `https://${name.toLowerCase()}.pds.test` };
+    const id = (
+      name.toLowerCase().replace(/[^a-z]/g, "") + "a".repeat(24)
+    ).slice(0, 24);
+    const account = {
+      did: `did:plc:${id}`,
+      keypair,
+      pds: `https://${name.toLowerCase()}.pds.test`,
+    };
     this.accounts.set(account.did, account);
     return account;
   }
@@ -959,26 +1140,44 @@ export class FakeNetwork {
   /** What getDelegationToken on `user`'s PDS would return. */
   delegationToken(user: FakeAccount, space: string): Promise<string> {
     const authority = space.split("/")[2];
-    return createSpaceToken("delegation", { iss: user.did, sub: space, aud: spaceHostAud(authority) }, user.keypair);
+    return createSpaceToken(
+      "delegation",
+      { iss: user.did, sub: space, aud: spaceHostAud(authority) },
+      user.keypair,
+    );
   }
 
   /** Delegation from the space authority's own session. */
   delegationTokenFor(space: string): Promise<string> {
     const fake = this.spaces.get(space);
-    if (!fake) return Promise.reject(new Error(`no session can reach ${space}`));
+    if (!fake)
+      return Promise.reject(new Error(`no session can reach ${space}`));
     return this.delegationToken(fake.authority, space);
   }
 
   /** A service-auth JWT as a space authority would send with notifyWrite. */
   async serviceAuth(
     issuer: FakeAccount,
-    opts: { aud: string; lxm: string; expSec?: number; signer?: Secp256k1Keypair },
+    opts: {
+      aud: string;
+      lxm: string;
+      expSec?: number;
+      signer?: Secp256k1Keypair;
+    },
   ): Promise<string> {
-    const enc = (v: unknown) => toBase64(new TextEncoder().encode(JSON.stringify(v)), "base64url");
+    const enc = (v: unknown) =>
+      toBase64(new TextEncoder().encode(JSON.stringify(v)), "base64url");
     const now = Math.floor(Date.now() / 1000);
     const signer = opts.signer ?? issuer.keypair;
     const head = enc({ alg: signer.jwtAlg, typ: "JWT" });
-    const body = enc({ iss: issuer.did, aud: opts.aud, lxm: opts.lxm, iat: now, exp: now + (opts.expSec ?? 60), jti: TID.nextStr() });
+    const body = enc({
+      iss: issuer.did,
+      aud: opts.aud,
+      lxm: opts.lxm,
+      iat: now,
+      exp: now + (opts.expSec ?? 60),
+      jti: TID.nextStr(),
+    });
     const sig = await signer.sign(new TextEncoder().encode(`${head}.${body}`));
     return `${head}.${body}.${toBase64(sig, "base64url")}`;
   }
@@ -996,25 +1195,43 @@ export class FakeNetwork {
           publicKeyMultibase: account.keypair.did().slice("did:key:".length),
         },
       ],
-      service: [{ id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: account.pds }],
+      service: [
+        {
+          id: "#atproto_pds",
+          type: "AtprotoPersonalDataServer",
+          serviceEndpoint: account.pds,
+        },
+      ],
     };
   }
 
-  private async signCommit(space: FakeSpace, did: string, opts: { corrupt: boolean }): Promise<SignedCommit> {
+  private async signCommit(
+    space: FakeSpace,
+    did: string,
+    opts: { corrupt: boolean },
+  ): Promise<SignedCommit> {
     const repo = space.repos.get(did)!;
     const author = this.accounts.get(did)!;
     // A corrupt commit signs a different rev into the ctx than the one it reports.
     const ctxRev = opts.corrupt ? TID.nextStr(repo.rev) : repo.rev;
-    const commit = await repo.commit.sign({ space: space.ref, author: did, rev: ctxRev }, author.keypair);
+    const commit = await repo.commit.sign(
+      { space: space.ref, author: did, rev: ctxRev },
+      author.keypair,
+    );
     return { ...commit, rev: repo.rev };
   }
 
   /** Verifies `Atproto-Space` credential + HTTP signature. Returns an error response, or undefined if authorized. */
-  private async authorize(request: Request, space: FakeSpace, audience: string): Promise<Response | undefined> {
+  private async authorize(
+    request: Request,
+    space: FakeSpace,
+    audience: string,
+  ): Promise<Response | undefined> {
     const headers = Object.fromEntries(request.headers);
     const token = headers.authorization?.match(/^Atproto-Space (.+)$/)?.[1];
     if (!token) return xrpcError(401, "AuthMissing");
-    if (headers["atproto-space-audience"] !== audience) return xrpcError(401, "BadAudience");
+    if (headers["atproto-space-audience"] !== audience)
+      return xrpcError(401, "BadAudience");
     let jti: string;
     let kid: DidString;
     try {
@@ -1026,7 +1243,10 @@ export class FakeNetwork {
       kid = parsed.payload.cnf!.kid;
     } catch (error) {
       const code = (error as { code?: string }).code;
-      return xrpcError(401, code === "JwtExpired" ? "JwtExpired" : "InvalidToken");
+      return xrpcError(
+        401,
+        code === "JwtExpired" ? "JwtExpired" : "InvalidToken",
+      );
     }
     if (space.revokedJtis.has(jti)) return xrpcError(401, "CredentialRevoked");
     try {
@@ -1047,71 +1267,115 @@ export class FakeNetwork {
   get handlers(): HttpHandler[] {
     return [
       http.get(`${PLC_URL}/:did`, ({ params }) => {
-        const account = this.accounts.get(decodeURIComponent(String(params.did)));
-        return account ? HttpResponse.json(this.didDoc(account)) : new HttpResponse(null, { status: 404 });
+        const account = this.accounts.get(
+          decodeURIComponent(String(params.did)),
+        );
+        return account
+          ? HttpResponse.json(this.didDoc(account))
+          : new HttpResponse(null, { status: 404 });
       }),
 
-      http.post("*/xrpc/com.atproto.space.getSpaceCredential", async ({ request }) => {
-        const body = (await request.json()) as { space?: string };
-        const space = this.spaceFor(body.space ?? null);
-        if (space instanceof Response) return space;
-        if (new URL(request.url).origin !== space.authority.pds) return xrpcError(400, "WrongHost");
-        const headers = Object.fromEntries(request.headers);
-        const delegation = headers.authorization?.match(/^Bearer (.+)$/)?.[1];
-        if (!delegation) return xrpcError(401, "InvalidDelegationToken");
-        let keyId: DidString;
-        try {
-          const token = await verifySpaceToken("delegation", delegation, {
-            getSigningKey: (iss) => this.accounts.get(iss)!.keypair.did(),
-            aud: spaceHostAud(space.authority.did),
-            sub: space.ref,
-          });
-          if (space.deniedUsers.has(token.payload.iss)) return xrpcError(403, "UserNotAuthorized");
-          keyId = await verifySpaceSignature(headers);
-        } catch {
-          return xrpcError(400, "InvalidDelegationToken");
-        }
-        const credential = await createSpaceToken(
-          "credential",
-          { iss: space.authority.did, sub: space.ref, keyId, expiresInSec: space.credentialLifetimeSec },
-          space.authority.keypair,
-        );
-        space.credentialJtis.push(parseSpaceToken("credential", credential).payload.jti);
-        return HttpResponse.json({ credential });
-      }),
+      http.post(
+        "*/xrpc/com.atproto.space.getSpaceCredential",
+        async ({ request }) => {
+          const body = (await request.json()) as { space?: string };
+          const space = this.spaceFor(body.space ?? null);
+          if (space instanceof Response) return space;
+          if (new URL(request.url).origin !== space.authority.pds)
+            return xrpcError(400, "WrongHost");
+          const headers = Object.fromEntries(request.headers);
+          const delegation = headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+          if (!delegation) return xrpcError(401, "InvalidDelegationToken");
+          let keyId: DidString;
+          try {
+            const token = await verifySpaceToken("delegation", delegation, {
+              getSigningKey: (iss) => this.accounts.get(iss)!.keypair.did(),
+              aud: spaceHostAud(space.authority.did),
+              sub: space.ref,
+            });
+            if (space.deniedUsers.has(token.payload.iss))
+              return xrpcError(403, "UserNotAuthorized");
+            keyId = await verifySpaceSignature(headers);
+          } catch {
+            return xrpcError(400, "InvalidDelegationToken");
+          }
+          const credential = await createSpaceToken(
+            "credential",
+            {
+              iss: space.authority.did,
+              sub: space.ref,
+              keyId,
+              expiresInSec: space.credentialLifetimeSec,
+            },
+            space.authority.keypair,
+          );
+          space.credentialJtis.push(
+            parseSpaceToken("credential", credential).payload.jti,
+          );
+          return HttpResponse.json({ credential });
+        },
+      ),
 
       http.get("*/xrpc/com.atproto.space.listRepos", async ({ request }) => {
         const url = new URL(request.url);
         const space = this.spaceFor(url.searchParams.get("space"));
         if (space instanceof Response) return space;
         space.listReposCalls++;
-        const denied = await this.authorize(request, space, space.authority.did);
+        const denied = await this.authorize(
+          request,
+          space,
+          space.authority.did,
+        );
         if (denied) return denied;
         const cursor = url.searchParams.get("cursor") ?? "";
-        const limit = Math.min(Number(url.searchParams.get("limit") ?? 100), space.listReposPageSize);
+        const limit = Math.min(
+          Number(url.searchParams.get("limit") ?? 100),
+          space.listReposPageSize,
+        );
         const rows = [...space.repos.entries()]
-          .filter(([did, repo]) => !space.delisted.has(did) && repo.spaceRev > cursor)
+          .filter(
+            ([did, repo]) => !space.delisted.has(did) && repo.spaceRev > cursor,
+          )
           .sort((a, b) => (a[1].spaceRev < b[1].spaceRev ? -1 : 1))
           .slice(0, limit);
         if (space.unorderedListRepos) rows.reverse();
         if (rows.length === 0) return HttpResponse.json({ repos: [] });
         const response = {
-          repos: rows.map(([did, repo]) => ({ did, repoRev: repo.rev, spaceRev: repo.spaceRev, hash: repo.commit.setHash.digest() })),
+          repos: rows.map(([did, repo]) => ({
+            did,
+            repoRev: repo.rev,
+            spaceRev: repo.spaceRev,
+            hash: repo.commit.setHash.digest(),
+          })),
           cursor: rows.at(-1)![1].spaceRev,
         };
         await space.onListRepos?.();
         return json(response);
       }),
 
-      http.post("*/xrpc/com.atproto.space.registerNotify", async ({ request }) => {
-        const body = (await request.json()) as { space?: string; service?: string };
-        const space = this.spaceFor(body.space ?? null);
-        if (space instanceof Response) return space;
-        const denied = await this.authorize(request, space, space.authority.did);
-        if (denied) return denied;
-        space.registrations.push(body.service ?? "");
-        return HttpResponse.json({ expiresAt: new Date(Date.now() + space.registrationLifetimeMs).toISOString() });
-      }),
+      http.post(
+        "*/xrpc/com.atproto.space.registerNotify",
+        async ({ request }) => {
+          const body = (await request.json()) as {
+            space?: string;
+            service?: string;
+          };
+          const space = this.spaceFor(body.space ?? null);
+          if (space instanceof Response) return space;
+          const denied = await this.authorize(
+            request,
+            space,
+            space.authority.did,
+          );
+          if (denied) return denied;
+          space.registrations.push(body.service ?? "");
+          return HttpResponse.json({
+            expiresAt: new Date(
+              Date.now() + space.registrationLifetimeMs,
+            ).toISOString(),
+          });
+        },
+      ),
 
       http.get("*/xrpc/com.atproto.space.listRepoOps", async ({ request }) => {
         const url = new URL(request.url);
@@ -1121,23 +1385,40 @@ export class FakeNetwork {
         const did = url.searchParams.get("repo") ?? "";
         const repo = space.repos.get(did);
         if (!repo) return xrpcError(400, "RepoNotFound");
-        if (url.origin !== this.accounts.get(did)?.pds) return xrpcError(400, "WrongHost");
+        if (url.origin !== this.accounts.get(did)?.pds)
+          return xrpcError(400, "WrongHost");
         const denied = await this.authorize(request, space, did);
         if (denied) return denied;
-        if (space.failingRepos.has(did)) return xrpcError(500, "InternalServerError");
+        if (space.failingRepos.has(did))
+          return xrpcError(500, "InternalServerError");
         const since = url.searchParams.get("since") ?? "";
-        if (since < repo.oplogFloor) return xrpcError(400, "InvalidRequest", "since is outside the retained oplog");
+        if (since < repo.oplogFloor)
+          return xrpcError(
+            400,
+            "InvalidRequest",
+            "since is outside the retained oplog",
+          );
         const ops = repo.oplog.filter((op) => op.rev > since);
         const start = Number(url.searchParams.get("cursor") ?? 0);
-        const limit = Math.min(Number(url.searchParams.get("limit") ?? 100), space.maxOpsPage);
+        const limit = Math.min(
+          Number(url.searchParams.get("limit") ?? 100),
+          space.maxOpsPage,
+        );
         const page = ops.slice(start, start + limit);
         const last = start + limit >= ops.length;
-        const commit = last ? await this.signCommit(space, did, { corrupt: space.corruptOpsCommits.has(did) }) : undefined;
+        const commit = last
+          ? await this.signCommit(space, did, {
+              corrupt: space.corruptOpsCommits.has(did),
+            })
+          : undefined;
         return json({
           ops: page.map((op) => {
             const current = repo.records.get(`${op.collection}/${op.rkey}`);
             // Only the current value for a path is inlined; stale ones are omitted.
-            const value = op.cid && current?.cid.toString() === op.cid ? current.record : undefined;
+            const value =
+              op.cid && current?.cid.toString() === op.cid
+                ? current.record
+                : undefined;
             return { ...op, ...(value ? { value } : {}) };
           }),
           ...(commit ? { commit } : {}),
@@ -1153,13 +1434,17 @@ export class FakeNetwork {
         const did = url.searchParams.get("repo") ?? "";
         const repo = space.repos.get(did);
         if (!repo) return xrpcError(400, "RepoNotFound");
-        if (url.origin !== this.accounts.get(did)?.pds) return xrpcError(400, "WrongHost");
+        if (url.origin !== this.accounts.get(did)?.pds)
+          return xrpcError(400, "WrongHost");
         const denied = await this.authorize(request, space, did);
         if (denied) return denied;
-        if (space.failingRepos.has(did)) return xrpcError(500, "InternalServerError");
+        if (space.failingRepos.has(did))
+          return xrpcError(500, "InternalServerError");
         const commit = await this.signCommit(space, did, { corrupt: false });
         const car = serializeRepo(commit, repo.records.values());
-        return new HttpResponse(ReadableStream.from(car), { headers: { "content-type": "application/vnd.ipld.car" } });
+        return new HttpResponse(ReadableStream.from(car), {
+          headers: { "content-type": "application/vnd.ipld.car" },
+        });
       }),
     ];
   }
@@ -1185,11 +1470,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 4: DelegationSource port and Credentials service
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/Credentials.ts`
 - Create: `typescript/internal/src/spaceSync/test/harness.ts` (first part: `testConfig`, `fakeDelegation`)
 - Test: `typescript/internal/src/spaceSync/Credentials.test.ts`
 
 **Interfaces:**
+
 - Consumes: `Identity`, `SpaceSyncConfig`, `parseSpaceRef`, `GetSpaceCredentialOutput`, `CredentialError`.
 - Produces:
   - `interface SpaceCredential { space; token; key: P256Keypair; expiresAt: number }`
@@ -1229,7 +1516,12 @@ export const fakeDelegation = (net: FakeNetwork) =>
       issue: (space) =>
         Effect.tryPromise({
           try: () => net.delegationTokenFor(space),
-          catch: (error) => new CredentialError({ space, reason: "NoDelegation", message: errorMessage(error) }),
+          catch: (error) =>
+            new CredentialError({
+              space,
+              reason: "NoDelegation",
+              message: errorMessage(error),
+            }),
         }),
     }),
   );
@@ -1277,18 +1569,20 @@ describe("Credentials", () => {
     }),
   );
 
-  it.effect("re-mints once the credential is within the refresh lead of expiry", () =>
-    Effect.gen(function* () {
-      const { space, layer } = yield* setup;
-      yield* Effect.gen(function* () {
-        yield* TestClock.setTime(Date.now());
-        const credentials = yield* Credentials;
-        yield* credentials.get(space.ref);
-        yield* TestClock.adjust("10 minutes");
-        yield* credentials.get(space.ref);
-        expect(space.credentialJtis).toHaveLength(2);
-      }).pipe(Effect.provide(layer));
-    }),
+  it.effect(
+    "re-mints once the credential is within the refresh lead of expiry",
+    () =>
+      Effect.gen(function* () {
+        const { space, layer } = yield* setup;
+        yield* Effect.gen(function* () {
+          yield* TestClock.setTime(Date.now());
+          const credentials = yield* Credentials;
+          yield* credentials.get(space.ref);
+          yield* TestClock.adjust("10 minutes");
+          yield* credentials.get(space.ref);
+          expect(space.credentialJtis).toHaveLength(2);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("re-mints after invalidate", () =>
@@ -1327,9 +1621,13 @@ describe("Credentials", () => {
       yield* Effect.gen(function* () {
         const credentials = yield* Credentials;
         space.deniedUsers.add(alice.did);
-        expect(Exit.isFailure(yield* Effect.exit(credentials.get(space.ref)))).toBe(true);
+        expect(
+          Exit.isFailure(yield* Effect.exit(credentials.get(space.ref))),
+        ).toBe(true);
         space.deniedUsers.clear();
-        expect(Exit.isSuccess(yield* Effect.exit(credentials.get(space.ref)))).toBe(true);
+        expect(
+          Exit.isSuccess(yield* Effect.exit(credentials.get(space.ref))),
+        ).toBe(true);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -1347,8 +1645,22 @@ Expected: FAIL. Cannot resolve `./Credentials`.
 
 ```ts
 import { P256Keypair } from "@atproto/crypto";
-import { createSpaceSigHeaders, parseSpaceToken, spaceHostAud } from "@atproto/space";
-import { Cache, Clock, Context, Duration, Effect, Exit, Layer, Predicate, Schema } from "effect";
+import {
+  createSpaceSigHeaders,
+  parseSpaceToken,
+  spaceHostAud,
+} from "@atproto/space";
+import {
+  Cache,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Predicate,
+  Schema,
+} from "effect";
 import { SpaceSyncConfig } from "./config";
 import { CredentialError, errorMessage } from "./errors";
 import { Identity } from "./Identity";
@@ -1373,7 +1685,10 @@ export class DelegationSource extends Context.Service<
   {
     readonly issue: (space: string) => Effect.Effect<string, CredentialError>;
     /** Client attestation JWT for spaces that gate on app identity. */
-    readonly attestation?: (space: string, aud: string) => Effect.Effect<string, CredentialError>;
+    readonly attestation?: (
+      space: string,
+      aud: string,
+    ) => Effect.Effect<string, CredentialError>;
   }
 >()("internal/spaceSync/DelegationSource") {}
 
@@ -1387,17 +1702,34 @@ const REASONS: Record<string, CredentialError["reason"]> = {
   InvalidDelegationToken: "NoDelegation",
 };
 
-const credentialFailure = (space: string, status: number, body: unknown): CredentialError => {
-  const code = Predicate.hasProperty(body, "error") && Predicate.isString(body.error) ? body.error : undefined;
-  const message = Predicate.hasProperty(body, "message") && Predicate.isString(body.message) ? body.message : `HTTP ${status}`;
-  const reason = (code && REASONS[code]) ?? (status >= 500 ? "Transport" : "NotAuthorized");
-  return new CredentialError({ space, reason, message: code ? `${code}: ${message}` : message });
+const credentialFailure = (
+  space: string,
+  status: number,
+  body: unknown,
+): CredentialError => {
+  const code =
+    Predicate.hasProperty(body, "error") && Predicate.isString(body.error)
+      ? body.error
+      : undefined;
+  const message =
+    Predicate.hasProperty(body, "message") && Predicate.isString(body.message)
+      ? body.message
+      : `HTTP ${status}`;
+  const reason =
+    (code && REASONS[code]) ?? (status >= 500 ? "Transport" : "NotAuthorized");
+  return new CredentialError({
+    space,
+    reason,
+    message: code ? `${code}: ${message}` : message,
+  });
 };
 
 export class Credentials extends Context.Service<
   Credentials,
   {
-    readonly get: (space: string) => Effect.Effect<SpaceCredential, CredentialError>;
+    readonly get: (
+      space: string,
+    ) => Effect.Effect<SpaceCredential, CredentialError>;
     readonly invalidate: (space: string) => Effect.Effect<void>;
   }
 >()("internal/spaceSync/Credentials") {
@@ -1411,10 +1743,24 @@ export class Credentials extends Context.Service<
 
       const mint = Effect.fn("Credentials.mint")(function* (space: string) {
         const { authority } = yield* parseSpaceRef(space).pipe(
-          Effect.mapError(() => new CredentialError({ space, reason: "SpaceNotFound", message: "invalid space ref" })),
+          Effect.mapError(
+            () =>
+              new CredentialError({
+                space,
+                reason: "SpaceNotFound",
+                message: "invalid space ref",
+              }),
+          ),
         );
         const host = yield* identity.resolve(authority).pipe(
-          Effect.mapError((e) => new CredentialError({ space, reason: "Transport", message: e.message })),
+          Effect.mapError(
+            (e) =>
+              new CredentialError({
+                space,
+                reason: "Transport",
+                message: e.message,
+              }),
+          ),
         );
         const token = yield* delegation.issue(space);
         const attestation = delegation.attestation
@@ -1424,38 +1770,93 @@ export class Credentials extends Context.Service<
           try: async (signal) => {
             // A new keypair per credential, per the proposal.
             const key = await P256Keypair.create();
-            const headers = await createSpaceSigHeaders(key, { authorization: `Bearer ${token}` });
-            const res = await fetch(new URL("/xrpc/com.atproto.space.getSpaceCredential", host.spaceHost), {
-              method: "POST",
-              redirect: "error",
-              signal,
-              headers: { ...headers, "content-type": "application/json", accept: "application/json" },
-              body: JSON.stringify({ space, ...(attestation ? { clientAttestation: attestation } : {}) }),
+            const headers = await createSpaceSigHeaders(key, {
+              authorization: `Bearer ${token}`,
             });
-            return { key, status: res.status, body: (await res.json().catch(() => undefined)) as unknown };
+            const res = await fetch(
+              new URL(
+                "/xrpc/com.atproto.space.getSpaceCredential",
+                host.spaceHost,
+              ),
+              {
+                method: "POST",
+                redirect: "error",
+                signal,
+                headers: {
+                  ...headers,
+                  "content-type": "application/json",
+                  accept: "application/json",
+                },
+                body: JSON.stringify({
+                  space,
+                  ...(attestation ? { clientAttestation: attestation } : {}),
+                }),
+              },
+            );
+            return {
+              key,
+              status: res.status,
+              body: (await res.json().catch(() => undefined)) as unknown,
+            };
           },
-          catch: (error) => new CredentialError({ space, reason: "Transport", message: errorMessage(error) }),
+          catch: (error) =>
+            new CredentialError({
+              space,
+              reason: "Transport",
+              message: errorMessage(error),
+            }),
         });
-        if (response.status !== 200) return yield* credentialFailure(space, response.status, response.body);
-        const { credential } = yield* Schema.decodeUnknownEffect(GetSpaceCredentialOutput)(response.body).pipe(
-          Effect.mapError((e) => new CredentialError({ space, reason: "Transport", message: e.message })),
+        if (response.status !== 200)
+          return yield* credentialFailure(
+            space,
+            response.status,
+            response.body,
+          );
+        const { credential } = yield* Schema.decodeUnknownEffect(
+          GetSpaceCredentialOutput,
+        )(response.body).pipe(
+          Effect.mapError(
+            (e) =>
+              new CredentialError({
+                space,
+                reason: "Transport",
+                message: e.message,
+              }),
+          ),
         );
         const exp = yield* Effect.try({
           try: () => parseSpaceToken("credential", credential).payload.exp,
-          catch: (error) => new CredentialError({ space, reason: "Transport", message: errorMessage(error) }),
+          catch: (error) =>
+            new CredentialError({
+              space,
+              reason: "Transport",
+              message: errorMessage(error),
+            }),
         });
         const now = yield* Clock.currentTimeMillis;
-        const value: SpaceCredential = { space, token: credential, key: response.key, expiresAt: exp * 1000 };
-        return { value, ttlMs: Math.max(0, value.expiresAt - now - refreshLeadMs) };
+        const value: SpaceCredential = {
+          space,
+          token: credential,
+          key: response.key,
+          expiresAt: exp * 1000,
+        };
+        return {
+          value,
+          ttlMs: Math.max(0, value.expiresAt - now - refreshLeadMs),
+        };
       });
 
       const cache = yield* Cache.makeWith(mint, {
         capacity: config.credentialCacheCapacity,
-        timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.millis(exit.value.ttlMs) : Duration.zero),
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit)
+            ? Duration.millis(exit.value.ttlMs)
+            : Duration.zero,
       });
 
       return Credentials.of({
-        get: (space) => Cache.get(cache, space).pipe(Effect.map((entry) => entry.value)),
+        get: (space) =>
+          Cache.get(cache, space).pipe(Effect.map((entry) => entry.value)),
         invalidate: (space) => Cache.invalidate(cache, space),
       });
     }),
@@ -1482,10 +1883,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 5: SpaceClient (signed XRPC with retries and credential refresh)
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/SpaceClient.ts`
 - Test: `typescript/internal/src/spaceSync/SpaceClient.test.ts`
 
 **Interfaces:**
+
 - Consumes: `Credentials`, `Identity`, `SpaceSyncConfig`, wire schemas, `XrpcError`, `CredentialError`.
 - Produces: `type SpaceCallError = XrpcError | CredentialError`. `class SpaceClient` with:
   - `listRepos(space, cursor?: string) → Effect<typeof ListReposOutput.Type, SpaceCallError>`
@@ -1529,9 +1932,15 @@ describe("SpaceClient", () => {
   it.live("lists writers in spaceRev order with a matching cursor", () =>
     Effect.gen(function* () {
       const { alice, bob, space, layer } = yield* setup;
-      yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "b" }));
-      yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-      const page = yield* Effect.flatMap(SpaceClient, (c) => c.listRepos(space.ref)).pipe(Effect.provide(layer));
+      yield* Effect.promise(() =>
+        space.write(bob, "com.example.post", "1", { text: "b" }),
+      );
+      yield* Effect.promise(() =>
+        space.write(alice, "com.example.post", "1", { text: "a" }),
+      );
+      const page = yield* Effect.flatMap(SpaceClient, (c) =>
+        c.listRepos(space.ref),
+      ).pipe(Effect.provide(layer));
       expect(page.repos.map((r) => r.did)).toEqual([bob.did, alice.did]);
       expect(page.cursor).toBe(space.spaceRevOf(alice.did));
     }),
@@ -1541,7 +1950,9 @@ describe("SpaceClient", () => {
     Effect.gen(function* () {
       const { bob, space, layer } = yield* setup;
       for (const rkey of ["1", "2", "3"]) {
-        yield* Effect.promise(() => space.write(bob, "com.example.post", rkey, { text: rkey }));
+        yield* Effect.promise(() =>
+          space.write(bob, "com.example.post", rkey, { text: rkey }),
+        );
       }
       space.maxOpsPage = 2;
       yield* Effect.gen(function* () {
@@ -1549,45 +1960,62 @@ describe("SpaceClient", () => {
         const first = yield* client.listRepoOps(space.ref, bob.did, undefined);
         expect(first.ops).toHaveLength(2);
         expect(first.commit).toBeUndefined();
-        const second = yield* client.listRepoOps(space.ref, bob.did, undefined, first.cursor);
+        const second = yield* client.listRepoOps(
+          space.ref,
+          bob.did,
+          undefined,
+          first.cursor,
+        );
         expect(second.ops).toHaveLength(1);
         expect(second.commit?.rev).toBe(space.repoRevOf(bob.did));
       }).pipe(Effect.provide(layer));
     }),
   );
 
-  it.live("re-mints and retries once when a host reports CredentialRevoked", () =>
-    Effect.gen(function* () {
-      const { bob, space, layer } = yield* setup;
-      yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "x" }));
-      yield* Effect.gen(function* () {
-        const client = yield* SpaceClient;
-        yield* client.listRepos(space.ref);
-        space.revokeAllCredentials();
-        yield* client.listRepoOps(space.ref, bob.did, undefined);
-        expect(space.credentialJtis).toHaveLength(2);
-      }).pipe(Effect.provide(layer));
-    }),
+  it.live(
+    "re-mints and retries once when a host reports CredentialRevoked",
+    () =>
+      Effect.gen(function* () {
+        const { bob, space, layer } = yield* setup;
+        yield* Effect.promise(() =>
+          space.write(bob, "com.example.post", "1", { text: "x" }),
+        );
+        yield* Effect.gen(function* () {
+          const client = yield* SpaceClient;
+          yield* client.listRepos(space.ref);
+          space.revokeAllCredentials();
+          yield* client.listRepoOps(space.ref, bob.did, undefined);
+          expect(space.credentialJtis).toHaveLength(2);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.live("surfaces SpaceDeleted as a CredentialError", () =>
     Effect.gen(function* () {
       const { space, layer } = yield* setup;
       space.deleted = true;
-      const error = yield* Effect.flip(Effect.flatMap(SpaceClient, (c) => c.listRepos(space.ref))).pipe(Effect.provide(layer));
+      const error = yield* Effect.flip(
+        Effect.flatMap(SpaceClient, (c) => c.listRepos(space.ref)),
+      ).pipe(Effect.provide(layer));
       expect(error._tag).toBe("CredentialError");
-      expect(error._tag === "CredentialError" && error.reason).toBe("SpaceDeleted");
+      expect(error._tag === "CredentialError" && error.reason).toBe(
+        "SpaceDeleted",
+      );
     }),
   );
 
   it.live("retries 5xx responses then fails with the last XrpcError", () =>
     Effect.gen(function* () {
       const { bob, space, layer } = yield* setup;
-      yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "x" }));
-      space.failingRepos.add(bob.did);
-      const error = yield* Effect.flip(Effect.flatMap(SpaceClient, (c) => c.listRepoOps(space.ref, bob.did, undefined))).pipe(
-        Effect.provide(layer),
+      yield* Effect.promise(() =>
+        space.write(bob, "com.example.post", "1", { text: "x" }),
       );
+      space.failingRepos.add(bob.did);
+      const error = yield* Effect.flip(
+        Effect.flatMap(SpaceClient, (c) =>
+          c.listRepoOps(space.ref, bob.did, undefined),
+        ),
+      ).pipe(Effect.provide(layer));
       expect(error._tag === "XrpcError" && error.status).toBe(500);
       expect(space.listRepoOpsCalls).toBe(3);
     }),
@@ -1596,10 +2024,14 @@ describe("SpaceClient", () => {
   it.live("streams getRepo bytes", () =>
     Effect.gen(function* () {
       const { bob, space, layer } = yield* setup;
-      yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "x" }));
+      yield* Effect.promise(() =>
+        space.write(bob, "com.example.post", "1", { text: "x" }),
+      );
       const size = yield* Effect.scoped(
         Effect.gen(function* () {
-          const body = yield* Effect.flatMap(SpaceClient, (c) => c.getRepo(space.ref, bob.did));
+          const body = yield* Effect.flatMap(SpaceClient, (c) =>
+            c.getRepo(space.ref, bob.did),
+          );
           let n = 0;
           yield* Effect.promise(async () => {
             for await (const chunk of body) n += chunk.length;
@@ -1625,7 +2057,15 @@ Expected: FAIL. Cannot resolve `./SpaceClient`.
 ```ts
 import type { DidString } from "@atproto/syntax";
 import { createSpaceSigHeaders } from "@atproto/space";
-import { Context, Effect, Layer, Predicate, Schedule, Schema, type Scope } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Predicate,
+  Schedule,
+  Schema,
+  type Scope,
+} from "effect";
 import { SpaceSyncConfig } from "./config";
 import { Credentials } from "./Credentials";
 import { CredentialError, XrpcError, errorMessage } from "./errors";
@@ -1653,21 +2093,36 @@ interface CallInput {
 }
 
 const isTransient = (error: SpaceCallError): boolean =>
-  error._tag === "XrpcError" ? error.status === 0 || error.status >= 500 : error.reason === "Transport";
+  error._tag === "XrpcError"
+    ? error.status === 0 || error.status >= 500
+    : error.reason === "Transport";
 
 export class SpaceClient extends Context.Service<
   SpaceClient,
   {
-    readonly listRepos: (space: string, cursor?: string) => Effect.Effect<typeof ListReposOutput.Type, SpaceCallError>;
-    readonly registerNotify: (space: string, service: string) => Effect.Effect<{ readonly expiresAt: number }, SpaceCallError>;
+    readonly listRepos: (
+      space: string,
+      cursor?: string,
+    ) => Effect.Effect<typeof ListReposOutput.Type, SpaceCallError>;
+    readonly registerNotify: (
+      space: string,
+      service: string,
+    ) => Effect.Effect<{ readonly expiresAt: number }, SpaceCallError>;
     readonly listRepoOps: (
       space: string,
       repo: string,
       since: string | undefined,
       cursor?: string,
     ) => Effect.Effect<typeof ListRepoOpsOutput.Type, SpaceCallError>;
-    readonly getRepo: (space: string, repo: string) => Effect.Effect<AsyncIterable<Uint8Array>, SpaceCallError, Scope.Scope>;
-    readonly getBlob: (space: string, repo: string, cid: string) => Effect.Effect<Uint8Array, SpaceCallError>;
+    readonly getRepo: (
+      space: string,
+      repo: string,
+    ) => Effect.Effect<AsyncIterable<Uint8Array>, SpaceCallError, Scope.Scope>;
+    readonly getBlob: (
+      space: string,
+      repo: string,
+      cid: string,
+    ) => Effect.Effect<Uint8Array, SpaceCallError>;
   }
 >()("internal/spaceSync/SpaceClient") {
   static readonly layer = Layer.effect(
@@ -1677,15 +2132,28 @@ export class SpaceClient extends Context.Service<
       const credentials = yield* Credentials;
       const identity = yield* Identity;
 
-      const attempt = (input: CallInput): Effect.Effect<Response, SpaceCallError> =>
+      const attempt = (
+        input: CallInput,
+      ): Effect.Effect<Response, SpaceCallError> =>
         Effect.gen(function* () {
           const resolved = yield* identity.resolve(input.audience).pipe(
-            Effect.mapError((e) => new XrpcError({ method: input.method, status: 0, error: "IdentityError", message: e.message })),
+            Effect.mapError(
+              (e) =>
+                new XrpcError({
+                  method: input.method,
+                  status: 0,
+                  error: "IdentityError",
+                  message: e.message,
+                }),
+            ),
           );
           const credential = yield* credentials.get(input.space);
           const response = yield* Effect.tryPromise({
             try: async (signal) => {
-              const url = new URL(`/xrpc/${input.method}`, input.hostOf === "repo" ? resolved.pds : resolved.spaceHost);
+              const url = new URL(
+                `/xrpc/${input.method}`,
+                input.hostOf === "repo" ? resolved.pds : resolved.spaceHost,
+              );
               for (const [name, value] of Object.entries(input.params ?? {})) {
                 if (value !== undefined) url.searchParams.set(name, value);
               }
@@ -1697,20 +2165,51 @@ export class SpaceClient extends Context.Service<
                 method: input.body === undefined ? "GET" : "POST",
                 redirect: "error",
                 signal,
-                headers: input.body === undefined ? headers : { ...headers, "content-type": "application/json" },
-                body: input.body === undefined ? undefined : JSON.stringify(input.body),
+                headers:
+                  input.body === undefined
+                    ? headers
+                    : { ...headers, "content-type": "application/json" },
+                body:
+                  input.body === undefined
+                    ? undefined
+                    : JSON.stringify(input.body),
               });
             },
-            catch: (error) => new XrpcError({ method: input.method, status: 0, error: "Transport", message: errorMessage(error) }),
+            catch: (error) =>
+              new XrpcError({
+                method: input.method,
+                status: 0,
+                error: "Transport",
+                message: errorMessage(error),
+              }),
           });
           if (response.ok) return response;
-          const body: unknown = yield* Effect.promise(() => response.json().catch(() => undefined));
-          const error = Predicate.hasProperty(body, "error") && Predicate.isString(body.error) ? body.error : undefined;
-          const message = Predicate.hasProperty(body, "message") && Predicate.isString(body.message) ? body.message : `HTTP ${response.status}`;
+          const body: unknown = yield* Effect.promise(() =>
+            response.json().catch(() => undefined),
+          );
+          const error =
+            Predicate.hasProperty(body, "error") &&
+            Predicate.isString(body.error)
+              ? body.error
+              : undefined;
+          const message =
+            Predicate.hasProperty(body, "message") &&
+            Predicate.isString(body.message)
+              ? body.message
+              : `HTTP ${response.status}`;
           if (error === "SpaceDeleted") {
-            return yield* new CredentialError({ space: input.space, reason: "SpaceDeleted", message });
+            return yield* new CredentialError({
+              space: input.space,
+              reason: "SpaceDeleted",
+              message,
+            });
           }
-          return yield* new XrpcError({ method: input.method, status: response.status, error, message });
+          return yield* new XrpcError({
+            method: input.method,
+            status: response.status,
+            error,
+            message,
+          });
         });
 
       const call = Effect.fnUntraced(function* (input: CallInput) {
@@ -1718,11 +2217,15 @@ export class SpaceClient extends Context.Service<
           // A rejected credential is re-minted and the call retried once.
           Effect.catchTag("XrpcError", (e) =>
             e.error === "JwtExpired" || e.error === "CredentialRevoked"
-              ? credentials.invalidate(input.space).pipe(Effect.flatMap(() => attempt(input)))
+              ? credentials
+                  .invalidate(input.space)
+                  .pipe(Effect.flatMap(() => attempt(input)))
               : Effect.fail(e),
           ),
           Effect.retry({
-            schedule: Schedule.exponential(config.requestRetryBase).pipe(Schedule.jittered),
+            schedule: Schedule.exponential(config.requestRetryBase).pipe(
+              Schedule.jittered,
+            ),
             times: config.requestRetries,
             while: isTransient,
           }),
@@ -1732,69 +2235,155 @@ export class SpaceClient extends Context.Service<
       const readJson = (method: string, response: Response) =>
         Effect.tryPromise({
           try: async () => lexJson(await response.json()),
-          catch: (error) => new XrpcError({ method, status: response.status, error: "InvalidResponse", message: errorMessage(error) }),
+          catch: (error) =>
+            new XrpcError({
+              method,
+              status: response.status,
+              error: "InvalidResponse",
+              message: errorMessage(error),
+            }),
         });
 
       const authorityOf = (space: string) =>
         parseSpaceRef(space).pipe(
           Effect.map((ref) => ref.authority),
-          Effect.mapError(() => new CredentialError({ space, reason: "SpaceNotFound", message: "invalid space ref" })),
+          Effect.mapError(
+            () =>
+              new CredentialError({
+                space,
+                reason: "SpaceNotFound",
+                message: "invalid space ref",
+              }),
+          ),
         );
 
-      const listRepos = Effect.fnUntraced(function* (space: string, cursor?: string) {
+      const listRepos = Effect.fnUntraced(function* (
+        space: string,
+        cursor?: string,
+      ) {
         const method = "com.atproto.space.listRepos";
         const authority = yield* authorityOf(space);
-        const res = yield* call({ space, method, audience: authority, hostOf: "space", params: { space, limit: "1000", cursor } });
-        return yield* Schema.decodeUnknownEffect(ListReposOutput)(yield* readJson(method, res)).pipe(
-          Effect.mapError(invalidResponse(method)),
-        );
+        const res = yield* call({
+          space,
+          method,
+          audience: authority,
+          hostOf: "space",
+          params: { space, limit: "1000", cursor },
+        });
+        return yield* Schema.decodeUnknownEffect(ListReposOutput)(
+          yield* readJson(method, res),
+        ).pipe(Effect.mapError(invalidResponse(method)));
       });
 
-      const registerNotify = Effect.fnUntraced(function* (space: string, service: string) {
+      const registerNotify = Effect.fnUntraced(function* (
+        space: string,
+        service: string,
+      ) {
         const method = "com.atproto.space.registerNotify";
         const authority = yield* authorityOf(space);
-        const res = yield* call({ space, method, audience: authority, hostOf: "space", body: { space, service } });
-        const out = yield* Schema.decodeUnknownEffect(RegisterNotifyOutput)(yield* readJson(method, res)).pipe(
-          Effect.mapError(invalidResponse(method)),
-        );
+        const res = yield* call({
+          space,
+          method,
+          audience: authority,
+          hostOf: "space",
+          body: { space, service },
+        });
+        const out = yield* Schema.decodeUnknownEffect(RegisterNotifyOutput)(
+          yield* readJson(method, res),
+        ).pipe(Effect.mapError(invalidResponse(method)));
         const expiresAt = Date.parse(out.expiresAt);
         if (!Number.isFinite(expiresAt)) {
-          return yield* new XrpcError({ method, status: 200, error: "InvalidResponse", message: "unparseable expiresAt" });
+          return yield* new XrpcError({
+            method,
+            status: 200,
+            error: "InvalidResponse",
+            message: "unparseable expiresAt",
+          });
         }
         return { expiresAt };
       });
 
-      const listRepoOps = Effect.fnUntraced(function* (space: string, repo: string, since: string | undefined, cursor?: string) {
+      const listRepoOps = Effect.fnUntraced(function* (
+        space: string,
+        repo: string,
+        since: string | undefined,
+        cursor?: string,
+      ) {
         const method = "com.atproto.space.listRepoOps";
-        const res = yield* call({ space, method, audience: repo, hostOf: "repo", params: { space, repo, since, cursor, limit: "1000" } });
-        return yield* Schema.decodeUnknownEffect(ListRepoOpsOutput)(yield* readJson(method, res)).pipe(
-          Effect.mapError(invalidResponse(method)),
-        );
+        const res = yield* call({
+          space,
+          method,
+          audience: repo,
+          hostOf: "repo",
+          params: { space, repo, since, cursor, limit: "1000" },
+        });
+        return yield* Schema.decodeUnknownEffect(ListRepoOpsOutput)(
+          yield* readJson(method, res),
+        ).pipe(Effect.mapError(invalidResponse(method)));
       });
 
       const getRepo = (space: string, repo: string) =>
         Effect.acquireRelease(
-          call({ space, method: "com.atproto.space.getRepo", audience: repo, hostOf: "repo", params: { space, repo } }),
+          call({
+            space,
+            method: "com.atproto.space.getRepo",
+            audience: repo,
+            hostOf: "repo",
+            params: { space, repo },
+          }),
           // Cancels an unfinished download when the scope closes (e.g. on interruption).
-          (res) => Effect.promise(() => res.body?.cancel().catch(() => undefined) ?? Promise.resolve()),
+          (res) =>
+            Effect.promise(
+              () =>
+                res.body?.cancel().catch(() => undefined) ?? Promise.resolve(),
+            ),
         ).pipe(
           Effect.flatMap((res) =>
             res.body
               ? Effect.succeed(res.body as AsyncIterable<Uint8Array>)
-              : Effect.fail(new XrpcError({ method: "com.atproto.space.getRepo", status: res.status, error: "InvalidResponse", message: "empty body" })),
+              : Effect.fail(
+                  new XrpcError({
+                    method: "com.atproto.space.getRepo",
+                    status: res.status,
+                    error: "InvalidResponse",
+                    message: "empty body",
+                  }),
+                ),
           ),
         );
 
-      const getBlob = Effect.fnUntraced(function* (space: string, repo: string, cid: string) {
+      const getBlob = Effect.fnUntraced(function* (
+        space: string,
+        repo: string,
+        cid: string,
+      ) {
         const method = "com.atproto.space.getBlob";
-        const res = yield* call({ space, method, audience: repo, hostOf: "repo", params: { space, repo, cid } });
+        const res = yield* call({
+          space,
+          method,
+          audience: repo,
+          hostOf: "repo",
+          params: { space, repo, cid },
+        });
         return yield* Effect.tryPromise({
           try: async () => new Uint8Array(await res.arrayBuffer()),
-          catch: (error) => new XrpcError({ method, status: res.status, error: "InvalidResponse", message: errorMessage(error) }),
+          catch: (error) =>
+            new XrpcError({
+              method,
+              status: res.status,
+              error: "InvalidResponse",
+              message: errorMessage(error),
+            }),
         });
       });
 
-      return SpaceClient.of({ listRepos, registerNotify, listRepoOps, getRepo, getBlob });
+      return SpaceClient.of({
+        listRepos,
+        registerNotify,
+        listRepoOps,
+        getRepo,
+        getBlob,
+      });
     }),
   );
 }
@@ -1819,11 +2408,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 6: SyncStore and SyncSink ports, memory store, recording sink, full harness
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/SyncStore.ts`, `SyncSink.ts`, `test/recordingSink.ts`
 - Modify: `typescript/internal/src/spaceSync/test/harness.ts` (append `makeHarness`, `runWithHarness`)
 - Test: `typescript/internal/src/spaceSync/SyncStore.test.ts`
 
 **Interfaces:**
+
 - Produces:
   - `class SyncStore` service: `getSpace(space) → Effect<Option<SpaceState>, StoreError>`, `putSpace(state)`, `removeSpace(space)` (drops repo states too), `dueSpaces(now, limit) → Effect<ReadonlyArray<SpaceState>, StoreError>` (`nextDueAt <= now`, oldest first), `getRepo(space, did) → Effect<Option<RepoState>, StoreError>`, `listRepoDids(space) → Effect<ReadonlyArray<string>, StoreError>`, `putRepo(state)`, `removeRepo(space, did)`. Static `memory: Layer<SyncStore>`.
   - `class SyncSink` service: `apply(batch: RepoBatch) → Effect<void, SinkError>`.
@@ -1864,23 +2455,32 @@ describe("SyncStore.memory", () => {
       const store = yield* SyncStore;
       const s = space("x", 0);
       yield* store.putSpace(s);
-      yield* store.putRepo({ space: s.space, did: "did:plc:b", rev: "1", ltHash: new Uint8Array(2048) });
+      yield* store.putRepo({
+        space: s.space,
+        did: "did:plc:b",
+        rev: "1",
+        ltHash: new Uint8Array(2048),
+      });
       expect(yield* store.listRepoDids(s.space)).toEqual(["did:plc:b"]);
       yield* store.removeSpace(s.space);
-      expect(Option.isNone(yield* store.getRepo(s.space, "did:plc:b"))).toBe(true);
+      expect(Option.isNone(yield* store.getRepo(s.space, "did:plc:b"))).toBe(
+        true,
+      );
       expect(Option.isNone(yield* store.getSpace(s.space))).toBe(true);
     }).pipe(Effect.provide(SyncStore.memory)),
   );
 
-  it.effect("stores a copy of ltHash so callers can't mutate stored state", () =>
-    Effect.gen(function* () {
-      const store = yield* SyncStore;
-      const ltHash = new Uint8Array(2048);
-      yield* store.putRepo({ space: "s", did: "d", rev: "1", ltHash });
-      ltHash[0] = 9;
-      const stored = yield* store.getRepo("s", "d");
-      expect(Option.getOrThrow(stored).ltHash[0]).toBe(0);
-    }).pipe(Effect.provide(SyncStore.memory)),
+  it.effect(
+    "stores a copy of ltHash so callers can't mutate stored state",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SyncStore;
+        const ltHash = new Uint8Array(2048);
+        yield* store.putRepo({ space: "s", did: "d", rev: "1", ltHash });
+        ltHash[0] = 9;
+        const stored = yield* store.getRepo("s", "d");
+        expect(Option.getOrThrow(stored).ltHash[0]).toBe(0);
+      }).pipe(Effect.provide(SyncStore.memory)),
   );
 });
 ```
@@ -1903,16 +2503,29 @@ import type { RepoState, SpaceState } from "./types";
 export class SyncStore extends Context.Service<
   SyncStore,
   {
-    readonly getSpace: (space: string) => Effect.Effect<Option.Option<SpaceState>, StoreError>;
+    readonly getSpace: (
+      space: string,
+    ) => Effect.Effect<Option.Option<SpaceState>, StoreError>;
     readonly putSpace: (state: SpaceState) => Effect.Effect<void, StoreError>;
     /** Also drops every RepoState of the space. */
     readonly removeSpace: (space: string) => Effect.Effect<void, StoreError>;
     /** Spaces with `nextDueAt <= now`, oldest first. */
-    readonly dueSpaces: (now: number, limit: number) => Effect.Effect<ReadonlyArray<SpaceState>, StoreError>;
-    readonly getRepo: (space: string, did: string) => Effect.Effect<Option.Option<RepoState>, StoreError>;
-    readonly listRepoDids: (space: string) => Effect.Effect<ReadonlyArray<string>, StoreError>;
+    readonly dueSpaces: (
+      now: number,
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<SpaceState>, StoreError>;
+    readonly getRepo: (
+      space: string,
+      did: string,
+    ) => Effect.Effect<Option.Option<RepoState>, StoreError>;
+    readonly listRepoDids: (
+      space: string,
+    ) => Effect.Effect<ReadonlyArray<string>, StoreError>;
     readonly putRepo: (state: RepoState) => Effect.Effect<void, StoreError>;
-    readonly removeRepo: (space: string, did: string) => Effect.Effect<void, StoreError>;
+    readonly removeRepo: (
+      space: string,
+      did: string,
+    ) => Effect.Effect<void, StoreError>;
   }
 >()("internal/spaceSync/SyncStore") {
   /** Process-local store for tests and ephemeral syncers. */
@@ -1920,8 +2533,10 @@ export class SyncStore extends Context.Service<
     const spaces = new Map<string, SpaceState>();
     const repos = new Map<string, Map<string, RepoState>>();
     return SyncStore.of({
-      getSpace: (space) => Effect.sync(() => Option.fromNullishOr(spaces.get(space))),
-      putSpace: (state) => Effect.sync(() => void spaces.set(state.space, state)),
+      getSpace: (space) =>
+        Effect.sync(() => Option.fromNullishOr(spaces.get(space))),
+      putSpace: (state) =>
+        Effect.sync(() => void spaces.set(state.space, state)),
       removeSpace: (space) =>
         Effect.sync(() => {
           spaces.delete(space);
@@ -1934,8 +2549,10 @@ export class SyncStore extends Context.Service<
             .sort((a, b) => a.nextDueAt - b.nextDueAt)
             .slice(0, limit),
         ),
-      getRepo: (space, did) => Effect.sync(() => Option.fromNullishOr(repos.get(space)?.get(did))),
-      listRepoDids: (space) => Effect.sync(() => [...(repos.get(space)?.keys() ?? [])]),
+      getRepo: (space, did) =>
+        Effect.sync(() => Option.fromNullishOr(repos.get(space)?.get(did))),
+      listRepoDids: (space) =>
+        Effect.sync(() => [...(repos.get(space)?.keys() ?? [])]),
       putRepo: (state) =>
         Effect.sync(() => {
           let bySpace = repos.get(state.space);
@@ -1945,7 +2562,8 @@ export class SyncStore extends Context.Service<
           }
           bySpace.set(state.did, { ...state, ltHash: state.ltHash.slice() });
         }),
-      removeRepo: (space, did) => Effect.sync(() => void repos.get(space)?.delete(did)),
+      removeRepo: (space, did) =>
+        Effect.sync(() => void repos.get(space)?.delete(did)),
     });
   });
 }
@@ -2019,11 +2637,17 @@ export const makeRecordingSink = () => {
       apply: (batch) =>
         Effect.gen(function* () {
           state.inFlight.add(batch.space);
-          state.maxConcurrentSpaces = Math.max(state.maxConcurrentSpaces, state.inFlight.size);
+          state.maxConcurrentSpaces = Math.max(
+            state.maxConcurrentSpaces,
+            state.inFlight.size,
+          );
           if (state.applyDelayMs > 0) yield* Effect.sleep(state.applyDelayMs);
           if (state.failNext > 0) {
             state.failNext--;
-            return yield* new SinkError({ message: "sink failure (test)", cause: new Error("boom") });
+            return yield* new SinkError({
+              message: "sink failure (test)",
+              cause: new Error("boom"),
+            });
           }
           switch (batch._tag) {
             case "Ops": {
@@ -2035,29 +2659,58 @@ export const makeRecordingSink = () => {
                 else view.delete(path);
               }
               state.views.set(key, view);
-              state.batches.push({ _tag: "Ops", space: batch.space, did: batch.did, rev: batch.rev, paths: batch.changes.map((c) => `${c.collection}/${c.rkey}`) });
+              state.batches.push({
+                _tag: "Ops",
+                space: batch.space,
+                did: batch.did,
+                rev: batch.rev,
+                paths: batch.changes.map((c) => `${c.collection}/${c.rkey}`),
+              });
               return;
             }
             case "Reset": {
               const records = yield* Stream.runCollect(batch.records).pipe(
-                Effect.mapError((e) => new SinkError({ message: e.message, cause: e })),
+                Effect.mapError(
+                  (e) => new SinkError({ message: e.message, cause: e }),
+                ),
               );
-              state.views.set(`${batch.space}|${batch.did}`, new Map(records.map((r) => [`${r.collection}/${r.rkey}`, r.cid.toString()])));
-              state.batches.push({ _tag: "Reset", space: batch.space, did: batch.did, rev: batch.rev, paths: records.map((r) => `${r.collection}/${r.rkey}`) });
+              state.views.set(
+                `${batch.space}|${batch.did}`,
+                new Map(
+                  records.map((r) => [
+                    `${r.collection}/${r.rkey}`,
+                    r.cid.toString(),
+                  ]),
+                ),
+              );
+              state.batches.push({
+                _tag: "Reset",
+                space: batch.space,
+                did: batch.did,
+                rev: batch.rev,
+                paths: records.map((r) => `${r.collection}/${r.rkey}`),
+              });
               return;
             }
             case "RepoRemoved":
               state.views.delete(`${batch.space}|${batch.did}`);
-              state.batches.push({ _tag: "RepoRemoved", space: batch.space, did: batch.did });
+              state.batches.push({
+                _tag: "RepoRemoved",
+                space: batch.space,
+                did: batch.did,
+              });
               return;
             case "SpaceDeleted":
-              for (const key of [...state.views.keys()]) if (key.startsWith(`${batch.space}|`)) state.views.delete(key);
+              for (const key of [...state.views.keys()])
+                if (key.startsWith(`${batch.space}|`)) state.views.delete(key);
               state.batches.push({ _tag: "SpaceDeleted", space: batch.space });
               return;
           }
         }).pipe(
           Effect.onInterrupt(() => Effect.sync(() => void state.interrupted++)),
-          Effect.ensuring(Effect.sync(() => void state.inFlight.delete(batch.space))),
+          Effect.ensuring(
+            Effect.sync(() => void state.inFlight.delete(batch.space)),
+          ),
         ),
     }),
   );
@@ -2086,7 +2739,13 @@ import { type RecordingSinkState, makeRecordingSink } from "./recordingSink";
 Append:
 
 ```ts
-export type HarnessServices = SyncStore | SyncSink | SpaceClient | Credentials | Identity | DelegationSource;
+export type HarnessServices =
+  | SyncStore
+  | SyncSink
+  | SpaceClient
+  | Credentials
+  | Identity
+  | DelegationSource;
 
 export interface Harness {
   readonly net: FakeNetwork;
@@ -2094,7 +2753,9 @@ export interface Harness {
   readonly layer: Layer.Layer<HarnessServices>;
 }
 
-export const makeHarness = async (overrides: Partial<SpaceSyncOptions> = {}): Promise<Harness> => {
+export const makeHarness = async (
+  overrides: Partial<SpaceSyncOptions> = {},
+): Promise<Harness> => {
   const net = new FakeNetwork();
   server.use(...net.handlers);
   const sink = makeRecordingSink();
@@ -2116,7 +2777,12 @@ export const runWithHarness = <A, E>(
   overrides: Partial<SpaceSyncOptions> = {},
 ) =>
   Effect.promise(() => makeHarness(overrides)).pipe(
-    Effect.flatMap((h) => body(h).pipe(Effect.provide(h.layer), Effect.provide(testConfig(overrides)))),
+    Effect.flatMap((h) =>
+      body(h).pipe(
+        Effect.provide(h.layer),
+        Effect.provide(testConfig(overrides)),
+      ),
+    ),
   );
 ```
 
@@ -2141,10 +2807,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 7: Repo sync (incremental, recovery, commit)
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/repoSync.ts`
 - Test: `typescript/internal/src/spaceSync/repoSync.test.ts`
 
 **Interfaces:**
+
 - Consumes: `SpaceClient`, `Identity`, `SyncStore`, `SyncSink`, `ListedRepo`, `RepoBatch`, `SyncEvent`.
 - Produces: `syncRepo(space: string, listed: ListedRepo) → Effect<Option<SyncEvent>, SinkError | StoreError | CredentialError | RepoSyncError, SpaceClient | Identity | SyncStore | SyncSink>`. It returns `Option.none()` when an incremental sync found nothing new.
 
@@ -2159,7 +2827,10 @@ import { syncRepo } from "./repoSync";
 import { SyncStore } from "./SyncStore";
 import { runWithHarness } from "./test/harness";
 
-const listed = (space: { repoRevOf(d: string): string; spaceRevOf(d: string): string }, did: string) => ({
+const listed = (
+  space: { repoRevOf(d: string): string; spaceRevOf(d: string): string },
+  did: string,
+) => ({
   did,
   repoRev: space.repoRevOf(did),
   spaceRev: space.spaceRevOf(did),
@@ -2171,11 +2842,17 @@ describe("syncRepo", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         const event = yield* syncRepo(space.ref, listed(space, alice.did));
         expect(Option.getOrThrow(event)._tag).toBe("Reset");
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
-        const stored = yield* Effect.flatMap(SyncStore, (s) => s.getRepo(space.ref, alice.did));
+        expect(sink.view(space.ref, alice.did)).toEqual(
+          space.expectedView(alice.did),
+        );
+        const stored = yield* Effect.flatMap(SyncStore, (s) =>
+          s.getRepo(space.ref, alice.did),
+        );
         expect(Option.getOrThrow(stored).rev).toBe(space.repoRevOf(alice.did));
       }),
     ),
@@ -2186,13 +2863,19 @@ describe("syncRepo", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         yield* syncRepo(space.ref, listed(space, alice.did));
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "2", { text: "b" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "2", { text: "b" }),
+        );
         const event = yield* syncRepo(space.ref, listed(space, alice.did));
         expect(Option.getOrThrow(event)._tag).toBe("Ops");
         expect(space.getRepoCalls).toBe(1);
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
+        expect(sink.view(space.ref, alice.did)).toEqual(
+          space.expectedView(alice.did),
+        );
       }),
     ),
   );
@@ -2202,47 +2885,71 @@ describe("syncRepo", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "keep", { text: "k" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "keep", { text: "k" }),
+        );
         yield* syncRepo(space.ref, listed(space, alice.did));
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "v1" }));
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", null));
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "v3" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "v1" }),
+        );
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", null),
+        );
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "v3" }),
+        );
         yield* syncRepo(space.ref, listed(space, alice.did));
         expect(sink.batches.at(-1)?.paths).toEqual(["com.example.post/1"]);
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
+        expect(sink.view(space.ref, alice.did)).toEqual(
+          space.expectedView(alice.did),
+        );
       }),
     ),
   );
 
-  it.live("falls back to recovery when the oplog no longer covers `since`", () =>
-    runWithHarness(({ net, sink }) =>
-      Effect.gen(function* () {
-        const alice = yield* Effect.promise(() => net.createAccount("alice"));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* syncRepo(space.ref, listed(space, alice.did));
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "2", { text: "b" }));
-        space.truncateOplog(alice.did);
-        const event = yield* syncRepo(space.ref, listed(space, alice.did));
-        expect(Option.getOrThrow(event)._tag).toBe("Reset");
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
-      }),
-    ),
+  it.live(
+    "falls back to recovery when the oplog no longer covers `since`",
+    () =>
+      runWithHarness(({ net, sink }) =>
+        Effect.gen(function* () {
+          const alice = yield* Effect.promise(() => net.createAccount("alice"));
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          yield* syncRepo(space.ref, listed(space, alice.did));
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "2", { text: "b" }),
+          );
+          space.truncateOplog(alice.did);
+          const event = yield* syncRepo(space.ref, listed(space, alice.did));
+          expect(Option.getOrThrow(event)._tag).toBe("Reset");
+          expect(sink.view(space.ref, alice.did)).toEqual(
+            space.expectedView(alice.did),
+          );
+        }),
+      ),
   );
 
-  it.live("falls back to recovery when the oplog commit fails verification", () =>
-    runWithHarness(({ net }) =>
-      Effect.gen(function* () {
-        const alice = yield* Effect.promise(() => net.createAccount("alice"));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* syncRepo(space.ref, listed(space, alice.did));
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "2", { text: "b" }));
-        space.corruptOpsCommits.add(alice.did);
-        const event = yield* syncRepo(space.ref, listed(space, alice.did));
-        expect(Option.getOrThrow(event)._tag).toBe("Reset");
-      }),
-    ),
+  it.live(
+    "falls back to recovery when the oplog commit fails verification",
+    () =>
+      runWithHarness(({ net }) =>
+        Effect.gen(function* () {
+          const alice = yield* Effect.promise(() => net.createAccount("alice"));
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          yield* syncRepo(space.ref, listed(space, alice.did));
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "2", { text: "b" }),
+          );
+          space.corruptOpsCommits.add(alice.did);
+          const event = yield* syncRepo(space.ref, listed(space, alice.did));
+          expect(Option.getOrThrow(event)._tag).toBe("Reset");
+        }),
+      ),
   );
 
   it.live("falls back to recovery when the local set hash has diverged", () =>
@@ -2250,14 +2957,20 @@ describe("syncRepo", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         yield* syncRepo(space.ref, listed(space, alice.did));
         const store = yield* SyncStore;
-        const local = Option.getOrThrow(yield* store.getRepo(space.ref, alice.did));
+        const local = Option.getOrThrow(
+          yield* store.getRepo(space.ref, alice.did),
+        );
         const tampered = local.ltHash.slice();
         tampered[0] ^= 0xff;
         yield* store.putRepo({ ...local, ltHash: tampered });
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "2", { text: "b" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "2", { text: "b" }),
+        );
         const event = yield* syncRepo(space.ref, listed(space, alice.did));
         expect(Option.getOrThrow(event)._tag).toBe("Reset");
       }),
@@ -2269,28 +2982,41 @@ describe("syncRepo", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         sink.failNext = 1;
-        const error = yield* Effect.flip(syncRepo(space.ref, listed(space, alice.did)));
+        const error = yield* Effect.flip(
+          syncRepo(space.ref, listed(space, alice.did)),
+        );
         expect(error._tag).toBe("SinkError");
-        const stored = yield* Effect.flatMap(SyncStore, (s) => s.getRepo(space.ref, alice.did));
+        const stored = yield* Effect.flatMap(SyncStore, (s) =>
+          s.getRepo(space.ref, alice.did),
+        );
         expect(Option.isNone(stored)).toBe(true);
       }),
     ),
   );
 
-  it.live("fails with RepoSyncError when the host is behind the listed revision", () =>
-    runWithHarness(({ net }) =>
-      Effect.gen(function* () {
-        const alice = yield* Effect.promise(() => net.createAccount("alice"));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        const error = yield* Effect.flip(
-          syncRepo(space.ref, { ...listed(space, alice.did), repoRev: "zzzzzzzzzzzzz" }),
-        );
-        expect(error._tag).toBe("RepoSyncError");
-      }),
-    ),
+  it.live(
+    "fails with RepoSyncError when the host is behind the listed revision",
+    () =>
+      runWithHarness(({ net }) =>
+        Effect.gen(function* () {
+          const alice = yield* Effect.promise(() => net.createAccount("alice"));
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          const error = yield* Effect.flip(
+            syncRepo(space.ref, {
+              ...listed(space, alice.did),
+              repoRev: "zzzzzzzzzzzzz",
+            }),
+          );
+          expect(error._tag).toBe("RepoSyncError");
+        }),
+      ),
   );
 });
 ```
@@ -2304,7 +3030,12 @@ Expected: FAIL. Cannot resolve `./repoSync`.
 
 ```ts
 import { type Cid, type LexMap, parseCid } from "@atproto/lex";
-import { RepoCommit, type SignedCommit, verifyCommit, verifyRepoCar } from "@atproto/space";
+import {
+  RepoCommit,
+  type SignedCommit,
+  verifyCommit,
+  verifyRepoCar,
+} from "@atproto/space";
 import type { NsidString, RecordKeyString } from "@atproto/syntax";
 import { Effect, Option, Predicate, Stream } from "effect";
 import { RepoSyncError, RepoVerificationError, errorMessage } from "./errors";
@@ -2312,7 +3043,13 @@ import { Identity } from "./Identity";
 import { SpaceClient } from "./SpaceClient";
 import { SyncSink } from "./SyncSink";
 import { SyncStore } from "./SyncStore";
-import type { Change, ListedRepo, RepoBatch, RepoState, SyncEvent } from "./types";
+import type {
+  Change,
+  ListedRepo,
+  RepoBatch,
+  RepoState,
+  SyncEvent,
+} from "./types";
 
 /**
  * Deliver a batch, then persist the repo state. apply may be interrupted (the
@@ -2324,7 +3061,8 @@ const commitBatch = (batch: RepoBatch, state: RepoState) =>
     Effect.gen(function* () {
       const sink = yield* SyncSink;
       const store = yield* SyncStore;
-      if (!(batch._tag === "Ops" && batch.changes.length === 0)) yield* restore(sink.apply(batch));
+      if (!(batch._tag === "Ops" && batch.changes.length === 0))
+        yield* restore(sink.apply(batch));
       yield* store.putRepo(state);
     }),
   );
@@ -2332,10 +3070,19 @@ const commitBatch = (batch: RepoBatch, state: RepoState) =>
 const parseCidOr = (space: string, did: string, value: string) =>
   Effect.try({
     try: () => parseCid(value),
-    catch: () => new RepoVerificationError({ space, did, message: `invalid cid ${value}` }),
+    catch: () =>
+      new RepoVerificationError({
+        space,
+        did,
+        message: `invalid cid ${value}`,
+      }),
   });
 
-const incremental = Effect.fnUntraced(function* (space: string, listed: ListedRepo, local: RepoState) {
+const incremental = Effect.fnUntraced(function* (
+  space: string,
+  listed: ListedRepo,
+  local: RepoState,
+) {
   const client = yield* SpaceClient;
   const identity = yield* Identity;
   const did = listed.did;
@@ -2347,11 +3094,24 @@ const incremental = Effect.fnUntraced(function* (space: string, listed: ListedRe
   do {
     const page = yield* client.listRepoOps(space, did, local.rev, cursor);
     for (const op of page.ops) {
-      const cid: Cid | null = op.cid === null ? null : yield* parseCidOr(space, did, op.cid);
-      const prev: Cid | null = op.prev === null ? null : yield* parseCidOr(space, did, op.prev);
+      const cid: Cid | null =
+        op.cid === null ? null : yield* parseCidOr(space, did, op.cid);
+      const prev: Cid | null =
+        op.prev === null ? null : yield* parseCidOr(space, did, op.prev);
       yield* Effect.try({
-        try: () => state.applyOp({ collection: op.collection as NsidString, rkey: op.rkey as RecordKeyString, cid, prev }),
-        catch: (error) => new RepoVerificationError({ space, did, message: `cannot apply op: ${errorMessage(error)}` }),
+        try: () =>
+          state.applyOp({
+            collection: op.collection as NsidString,
+            rkey: op.rkey as RecordKeyString,
+            cid,
+            prev,
+          }),
+        catch: (error) =>
+          new RepoVerificationError({
+            space,
+            did,
+            message: `cannot apply op: ${errorMessage(error)}`,
+          }),
       });
       const path = `${op.collection}/${op.rkey}`;
       changes.delete(path);
@@ -2360,58 +3120,127 @@ const incremental = Effect.fnUntraced(function* (space: string, listed: ListedRe
         collection: op.collection,
         rkey: op.rkey,
         cid,
-        value: cid && Predicate.isObject(op.value) ? (op.value as LexMap) : undefined,
+        value:
+          cid && Predicate.isObject(op.value)
+            ? (op.value as LexMap)
+            : undefined,
       });
     }
     commit = page.commit ?? commit;
     cursor = page.cursor;
   } while (cursor);
 
-  if (!commit) return yield* new RepoVerificationError({ space, did, message: "oplog did not end with a commit" });
+  if (!commit)
+    return yield* new RepoVerificationError({
+      space,
+      did,
+      message: "oplog did not end with a commit",
+    });
   const finalCommit = commit;
-  const { signingKey } = yield* identity.resolve(did).pipe(
-    Effect.mapError((e) => new RepoVerificationError({ space, did, message: e.message })),
-  );
+  const { signingKey } = yield* identity
+    .resolve(did)
+    .pipe(
+      Effect.mapError(
+        (e) => new RepoVerificationError({ space, did, message: e.message }),
+      ),
+    );
   const valid = yield* Effect.promise(() =>
-    verifyCommit(finalCommit, { space, author: did, rev: finalCommit.rev }, signingKey).catch(() => false),
+    verifyCommit(
+      finalCommit,
+      { space, author: did, rev: finalCommit.rev },
+      signingKey,
+    ).catch(() => false),
   );
-  if (!valid) return yield* new RepoVerificationError({ space, did, message: "commit signature or MAC is invalid" });
-  if (!state.matches(finalCommit)) return yield* new RepoVerificationError({ space, did, message: "set hash does not match commit" });
+  if (!valid)
+    return yield* new RepoVerificationError({
+      space,
+      did,
+      message: "commit signature or MAC is invalid",
+    });
+  if (!state.matches(finalCommit))
+    return yield* new RepoVerificationError({
+      space,
+      did,
+      message: "set hash does not match commit",
+    });
   if (finalCommit.rev < listed.repoRev) {
-    return yield* new RepoVerificationError({ space, did, message: "repo host is behind the listed revision" });
+    return yield* new RepoVerificationError({
+      space,
+      did,
+      message: "repo host is behind the listed revision",
+    });
   }
-  const batch = { _tag: "Ops" as const, space, did, rev: finalCommit.rev, changes: [...changes.values()] };
-  yield* commitBatch(batch, { space, did, rev: finalCommit.rev, ltHash: state.setHash.state() });
-  return batch.changes.length === 0 ? Option.none<SyncEvent>() : Option.some<SyncEvent>(batch);
+  const batch = {
+    _tag: "Ops" as const,
+    space,
+    did,
+    rev: finalCommit.rev,
+    changes: [...changes.values()],
+  };
+  yield* commitBatch(batch, {
+    space,
+    did,
+    rev: finalCommit.rev,
+    ltHash: state.setHash.state(),
+  });
+  return batch.changes.length === 0
+    ? Option.none<SyncEvent>()
+    : Option.some<SyncEvent>(batch);
 });
 
-const recover = Effect.fnUntraced(function* (space: string, listed: ListedRepo) {
+const recover = Effect.fnUntraced(function* (
+  space: string,
+  listed: ListedRepo,
+) {
   const client = yield* SpaceClient;
   const identity = yield* Identity;
   const did = listed.did;
-  const syncError = (message: string, cause?: unknown) => new RepoSyncError({ space, did, message, cause });
-  const { signingKey } = yield* identity.resolve(did).pipe(Effect.mapError((e) => syncError(e.message, e)));
+  const syncError = (message: string, cause?: unknown) =>
+    new RepoSyncError({ space, did, message, cause });
+  const { signingKey } = yield* identity
+    .resolve(did)
+    .pipe(Effect.mapError((e) => syncError(e.message, e)));
 
   return yield* Effect.scoped(
     Effect.gen(function* () {
-      const car = yield* client.getRepo(space, did).pipe(
-        Effect.catchTag("XrpcError", (e) => Effect.fail(syncError(`getRepo failed: ${e.message}`, e))),
-      );
+      const car = yield* client
+        .getRepo(space, did)
+        .pipe(
+          Effect.catchTag("XrpcError", (e) =>
+            Effect.fail(syncError(`getRepo failed: ${e.message}`, e)),
+          ),
+        );
       // Verifies the commit and that the index matches its hash; records are checked as they stream.
       const verified = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () => verifyRepoCar(car, { space, author: did, didKey: signingKey }),
-          catch: (error) => syncError(`repo CAR failed verification: ${errorMessage(error)}`, error),
+          try: () =>
+            verifyRepoCar(car, { space, author: did, didKey: signingKey }),
+          catch: (error) =>
+            syncError(
+              `repo CAR failed verification: ${errorMessage(error)}`,
+              error,
+            ),
         }),
         (repo) => Effect.promise(() => repo[Symbol.asyncDispose]()),
       );
       const rev = verified.commit.rev;
-      if (rev < listed.repoRev) return yield* syncError(`repo host is behind (${rev} < ${listed.repoRev})`);
+      if (rev < listed.repoRev)
+        return yield* syncError(
+          `repo host is behind (${rev} < ${listed.repoRev})`,
+        );
       const records = Stream.fromAsyncIterable(
         verified.records,
-        (error) => new RepoVerificationError({ space, did, message: errorMessage(error) }),
+        (error) =>
+          new RepoVerificationError({
+            space,
+            did,
+            message: errorMessage(error),
+          }),
       );
-      yield* commitBatch({ _tag: "Reset", space, did, rev, records }, { space, did, rev, ltHash: verified.repo.setHash.state() });
+      yield* commitBatch(
+        { _tag: "Reset", space, did, rev, records },
+        { space, did, rev, ltHash: verified.repo.setHash.state() },
+      );
       return Option.some<SyncEvent>({ _tag: "Reset", space, did, rev });
     }),
   );
@@ -2421,14 +3250,20 @@ const recover = Effect.fnUntraced(function* (space: string, listed: ListedRepo) 
  * Bring one repo up to `listed.repoRev`: incrementally via listRepoOps when local
  * state exists, otherwise (or on any verification failure) via a full getRepo.
  */
-export const syncRepo = Effect.fn("syncRepo")(function* (space: string, listed: ListedRepo) {
+export const syncRepo = Effect.fn("syncRepo")(function* (
+  space: string,
+  listed: ListedRepo,
+) {
   const store = yield* SyncStore;
   const local = yield* store.getRepo(space, listed.did);
   if (Option.isSome(local)) {
     const result = yield* incremental(space, listed, local.value).pipe(
       Effect.map(Option.some),
       Effect.catchTag(["RepoVerificationError", "XrpcError"], (error) =>
-        Effect.logWarning("incremental sync failed; recovering", error.message).pipe(
+        Effect.logWarning(
+          "incremental sync failed; recovering",
+          error.message,
+        ).pipe(
           Effect.annotateLogs({ space, did: listed.did }),
           Effect.as(Option.none<Option.Option<SyncEvent>>()),
         ),
@@ -2459,10 +3294,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 8: Space pass (listRepos walk, fan-out, pruning, checkpoint, backoff)
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/spacePass.ts`
 - Test: `typescript/internal/src/spaceSync/spacePass.test.ts`
 
 **Interfaces:**
+
 - Consumes: `syncRepo`, `SpaceClient`, `SyncStore`, `SyncSink`, `SpaceSyncConfig`.
 - Produces:
   - `type PassKind = "CatchUp" | "Maintenance" | "Full"`
@@ -2483,44 +3320,73 @@ import { type FakeSpace } from "./test/fakeNetwork";
 import { SERVICE_DID, runWithHarness } from "./test/harness";
 
 const track = (space: FakeSpace) =>
-  Effect.flatMap(SyncStore, (s) => s.putSpace({ space: space.ref, authority: space.authority.did, nextDueAt: 0, failures: 0 }));
+  Effect.flatMap(SyncStore, (s) =>
+    s.putSpace({
+      space: space.ref,
+      authority: space.authority.did,
+      nextDueAt: 0,
+      failures: 0,
+    }),
+  );
 const stateOf = (space: FakeSpace) =>
-  Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)).pipe(Effect.map(Option.getOrThrow));
+  Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)).pipe(
+    Effect.map(Option.getOrThrow),
+  );
 
 describe("runSpacePass", () => {
-  it.live("full pass syncs every writer, registers, and checkpoints at the newest spaceRev", () =>
-    runWithHarness(({ net, sink }) =>
-      Effect.gen(function* () {
-        const [alice, bob] = yield* Effect.promise(() => Promise.all([net.createAccount("alice"), net.createAccount("bob")]));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "b" }));
-        yield* track(space);
-        const events = yield* runSpacePass(space.ref, "Full");
-        expect(events.map((e) => e._tag)).toEqual(["Reset", "Reset"]);
-        expect(space.registrations).toEqual([SERVICE_DID]);
-        const state = yield* stateOf(space);
-        expect(state.spaceRev).toBe(space.spaceRevOf(bob.did));
-        expect(state.failures).toBe(0);
-        expect(state.lastFullPassAt).toBeDefined();
-        expect(sink.view(space.ref, bob.did)).toEqual(space.expectedView(bob.did));
-      }),
-    ),
+  it.live(
+    "full pass syncs every writer, registers, and checkpoints at the newest spaceRev",
+    () =>
+      runWithHarness(({ net, sink }) =>
+        Effect.gen(function* () {
+          const [alice, bob] = yield* Effect.promise(() =>
+            Promise.all([net.createAccount("alice"), net.createAccount("bob")]),
+          );
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          yield* Effect.promise(() =>
+            space.write(bob, "com.example.post", "1", { text: "b" }),
+          );
+          yield* track(space);
+          const events = yield* runSpacePass(space.ref, "Full");
+          expect(events.map((e) => e._tag)).toEqual(["Reset", "Reset"]);
+          expect(space.registrations).toEqual([SERVICE_DID]);
+          const state = yield* stateOf(space);
+          expect(state.spaceRev).toBe(space.spaceRevOf(bob.did));
+          expect(state.failures).toBe(0);
+          expect(state.lastFullPassAt).toBeDefined();
+          expect(sink.view(space.ref, bob.did)).toEqual(
+            space.expectedView(bob.did),
+          );
+        }),
+      ),
   );
 
   it.live("catch-up pass only touches writers after the checkpoint", () =>
     runWithHarness(({ net }) =>
       Effect.gen(function* () {
-        const [alice, bob] = yield* Effect.promise(() => Promise.all([net.createAccount("alice"), net.createAccount("bob")]));
+        const [alice, bob] = yield* Effect.promise(() =>
+          Promise.all([net.createAccount("alice"), net.createAccount("bob")]),
+        );
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "b" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
+        yield* Effect.promise(() =>
+          space.write(bob, "com.example.post", "1", { text: "b" }),
+        );
         yield* track(space);
         yield* runSpacePass(space.ref, "Full");
-        yield* Effect.promise(() => space.write(bob, "com.example.post", "2", { text: "b2" }));
+        yield* Effect.promise(() =>
+          space.write(bob, "com.example.post", "2", { text: "b2" }),
+        );
         const opsBefore = space.listRepoOpsCalls;
         const events = yield* runSpacePass(space.ref, "CatchUp");
-        expect(events).toEqual([expect.objectContaining({ _tag: "Ops", did: bob.did })]);
+        expect(events).toEqual([
+          expect.objectContaining({ _tag: "Ops", did: bob.did }),
+        ]);
         expect(space.listRepoOpsCalls - opsBefore).toBe(1);
       }),
     ),
@@ -2529,54 +3395,87 @@ describe("runSpacePass", () => {
   it.live("full pass prunes writers no longer listed", () =>
     runWithHarness(({ net, sink }) =>
       Effect.gen(function* () {
-        const [alice, bob] = yield* Effect.promise(() => Promise.all([net.createAccount("alice"), net.createAccount("bob")]));
+        const [alice, bob] = yield* Effect.promise(() =>
+          Promise.all([net.createAccount("alice"), net.createAccount("bob")]),
+        );
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "b" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
+        yield* Effect.promise(() =>
+          space.write(bob, "com.example.post", "1", { text: "b" }),
+        );
         yield* track(space);
         yield* runSpacePass(space.ref, "Full");
         space.delisted.add(bob.did);
         const events = yield* runSpacePass(space.ref, "Full");
-        expect(events).toContainEqual({ _tag: "RepoRemoved", space: space.ref, did: bob.did });
-        expect(yield* Effect.flatMap(SyncStore, (s) => s.listRepoDids(space.ref))).toEqual([alice.did]);
+        expect(events).toContainEqual({
+          _tag: "RepoRemoved",
+          space: space.ref,
+          did: bob.did,
+        });
+        expect(
+          yield* Effect.flatMap(SyncStore, (s) => s.listRepoDids(space.ref)),
+        ).toEqual([alice.did]);
         expect(sink.view(space.ref, bob.did).size).toBe(0);
       }),
     ),
   );
 
-  it.live("checkpoints before the first failed repo and records a failure", () =>
-    runWithHarness(({ net }) =>
-      Effect.gen(function* () {
-        const [alice, bob, carol] = yield* Effect.promise(() =>
-          Promise.all([net.createAccount("alice"), net.createAccount("bob"), net.createAccount("carol")]),
-        );
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "b" }));
-        yield* Effect.promise(() => space.write(carol, "com.example.post", "1", { text: "c" }));
-        space.failingRepos.add(bob.did);
-        yield* track(space);
-        const events = yield* runSpacePass(space.ref, "Full");
-        expect(events.map((e) => "did" in e && e.did)).toEqual([alice.did, carol.did]);
-        const failed = yield* stateOf(space);
-        expect(failed.spaceRev).toBe(space.spaceRevOf(alice.did));
-        expect(failed.failures).toBe(1);
-        space.failingRepos.clear();
-        yield* runSpacePass(space.ref, "CatchUp");
-        const healed = yield* stateOf(space);
-        expect(healed.spaceRev).toBe(space.spaceRevOf(carol.did));
-        expect(healed.failures).toBe(0);
-      }),
-    ),
+  it.live(
+    "checkpoints before the first failed repo and records a failure",
+    () =>
+      runWithHarness(({ net }) =>
+        Effect.gen(function* () {
+          const [alice, bob, carol] = yield* Effect.promise(() =>
+            Promise.all([
+              net.createAccount("alice"),
+              net.createAccount("bob"),
+              net.createAccount("carol"),
+            ]),
+          );
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          yield* Effect.promise(() =>
+            space.write(bob, "com.example.post", "1", { text: "b" }),
+          );
+          yield* Effect.promise(() =>
+            space.write(carol, "com.example.post", "1", { text: "c" }),
+          );
+          space.failingRepos.add(bob.did);
+          yield* track(space);
+          const events = yield* runSpacePass(space.ref, "Full");
+          expect(events.map((e) => "did" in e && e.did)).toEqual([
+            alice.did,
+            carol.did,
+          ]);
+          const failed = yield* stateOf(space);
+          expect(failed.spaceRev).toBe(space.spaceRevOf(alice.did));
+          expect(failed.failures).toBe(1);
+          space.failingRepos.clear();
+          yield* runSpacePass(space.ref, "CatchUp");
+          const healed = yield* stateOf(space);
+          expect(healed.spaceRev).toBe(space.spaceRevOf(carol.did));
+          expect(healed.failures).toBe(0);
+        }),
+      ),
   );
 
   it.live("dedupes a writer that reappears in the listing", () =>
     runWithHarness(({ net, sink }) =>
       Effect.gen(function* () {
-        const [alice, bob] = yield* Effect.promise(() => Promise.all([net.createAccount("alice"), net.createAccount("bob")]));
+        const [alice, bob] = yield* Effect.promise(() =>
+          Promise.all([net.createAccount("alice"), net.createAccount("bob")]),
+        );
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "b" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
+        yield* Effect.promise(() =>
+          space.write(bob, "com.example.post", "1", { text: "b" }),
+        );
         // One entry per page; alice writes again after the first page, so she
         // reappears later in the same walk with a newer repoRev.
         space.listReposPageSize = 1;
@@ -2588,27 +3487,39 @@ describe("runSpacePass", () => {
         };
         yield* track(space);
         const events = yield* runSpacePass(space.ref, "Full");
-        expect(events.filter((e) => "did" in e && e.did === alice.did)).toHaveLength(1);
+        expect(
+          events.filter((e) => "did" in e && e.did === alice.did),
+        ).toHaveLength(1);
         expect(space.getRepoCalls).toBe(2);
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
+        expect(sink.view(space.ref, alice.did)).toEqual(
+          space.expectedView(alice.did),
+        );
       }),
     ),
   );
 
-  it.live("rejects an unordered listRepos response without advancing the checkpoint", () =>
-    runWithHarness(({ net }) =>
-      Effect.gen(function* () {
-        const [alice, bob] = yield* Effect.promise(() => Promise.all([net.createAccount("alice"), net.createAccount("bob")]));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        yield* Effect.promise(() => space.write(bob, "com.example.post", "1", { text: "b" }));
-        space.unorderedListRepos = true;
-        yield* track(space);
-        const error = yield* Effect.flip(runSpacePass(space.ref, "Full"));
-        expect(error._tag).toBe("XrpcError");
-        expect((yield* stateOf(space)).spaceRev).toBeUndefined();
-      }),
-    ),
+  it.live(
+    "rejects an unordered listRepos response without advancing the checkpoint",
+    () =>
+      runWithHarness(({ net }) =>
+        Effect.gen(function* () {
+          const [alice, bob] = yield* Effect.promise(() =>
+            Promise.all([net.createAccount("alice"), net.createAccount("bob")]),
+          );
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          yield* Effect.promise(() =>
+            space.write(bob, "com.example.post", "1", { text: "b" }),
+          );
+          space.unorderedListRepos = true;
+          yield* track(space);
+          const error = yield* Effect.flip(runSpacePass(space.ref, "Full"));
+          expect(error._tag).toBe("XrpcError");
+          expect((yield* stateOf(space)).spaceRev).toBeUndefined();
+        }),
+      ),
   );
 
   it.live("renews the registration when it is inside the renewal lead", () =>
@@ -2617,7 +3528,9 @@ describe("runSpacePass", () => {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
         space.registrationLifetimeMs = 30 * 60 * 1000; // inside the default 1h lead
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         yield* track(space);
         yield* runSpacePass(space.ref, "Full");
         yield* runSpacePass(space.ref, "CatchUp");
@@ -2633,7 +3546,8 @@ describe("runSpacePass", () => {
         const space = net.createSpace(alice);
         yield* track(space);
         const before = Date.now();
-        for (let i = 0; i < 5; i++) yield* recordPassFailure(space.ref, new Error("nope"));
+        for (let i = 0; i < 5; i++)
+          yield* recordPassFailure(space.ref, new Error("nope"));
         const state = yield* stateOf(space);
         expect(state.failures).toBe(5);
         expect(state.lastError).toBe("nope");
@@ -2664,7 +3578,10 @@ import type { ListedRepo, SyncEvent } from "./types";
 
 export type PassKind = "CatchUp" | "Maintenance" | "Full";
 
-export const backoffMillis = (config: SpaceSyncOptions, failures: number): number =>
+export const backoffMillis = (
+  config: SpaceSyncOptions,
+  failures: number,
+): number =>
   Math.min(
     Duration.toMillis(config.backoffBase) * 2 ** Math.max(0, failures - 1),
     Duration.toMillis(config.backoffCap),
@@ -2676,7 +3593,10 @@ const LIST_REPOS = "com.atproto.space.listRepos";
  * One reconcile pass over a space. Callers (SpaceSyncer) guarantee passes for a
  * space never overlap.
  */
-export const runSpacePass = Effect.fn("runSpacePass")(function* (space: string, kind: PassKind) {
+export const runSpacePass = Effect.fn("runSpacePass")(function* (
+  space: string,
+  kind: PassKind,
+) {
   const store = yield* SyncStore;
   const client = yield* SpaceClient;
   const sink = yield* SyncSink;
@@ -2689,14 +3609,23 @@ export const runSpacePass = Effect.fn("runSpacePass")(function* (space: string, 
   const renewLeadMs = Duration.toMillis(config.registrationRenewLead);
   const fullIntervalMs = Duration.toMillis(config.fullPassInterval);
 
-  if (config.serviceDid && (state.registrationExpiresAt === undefined || state.registrationExpiresAt - now <= renewLeadMs)) {
-    const { expiresAt } = yield* client.registerNotify(space, config.serviceDid);
+  if (
+    config.serviceDid &&
+    (state.registrationExpiresAt === undefined ||
+      state.registrationExpiresAt - now <= renewLeadMs)
+  ) {
+    const { expiresAt } = yield* client.registerNotify(
+      space,
+      config.serviceDid,
+    );
     state = { ...state, registrationExpiresAt: expiresAt };
     yield* store.putSpace(state);
   }
 
   const full =
-    kind === "Full" || state.spaceRev === undefined || (state.lastFullPassAt ?? 0) + fullIntervalMs <= now;
+    kind === "Full" ||
+    state.spaceRev === undefined ||
+    (state.lastFullPassAt ?? 0) + fullIntervalMs <= now;
 
   // Walk the writer set. Entries must be strictly ascending by spaceRev and each
   // non-empty page's cursor must equal its last entry; a writer that reappears
@@ -2708,24 +3637,41 @@ export const runSpacePass = Effect.fn("runSpacePass")(function* (space: string, 
     if (page.repos.length === 0) break;
     for (const repo of page.repos) {
       if (cursor !== undefined && repo.spaceRev <= cursor) {
-        return yield* new XrpcError({ method: LIST_REPOS, status: 200, error: "InvalidResponse", message: "listRepos entries are not in ascending spaceRev order" });
+        return yield* new XrpcError({
+          method: LIST_REPOS,
+          status: 200,
+          error: "InvalidResponse",
+          message: "listRepos entries are not in ascending spaceRev order",
+        });
       }
       listed.delete(repo.did);
-      listed.set(repo.did, { did: repo.did, repoRev: repo.repoRev, spaceRev: repo.spaceRev });
+      listed.set(repo.did, {
+        did: repo.did,
+        repoRev: repo.repoRev,
+        spaceRev: repo.spaceRev,
+      });
       cursor = repo.spaceRev;
     }
     if (page.cursor !== cursor) {
-      return yield* new XrpcError({ method: LIST_REPOS, status: 200, error: "InvalidResponse", message: "listRepos cursor does not match its last entry" });
+      return yield* new XrpcError({
+        method: LIST_REPOS,
+        status: 200,
+        error: "InvalidResponse",
+        message: "listRepos cursor does not match its last entry",
+      });
     }
   }
 
-  const pending = [...listed.values()].sort((a, b) => (a.spaceRev < b.spaceRev ? -1 : 1));
+  const pending = [...listed.values()].sort((a, b) =>
+    a.spaceRev < b.spaceRev ? -1 : 1,
+  );
   const results = yield* Effect.forEach(
     pending,
     (repo) =>
       Effect.gen(function* () {
         const local = yield* store.getRepo(space, repo.did);
-        if (Option.isSome(local) && local.value.rev >= repo.repoRev) return { repo, ok: true as const, event: Option.none<SyncEvent>() };
+        if (Option.isSome(local) && local.value.rev >= repo.repoRev)
+          return { repo, ok: true as const, event: Option.none<SyncEvent>() };
         const event = yield* syncRepo(space, repo);
         return { repo, ok: true as const, event };
       }).pipe(
@@ -2733,21 +3679,30 @@ export const runSpacePass = Effect.fn("runSpacePass")(function* (space: string, 
         Effect.catchTag(["RepoSyncError", "SinkError"], (error) =>
           Effect.logWarning("repo sync failed", error.message).pipe(
             Effect.annotateLogs({ space, did: repo.did }),
-            Effect.as({ repo, ok: false as const, event: Option.none<SyncEvent>(), error: error.message }),
+            Effect.as({
+              repo,
+              ok: false as const,
+              event: Option.none<SyncEvent>(),
+              error: error.message,
+            }),
           ),
         ),
       ),
     { concurrency: config.repoConcurrency },
   );
 
-  const events: SyncEvent[] = results.flatMap((r) => (Option.isSome(r.event) ? [r.event.value] : []));
+  const events: SyncEvent[] = results.flatMap((r) =>
+    Option.isSome(r.event) ? [r.event.value] : [],
+  );
   const firstFailure = results.findIndex((r) => !r.ok);
 
   if (full) {
     for (const did of yield* store.listRepoDids(space)) {
       if (listed.has(did)) continue;
       yield* Effect.uninterruptible(
-        sink.apply({ _tag: "RepoRemoved", space, did }).pipe(Effect.andThen(store.removeRepo(space, did))),
+        sink
+          .apply({ _tag: "RepoRemoved", space, did })
+          .pipe(Effect.andThen(store.removeRepo(space, did))),
       );
       events.push({ _tag: "RepoRemoved", space, did });
     }
@@ -2755,12 +3710,17 @@ export const runSpacePass = Effect.fn("runSpacePass")(function* (space: string, 
 
   // Never checkpoint past a failed repo: resume from the last entry before it.
   const checkpoint =
-    firstFailure === -1 ? (cursor ?? state.spaceRev) : firstFailure === 0 ? state.spaceRev : pending[firstFailure - 1].spaceRev;
+    firstFailure === -1
+      ? (cursor ?? state.spaceRev)
+      : firstFailure === 0
+        ? state.spaceRev
+        : pending[firstFailure - 1].spaceRev;
   const failed = firstFailure !== -1;
   const failures = failed ? state.failures + 1 : 0;
   const lastFullPassAt = full ? now : state.lastFullPassAt;
   const candidates = [(lastFullPassAt ?? now) + fullIntervalMs];
-  if (state.registrationExpiresAt !== undefined) candidates.push(state.registrationExpiresAt - renewLeadMs);
+  if (state.registrationExpiresAt !== undefined)
+    candidates.push(state.registrationExpiresAt - renewLeadMs);
   if (failed) candidates.push(now + backoffMillis(config, failures));
   const failedResult = failed ? results[firstFailure] : undefined;
 
@@ -2769,7 +3729,10 @@ export const runSpacePass = Effect.fn("runSpacePass")(function* (space: string, 
     spaceRev: checkpoint,
     lastFullPassAt,
     failures,
-    lastError: failedResult && "error" in failedResult ? `${failedResult.repo.did}: ${failedResult.error}` : undefined,
+    lastError:
+      failedResult && "error" in failedResult
+        ? `${failedResult.repo.did}: ${failedResult.error}`
+        : undefined,
     nextDueAt: Math.min(...candidates),
   });
   return events as ReadonlyArray<SyncEvent>;
@@ -2780,7 +3743,9 @@ export const recordPassFailure = (space: string, error: unknown) =>
   Effect.gen(function* () {
     const store = yield* SyncStore;
     const config = yield* SpaceSyncConfig;
-    yield* Effect.logWarning("space pass failed", errorMessage(error)).pipe(Effect.annotateLogs({ space }));
+    yield* Effect.logWarning("space pass failed", errorMessage(error)).pipe(
+      Effect.annotateLogs({ space }),
+    );
     const current = yield* store.getSpace(space);
     if (Option.isNone(current)) return;
     const now = yield* Clock.currentTimeMillis;
@@ -2791,7 +3756,11 @@ export const recordPassFailure = (space: string, error: unknown) =>
       lastError: errorMessage(error),
       nextDueAt: now + backoffMillis(config, failures),
     });
-  }).pipe(Effect.catch((e) => Effect.logError("could not record pass failure", errorMessage(e))));
+  }).pipe(
+    Effect.catch((e) =>
+      Effect.logError("could not record pass failure", errorMessage(e)),
+    ),
+  );
 ```
 
 - [ ] **Step 4: Run the test**
@@ -2813,11 +3782,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 9: SpaceSyncer (on-demand fibers, scheduler, events)
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/SpaceSyncer.ts`
 - Modify: `typescript/internal/src/spaceSync/test/harness.ts` (add `runWithSyncer`)
 - Test: `typescript/internal/src/spaceSync/SpaceSyncer.test.ts`
 
 **Interfaces:**
+
 - Consumes: `runSpacePass`, `recordPassFailure`, `PassKind`, all services.
 - Produces: `class SpaceSyncer` with:
   - `watch(space) → Effect<void, InvalidSpaceRefError | StoreError>`
@@ -2843,7 +3814,12 @@ export const runWithSyncer = <A, E>(
   Effect.promise(() => makeHarness(overrides)).pipe(
     Effect.flatMap((h) =>
       body(h).pipe(
-        Effect.provide(SpaceSyncer.layer.pipe(Layer.provideMerge(h.layer), Layer.provide(testConfig(overrides)))),
+        Effect.provide(
+          SpaceSyncer.layer.pipe(
+            Layer.provideMerge(h.layer),
+            Layer.provide(testConfig(overrides)),
+          ),
+        ),
         Effect.provide(testConfig(overrides)),
       ),
     ),
@@ -2862,7 +3838,10 @@ import { SyncStore } from "./SyncStore";
 import { runWithSyncer } from "./test/harness";
 import { NotifyWriteInput, lexJson } from "./wire";
 
-const decodeNotify = (body: unknown) => Schema.decodeUnknownEffect(NotifyWriteInput)(lexJson(body)).pipe(Effect.orDie);
+const decodeNotify = (body: unknown) =>
+  Schema.decodeUnknownEffect(NotifyWriteInput)(lexJson(body)).pipe(
+    Effect.orDie,
+  );
 
 describe("SpaceSyncer", () => {
   it.live("watch performs an initial full sync and then goes idle", () =>
@@ -2870,38 +3849,52 @@ describe("SpaceSyncer", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         const syncer = yield* SpaceSyncer;
         yield* syncer.watch(space.ref);
         yield* syncer.awaitIdle(space.ref);
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
+        expect(sink.view(space.ref, alice.did)).toEqual(
+          space.expectedView(alice.did),
+        );
         expect(yield* syncer.activeSpaces).toBe(0);
       }),
     ),
   );
 
-  it.live("notifyWrite triggers an incremental catch-up; stale notifications are dropped", () =>
-    runWithSyncer(({ net, sink }) =>
-      Effect.gen(function* () {
-        const alice = yield* Effect.promise(() => net.createAccount("alice"));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        const syncer = yield* SpaceSyncer;
-        yield* syncer.watch(space.ref);
-        yield* syncer.awaitIdle(space.ref);
-        const stale = yield* decodeNotify(space.notifyWriteBody(alice.did));
-        const listsBefore = space.listReposCalls;
-        yield* syncer.notifyWrite(stale);
-        yield* syncer.awaitIdle(space.ref);
-        expect(space.listReposCalls).toBe(listsBefore);
+  it.live(
+    "notifyWrite triggers an incremental catch-up; stale notifications are dropped",
+    () =>
+      runWithSyncer(({ net, sink }) =>
+        Effect.gen(function* () {
+          const alice = yield* Effect.promise(() => net.createAccount("alice"));
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          const syncer = yield* SpaceSyncer;
+          yield* syncer.watch(space.ref);
+          yield* syncer.awaitIdle(space.ref);
+          const stale = yield* decodeNotify(space.notifyWriteBody(alice.did));
+          const listsBefore = space.listReposCalls;
+          yield* syncer.notifyWrite(stale);
+          yield* syncer.awaitIdle(space.ref);
+          expect(space.listReposCalls).toBe(listsBefore);
 
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "2", { text: "b" }));
-        yield* syncer.notifyWrite(yield* decodeNotify(space.notifyWriteBody(alice.did)));
-        yield* syncer.awaitIdle(space.ref);
-        expect(sink.batches.at(-1)?._tag).toBe("Ops");
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
-      }),
-    ),
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "2", { text: "b" }),
+          );
+          yield* syncer.notifyWrite(
+            yield* decodeNotify(space.notifyWriteBody(alice.did)),
+          );
+          yield* syncer.awaitIdle(space.ref);
+          expect(sink.batches.at(-1)?._tag).toBe("Ops");
+          expect(sink.view(space.ref, alice.did)).toEqual(
+            space.expectedView(alice.did),
+          );
+        }),
+      ),
   );
 
   it.live("coalesces a burst of notifications into one extra pass", () =>
@@ -2909,54 +3902,80 @@ describe("SpaceSyncer", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "0", { text: "0" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "0", { text: "0" }),
+        );
         const syncer = yield* SpaceSyncer;
         yield* syncer.watch(space.ref);
         yield* syncer.awaitIdle(space.ref);
         sink.applyDelayMs = 50;
         const listsBefore = space.listReposCalls;
         for (let i = 1; i <= 50; i++) {
-          yield* Effect.promise(() => space.write(alice, "com.example.post", String(i), { text: String(i) }));
-          yield* syncer.notifyWrite(yield* decodeNotify(space.notifyWriteBody(alice.did)));
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", String(i), {
+              text: String(i),
+            }),
+          );
+          yield* syncer.notifyWrite(
+            yield* decodeNotify(space.notifyWriteBody(alice.did)),
+          );
         }
         yield* syncer.awaitIdle(space.ref);
         // One pass for the first notification, at most one more for everything queued behind it.
         expect(space.listReposCalls - listsBefore).toBeLessThanOrEqual(2 * 2);
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
+        expect(sink.view(space.ref, alice.did)).toEqual(
+          space.expectedView(alice.did),
+        );
       }),
     ),
   );
 
-  it.live("notifySpaceDeleted drops the space from the sink and the store", () =>
-    runWithSyncer(({ net, sink }) =>
-      Effect.gen(function* () {
-        const alice = yield* Effect.promise(() => net.createAccount("alice"));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        const syncer = yield* SpaceSyncer;
-        yield* syncer.watch(space.ref);
-        yield* syncer.awaitIdle(space.ref);
-        yield* syncer.notifySpaceDeleted(space.ref);
-        expect(sink.batches.at(-1)?._tag).toBe("SpaceDeleted");
-        expect(Option.isNone(yield* Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)))).toBe(true);
-      }),
-    ),
+  it.live(
+    "notifySpaceDeleted drops the space from the sink and the store",
+    () =>
+      runWithSyncer(({ net, sink }) =>
+        Effect.gen(function* () {
+          const alice = yield* Effect.promise(() => net.createAccount("alice"));
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          const syncer = yield* SpaceSyncer;
+          yield* syncer.watch(space.ref);
+          yield* syncer.awaitIdle(space.ref);
+          yield* syncer.notifySpaceDeleted(space.ref);
+          expect(sink.batches.at(-1)?._tag).toBe("SpaceDeleted");
+          expect(
+            Option.isNone(
+              yield* Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)),
+            ),
+          ).toBe(true);
+        }),
+      ),
   );
 
-  it.live("a SpaceDeleted credential error during a pass deletes the space", () =>
-    runWithSyncer(({ net, sink }) =>
-      Effect.gen(function* () {
-        const alice = yield* Effect.promise(() => net.createAccount("alice"));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        space.deleted = true;
-        const syncer = yield* SpaceSyncer;
-        yield* syncer.watch(space.ref);
-        yield* syncer.awaitIdle(space.ref);
-        expect(sink.batches.map((b) => b._tag)).toEqual(["SpaceDeleted"]);
-        expect(Option.isNone(yield* Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)))).toBe(true);
-      }),
-    ),
+  it.live(
+    "a SpaceDeleted credential error during a pass deletes the space",
+    () =>
+      runWithSyncer(({ net, sink }) =>
+        Effect.gen(function* () {
+          const alice = yield* Effect.promise(() => net.createAccount("alice"));
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          space.deleted = true;
+          const syncer = yield* SpaceSyncer;
+          yield* syncer.watch(space.ref);
+          yield* syncer.awaitIdle(space.ref);
+          expect(sink.batches.map((b) => b._tag)).toEqual(["SpaceDeleted"]);
+          expect(
+            Option.isNone(
+              yield* Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)),
+            ),
+          ).toBe(true);
+        }),
+      ),
   );
 
   it.live("a failed pass backs off and the scheduler retries it", () =>
@@ -2964,17 +3983,23 @@ describe("SpaceSyncer", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         space.deniedUsers.add(alice.did);
         const syncer = yield* SpaceSyncer;
         yield* syncer.watch(space.ref);
         yield* syncer.awaitIdle(space.ref);
-        const failed = Option.getOrThrow(yield* Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)));
+        const failed = Option.getOrThrow(
+          yield* Effect.flatMap(SyncStore, (s) => s.getSpace(space.ref)),
+        );
         expect(failed.failures).toBe(1);
         space.deniedUsers.clear();
         yield* Effect.sleep("400 millis");
         yield* syncer.awaitIdle(space.ref);
-        expect(sink.view(space.ref, alice.did)).toEqual(space.expectedView(alice.did));
+        expect(sink.view(space.ref, alice.did)).toEqual(
+          space.expectedView(alice.did),
+        );
       }),
     ),
   );
@@ -2988,39 +4013,51 @@ describe("SpaceSyncer", () => {
           const spaces = [];
           for (let i = 0; i < 20; i++) {
             const space = net.createSpace(alice, `s${i}`);
-            yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+            yield* Effect.promise(() =>
+              space.write(alice, "com.example.post", "1", { text: "a" }),
+            );
             spaces.push(space);
           }
           const syncer = yield* SpaceSyncer;
-          yield* Effect.forEach(spaces, (s) => syncer.watch(s.ref), { discard: true });
-          yield* Effect.forEach(spaces, (s) => syncer.awaitIdle(s.ref), { discard: true });
+          yield* Effect.forEach(spaces, (s) => syncer.watch(s.ref), {
+            discard: true,
+          });
+          yield* Effect.forEach(spaces, (s) => syncer.awaitIdle(s.ref), {
+            discard: true,
+          });
           expect(sink.maxConcurrentSpaces).toBeLessThanOrEqual(3);
-          expect(sink.batches.filter((b) => b._tag === "Reset")).toHaveLength(20);
+          expect(sink.batches.filter((b) => b._tag === "Reset")).toHaveLength(
+            20,
+          );
           expect(yield* syncer.activeSpaces).toBe(0);
         }),
       { maxActiveSpaces: 3 },
     ),
   );
 
-  it.live("unwatch interrupts an in-flight sink apply and leaves no state", () =>
-    runWithSyncer(({ net, sink }) =>
-      Effect.gen(function* () {
-        const alice = yield* Effect.promise(() => net.createAccount("alice"));
-        const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
-        sink.applyDelayMs = 500;
-        const syncer = yield* SpaceSyncer;
-        yield* syncer.watch(space.ref);
-        yield* Effect.sleep("150 millis");
-        yield* syncer.unwatch(space.ref);
-        expect(sink.interrupted).toBe(1);
-        expect(sink.batches).toHaveLength(0);
-        const store = yield* SyncStore;
-        expect(Option.isNone(yield* store.getSpace(space.ref))).toBe(true);
-        expect(yield* store.listRepoDids(space.ref)).toEqual([]);
-        expect(yield* syncer.activeSpaces).toBe(0);
-      }),
-    ),
+  it.live(
+    "unwatch interrupts an in-flight sink apply and leaves no state",
+    () =>
+      runWithSyncer(({ net, sink }) =>
+        Effect.gen(function* () {
+          const alice = yield* Effect.promise(() => net.createAccount("alice"));
+          const space = net.createSpace(alice);
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
+          sink.applyDelayMs = 500;
+          const syncer = yield* SpaceSyncer;
+          yield* syncer.watch(space.ref);
+          yield* Effect.sleep("150 millis");
+          yield* syncer.unwatch(space.ref);
+          expect(sink.interrupted).toBe(1);
+          expect(sink.batches).toHaveLength(0);
+          const store = yield* SyncStore;
+          expect(Option.isNone(yield* store.getSpace(space.ref))).toBe(true);
+          expect(yield* store.listRepoDids(space.ref)).toEqual([]);
+          expect(yield* syncer.activeSpaces).toBe(0);
+        }),
+      ),
   );
 
   it.live("publishes committed batches on the events stream", () =>
@@ -3028,13 +4065,24 @@ describe("SpaceSyncer", () => {
       Effect.gen(function* () {
         const alice = yield* Effect.promise(() => net.createAccount("alice"));
         const space = net.createSpace(alice);
-        yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+        yield* Effect.promise(() =>
+          space.write(alice, "com.example.post", "1", { text: "a" }),
+        );
         const syncer = yield* SpaceSyncer;
-        const collector = yield* syncer.events.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped);
+        const collector = yield* syncer.events.pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
         yield* Effect.sleep("20 millis");
         yield* syncer.watch(space.ref);
         const events = yield* Fiber.join(collector);
-        expect(events[0]).toEqual({ _tag: "Reset", space: space.ref, did: alice.did, rev: space.repoRevOf(alice.did) });
+        expect(events[0]).toEqual({
+          _tag: "Reset",
+          space: space.ref,
+          did: alice.did,
+          rev: space.repoRevOf(alice.did),
+        });
       }),
     ).pipe(Effect.scoped),
   );
@@ -3046,7 +4094,9 @@ describe("SpaceSyncer", () => {
           const alice = yield* Effect.promise(() => net.createAccount("alice"));
           const space = net.createSpace(alice);
           space.registrationLifetimeMs = 150;
-          yield* Effect.promise(() => space.write(alice, "com.example.post", "1", { text: "a" }));
+          yield* Effect.promise(() =>
+            space.write(alice, "com.example.post", "1", { text: "a" }),
+          );
           const syncer = yield* SpaceSyncer;
           yield* syncer.watch(space.ref);
           yield* Effect.sleep("500 millis");
@@ -3068,7 +4118,19 @@ Expected: FAIL. Cannot resolve `./SpaceSyncer`.
 - [ ] **Step 4: Write `SpaceSyncer.ts`**
 
 ```ts
-import { Clock, Context, Duration, Effect, FiberMap, Layer, Option, PubSub, Schedule, Semaphore, Stream } from "effect";
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  FiberMap,
+  Layer,
+  Option,
+  PubSub,
+  Schedule,
+  Semaphore,
+  Stream,
+} from "effect";
 import { SpaceSyncConfig } from "./config";
 import type { Credentials } from "./Credentials";
 import type { InvalidSpaceRefError, SinkError, StoreError } from "./errors";
@@ -3080,16 +4142,30 @@ import { SyncStore } from "./SyncStore";
 import type { SyncEvent } from "./types";
 import { type NotifyWriteInput, parseSpaceRef } from "./wire";
 
-const STRENGTH: Record<PassKind, number> = { CatchUp: 0, Maintenance: 1, Full: 2 };
+const STRENGTH: Record<PassKind, number> = {
+  CatchUp: 0,
+  Maintenance: 1,
+  Full: 2,
+};
 
 export class SpaceSyncer extends Context.Service<
   SpaceSyncer,
   {
-    readonly watch: (space: string) => Effect.Effect<void, InvalidSpaceRefError | StoreError>;
+    readonly watch: (
+      space: string,
+    ) => Effect.Effect<void, InvalidSpaceRefError | StoreError>;
     readonly unwatch: (space: string) => Effect.Effect<void, StoreError>;
-    readonly notifyWrite: (input: NotifyWriteInput) => Effect.Effect<void, StoreError>;
-    readonly notifySpaceDeleted: (space: string) => Effect.Effect<void, StoreError | SinkError>;
-    readonly getBlob: (space: string, did: string, cid: string) => Effect.Effect<Uint8Array, SpaceCallError>;
+    readonly notifyWrite: (
+      input: NotifyWriteInput,
+    ) => Effect.Effect<void, StoreError>;
+    readonly notifySpaceDeleted: (
+      space: string,
+    ) => Effect.Effect<void, StoreError | SinkError>;
+    readonly getBlob: (
+      space: string,
+      did: string,
+      cid: string,
+    ) => Effect.Effect<Uint8Array, SpaceCallError>;
     /** Committed batches (Reset carries no records), for fan-out such as SSE. */
     readonly events: Stream.Stream<SyncEvent>;
     readonly activeSpaces: Effect.Effect<number>;
@@ -3103,7 +4179,9 @@ export class SpaceSyncer extends Context.Service<
       const store = yield* SyncStore;
       const sink = yield* SyncSink;
       const client = yield* SpaceClient;
-      const services = yield* Effect.context<SpaceClient | Identity | Credentials | SyncStore | SyncSink>();
+      const services = yield* Effect.context<
+        SpaceClient | Identity | Credentials | SyncStore | SyncSink
+      >();
       const permits = yield* Semaphore.make(config.maxActiveSpaces);
       const fibers = yield* FiberMap.make<string>();
       const events = yield* PubSub.unbounded<SyncEvent>();
@@ -3141,7 +4219,9 @@ export class SpaceSyncer extends Context.Service<
             yield* runSpacePass(space, kind).pipe(
               Effect.flatMap((evts) => PubSub.publishAll(events, evts)),
               Effect.catchTag("CredentialError", (error) =>
-                error.reason === "SpaceDeleted" ? deleteSpaceData(space) : recordPassFailure(space, error),
+                error.reason === "SpaceDeleted"
+                  ? deleteSpaceData(space)
+                  : recordPassFailure(space, error),
               ),
               Effect.catch((error) => recordPassFailure(space, error)),
               Effect.provideContext(services),
@@ -3150,20 +4230,29 @@ export class SpaceSyncer extends Context.Service<
           }
         }).pipe(
           permits.withPermits(1),
-          Effect.ensuring(Effect.sync(() => void (running.get(space) === token && running.delete(space)))),
+          Effect.ensuring(
+            Effect.sync(
+              () =>
+                void (running.get(space) === token && running.delete(space)),
+            ),
+          ),
         );
 
       const enqueue = (space: string, kind: PassKind) =>
         Effect.gen(function* () {
           const token = yield* Effect.sync(() => {
             const prev = pending.get(space);
-            if (prev === undefined || STRENGTH[kind] > STRENGTH[prev]) pending.set(space, kind);
+            if (prev === undefined || STRENGTH[kind] > STRENGTH[prev])
+              pending.set(space, kind);
             if (running.has(space)) return undefined;
             const t = ++nextToken;
             running.set(space, t);
             return t;
           });
-          if (token !== undefined) yield* FiberMap.run(fibers, space, { onlyIfMissing: false })(drain(space, token));
+          if (token !== undefined)
+            yield* FiberMap.run(fibers, space, { onlyIfMissing: false })(
+              drain(space, token),
+            );
         });
 
       const stop = (space: string) =>
@@ -3182,18 +4271,38 @@ export class SpaceSyncer extends Context.Service<
         const fullIntervalMs = Duration.toMillis(config.fullPassInterval);
         for (const state of due) {
           if (running.has(state.space)) continue;
-          yield* store.putSpace({ ...state, nextDueAt: now + Duration.toMillis(config.backoffCap) });
-          yield* enqueue(state.space, (state.lastFullPassAt ?? 0) + fullIntervalMs <= now ? "Full" : "Maintenance");
+          yield* store.putSpace({
+            ...state,
+            nextDueAt: now + Duration.toMillis(config.backoffCap),
+          });
+          yield* enqueue(
+            state.space,
+            (state.lastFullPassAt ?? 0) + fullIntervalMs <= now
+              ? "Full"
+              : "Maintenance",
+          );
         }
-      }).pipe(Effect.catch((error) => Effect.logWarning("scheduler tick failed", error)));
-      yield* tick.pipe(Effect.repeat(Schedule.spaced(config.schedulerInterval)), Effect.forkScoped);
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("scheduler tick failed", error),
+        ),
+      );
+      yield* tick.pipe(
+        Effect.repeat(Schedule.spaced(config.schedulerInterval)),
+        Effect.forkScoped,
+      );
 
       return SpaceSyncer.of({
         watch: Effect.fn("SpaceSyncer.watch")(function* (space: string) {
           const { authority } = yield* parseSpaceRef(space);
           if (Option.isNone(yield* store.getSpace(space))) {
             const now = yield* Clock.currentTimeMillis;
-            yield* store.putSpace({ space, authority, nextDueAt: now + Duration.toMillis(config.backoffCap), failures: 0 });
+            yield* store.putSpace({
+              space,
+              authority,
+              nextDueAt: now + Duration.toMillis(config.backoffCap),
+              failures: 0,
+            });
           }
           yield* enqueue(space, "Full");
         }),
@@ -3201,24 +4310,36 @@ export class SpaceSyncer extends Context.Service<
           yield* stop(space);
           yield* store.removeSpace(space);
         }),
-        notifyWrite: Effect.fn("SpaceSyncer.notifyWrite")(function* (input: NotifyWriteInput) {
+        notifyWrite: Effect.fn("SpaceSyncer.notifyWrite")(function* (
+          input: NotifyWriteInput,
+        ) {
           const state = yield* store.getSpace(input.space);
           if (Option.isNone(state)) return;
           // Never trusted as a checkpoint: it only decides whether a catch-up pass is worth running.
-          if (input.spaceRev && state.value.spaceRev && input.spaceRev <= state.value.spaceRev) return;
+          if (
+            input.spaceRev &&
+            state.value.spaceRev &&
+            input.spaceRev <= state.value.spaceRev
+          )
+            return;
           yield* enqueue(input.space, "CatchUp");
         }),
-        notifySpaceDeleted: Effect.fn("SpaceSyncer.notifySpaceDeleted")(function* (space: string) {
-          if (Option.isNone(yield* store.getSpace(space))) return;
-          yield* stop(space);
-          yield* deleteSpaceData(space);
-        }),
+        notifySpaceDeleted: Effect.fn("SpaceSyncer.notifySpaceDeleted")(
+          function* (space: string) {
+            if (Option.isNone(yield* store.getSpace(space))) return;
+            yield* stop(space);
+            yield* deleteSpaceData(space);
+          },
+        ),
         getBlob: (space, did, cid) => client.getBlob(space, did, cid),
         events: Stream.fromPubSub(events),
         activeSpaces: FiberMap.size(fibers),
         awaitIdle: (space) =>
           Effect.sync(() => running.has(space) || pending.has(space)).pipe(
-            Effect.repeat({ schedule: Schedule.spaced("5 millis"), while: (busy: boolean) => busy }),
+            Effect.repeat({
+              schedule: Schedule.spaced("5 millis"),
+              while: (busy: boolean) => busy,
+            }),
             Effect.asVoid,
           ),
       });
@@ -3246,10 +4367,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 10: Notification ingress verification
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/notification.ts`
 - Test: `typescript/internal/src/spaceSync/notification.test.ts`
 
 **Interfaces:**
+
 - Consumes: `Identity`, `parseSpaceRef`, `NotificationAuthError`.
 - Produces: `type NotificationLxm = "com.atproto.space.notifyWrite" | "com.atproto.space.notifySpaceDeleted"`, `verifyNotification(authorization: string | undefined, opts: { lxm; space; serviceDid }) → Effect<void, NotificationAuthError, Identity>`.
 
@@ -3267,26 +4390,59 @@ import { SERVICE_DID, runWithHarness } from "./test/harness";
 const LXM = "com.atproto.space.notifyWrite" as const;
 
 describe("verifyNotification", () => {
-  it.live("accepts service auth from the space authority and rejects everything else", () =>
-    runWithHarness(({ net }) =>
-      Effect.gen(function* () {
-        const [alice, mallory] = yield* Effect.promise(() => Promise.all([net.createAccount("alice"), net.createAccount("mallory")]));
-        const space = net.createSpace(alice);
-        const opts = { lxm: LXM, space: space.ref, serviceDid: SERVICE_DID };
-        const check = (token: string | undefined) => Effect.exit(verifyNotification(token && `Bearer ${token}`, opts));
-        const auth = (issuer = alice, extra: Partial<Parameters<typeof net.serviceAuth>[1]> = {}) =>
-          Effect.promise(() => net.serviceAuth(issuer, { aud: SERVICE_DID, lxm: LXM, ...extra }));
-        const otherKey = yield* Effect.promise(() => Secp256k1Keypair.create());
+  it.live(
+    "accepts service auth from the space authority and rejects everything else",
+    () =>
+      runWithHarness(({ net }) =>
+        Effect.gen(function* () {
+          const [alice, mallory] = yield* Effect.promise(() =>
+            Promise.all([
+              net.createAccount("alice"),
+              net.createAccount("mallory"),
+            ]),
+          );
+          const space = net.createSpace(alice);
+          const opts = { lxm: LXM, space: space.ref, serviceDid: SERVICE_DID };
+          const check = (token: string | undefined) =>
+            Effect.exit(verifyNotification(token && `Bearer ${token}`, opts));
+          const auth = (
+            issuer = alice,
+            extra: Partial<Parameters<typeof net.serviceAuth>[1]> = {},
+          ) =>
+            Effect.promise(() =>
+              net.serviceAuth(issuer, { aud: SERVICE_DID, lxm: LXM, ...extra }),
+            );
+          const otherKey = yield* Effect.promise(() =>
+            Secp256k1Keypair.create(),
+          );
 
-        expect(Exit.isSuccess(yield* check(yield* auth()))).toBe(true);
-        expect(Exit.isFailure(yield* check(undefined))).toBe(true);
-        expect(Exit.isFailure(yield* check(yield* auth(mallory)))).toBe(true);
-        expect(Exit.isFailure(yield* check(yield* auth(alice, { aud: "did:web:other.test" })))).toBe(true);
-        expect(Exit.isFailure(yield* check(yield* auth(alice, { lxm: "com.atproto.space.notifySpaceDeleted" })))).toBe(true);
-        expect(Exit.isFailure(yield* check(yield* auth(alice, { expSec: -10 })))).toBe(true);
-        expect(Exit.isFailure(yield* check(yield* auth(alice, { signer: otherKey })))).toBe(true);
-      }),
-    ),
+          expect(Exit.isSuccess(yield* check(yield* auth()))).toBe(true);
+          expect(Exit.isFailure(yield* check(undefined))).toBe(true);
+          expect(Exit.isFailure(yield* check(yield* auth(mallory)))).toBe(true);
+          expect(
+            Exit.isFailure(
+              yield* check(yield* auth(alice, { aud: "did:web:other.test" })),
+            ),
+          ).toBe(true);
+          expect(
+            Exit.isFailure(
+              yield* check(
+                yield* auth(alice, {
+                  lxm: "com.atproto.space.notifySpaceDeleted",
+                }),
+              ),
+            ),
+          ).toBe(true);
+          expect(
+            Exit.isFailure(yield* check(yield* auth(alice, { expSec: -10 }))),
+          ).toBe(true);
+          expect(
+            Exit.isFailure(
+              yield* check(yield* auth(alice, { signer: otherKey })),
+            ),
+          ).toBe(true);
+        }),
+      ),
   );
 });
 ```
@@ -3306,7 +4462,8 @@ import { NotificationAuthError } from "./errors";
 import { Identity } from "./Identity";
 import { parseSpaceRef } from "./wire";
 
-export type NotificationLxm = "com.atproto.space.notifyWrite" | "com.atproto.space.notifySpaceDeleted";
+export type NotificationLxm =
+  "com.atproto.space.notifyWrite" | "com.atproto.space.notifySpaceDeleted";
 
 const ServiceAuthPayload = Schema.Struct({
   iss: Schema.String,
@@ -3317,7 +4474,10 @@ const ServiceAuthPayload = Schema.Struct({
 
 const decodePart = (part: string) =>
   Effect.try({
-    try: () => JSON.parse(new TextDecoder().decode(fromBase64(part, "base64url"))) as unknown,
+    try: () =>
+      JSON.parse(
+        new TextDecoder().decode(fromBase64(part, "base64url")),
+      ) as unknown,
     catch: () => new NotificationAuthError({ message: "malformed jwt" }),
   });
 
@@ -3328,7 +4488,11 @@ const decodePart = (part: string) =>
  */
 export const verifyNotification = Effect.fn("verifyNotification")(function* (
   authorization: string | undefined,
-  opts: { readonly lxm: NotificationLxm; readonly space: string; readonly serviceDid: string },
+  opts: {
+    readonly lxm: NotificationLxm;
+    readonly space: string;
+    readonly serviceDid: string;
+  },
 ) {
   const fail = (message: string) => new NotificationAuthError({ message });
   const token = authorization?.match(/^Bearer (.+)$/)?.[1];
@@ -3341,16 +4505,25 @@ export const verifyNotification = Effect.fn("verifyNotification")(function* (
     Effect.flatMap(Schema.decodeUnknownEffect(ServiceAuthPayload)),
     Effect.mapError(() => fail("malformed jwt payload")),
   );
-  const { authority } = yield* parseSpaceRef(opts.space).pipe(Effect.mapError(() => fail("invalid space")));
-  if (payload.iss.split("#")[0] !== authority) return yield* fail("issuer is not the space authority");
+  const { authority } = yield* parseSpaceRef(opts.space).pipe(
+    Effect.mapError(() => fail("invalid space")),
+  );
+  if (payload.iss.split("#")[0] !== authority)
+    return yield* fail("issuer is not the space authority");
   if (payload.aud !== opts.serviceDid) return yield* fail("wrong audience");
   if (payload.lxm !== opts.lxm) return yield* fail("wrong lxm");
   const now = yield* Clock.currentTimeMillis;
   if (payload.exp * 1000 <= now) return yield* fail("token expired");
   const identity = yield* Identity;
-  const { signingKey } = yield* identity.resolve(authority).pipe(Effect.mapError((e) => fail(e.message)));
+  const { signingKey } = yield* identity
+    .resolve(authority)
+    .pipe(Effect.mapError((e) => fail(e.message)));
   const valid = yield* Effect.promise(() =>
-    verifySignature(signingKey, new TextEncoder().encode(`${head}.${body}`), fromBase64(sig, "base64url")).catch(() => false),
+    verifySignature(
+      signingKey,
+      new TextEncoder().encode(`${head}.${body}`),
+      fromBase64(sig, "base64url"),
+    ).catch(() => false),
   );
   if (!valid) return yield* fail("bad signature");
 });
@@ -3375,11 +4548,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ### Task 11: Promise facade and public exports
 
 **Files:**
+
 - Create: `typescript/internal/src/spaceSync/promise.ts`
 - Modify: `typescript/internal/src/spaceSync/index.ts`
 - Test: `typescript/internal/src/spaceSync/promise.test.ts`
 
 **Interfaces:**
+
 - Consumes: everything above.
 - Produces:
   - `interface PromiseSyncStore` (the `SyncStore` methods with `Promise` results; `Option` becomes `| undefined`)
@@ -3396,7 +4571,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 import type { VerifiedRecord } from "@atproto/space";
 import { describe, expect, it } from "vitest";
 import { server } from "../test/msw";
-import { type PromiseRepoBatch, type PromiseSyncStore, createSpaceSyncer } from "./promise";
+import {
+  type PromiseRepoBatch,
+  type PromiseSyncStore,
+  createSpaceSyncer,
+} from "./promise";
 import { FakeNetwork, PLC_URL } from "./test/fakeNetwork";
 import { SERVICE_DID } from "./test/harness";
 import type { RepoState, SpaceState } from "./types";
@@ -3409,11 +4588,14 @@ const memoryStore = (): PromiseSyncStore => {
     putSpace: async (st) => void spaces.set(st.space, st),
     removeSpace: async (s) => {
       spaces.delete(s);
-      for (const k of [...repos.keys()]) if (k.startsWith(`${s}|`)) repos.delete(k);
+      for (const k of [...repos.keys()])
+        if (k.startsWith(`${s}|`)) repos.delete(k);
     },
-    dueSpaces: async (now, limit) => [...spaces.values()].filter((s) => s.nextDueAt <= now).slice(0, limit),
+    dueSpaces: async (now, limit) =>
+      [...spaces.values()].filter((s) => s.nextDueAt <= now).slice(0, limit),
     getRepo: async (s, d) => repos.get(`${s}|${d}`),
-    listRepoDids: async (s) => [...repos.values()].filter((r) => r.space === s).map((r) => r.did),
+    listRepoDids: async (s) =>
+      [...repos.values()].filter((r) => r.space === s).map((r) => r.did),
     putRepo: async (r) => void repos.set(`${r.space}|${r.did}`, r),
     removeRepo: async (s, d) => void repos.delete(`${s}|${d}`),
   };
@@ -3453,7 +4635,9 @@ describe("createSpaceSyncer", () => {
       await space.write(alice, "com.example.post", "2", { text: "b" });
       const lxm = "com.atproto.space.notifyWrite";
       const goodAuth = `Bearer ${await net.serviceAuth(alice, { aud: SERVICE_DID, lxm })}`;
-      await expect(syncer.notifyWrite(space.notifyWriteBody(alice.did), "Bearer nope")).rejects.toThrow();
+      await expect(
+        syncer.notifyWrite(space.notifyWriteBody(alice.did), "Bearer nope"),
+      ).rejects.toThrow();
       await syncer.notifyWrite(space.notifyWriteBody(alice.did), goodAuth);
       await syncer.awaitIdle(space.ref);
       expect(applied.at(-1)).toEqual({ tag: "Ops" });
@@ -3499,7 +4683,9 @@ export interface PromiseSyncStore {
 
 export type PromiseRepoBatch =
   | Exclude<RepoBatch, { _tag: "Reset" }>
-  | (Omit<Extract<RepoBatch, { _tag: "Reset" }>, "records"> & { readonly records: AsyncIterable<VerifiedRecord> });
+  | (Omit<Extract<RepoBatch, { _tag: "Reset" }>, "records"> & {
+      readonly records: AsyncIterable<VerifiedRecord>;
+    });
 
 export interface PromiseSyncSink {
   /** Must drain Reset.records, be idempotent, and roll back if `signal` aborts. */
@@ -3520,15 +4706,24 @@ export interface CreateSpaceSyncerOptions extends Partial<SpaceSyncOptions> {
 
 const storeLayer = (store: PromiseSyncStore) => {
   const wrap = <A>(f: () => Promise<A>) =>
-    Effect.tryPromise({ try: f, catch: (cause) => new StoreError({ message: errorMessage(cause), cause }) });
+    Effect.tryPromise({
+      try: f,
+      catch: (cause) => new StoreError({ message: errorMessage(cause), cause }),
+    });
   return Layer.succeed(
     SyncStore,
     SyncStore.of({
-      getSpace: (space) => wrap(() => store.getSpace(space)).pipe(Effect.map(Option.fromNullishOr)),
+      getSpace: (space) =>
+        wrap(() => store.getSpace(space)).pipe(
+          Effect.map(Option.fromNullishOr),
+        ),
       putSpace: (state) => wrap(() => store.putSpace(state)),
       removeSpace: (space) => wrap(() => store.removeSpace(space)),
       dueSpaces: (now, limit) => wrap(() => store.dueSpaces(now, limit)),
-      getRepo: (space, did) => wrap(() => store.getRepo(space, did)).pipe(Effect.map(Option.fromNullishOr)),
+      getRepo: (space, did) =>
+        wrap(() => store.getRepo(space, did)).pipe(
+          Effect.map(Option.fromNullishOr),
+        ),
       listRepoDids: (space) => wrap(() => store.listRepoDids(space)),
       putRepo: (state) => wrap(() => store.putRepo(state)),
       removeRepo: (space, did) => wrap(() => store.removeRepo(space, did)),
@@ -3543,8 +4738,14 @@ const sinkLayer = (sink: PromiseSyncSink) =>
       apply: (batch) =>
         Effect.tryPromise({
           try: (signal) =>
-            sink.apply(batch._tag === "Reset" ? { ...batch, records: Stream.toAsyncIterable(batch.records) } : batch, signal),
-          catch: (cause) => new SinkError({ message: errorMessage(cause), cause }),
+            sink.apply(
+              batch._tag === "Reset"
+                ? { ...batch, records: Stream.toAsyncIterable(batch.records) }
+                : batch,
+              signal,
+            ),
+          catch: (cause) =>
+            new SinkError({ message: errorMessage(cause), cause }),
         }),
     }),
   );
@@ -3556,14 +4757,24 @@ const delegationLayer = (delegation: PromiseDelegationSource) =>
       issue: (space) =>
         Effect.tryPromise({
           try: () => delegation.issue(space),
-          catch: (e) => new CredentialError({ space, reason: "NoDelegation", message: errorMessage(e) }),
+          catch: (e) =>
+            new CredentialError({
+              space,
+              reason: "NoDelegation",
+              message: errorMessage(e),
+            }),
         }),
       ...(delegation.attestation
         ? {
             attestation: (space: string, aud: string) =>
               Effect.tryPromise({
                 try: () => delegation.attestation!(space, aud),
-                catch: (e) => new CredentialError({ space, reason: "NotAuthorized", message: errorMessage(e) }),
+                catch: (e) =>
+                  new CredentialError({
+                    space,
+                    reason: "NotAuthorized",
+                    message: errorMessage(e),
+                  }),
               }),
           }
         : {}),
@@ -3578,37 +4789,66 @@ export const createSpaceSyncer = (options: CreateSpaceSyncerOptions) => {
     Layer.provideMerge(SpaceClient.layer),
     Layer.provideMerge(Credentials.layer),
     Layer.provideMerge(Identity.layer),
-    Layer.provideMerge(Layer.mergeAll(storeLayer(store), sinkLayer(sink), delegationLayer(delegation))),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        storeLayer(store),
+        sinkLayer(sink),
+        delegationLayer(delegation),
+      ),
+    ),
     Layer.provideMerge(configLayer),
   );
   const runtime = ManagedRuntime.make(layer);
-  const run = <A, E>(effect: Effect.Effect<A, E, SpaceSyncer | Identity>) => runtime.runPromise(effect);
+  const run = <A, E>(effect: Effect.Effect<A, E, SpaceSyncer | Identity>) =>
+    runtime.runPromise(effect);
 
   return {
-    watch: (space: string) => run(Effect.flatMap(SpaceSyncer, (s) => s.watch(space))),
-    unwatch: (space: string) => run(Effect.flatMap(SpaceSyncer, (s) => s.unwatch(space))),
+    watch: (space: string) =>
+      run(Effect.flatMap(SpaceSyncer, (s) => s.watch(space))),
+    unwatch: (space: string) =>
+      run(Effect.flatMap(SpaceSyncer, (s) => s.unwatch(space))),
     /** Pass the raw JSON body and Authorization header of an inbound notifyWrite. */
     notifyWrite: (body: unknown, authorization: string | undefined) =>
       run(
         Effect.gen(function* () {
-          const input = yield* Schema.decodeUnknownEffect(NotifyWriteInput)(lexJson(body));
-          yield* verifyNotification(authorization, { lxm: "com.atproto.space.notifyWrite", space: input.space, serviceDid: options.serviceDid });
+          const input = yield* Schema.decodeUnknownEffect(NotifyWriteInput)(
+            lexJson(body),
+          );
+          yield* verifyNotification(authorization, {
+            lxm: "com.atproto.space.notifyWrite",
+            space: input.space,
+            serviceDid: options.serviceDid,
+          });
           yield* Effect.flatMap(SpaceSyncer, (s) => s.notifyWrite(input));
         }),
       ),
     notifySpaceDeleted: (body: unknown, authorization: string | undefined) =>
       run(
         Effect.gen(function* () {
-          const { space } = yield* Schema.decodeUnknownEffect(NotifySpaceDeletedInput)(body);
-          yield* verifyNotification(authorization, { lxm: "com.atproto.space.notifySpaceDeleted", space, serviceDid: options.serviceDid });
-          yield* Effect.flatMap(SpaceSyncer, (s) => s.notifySpaceDeleted(space));
+          const { space } = yield* Schema.decodeUnknownEffect(
+            NotifySpaceDeletedInput,
+          )(body);
+          yield* verifyNotification(authorization, {
+            lxm: "com.atproto.space.notifySpaceDeleted",
+            space,
+            serviceDid: options.serviceDid,
+          });
+          yield* Effect.flatMap(SpaceSyncer, (s) =>
+            s.notifySpaceDeleted(space),
+          );
         }),
       ),
-    getBlob: (space: string, did: string, cid: string) => run(Effect.flatMap(SpaceSyncer, (s) => s.getBlob(space, did, cid))),
-    awaitIdle: (space: string) => run(Effect.flatMap(SpaceSyncer, (s) => s.awaitIdle(space))),
+    getBlob: (space: string, did: string, cid: string) =>
+      run(Effect.flatMap(SpaceSyncer, (s) => s.getBlob(space, did, cid))),
+    awaitIdle: (space: string) =>
+      run(Effect.flatMap(SpaceSyncer, (s) => s.awaitIdle(space))),
     events: (): AsyncIterable<SyncEvent> => ({
       [Symbol.asyncIterator]: () =>
-        Stream.toAsyncIterable(Stream.unwrap(Effect.map(SpaceSyncer, (s) => s.events)).pipe(Stream.provide(runtime)))[Symbol.asyncIterator](),
+        Stream.toAsyncIterable(
+          Stream.unwrap(Effect.map(SpaceSyncer, (s) => s.events)).pipe(
+            Stream.provide(runtime),
+          ),
+        )[Symbol.asyncIterator](),
     }),
     dispose: () => runtime.dispose(),
   };
@@ -3623,7 +4863,11 @@ If `Stream.provide(runtime)` doesn't typecheck in v4, implement `events` as foll
 
 ```ts
 export * from "./config";
-export { Credentials, DelegationSource, type SpaceCredential } from "./Credentials";
+export {
+  Credentials,
+  DelegationSource,
+  type SpaceCredential,
+} from "./Credentials";
 export * from "./errors";
 export { Identity, type ResolvedIdentity } from "./Identity";
 export { type NotificationLxm, verifyNotification } from "./notification";
@@ -3641,7 +4885,11 @@ export { SpaceSyncer } from "./SpaceSyncer";
 export { SyncSink } from "./SyncSink";
 export { SyncStore } from "./SyncStore";
 export * from "./types";
-export { NotifySpaceDeletedInput, NotifyWriteInput, parseSpaceRef } from "./wire";
+export {
+  NotifySpaceDeletedInput,
+  NotifyWriteInput,
+  parseSpaceRef,
+} from "./wire";
 ```
 
 - [ ] **Step 5: Run the full suite, typecheck, lint, format**
@@ -3667,14 +4915,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ## Spec coverage map
 
-| Spec item | Task |
-|---|---|
-| Identity fallbacks / malformed entries | 2 |
-| Delegation → credential exchange, key binding, cache by `exp`, invalidate, typed reasons | 4 |
-| Signed XRPC, audience per call, retries, re-mint on JwtExpired/CredentialRevoked, SpaceDeleted mapping | 5 |
-| SyncStore / SyncSink ports, memory store | 6 |
-| Incremental sync, commit verify, hash match, rev check, recovery via CAR, at-least-once commit | 7 |
-| listRepos walk validation, dedupe, concurrency, pruning, checkpoint-before-failure, registration renewal, backoff | 8 |
-| On-demand fibers, coalescing, global permits, scheduler with lease, delete/unwatch, events, idle cleanup | 9 |
-| verifyNotification | 10 |
-| Promise facade, public surface | 11 |
+| Spec item                                                                                                         | Task |
+| ----------------------------------------------------------------------------------------------------------------- | ---- |
+| Identity fallbacks / malformed entries                                                                            | 2    |
+| Delegation → credential exchange, key binding, cache by `exp`, invalidate, typed reasons                          | 4    |
+| Signed XRPC, audience per call, retries, re-mint on JwtExpired/CredentialRevoked, SpaceDeleted mapping            | 5    |
+| SyncStore / SyncSink ports, memory store                                                                          | 6    |
+| Incremental sync, commit verify, hash match, rev check, recovery via CAR, at-least-once commit                    | 7    |
+| listRepos walk validation, dedupe, concurrency, pruning, checkpoint-before-failure, registration renewal, backoff | 8    |
+| On-demand fibers, coalescing, global permits, scheduler with lease, delete/unwatch, events, idle cleanup          | 9    |
+| verifyNotification                                                                                                | 10   |
+| Promise facade, public surface                                                                                    | 11   |

@@ -1,0 +1,308 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.quote",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A quote for an opportunity. Mirrored from Salesforce's Quote object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "AdditionalAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "AdditionalCity": {
+            "type": "string"
+          },
+          "AdditionalCountry": {
+            "type": "string"
+          },
+          "AdditionalCountryCode": {
+            "type": "string"
+          },
+          "AdditionalLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AdditionalLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AdditionalName": {
+            "type": "string"
+          },
+          "AdditionalPostalCode": {
+            "type": "string"
+          },
+          "AdditionalState": {
+            "type": "string"
+          },
+          "AdditionalStateCode": {
+            "type": "string"
+          },
+          "AdditionalStreet": {
+            "type": "string"
+          },
+          "BillToContactId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "BillingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "BillingCity": {
+            "type": "string"
+          },
+          "BillingCountry": {
+            "type": "string"
+          },
+          "BillingCountryCode": {
+            "type": "string"
+          },
+          "BillingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingName": {
+            "type": "string"
+          },
+          "BillingPostalCode": {
+            "type": "string"
+          },
+          "BillingState": {
+            "type": "string"
+          },
+          "BillingStateCode": {
+            "type": "string"
+          },
+          "BillingStreet": {
+            "type": "string"
+          },
+          "CalculationStatus": {
+            "type": "string"
+          },
+          "CanCreateQuoteLineItems": {
+            "type": "boolean"
+          },
+          "ContactId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ContractId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "Discount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Email": {
+            "type": "string"
+          },
+          "ExpirationDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Fax": {
+            "type": "string"
+          },
+          "GrandTotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "InsuranceQuoteType": {
+            "type": "string"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsSyncing": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LineItemCount": {
+            "type": "integer"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "OpportunityId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Phone": {
+            "type": "string"
+          },
+          "Pricebook2Id": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "QuoteAccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "QuoteNumber": {
+            "type": "string"
+          },
+          "QuoteToAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "QuoteToCity": {
+            "type": "string"
+          },
+          "QuoteToCountry": {
+            "type": "string"
+          },
+          "QuoteToLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QuoteToLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QuoteToName": {
+            "type": "string"
+          },
+          "QuoteToPostalCode": {
+            "type": "string"
+          },
+          "QuoteToState": {
+            "type": "string"
+          },
+          "QuoteToStreet": {
+            "type": "string"
+          },
+          "RecordSource": {
+            "type": "string"
+          },
+          "RecordTypeID": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RelatedWorkId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ShippingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "ShippingCity": {
+            "type": "string"
+          },
+          "ShippingCountry": {
+            "type": "string"
+          },
+          "ShippingCountryCode": {
+            "type": "string"
+          },
+          "ShippingHandling": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingName": {
+            "type": "string"
+          },
+          "ShippingPostalCode": {
+            "type": "string"
+          },
+          "ShippingState": {
+            "type": "string"
+          },
+          "ShippingStateCode": {
+            "type": "string"
+          },
+          "ShippingStreet": {
+            "type": "string"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "Subtotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Tax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalPriceWithTax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalTaxAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          }
+        }
+      }
+    }
+  }
+}

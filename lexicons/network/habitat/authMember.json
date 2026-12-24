@@ -14,6 +14,9 @@
           "aud": "*",
           "lxm": [
             "network.habitat.actor.getProfiles",
+            "network.habitat.credential.listConnections",
+            "network.habitat.credential.listProviders",
+            "network.habitat.credential.setShared",
             "network.habitat.mcp.addServer",
             "network.habitat.mcp.debug",
             "network.habitat.mcp.disconnectServer",
@@ -47,6 +50,294 @@
           "authority": "*",
           "collection": ["network.habitat.docs.crdt"],
           "action": ["create", "update", "delete"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.reference.channel",
+          "authority": "*",
+          "collection": ["network.habitat.connector.reference.message"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.reference.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.reference.identity"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.slack.channel",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.slack.message",
+            "network.habitat.connector.slack.reply",
+            "network.habitat.connector.slack.conversation"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.slack.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.slack.identity"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.github.repo",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.github.repository",
+            "network.habitat.connector.github.issue",
+            "network.habitat.connector.github.pull",
+            "network.habitat.connector.github.comment"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.github.team",
+          "authority": "*",
+          "collection": ["network.habitat.connector.github.team"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.github.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.github.identity"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.drive",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.drive.drive",
+            "network.habitat.connector.drive.file"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.folder",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.drive.folder",
+            "network.habitat.connector.drive.file"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.file",
+          "authority": "*",
+          "collection": ["network.habitat.connector.drive.file"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.group",
+          "authority": "*",
+          "collection": ["network.habitat.connector.drive.group"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.drive.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.drive.identity"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.notion.pages",
+          "authority": "*",
+          "collection": ["network.habitat.connector.notion.page"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.coverage",
+          "authority": "*",
+          "collection": [],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.calls",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.gong.call",
+            "network.habitat.connector.gong.transcript"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.scorecards",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.answeredScorecard"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.stats",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.gong.interactionStats",
+            "network.habitat.connector.gong.aggregateActivity",
+            "network.habitat.connector.gong.dailyActivity"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.coachings",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.coaching"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.tasks",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.task"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.catalog",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.gong.workspace",
+            "network.habitat.connector.gong.keywordTracker",
+            "network.habitat.connector.gong.aiTracker",
+            "network.habitat.connector.gong.scorecard",
+            "network.habitat.connector.gong.briefType",
+            "network.habitat.connector.gong.user",
+            "network.habitat.connector.gong.callOutcome",
+            "network.habitat.connector.gong.flow"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.gong.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.gong.identity"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.metadata",
+          "authority": "*",
+          "collection": ["network.habitat.member.email"],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.salesforce.records",
+          "authority": "*",
+          "collection": [
+            "network.habitat.connector.salesforce.account",
+            "network.habitat.connector.salesforce.accountContactRelation",
+            "network.habitat.connector.salesforce.accountTeamMember",
+            "network.habitat.connector.salesforce.asset",
+            "network.habitat.connector.salesforce.attachment",
+            "network.habitat.connector.salesforce.campaign",
+            "network.habitat.connector.salesforce.campaignMember",
+            "network.habitat.connector.salesforce.case",
+            "network.habitat.connector.salesforce.caseComment",
+            "network.habitat.connector.salesforce.caseHistory",
+            "network.habitat.connector.salesforce.caseTeamMember",
+            "network.habitat.connector.salesforce.collaborationGroup",
+            "network.habitat.connector.salesforce.collaborationGroupMember",
+            "network.habitat.connector.salesforce.contact",
+            "network.habitat.connector.salesforce.contentDocument",
+            "network.habitat.connector.salesforce.contentDocumentLink",
+            "network.habitat.connector.salesforce.contentNote",
+            "network.habitat.connector.salesforce.contentVersion",
+            "network.habitat.connector.salesforce.contract",
+            "network.habitat.connector.salesforce.contractLineItem",
+            "network.habitat.connector.salesforce.dashboard",
+            "network.habitat.connector.salesforce.emailMessage",
+            "network.habitat.connector.salesforce.emailMessageRelation",
+            "network.habitat.connector.salesforce.entitlement",
+            "network.habitat.connector.salesforce.event",
+            "network.habitat.connector.salesforce.eventRelation",
+            "network.habitat.connector.salesforce.feedComment",
+            "network.habitat.connector.salesforce.feedItem",
+            "network.habitat.connector.salesforce.forecastingItem",
+            "network.habitat.connector.salesforce.forecastingQuota",
+            "network.habitat.connector.salesforce.group",
+            "network.habitat.connector.salesforce.groupMember",
+            "network.habitat.connector.salesforce.lead",
+            "network.habitat.connector.salesforce.note",
+            "network.habitat.connector.salesforce.object",
+            "network.habitat.connector.salesforce.opportunity",
+            "network.habitat.connector.salesforce.opportunityContactRole",
+            "network.habitat.connector.salesforce.opportunityFieldHistory",
+            "network.habitat.connector.salesforce.opportunityHistory",
+            "network.habitat.connector.salesforce.opportunityLineItem",
+            "network.habitat.connector.salesforce.opportunitySplit",
+            "network.habitat.connector.salesforce.opportunityTeamMember",
+            "network.habitat.connector.salesforce.order",
+            "network.habitat.connector.salesforce.orderItem",
+            "network.habitat.connector.salesforce.partner",
+            "network.habitat.connector.salesforce.pricebook2",
+            "network.habitat.connector.salesforce.pricebookEntry",
+            "network.habitat.connector.salesforce.product2",
+            "network.habitat.connector.salesforce.profile",
+            "network.habitat.connector.salesforce.quote",
+            "network.habitat.connector.salesforce.quoteLineItem",
+            "network.habitat.connector.salesforce.record",
+            "network.habitat.connector.salesforce.recordType",
+            "network.habitat.connector.salesforce.report",
+            "network.habitat.connector.salesforce.serviceContract",
+            "network.habitat.connector.salesforce.solution",
+            "network.habitat.connector.salesforce.task",
+            "network.habitat.connector.salesforce.topic",
+            "network.habitat.connector.salesforce.topicAssignment",
+            "network.habitat.connector.salesforce.user",
+            "network.habitat.connector.salesforce.userRole",
+            "network.habitat.connector.salesforce.voiceCall",
+            "network.habitat.connector.salesforce.workOrder",
+            "network.habitat.connector.salesforce.workOrderLineItem"
+          ],
+          "action": ["read"]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "network.habitat.connector.salesforce.identities",
+          "authority": "*",
+          "collection": ["network.habitat.connector.salesforce.identity"],
+          "action": ["read"]
         }
       ]
     }

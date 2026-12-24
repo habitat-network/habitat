@@ -84,6 +84,27 @@ function EntryBody({
 }) {
   switch (entry.state) {
     case "ready":
+      if (entry.membersShare) {
+        // Members' own accounts serve the app; a manager may still connect
+        // the org's, in place when it has none yet.
+        const orgHasNone = entry.connections.length === 0;
+        return (
+          <>
+            <span className="text-xs">
+              Members' own accounts, as each member shares theirs with the
+              organization
+              {!orgHasNone &&
+                `, and ${entry.connections.map(connectionLabel).join(", ")}`}
+            </span>
+            {entry.connect &&
+              (orgHasNone ? (
+                <ConnectForm request={request} entry={entry} />
+              ) : (
+                <ConnectAnother request={request} entry={entry} />
+              ))}
+          </>
+        );
+      }
       return (
         <>
           <Connections entry={entry} ticked={ticked} onTick={onTick} />

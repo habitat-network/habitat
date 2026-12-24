@@ -1,0 +1,243 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.contract",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A contract with an account. Mirrored from Salesforce's Contract object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "ActivatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "ActivatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ActivityMetricId": {
+            "type": "string",
+            "description": "A Salesforce record id (ActivityMetric)."
+          },
+          "ActivityMetricRollupId": {
+            "type": "string",
+            "description": "A Salesforce record id (ActivityMetricRollup)."
+          },
+          "AggregationStrategy": {
+            "type": "string"
+          },
+          "BillingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "BillingCity": {
+            "type": "string"
+          },
+          "BillingCountry": {
+            "type": "string"
+          },
+          "BillingCountryCode": {
+            "type": "string"
+          },
+          "BillingGeocodeAccuracy": {
+            "type": "string"
+          },
+          "BillingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingPostalCode": {
+            "type": "string"
+          },
+          "BillingState": {
+            "type": "string"
+          },
+          "BillingStateCode": {
+            "type": "string"
+          },
+          "BillingStreet": {
+            "type": "string"
+          },
+          "CompanySignedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "CompanySignedId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "ContractNumber": {
+            "type": "string"
+          },
+          "ContractTerm": {
+            "type": "integer"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CustomerSignedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "CustomerSignedId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact)."
+          },
+          "CustomerSignedTitle": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "EndDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "HasContractCotermination": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsPricingContract": {
+            "type": "boolean"
+          },
+          "LastActivityDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LastApprovedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "OwnerExpirationNotice": {
+            "type": "string"
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "Pricebook2Id": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "PricingSource": {
+            "type": "string"
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RenewalTerm2": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "RenewalTermUnit": {
+            "type": "string"
+          },
+          "ShippingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "ShippingCity": {
+            "type": "string"
+          },
+          "ShippingCountry": {
+            "type": "string"
+          },
+          "ShippingCountryCode": {
+            "type": "string"
+          },
+          "ShippingGeocodeAccuracy": {
+            "type": "string"
+          },
+          "ShippingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingPostalCode": {
+            "type": "string"
+          },
+          "ShippingState": {
+            "type": "string"
+          },
+          "ShippingStateCode": {
+            "type": "string"
+          },
+          "ShippingStreet": {
+            "type": "string"
+          },
+          "SourceQuoteId": {
+            "type": "string",
+            "description": "A Salesforce record id (Quote)."
+          },
+          "SpecialTerms": {
+            "type": "string"
+          },
+          "StartDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Status": {
+            "type": "string"
+          },
+          "StatusCode": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "UnitPriceUplift": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          }
+        }
+      }
+    }
+  }
+}

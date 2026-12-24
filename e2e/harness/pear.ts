@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -37,6 +38,29 @@ export const PEAR_ENV = {
   // Enables the Google login method. Fake: tests stop at the redirect to Google.
   HABITAT_GOOGLE_CLIENT_ID: "e2e-google-client-id",
   HABITAT_GOOGLE_CLIENT_SECRET: "e2e-google-client-secret",
+  // Habitat's own clients for the connectors' sources, which the compose
+  // test bed's fakes accept: the fake Slack's app, the fake GitHub's App
+  // (whose private key the fake takes from this same value) and the fake
+  // Google's OAuth client.
+  HABITAT_CREDENTIAL_SLACK_CLIENT_ID: "e2e-slack-client",
+  HABITAT_CREDENTIAL_SLACK_CLIENT_SECRET: "e2e-slack-client-secret",
+  HABITAT_CREDENTIAL_SLACK_SIGNING_SECRET: "e2e-slack-signing-secret",
+  HABITAT_CREDENTIAL_GITHUB_CLIENT_ID: "Iv1.e2egithubclient",
+  HABITAT_CREDENTIAL_GITHUB_SLUG: "habitat-e2e",
+  HABITAT_CREDENTIAL_GITHUB_WEBHOOK_SECRET: "e2e-github-webhook-secret",
+  HABITAT_CREDENTIAL_GITHUB_PRIVATE_KEY: generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  })
+    .privateKey.export({ type: "pkcs1", format: "pem" })
+    .toString(),
+  HABITAT_CREDENTIAL_GOOGLE_CLIENT_ID: "e2e-client.apps.googleusercontent.com",
+  HABITAT_CREDENTIAL_GOOGLE_CLIENT_SECRET: "e2e-google-client-secret",
+  HABITAT_CREDENTIAL_NOTION_CLIENT_ID: "e2e-notion-client",
+  HABITAT_CREDENTIAL_NOTION_CLIENT_SECRET: "e2e-notion-client-secret",
+  HABITAT_CREDENTIAL_GONG_CLIENT_ID: "e2e-gong-client",
+  HABITAT_CREDENTIAL_GONG_CLIENT_SECRET: "e2e-gong-client-secret",
+  HABITAT_CREDENTIAL_SALESFORCE_CLIENT_ID: "e2e-salesforce-client",
+  HABITAT_CREDENTIAL_SALESFORCE_CLIENT_SECRET: "e2e-salesforce-client-secret",
 };
 
 /**
@@ -82,6 +106,36 @@ export interface PearInstance {
    * its app control socket and event stream. See harness/jetstreamSpaces.ts.
    */
   jetstreamSpacesAddress?: string;
+  /**
+   * host:port of the fake chat source (compose test bed only): its admin
+   * API, which tests seed workspaces through. Pear reaches its source API at
+   * https://fakechat.habitat-e2e.dev.
+   */
+  fakeSourceAddress?: string;
+  /**
+   * host:port of the fake Slack's admin API (compose test bed only).
+   */
+  fakeSlackAddress?: string;
+  /**
+   * host:port of the fake GitHub's admin API (compose test bed only).
+   */
+  fakeGitHubAddress?: string;
+  /**
+   * host:port of the fake Google's admin API (compose test bed only).
+   */
+  fakeDriveAddress?: string;
+  /**
+   * host:port of the fake Notion's admin API (compose test bed only).
+   */
+  fakeNotionAddress?: string;
+  /**
+   * host:port of the fake Gong's admin API (compose test bed only).
+   */
+  fakeGongAddress?: string;
+  /**
+   * host:port of the fake Salesforce's admin API (compose test bed only).
+   */
+  fakeSalesforceAddress?: string;
   stop(): Promise<void>;
 }
 
@@ -137,6 +191,13 @@ export async function startPear(): Promise<PearInstance> {
       pdsAddress: process.env.PDS_ADDRESS,
       plcAddress: process.env.PLC_ADDRESS,
       jetstreamSpacesAddress: process.env.JETSTREAM_SPACES_ADDRESS,
+      fakeSourceAddress: process.env.FAKE_SOURCE_ADDRESS,
+      fakeSlackAddress: process.env.FAKE_SLACK_ADDRESS,
+      fakeGitHubAddress: process.env.FAKE_GITHUB_ADDRESS,
+      fakeDriveAddress: process.env.FAKE_DRIVE_ADDRESS,
+      fakeNotionAddress: process.env.FAKE_NOTION_ADDRESS,
+      fakeGongAddress: process.env.FAKE_GONG_ADDRESS,
+      fakeSalesforceAddress: process.env.FAKE_SALESFORCE_ADDRESS,
       stop: async () => {},
     };
   }
@@ -173,6 +234,13 @@ async function startCompose(): Promise<PearInstance> {
       Wait.forHttp("/oauth/client-metadata.json", 5181).forStatusCode(200),
     )
     .withWaitStrategy("caddy-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-source-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-slack-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-github-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-drive-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-notion-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-gong-1", Wait.forListeningPorts())
+    .withWaitStrategy("fake-salesforce-1", Wait.forListeningPorts())
     .withWaitStrategy(
       "jetstream-spaces-1",
       Wait.forHttp("/xrpc/network.bsky.jetstream.spaces.getStatus", 3002),
@@ -181,7 +249,18 @@ async function startCompose(): Promise<PearInstance> {
     .withStartupTimeout(180_000);
   let started: StartedDockerComposeEnvironment;
   try {
-    started = await environment.up(["pear", "caddy", "jetstream-spaces"]);
+    started = await environment.up([
+      "pear",
+      "caddy",
+      "jetstream-spaces",
+      "fake-source",
+      "fake-slack",
+      "fake-github",
+      "fake-drive",
+      "fake-notion",
+      "fake-gong",
+      "fake-salesforce",
+    ]);
   } catch (err) {
     // `up` leaves what it started behind when it fails.
     try {
@@ -200,6 +279,13 @@ async function startCompose(): Promise<PearInstance> {
   const pds = started.getContainer("pds-1");
   const plc = started.getContainer("plc-1");
   const jetstreamSpaces = started.getContainer("jetstream-spaces-1");
+  const fakeSource = started.getContainer("fake-source-1");
+  const fakeSlack = started.getContainer("fake-slack-1");
+  const fakeGitHub = started.getContainer("fake-github-1");
+  const fakeDrive = started.getContainer("fake-drive-1");
+  const fakeNotion = started.getContainer("fake-notion-1");
+  const fakeGong = started.getContainer("fake-gong-1");
+  const fakeSalesforce = started.getContainer("fake-salesforce-1");
   return {
     address: `${pear.getHost()}:${pear.getMappedPort(8000)}`,
     tlsAddress: `${caddy.getHost()}:${caddy.getMappedPort(443)}`,
@@ -207,6 +293,13 @@ async function startCompose(): Promise<PearInstance> {
     pdsAddress: `${pds.getHost()}:${pds.getMappedPort(3000)}`,
     plcAddress: `${plc.getHost()}:${plc.getMappedPort(2582)}`,
     jetstreamSpacesAddress: `${jetstreamSpaces.getHost()}:${jetstreamSpaces.getMappedPort(3002)}`,
+    fakeSourceAddress: `${fakeSource.getHost()}:${fakeSource.getMappedPort(4000)}`,
+    fakeSlackAddress: `${fakeSlack.getHost()}:${fakeSlack.getMappedPort(4100)}`,
+    fakeGitHubAddress: `${fakeGitHub.getHost()}:${fakeGitHub.getMappedPort(4200)}`,
+    fakeDriveAddress: `${fakeDrive.getHost()}:${fakeDrive.getMappedPort(4300)}`,
+    fakeNotionAddress: `${fakeNotion.getHost()}:${fakeNotion.getMappedPort(4310)}`,
+    fakeGongAddress: `${fakeGong.getHost()}:${fakeGong.getMappedPort(4320)}`,
+    fakeSalesforceAddress: `${fakeSalesforce.getHost()}:${fakeSalesforce.getMappedPort(4330)}`,
     stop: async () => {
       // E2E_PEAR_LOGS=1 prints pear's logs; a comma-separated list of service
       // names (e.g. "pear,pds,plc") prints those. (Container.logs() follows the

@@ -31,13 +31,13 @@ All of these encrypt with one global key (`pds_cred_encrypt_key`, NaCl
 secretbox, `internal/encrypt/cbor.go`), with no key ID, no rotation and no
 binding of a ciphertext to its row.
 
-| Store | Where | Owner | Notes |
-| --- | --- | --- | --- |
-| LLM API keys | `internal/llmgateway/store.go`, table `llm_connections` | org | inline `api_key_enc`; key never leaves pear; base-URL change requires re-sending the key |
-| MCP server config | `internal/mcpgateway/store.go`, table `mcp_servers` | org | inline `oauth_client_secret_enc`; preset client secrets come from flags |
-| MCP member tokens | `internal/mcpgateway/vault.go`, keyval `mcp_oauth_tokens` | member in org | refresh deduplicated per process only; rotating refresh tokens can race across instances; `Downstream` does no membership check itself |
-| PDS OAuth sessions | `internal/pdsoauth/store.go`, keyval `pds_oauth_sessions` | user | refresh by indigo |
-| Google login | `internal/login/google.go`, keyval `google_credentials` | email | written, never read outside tests |
+| Store              | Where                                                     | Owner         | Notes                                                                                                                                  |
+| ------------------ | --------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| LLM API keys       | `internal/llmgateway/store.go`, table `llm_connections`   | org           | inline `api_key_enc`; key never leaves pear; base-URL change requires re-sending the key                                               |
+| MCP server config  | `internal/mcpgateway/store.go`, table `mcp_servers`       | org           | inline `oauth_client_secret_enc`; preset client secrets come from flags                                                                |
+| MCP member tokens  | `internal/mcpgateway/vault.go`, keyval `mcp_oauth_tokens` | member in org | refresh deduplicated per process only; rotating refresh tokens can race across instances; `Downstream` does no membership check itself |
+| PDS OAuth sessions | `internal/pdsoauth/store.go`, keyval `pds_oauth_sessions` | user          | refresh by indigo                                                                                                                      |
+| Google login       | `internal/login/google.go`, keyval `google_credentials`   | email         | written, never read outside tests                                                                                                      |
 
 None has an audit log, a record of which consumer may use which credential, or
 a refresh lock that works across pear instances.
@@ -47,9 +47,9 @@ a refresh lock that works across pear instances.
 - **One generic credential store in pear**, used by the MCP gateway and by
   external connectors.
 - **A consumer reaches a credential in two ways, each its own grant:**
-  - *Proxy* (the default): the consumer asks pear to call the provider; pear
+  - _Proxy_ (the default): the consumer asks pear to call the provider; pear
     injects the credential and the secret never leaves pear.
-  - *Token*: the consumer receives a short-lived access token. It never
+  - _Token_: the consumer receives a short-lived access token. It never
     receives a refresh token or a client secret. An admin sees this as a
     separate, stronger permission when approving.
 - **Access is granted per consumer and per connection**, and is controlled:
@@ -158,7 +158,7 @@ How Nango does it, for reference (`external/nango/packages`):
   (`githubApp.ts`, `jwt.ts`, `signature.ts`, `aws-sigv4.ts`).
 - Providers whose OAuth deviates are handled in
   `shared/lib/clients/provider.client.ts`: one class with `switch
-  (provider)` in `getToken` and `refreshToken` and about fifty
+(provider)` in `getToken` and `refreshToken` and about fifty
   `createXToken`/`refreshXToken` methods.
 - Extra per-provider steps are hook scripts named from the YAML and kept in
   `server/lib/hooks/connection/providers/<name>/`: `post-connection.ts`
@@ -236,25 +236,25 @@ type Disconnecter interface { // revoke at the source
   hand; a source with an odd token exchange overrides `Complete` and
   `Refresh` only.
 - Enterprise sources were checked against this shape **(call)**:
-  - *ADP*: client credentials plus mutual TLS on every call, token and API
+  - _ADP_: client credentials plus mutual TLS on every call, token and API
     alike. The partner certificate, key and client secret are the
     integration secret; the customer's organization ID is a connection
     parameter; `TLSConfigurer` presents the certificate; `Refresher` mints a
     new token, there being no refresh token. No `TokenExporter`: a token is
     useless without the certificate, so ADP is proxy only.
-  - *NetSuite token-based auth*: four long-lived secrets and an OAuth 1
+  - _NetSuite token-based auth_: four long-lived secrets and an OAuth 1
     signature per request, computed in `Authorize`. Host is the account ID
     pattern. Proxy only.
-  - *NetSuite and Oracle identity (IDCS) machine-to-machine*: a signed JWT
+  - _NetSuite and Oracle identity (IDCS) machine-to-machine_: a signed JWT
     assertion exchanged for a token. `FormConnector` takes the key or
     certificate; `Refresher` re-mints.
-  - *Oracle Fusion/HCM*: basic auth or IDCS OAuth against a customer host
+  - _Oracle Fusion/HCM_: basic auth or IDCS OAuth against a customer host
     matched by pattern.
-  - *Oracle Cloud Infrastructure*: an RSA signature over headers and body
+  - _Oracle Cloud Infrastructure_: an RSA signature over headers and body
     digest, in `Authorize`.
-  Not covered: sources that are not HTTP (an Oracle database connection) and
-  on-premises systems on a private network, which the proxy refuses for
-  external consumers.
+    Not covered: sources that are not HTTP (an Oracle database connection) and
+    on-premises systems on a private network, which the proxy refuses for
+    external consumers.
 - A connection also records when its long-lived secret expires (a
   certificate, a key), separately from access-token expiry, so the connection
   page can warn before it lapses.

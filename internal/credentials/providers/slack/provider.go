@@ -131,6 +131,18 @@ func New(cfg Config) credentials.Provider {
 		// token rotation on.
 		Refresher: c,
 		Verifier:  verifier{now: cfg.Now},
+		WebhookAccount: func(p credentials.Params) credentials.SourceAccountID {
+			return credentials.SourceAccountID(p[paramTeamID])
+		},
+		WebhookEventAccount: func(body []byte) credentials.SourceAccountID {
+			var event struct {
+				TeamID string `json:"team_id"`
+			}
+			if err := json.Unmarshal(body, &event); err != nil {
+				return ""
+			}
+			return credentials.SourceAccountID(event.TeamID)
+		},
 	}
 }
 

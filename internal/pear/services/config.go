@@ -31,6 +31,9 @@ type Config struct {
 	// AllowPrivateNets lets calls to caller- and admin-chosen hosts reach
 	// private addresses, for test beds and local development.
 	AllowPrivateNets bool
+	// CredentialTestProviders registers the credential store's test-only
+	// providers (fakechat), for test beds.
+	CredentialTestProviders bool
 	// BuiltinApps are the OAuth clients allowed the JWT bearer grant.
 	BuiltinApps []string
 	// UIDevProxy, when set, proxies /ui/ to a dev server instead of serving
@@ -62,11 +65,18 @@ type Config struct {
 	// Google is the OAuth app members sign in with Google through; empty
 	// turns that sign-in off.
 	Google OAuthApp
-	// CredentialGoogle and CredentialSlack are Habitat's shared OAuth clients
-	// for the Google and Slack providers; orgs may register their own. An
+	// CredentialGoogle, CredentialSlack, CredentialNotion,
+	// CredentialSalesforce, CredentialGong and CredentialGitHub are Habitat's
+	// shared clients for those vendors' apps; orgs may register their own. An
 	// empty ClientID leaves that app to orgs' own clients.
-	CredentialGoogle OAuthApp
-	CredentialSlack  SlackApp
+	CredentialGoogle     OAuthApp
+	CredentialSlack      SlackApp
+	CredentialNotion     OAuthApp
+	CredentialSalesforce OAuthApp
+	CredentialGong       OAuthApp
+	CredentialGitHub     GitHubApp
+	// SourceHosts move vendors to fakes in test beds.
+	SourceHosts SourceHosts
 	// MCPTextOverrides serves the MCP server's tool text overrides.
 	MCPTextOverrides bool
 	// Decisions picks MCP tools with a model when URL is set.
@@ -75,6 +85,35 @@ type Config struct {
 	Search Search
 	// Rerank reranks federated search results with Cohere when APIKey is set.
 	Rerank Rerank
+}
+
+// SourceHosts are where the credential providers find their vendors. An
+// empty host is the vendor's own; test beds point them at fakes.
+type SourceHosts struct {
+	// Slack serves Slack's OAuth pages and Web API.
+	Slack string
+	// GitHubWeb serves GitHub Apps' install pages, GitHubAPI the REST API.
+	GitHubWeb, GitHubAPI string
+	// Google serves Google's OAuth pages, token endpoint and every product's
+	// API.
+	Google string
+	// Notion serves Notion's OAuth pages, token endpoint and API.
+	Notion string
+	// Salesforce serves Salesforce's sign-in pages and token endpoint, for
+	// connections that name no sandbox or My Domain.
+	Salesforce string
+	// Gong serves Gong's OAuth pages and token endpoint.
+	Gong string
+}
+
+// GitHubApp is a GitHub App: its client ID, the private key it signs its
+// JWTs with, the secret its webhooks are signed with, and its slug, which
+// names its install page.
+type GitHubApp struct {
+	ClientID      string
+	PrivateKey    string
+	WebhookSecret string
+	Slug          string
 }
 
 // OAuthApp is an OAuth client registered with another service.

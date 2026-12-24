@@ -1,0 +1,139 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.forecastingItem",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A forecast amount for a user, period and category. Mirrored from Salesforce's ForecastingItem object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AmountWithoutAdjustments": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AmountWithoutManagerAdjustment": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AmountWithoutOwnerAdjustment": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ForecastAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ForecastCategoryName": {
+            "type": "string"
+          },
+          "ForecastQuantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ForecastingGroupItemId": {
+            "type": "string",
+            "description": "A Salesforce record id (ForecastingGroupItem)."
+          },
+          "ForecastingItemCategory": {
+            "type": "string"
+          },
+          "ForecastingTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "HasAdjustment": {
+            "type": "boolean"
+          },
+          "HasOwnerAdjustment": {
+            "type": "boolean"
+          },
+          "IsAmount": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsQuantity": {
+            "type": "boolean"
+          },
+          "IsUpToDate": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "OwnerOnlyAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "OwnerOnlyQuantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ParentForecastingItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "PeriodId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ProductFamily": {
+            "type": "string"
+          },
+          "QuantityWithoutAdjustments": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QuantityWithoutManagerAdjustment": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QuantityWithoutOwnerAdjustment": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SubordinateOverrides": {
+            "type": "integer"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Territory2Id": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          }
+        }
+      }
+    }
+  }
+}
