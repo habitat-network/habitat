@@ -627,7 +627,10 @@ func TestConsentSurvivesAnothersSignOut(t *testing.T) {
 	f.now = f.now.Add(time.Minute)
 	consent := f.signInAs(t, b, didB)
 
-	signOut(b, probePath, didA)
+	res := signOut(b, probePath, didA)
+
+	require.Equal(t, probePath, redirectOf(t, res).String())
+	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
 	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
 	require.Equal(t, http.StatusOK, done.status, done.body)

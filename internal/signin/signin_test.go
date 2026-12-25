@@ -252,6 +252,22 @@ func TestAccountsReadTodaysSession(t *testing.T) {
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 }
 
+// Whoever planted the session ID someone signs in with doesn't get the sign-in,
+// but what the browser had in progress is still its own.
+func TestSignInRegeneratesSession(t *testing.T) {
+	f := newFixture(t)
+	b := f.newBrowser(t)
+	before := cookieNamed(t, b.step(probePath), webui.SessionCookie)
+	browser := f.browser
+
+	res := f.signInAs(t, b, didA)
+
+	require.NotEqual(t, before, cookieNamed(t, res, webui.SessionCookie))
+	require.ErrorIs(t, f.sessions.Get(t.Context(), before, new([]byte)), keyval.ErrNotFound)
+	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
+	require.Equal(t, browser, f.browser)
+}
+
 func TestSignedInExpiresAfterTwelveHoursEach(t *testing.T) {
 	f := newFixture(t)
 	b := f.newBrowser(t)
@@ -340,13 +356,15 @@ func TestPickAccount(t *testing.T) {
 	}
 }
 
+// shownAccount is one person in the account chooser's props, written out so
+// that renaming one of chooserAccount's fails here.
+type shownAccount struct {
+	DID    syntax.DID `json:"did"`
+	Handle string     `json:"handle"`
+	Href   string     `json:"href"`
+}
+
 func TestChoosePage(t *testing.T) {
-	// The page's own, written out so that renaming a prop here fails.
-	type chooserAccount struct {
-		DID    syntax.DID `json:"did"`
-		Handle string     `json:"handle"`
-		Href   string     `json:"href"`
-	}
 	f := newFixture(t)
 	b := f.newBrowser(t)
 	const returnPath = pickPath + "?x=1"
@@ -361,7 +379,7 @@ func TestChoosePage(t *testing.T) {
 
 	b.visit(choose).
 		AssertInertia("session/choose").
-		AssertProp("accounts", []chooserAccount{
+		AssertProp("accounts", []shownAccount{
 			{DID: didB, Handle: handleB.String(), Href: WithLoginHint(returnPath, didB)},
 			{DID: didA, Handle: handleA.String(), Href: WithLoginHint(returnPath, didA)},
 		}).
@@ -369,7 +387,7 @@ func TestChoosePage(t *testing.T) {
 
 	b.visit(ChoosePath+"?return=%2F%2Fevil.example").
 		AssertProp("another", PageURL("/", "")).
-		AssertProp("accounts", []chooserAccount{
+		AssertProp("accounts", []shownAccount{
 			{DID: didB, Handle: handleB.String(), Href: WithLoginHint("/", didB)},
 			{DID: didA, Handle: handleA.String(), Href: WithLoginHint("/", didA)},
 		})
@@ -499,7 +517,7 @@ func TestChoosePageOffSiteReturn(t *testing.T) {
 	for _, raw := range offSite {
 		page := b.visit(ChoosePath + "?" + url.Values{"return": {raw}}.Encode())
 
-		accounts := page.Prop[[]chooserAccount]("accounts")
+		accounts := page.Prop[[]shownAccount]("accounts")
 		require.Len(t, accounts, 1)
 		requireOnPear(t, accounts[0].Href)
 	}
