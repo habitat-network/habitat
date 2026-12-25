@@ -10,7 +10,7 @@ import type { FormEvent } from "react";
 import { fieldError, useFieldErrors } from "@/components/errors";
 
 // Sign-in outside an app's authorization request. pear
-// (internal/oauthserver, OAuthServer.sessionSignInPage) sends a person here
+// (internal/signin, Service.sessionSignInPage) sends a person here
 // when a page needs someone who isn't signed in to this browser. Submitting
 // sends them to sign in with their login provider, then back to the path in
 // the return prop.

@@ -15,6 +15,8 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 // GroupCreator creates Atmosphere Groups, for prompt=create.
@@ -72,12 +74,12 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 		Description: strings.TrimSpace(form.Description),
 	}
 	page := pagePath(createGroupPath, requestKey)
-	hint := o.flows.hint(ctx, requestKey, browserOf(r))
+	hint := o.flows.hint(ctx, requestKey, signin.Browser(r))
 	if !validGroupHandle(group.Handle) {
-		return formError(page, "handle", errHandleInvalid)
+		return webui.FormError(page, "handle", errHandleInvalid)
 	}
 	if group.DisplayName == "" {
-		return formError(page, "displayName", "The group needs a name.")
+		return webui.FormError(page, "displayName", "The group needs a name.")
 	}
 	// Check the handle now so a taken one is caught before the creator goes
 	// off to sign in. Nothing is held: the group is only made once they have
@@ -85,18 +87,18 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	available, err := o.groupCreator.GroupHandleAvailable(ctx, group.Handle)
 	switch {
 	case errors.Is(err, identity.ErrInvalidHandle):
-		return formError(page, "handle", errHandleInvalid)
+		return webui.FormError(page, "handle", errHandleInvalid)
 	case err != nil:
 		return web.Abortf(http.StatusInternalServerError, "failed to check handle: %w", err)
 	case !available:
-		return formError(page, "handle", errHandleTaken)
+		return webui.FormError(page, "handle", errHandleTaken)
 	}
 	// The client named who is creating the group: that's who signs in.
 	creator := hint.DID
 	if !hint.fixed() {
-		creator, err = o.resolveLoginHint(ctx, strings.TrimSpace(form.Creator))
+		creator, err = o.signin.Resolve(ctx, strings.TrimSpace(form.Creator))
 		if err != nil || creator == "" {
-			return formError(
+			return webui.FormError(
 				page, "creator", "We couldn't find that account. Check your handle and try again.",
 			)
 		}
@@ -163,9 +165,9 @@ func (o *OAuthServer) signInHintFor(
 			return signInHint{Display: id.Handle.String(), DID: id.DID}
 		}
 	}
-	if remembered, ok := o.loginHint.read(r); ok && !asksForAccount(requester) &&
+	if remembered, ok := o.signin.Remembered(r); ok && !asksForAccount(requester) &&
 		remembered.DID != group {
-		return signInHint{Display: remembered.display()}
+		return signInHint{Display: remembered.Display()}
 	}
 	return signInHint{}
 }
@@ -205,8 +207,8 @@ func (o *OAuthServer) completeGroupCreate(
 	// sendBack returns the creator to the create-group page with what to
 	// fix. The creator has signed in, so they are remembered either way.
 	sendBack := func(field, message string) *web.Response {
-		return formError(pagePath(createGroupPath, hop.RequestKey), field, message).
-			WithCookie(o.loginHint.set(ctx, o.directory, creator))
+		return webui.FormError(pagePath(createGroupPath, hop.RequestKey), field, message).
+			WithCookie(o.signin.Remember(ctx, creator))
 	}
 	switch {
 	case errors.Is(err, hive.ErrNotCreated):

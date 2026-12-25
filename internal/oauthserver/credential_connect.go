@@ -15,6 +15,8 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 const (
@@ -98,7 +100,7 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	if lastErr != nil {
 		return o.credentialFailed(r, form.Request, form.Provider, form.Values, lastErr)
 	}
-	return seeOther(pagePath(consentPath, form.Request))
+	return webui.SeeOther(pagePath(consentPath, form.Request))
 }
 
 // requireConnectable refuses unless the consent page offers to connect
@@ -185,7 +187,7 @@ func (o *OAuthServer) startCredentialRedirect(
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
 	if err := o.flows.saveCredentialState(
-		ctx, browserOf(r), form.Request, state, form.Provider,
+		ctx, signin.Browser(r), form.Request, state, form.Provider,
 	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
@@ -198,21 +200,21 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	ctx := r.Context()
 	query := r.URL.Query()
 	state := query.Get("state")
-	flow, ok := o.flows.credentialState(ctx, browserOf(r), state)
+	flow, ok := o.flows.credentialState(ctx, signin.Browser(r), state)
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requestKey, provider := flow.RequestKey, flow.Provider
 	if flow.Used {
 		// A reload: the connection was already made, or failed, once.
-		return seeOther(pagePath(consentPath, requestKey))
+		return webui.SeeOther(pagePath(consentPath, requestKey))
 	}
 	requester, stop := o.pageRequest(r, requestKey)
 	if stop != nil {
 		// The request is gone but the member did connect: keep the
 		// connection, which they will find on their next sign-in.
-		if proof, ok := o.flows.proof(ctx, requestKey, browserOf(r)); ok &&
-			o.isSignedIn(r, proof.person()) &&
+		if proof, ok := o.flows.proof(ctx, requestKey, signin.Browser(r)); ok &&
+			o.signin.IsSignedIn(r, proof.person()) &&
 			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil {
 			if _, err := o.credentials.CompleteConnection(
 				ctx, proof.Authorizer, state, query,
@@ -229,7 +231,7 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	if _, err := o.credentials.CompleteConnection(ctx, proof.Authorizer, state, query); err != nil {
 		return o.credentialFailed(r, requestKey, provider, nil, err)
 	}
-	return seeOther(pagePath(consentPath, requestKey))
+	return webui.SeeOther(pagePath(consentPath, requestKey))
 }
 
 // credentialFailed sends the member back to consent with what went wrong.
@@ -248,7 +250,7 @@ func (o *OAuthServer) credentialFailed(
 	slog.WarnContext(r.Context(), "connect credential",
 		"provider", provider, "error", redact(err.Error(), values))
 	r.Session().Flash(credentialErrorKey, credentialError{Provider: provider, Message: msg})
-	return seeOther(pagePath(consentPath, requestKey))
+	return webui.SeeOther(pagePath(consentPath, requestKey))
 }
 
 // redact removes every secret in values from msg.

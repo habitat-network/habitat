@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,11 +21,12 @@ import (
 	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
-	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -73,12 +75,6 @@ type loginProof struct {
 // person is who proved who they are: a group's authorizer, else the subject.
 func (p loginProof) person() syntax.DID { return cmp.Or(p.Authorizer, p.Subject) }
 
-// EmailIdentityResolver resolves a work email typed as a login hint to the
-// identity provisioned for it (see identity.EmailResolver).
-type EmailIdentityResolver interface {
-	ResolveEmailIdentity(ctx context.Context, email emaildomain.Email) (*identity.Identity, error)
-}
-
 // OAuthServer implements an OAuth 2.0 authorization server with AT Protocol integration.
 // It handles OAuth authorization flows, token issuance, and integrates with DPoP
 // for proof-of-possession token binding.
@@ -104,12 +100,10 @@ type OAuthServer struct {
 	// groupCreator creates groups for prompt=create; nil turns it off.
 	groupCreator GroupCreator
 
-	// emailResolver, if set, lets login hints be work emails.
-	emailResolver EmailIdentityResolver
-
-	// loginHint remembers who last signed in, so a later authorize request
-	// without a login hint can skip the handle prompt (see authorize).
-	loginHint *loginHintCookie
+	// signin keeps who is signed in to a browser, and remembers who last signed
+	// in, so a later authorize request without a login hint can skip the handle
+	// prompt (see authorize).
+	signin *signin.Service
 
 	// credentialProviders says which providers an app may request credential
 	// scopes for; nil allows none.
@@ -144,8 +138,8 @@ type OAuthServer struct {
 //     URL (used to validate the "aud" claim of JWT Bearer assertions) are built
 //   - emailResolver: resolves work-email login hints; nil disables them
 //   - loginHintDomain: the Domain the signed-in user's login-hint cookie is
-//     scoped to so sibling apps can read it (see LoginHintCookieName); empty
-//     keeps it host-only
+//     scoped to so sibling apps can read it (see signin.LoginHintCookieName);
+//     empty keeps it host-only
 //   - opts: optional settings, such as [WithCredentialProviders]
 //
 // loginRouter also drives the sign-in step for the MCP endpoints' handle
@@ -164,8 +158,8 @@ func NewOAuthServer(
 	approvedJwtBearerClients ApprovedClientStore,
 	groups Groups,
 	groupCreator GroupCreator,
-	emailResolver EmailIdentityResolver,
-	loginHintDomain CookieDomain,
+	emailResolver signin.EmailIdentityResolver,
+	loginHintDomain signin.CookieDomain,
 	opts ...Option,
 ) (*OAuthServer, error) {
 	mcpResource := issuer + MCPResourcePath
@@ -206,11 +200,6 @@ func NewOAuthServer(
 		return nil, err
 	}
 
-	loginHint, err := newLoginHintCookie(secret, loginHintDomain, issuer)
-	if err != nil {
-		return nil, err
-	}
-
 	o := &OAuthServer{
 		metrics: oauthMetrics,
 		provider: compose.Compose(
@@ -224,17 +213,23 @@ func NewOAuthServer(
 			compose.RFC7523AssertionGrantFactory,
 			compose.PushedAuthorizeHandlerFactory,
 		),
-		config:        config,
-		loginRouter:   loginRouter,
-		flows:         newFlowStore(kv),
-		directory:     directory,
-		storage:       storage,
-		issuer:        issuer,
-		groups:        groups,
-		groupCreator:  groupCreator,
-		emailResolver: emailResolver,
-		loginHint:     loginHint,
-		now:           time.Now,
+		config:       config,
+		loginRouter:  loginRouter,
+		flows:        newFlowStore(kv),
+		directory:    directory,
+		storage:      storage,
+		issuer:       issuer,
+		groups:       groups,
+		groupCreator: groupCreator,
+		now:          time.Now,
+	}
+	o.signin, err = signin.New(
+		secret, issuer, loginHintDomain, directory, emailResolver, meter,
+		// Not o.now itself, so that tests can set it later.
+		func() time.Time { return o.now() },
+	)
+	if err != nil {
+		return nil, err
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -247,12 +242,6 @@ func fositeErrReason(err error) string {
 		return rfcErr.ErrorField // "invalid_grant", "invalid_client", etc.
 	}
 	return "unknown"
-}
-
-// seeOther redirects within pear's own sign-in pages and to login providers,
-// with the status pear has always used for them.
-func seeOther(loc string) *web.Response {
-	return web.Redirect(loc).WithStatus(http.StatusSeeOther)
 }
 
 // authorize processes OAuth 2.0 authorization requests from the client.
@@ -278,17 +267,17 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 	}
 	if asksToCreate(requester) && o.groupCreator != nil {
 		hint := o.signInHintFor(r.Request, requester, "")
-		if err := o.flows.saveHint(ctx, requestKey, browserOf(r), hint); err != nil {
+		if err := o.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_hint")
 			return web.Abortf(http.StatusInternalServerError, "failed to save hint: %w", err)
 		}
-		return seeOther(pagePath(createGroupPath, requestKey))
+		return webui.SeeOther(pagePath(createGroupPath, requestKey))
 	}
 	did := syntax.DID(requester.GetSession().GetSubject())
 	// No login hint: sign in as whoever last signed in through pear, unless the
 	// client asked for the account prompt.
 	usingRemembered := false
-	if remembered, ok := o.loginHint.read(
+	if remembered, ok := o.signin.Remembered(
 		r.Request,
 	); did == "" && ok &&
 		!asksForAccount(requester) {
@@ -304,7 +293,7 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 		usingRemembered = true
 	}
 	if did == "" {
-		return seeOther(pagePath(disambiguationPath, requestKey))
+		return webui.SeeOther(pagePath(disambiguationPath, requestKey))
 	}
 	isGroupAccount, err := o.isGroupAccount(ctx, did)
 	if err != nil {
@@ -313,23 +302,24 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 	}
 	if isGroupAccount {
 		hint := o.signInHintFor(r.Request, requester, did)
-		if err := o.flows.saveHint(ctx, requestKey, browserOf(r), hint); err != nil {
+		if err := o.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
 			o.metrics.authorizeErr(ctx, err, "save_hint")
 			return web.Abortf(http.StatusInternalServerError, "failed to save hint: %w", err)
 		}
-		return seeOther(pagePath(opensocialPath, requestKey))
+		return webui.SeeOther(pagePath(opensocialPath, requestKey))
 	}
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
 	if err != nil && usingRemembered {
 		// The remembered account can't sign in anymore (e.g. it left its
 		// org): forget it and fall back to asking who the user is.
-		return seeOther(pagePath(disambiguationPath, requestKey)).WithCookie(o.loginHint.clear())
+		return webui.SeeOther(pagePath(disambiguationPath, requestKey)).
+			WithCookie(o.signin.Forget())
 	}
 	if err != nil {
 		o.metrics.authorizeErr(ctx, err, "begin_login")
 		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
 	}
-	if err := o.flows.saveHop(ctx, state, browserOf(r), loginHop{
+	if err := o.flows.saveHop(ctx, state, signin.Browser(r), loginHop{
 		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		o.metrics.authorizeErr(ctx, err, "bind_login")
@@ -339,7 +329,7 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 	// Redirect to the provider untouched: pdsoauth already put its own state
 	// inside the request it pushed to the PDS, and appending ours would be both
 	// ignored and ambiguous on the way back.
-	return seeOther(redirect)
+	return webui.SeeOther(redirect)
 }
 
 // retrieveAuthorizeRequest finds the authorization request r continues, and
@@ -365,7 +355,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 			loginHint = r.URL.Query().Get("handle")
 		}
 		o.normalizeLoopbackRedirect(ctx, r.Form)
-		did, err := o.resolveLoginHint(ctx, loginHint)
+		did, err := o.signin.Resolve(ctx, loginHint)
 		if err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
@@ -395,7 +385,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	if r.FormValue("disambiguation") != "" {
-		did, err := o.resolveLoginHint(ctx, r.FormValue("disambiguation"))
+		did, err := o.signin.Resolve(ctx, r.FormValue("disambiguation"))
 		if err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
@@ -417,7 +407,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 			return nil, "", web.Abortf(http.StatusBadRequest, msgClientMismatch)
 		}
 	}
-	if err := o.flows.bind(ctx, requestKey, browserOf(r)); err != nil {
+	if err := o.flows.bind(ctx, requestKey, signin.Browser(r)); err != nil {
 		return nil, "", web.Abortf(
 			http.StatusInternalServerError,
 			"failed to bind request: %w",
@@ -448,7 +438,7 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err == nil {
 		o.normalizeLoopbackRedirect(ctx, r.Form)
 	}
-	did, err := o.resolveLoginHint(ctx, r.FormValue("login_hint"))
+	did, err := o.signin.Resolve(ctx, r.FormValue("login_hint"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 		return
@@ -484,29 +474,6 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	o.provider.WritePushedAuthorizeResponse(ctx, w, req, resp)
 }
 
-func (o *OAuthServer) resolveLoginHint(ctx context.Context, loginHint string) (syntax.DID, error) {
-	if loginHint == "" {
-		return "", nil
-	}
-	if atid, err := syntax.ParseAtIdentifier(loginHint); err == nil {
-		id, err := o.directory.Lookup(ctx, atid)
-		if err != nil {
-			return "", fmt.Errorf("failed to lookup handle: %w", err)
-		}
-		return id.DID, nil
-	}
-	// A work email resolves (minting on first sight) to the identity
-	// provisioned for it in its domain's org; see identity.EmailResolver.
-	if email, err := emaildomain.ParseEmail(loginHint); err == nil && o.emailResolver != nil {
-		id, err := o.emailResolver.ResolveEmailIdentity(ctx, email)
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve email: %w", err)
-		}
-		return id.DID, nil
-	}
-	return "", nil
-}
-
 // callback processes the OAuth callback from the user's PDS.
 //
 // This handler completes the authorization flow by:
@@ -527,7 +494,7 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 
 	// Resume the flow this callback's state belongs to, which may not be the
 	// most recent one if a nested sign-in ran in between.
-	hop, ok := o.flows.takeHop(ctx, r.URL.Query().Get("state"), browserOf(r))
+	hop, ok := o.flows.takeHop(ctx, r.URL.Query().Get("state"), signin.Browser(r))
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, "unknown or expired login state")
 	}
@@ -549,7 +516,7 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 			return res
 		}
 		return o.continueToConsent(r, hop, requester).
-			WithCookie(o.loginHint.set(ctx, o.directory, hop.GroupAuthorizer))
+			WithCookie(o.signin.Remember(ctx, hop.GroupAuthorizer))
 	}
 
 	isGroupAccount, err := o.isGroupAccount(ctx, hop.Subject)
@@ -575,7 +542,7 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 	// Skipped for opensocial org logins above, whose subject is the org,
 	// not the person (their own nested login sets it for them).
 	return o.continueToConsent(r, hop, requester).
-		WithCookie(o.loginHint.set(ctx, o.directory, hop.Subject))
+		WithCookie(o.signin.Remember(ctx, hop.Subject))
 }
 
 // startLogin sends the person hop names to sign in with their login provider,
@@ -587,7 +554,7 @@ func (o *OAuthServer) startLogin(r *web.Request, hop loginHop) *web.Response {
 		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
 	}
 	hop.ProviderStateKey = providerStateKey
-	if err := o.flows.saveHop(ctx, state, browserOf(r), hop); err != nil {
+	if err := o.flows.saveHop(ctx, state, signin.Browser(r), hop); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
 	return inertia.Location(redirect)
@@ -612,7 +579,7 @@ func (o *OAuthServer) completeLogin(r *web.Request, hop loginHop) *web.Response 
 		o.metrics.callbackErr(ctx, err, "complete_login")
 		return web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
 	}
-	o.signIn(r, hop.person())
+	o.signin.SignIn(r, hop.person())
 	return nil
 }
 
@@ -630,7 +597,7 @@ func (o *OAuthServer) continueToConsent(
 
 	// Consent must use this request and the account just authenticated, not an
 	// account provided in the consent URL or a later parallel sign-in.
-	if err := o.flows.saveProof(ctx, browserOf(r), loginProof{
+	if err := o.flows.saveProof(ctx, signin.Browser(r), loginProof{
 		RequestKey: hop.RequestKey,
 		// Not hop.Subject, which for a group just created is its creator.
 		Subject:    subjectOf(requester),
@@ -640,7 +607,7 @@ func (o *OAuthServer) continueToConsent(
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
 	o.metrics.callbackSuccess()
-	return seeOther(pagePath(consentPath, hop.RequestKey))
+	return webui.SeeOther(pagePath(consentPath, hop.RequestKey))
 }
 
 // issuerFor returns the "iss" this server should identify itself as for an
@@ -776,9 +743,9 @@ func (o *OAuthServer) consentProof(
 	r *web.Request, requestKey string, requester fosite.AuthorizeRequester,
 ) (loginProof, *web.Response) {
 	ctx := r.Context()
-	proof, ok := o.flows.proof(ctx, requestKey, browserOf(r))
+	proof, ok := o.flows.proof(ctx, requestKey, signin.Browser(r))
 	// The proof outlasts their sign-in, so that is checked too.
-	if !ok || proof.Subject == "" || !o.isSignedIn(r, proof.person()) {
+	if !ok || proof.Subject == "" || !o.signin.IsSignedIn(r, proof.person()) {
 		return loginProof{}, web.Abortf(
 			http.StatusUnauthorized,
 			"complete sign-in before approving access",
@@ -1030,6 +997,19 @@ func (o *OAuthServer) HandleProtectedResourceMetadata(w http.ResponseWriter, r *
 	httpx.WriteJSON(r.Context(), w, http.StatusOK, buildProtectedResourceMetadata(o.issuer))
 }
 
+// asksForAccount reports whether the authorize request asked the user to pick
+// or re-enter their account (OIDC prompt=login or prompt=select_account), in
+// which case a remembered login must not be used to skip that step.
+func asksForAccount(requester fosite.AuthorizeRequester) bool {
+	asked := prompts(requester)
+	return slices.Contains(asked, "login") || slices.Contains(asked, "select_account")
+}
+
+// prompts are the values of the authorize request's OIDC prompt parameter.
+func prompts(requester fosite.AuthorizeRequester) []string {
+	return strings.Fields(requester.GetRequestForm().Get("prompt"))
+}
+
 // subjectOf returns the account requester is for: a person, or the group a
 // group sign-in request is for.
 func subjectOf(requester fosite.AuthorizeRequester) syntax.DID {
@@ -1051,18 +1031,18 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	}
 	orgDID := subjectOf(requester)
 	// The client named the member signing in: that's who signs in.
-	memberID := o.flows.hint(ctx, requestKey, browserOf(r)).DID
+	memberID := o.flows.hint(ctx, requestKey, signin.Browser(r)).DID
 	if memberID == "" {
 		// The page leaves the field optional in the browser so an empty
 		// submit lands here and gets a message beside the field, rather than
 		// the Error page requireGroupAuthorizer would show.
 		page := pagePath(opensocialPath, requestKey)
 		if strings.TrimSpace(form.Handle) == "" {
-			return formError(page, "handle", "Enter your handle.")
+			return webui.FormError(page, "handle", "Enter your handle.")
 		}
-		memberID, err = o.resolveLoginHint(ctx, form.Handle)
+		memberID, err = o.signin.Resolve(ctx, form.Handle)
 		if err != nil {
-			return formError(page, "handle", msgHandleNotFound)
+			return webui.FormError(page, "handle", msgHandleNotFound)
 		}
 	}
 	if stop := o.requireGroupAuthorizer(ctx, orgDID, memberID); stop != nil {

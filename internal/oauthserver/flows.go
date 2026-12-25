@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/habitat-network/habitat/internal/keyval"
+	"github.com/habitat-network/habitat/internal/signin"
 )
 
 const (
@@ -20,11 +21,11 @@ const (
 
 // flowStore keeps the state of browser sign-in flows in keyval, one record per
 // request rather than one blob per browser. A Laravel session is saved whole at
-// the end of each request, so two flows in one browser (two tabs, or opensocial's
-// nested PDS login) would overwrite each other's state there. Each record
-// carries the BrowserID it belongs to, not the session ID, which changes when
-// someone signs in, so a request key or provider state copied into another
-// browser is refused.
+// the end of each request, so two flows in one browser (two tabs, or
+// opensocial's nested PDS login) would overwrite each other's state there. Each
+// record carries the signin.BrowserID it belongs to, not the session ID, which
+// changes when someone signs in, so a request key or provider state copied into
+// another browser is refused.
 type flowStore struct {
 	kv keyval.Store
 }
@@ -35,8 +36,8 @@ func newFlowStore(kv keyval.Store) *flowStore {
 
 // flowRecord is what every key stores: the value and the browser that owns it.
 type flowRecord[T any] struct {
-	Browser BrowserID `json:"b"`
-	Value   T         `json:"v"`
+	Browser signin.BrowserID `json:"b"`
+	Value   T                `json:"v"`
 }
 
 func hopKey(state string) string        { return "hop:" + state }
@@ -47,14 +48,14 @@ func bindKey(requestKey string) string  { return "bind:" + requestKey }
 func credentialStateKey(state string) string { return "cred:" + state }
 
 func putFlow[T any](
-	ctx context.Context, kv keyval.Store, key string, browser BrowserID, v T,
+	ctx context.Context, kv keyval.Store, key string, browser signin.BrowserID, v T,
 ) error {
 	return kv.Put(ctx, key, flowRecord[T]{Browser: browser, Value: v}, flowTTL)
 }
 
 // getFlow returns the value under key if it exists and belongs to browser.
 func getFlow[T any](
-	ctx context.Context, kv keyval.Store, key string, browser BrowserID,
+	ctx context.Context, kv keyval.Store, key string, browser signin.BrowserID,
 ) (T, bool) {
 	var rec flowRecord[T]
 	var zero T
@@ -74,12 +75,12 @@ func getFlow[T any](
 
 // bind makes this browser the owner of requestKey, replacing any earlier owner
 // so the latest browser to start a request is the one that finishes it.
-func (f *flowStore) bind(ctx context.Context, requestKey string, browser BrowserID) error {
+func (f *flowStore) bind(ctx context.Context, requestKey string, browser signin.BrowserID) error {
 	return putFlow(ctx, f.kv, bindKey(requestKey), browser, struct{}{})
 }
 
 // owns reports whether requestKey is bound to this browser.
-func (f *flowStore) owns(ctx context.Context, requestKey string, browser BrowserID) bool {
+func (f *flowStore) owns(ctx context.Context, requestKey string, browser signin.BrowserID) bool {
 	_, ok := getFlow[struct{}](ctx, f.kv, bindKey(requestKey), browser)
 	return ok
 }
@@ -87,7 +88,7 @@ func (f *flowStore) owns(ctx context.Context, requestKey string, browser Browser
 func (f *flowStore) saveHop(
 	ctx context.Context,
 	state string,
-	browser BrowserID,
+	browser signin.BrowserID,
 	hop loginHop,
 ) error {
 	if state == "" {
@@ -98,7 +99,9 @@ func (f *flowStore) saveHop(
 
 // takeHop consumes the hop saved under state, which a provider redirect
 // returns exactly once.
-func (f *flowStore) takeHop(ctx context.Context, state string, browser BrowserID) (loginHop, bool) {
+func (f *flowStore) takeHop(
+	ctx context.Context, state string, browser signin.BrowserID,
+) (loginHop, bool) {
 	if state == "" {
 		return loginHop{}, false
 	}
@@ -123,25 +126,27 @@ func (f *flowStore) takeHop(ctx context.Context, state string, browser BrowserID
 }
 
 // saveProof is keyed by p.RequestKey.
-func (f *flowStore) saveProof(ctx context.Context, browser BrowserID, p loginProof) error {
+func (f *flowStore) saveProof(ctx context.Context, browser signin.BrowserID, p loginProof) error {
 	return putFlow(ctx, f.kv, proofKey(p.RequestKey), browser, p)
 }
 
 func (f *flowStore) proof(
 	ctx context.Context,
 	requestKey string,
-	browser BrowserID,
+	browser signin.BrowserID,
 ) (loginProof, bool) {
 	return getFlow[loginProof](ctx, f.kv, proofKey(requestKey), browser)
 }
 
 func (f *flowStore) saveHint(
-	ctx context.Context, requestKey string, browser BrowserID, h signInHint,
+	ctx context.Context, requestKey string, browser signin.BrowserID, h signInHint,
 ) error {
 	return putFlow(ctx, f.kv, hintKey(requestKey), browser, h)
 }
 
-func (f *flowStore) hint(ctx context.Context, requestKey string, browser BrowserID) signInHint {
+func (f *flowStore) hint(
+	ctx context.Context, requestKey string, browser signin.BrowserID,
+) signInHint {
 	h, _ := getFlow[signInHint](ctx, f.kv, hintKey(requestKey), browser)
 	return h
 }
@@ -159,7 +164,7 @@ type credentialFlow struct {
 // saveCredentialState remembers that the browser started a connection of
 // provider for requestKey, which the provider's redirect returns as state.
 func (f *flowStore) saveCredentialState(
-	ctx context.Context, browser BrowserID, requestKey, state, provider string,
+	ctx context.Context, browser signin.BrowserID, requestKey, state, provider string,
 ) error {
 	if state == "" {
 		return errors.New("credential provider returned no state")
@@ -172,7 +177,7 @@ func (f *flowStore) saveCredentialState(
 // it, and marks it used: the first call returns it with Used false, later
 // ones with Used true.
 func (f *flowStore) credentialState(
-	ctx context.Context, browser BrowserID, state string,
+	ctx context.Context, browser signin.BrowserID, state string,
 ) (credentialFlow, bool) {
 	if state == "" {
 		return credentialFlow{}, false

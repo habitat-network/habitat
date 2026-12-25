@@ -14,7 +14,9 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/utils"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 // Paths, relative to the origin, of the MCP-shaped endpoints OAuthServer
@@ -194,22 +196,23 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	if err := o.storage.CreatePARSession(ctx, requestKey, ar); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save request: %w", err)
 	}
-	if err := o.flows.bind(ctx, requestKey, browserOf(r)); err != nil {
+	if err := o.flows.bind(ctx, requestKey, signin.Browser(r)); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "bind request: %w", err)
 	}
 	// The stored request keeps no login_hint, so the page's prefill is saved
 	// alongside it.
 	loginHint := r.Form.Get("login_hint")
-	if remembered, ok := o.loginHint.read(r.Request); loginHint == "" && ok && !asksForAccount(ar) {
+	remembered, ok := o.signin.Remembered(r.Request)
+	if loginHint == "" && ok && !asksForAccount(ar) {
 		// Prefill the prompt with whoever last signed in through pear.
-		loginHint = remembered.display()
+		loginHint = remembered.Display()
 	}
 	if err := o.flows.saveHint(
-		ctx, requestKey, browserOf(r), signInHint{Display: loginHint},
+		ctx, requestKey, signin.Browser(r), signInHint{Display: loginHint},
 	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save hint: %w", err)
 	}
-	return seeOther(pagePath(MCPAuthorizePagePath, requestKey))
+	return webui.SeeOther(pagePath(MCPAuthorizePagePath, requestKey))
 }
 
 // mcpAuthorizeSubmit resolves the handle submitted from
@@ -232,11 +235,11 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	page := pagePath(MCPAuthorizePagePath, requestKey)
 	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
 	if handle == "" {
-		return formError(page, "handle", "Enter your handle.")
+		return webui.FormError(page, "handle", "Enter your handle.")
 	}
-	did, err := o.resolveLoginHint(ctx, handle)
+	did, err := o.signin.Resolve(ctx, handle)
 	if err != nil || did == "" {
-		return formError(page, "handle", msgMCPHandleFailed)
+		return webui.FormError(page, "handle", msgMCPHandleFailed)
 	}
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
 		return web.Abortf(
@@ -248,9 +251,9 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
 	if err != nil {
-		return formError(page, "handle", msgMCPHandleFailed)
+		return webui.FormError(page, "handle", msgMCPHandleFailed)
 	}
-	if err := o.flows.saveHop(ctx, state, browserOf(r), loginHop{
+	if err := o.flows.saveHop(ctx, state, signin.Browser(r), loginHop{
 		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)

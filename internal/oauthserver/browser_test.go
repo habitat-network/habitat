@@ -31,6 +31,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui"
 )
 
@@ -734,7 +735,7 @@ func TestLoginHintCookieSetOnCallback(t *testing.T) {
 
 	var hint *http.Cookie
 	for _, c := range callback.cookies {
-		if c.Name == LoginHintCookieName {
+		if c.Name == signin.LoginHintCookieName {
 			hint = c
 		}
 	}

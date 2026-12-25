@@ -16,6 +16,7 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
 )
 
 // msgRequestExpired is what a sign-in step shows when its request is gone,
@@ -64,10 +65,8 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(MCPAuthorizePagePath, o.mcpPage)
 	rt.Get(disambiguationPath, o.disambiguatePage)
 
-	rt.Get(sessionSignInPath, o.sessionSignInPage)
-	rt.Post(sessionSignInPath, o.sessionSignIn)
-	rt.Get(sessionChoosePath, o.sessionChoosePage)
-	rt.Post(sessionSignOutPath, o.sessionSignOut)
+	o.signin.Routes(rt)
+	rt.Post(signin.PagePath, o.sessionSignIn)
 }
 
 // refuseInvalidClient is checkClientMetadata for an authorize request made in
@@ -95,7 +94,7 @@ func (o *OAuthServer) pageRequest(
 	r *web.Request, requestKey string,
 ) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
-	if requestKey == "" || !o.flows.owns(ctx, requestKey, browserOf(r)) {
+	if requestKey == "" || !o.flows.owns(ctx, requestKey, signin.Browser(r)) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
@@ -113,13 +112,6 @@ func (o *OAuthServer) pageRequestOf(
 	requestKey := r.URL.Query().Get("request")
 	requester, stop := o.pageRequest(r, requestKey)
 	return requestKey, requester, stop
-}
-
-// formError sends the person back to the form at page with message on field.
-// web.Invalid would go to the Referer, which a browser may strip, or else to
-// the last page loaded, which may be another tab's.
-func formError(page, field, message string) *web.Response {
-	return web.Redirect(page).WithError(field, message)
 }
 
 // The forms below are read with Bind, which takes Laravel's parsed input:
@@ -264,7 +256,7 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
 	c := display(requester)
-	hint := o.flows.hint(ctx, requestKey, browserOf(r))
+	hint := o.flows.hint(ctx, requestKey, signin.Browser(r))
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
@@ -287,7 +279,7 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	c := display(requester)
-	hint := o.flows.hint(r.Context(), requestKey, browserOf(r))
+	hint := o.flows.hint(r.Context(), requestKey, signin.Browser(r))
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.displayName(),
@@ -308,7 +300,7 @@ func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
 	return inertia.Render("login/mcp", inertia.Props{
 		"request":        requestKey,
 		"clientName":     display(requester).displayName(),
-		"loginHint":      o.flows.hint(r.Context(), requestKey, browserOf(r)).Display,
+		"loginHint":      o.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
 		"redirectTarget": redirectTarget(requester),
 	})
 }
