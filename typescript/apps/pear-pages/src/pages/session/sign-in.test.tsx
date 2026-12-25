@@ -33,7 +33,8 @@ describe("session/sign-in", () => {
   });
 
   it("shows the server's handle error", () => {
-    const message = "We couldn't find that account.";
+    const message =
+      "We couldn't find that account. Check the handle and try again.";
     mockInertia({ handle: message });
     render(<SignIn return="/" loginHint="" />);
 

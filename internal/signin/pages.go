@@ -1,6 +1,7 @@
 package signin
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -48,13 +49,12 @@ func (s *Service) sessionSignIn(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
 	returnPath := SafeReturn(form.Return)
 	// The form again, prefilled with what was typed.
-	page := PageURL(returnPath, handle)
-	did, err := s.Resolve(ctx, handle)
-	if err != nil || did == "" {
-		return webui.FormError(page, "handle", "We couldn't find that account.")
+	page := PageURL(returnPath, strings.TrimPrefix(strings.TrimSpace(form.Handle), "@"))
+	did, message := s.ReadHandle(ctx, form.Handle)
+	if message != "" {
+		return webui.FormError(page, "handle", message)
 	}
 	isOrganization, err := s.isOrganization(ctx, did)
 	if err != nil {
@@ -67,7 +67,9 @@ func (s *Service) sessionSignIn(r *web.Request) *web.Response {
 	}
 	_, res, err := s.Start(r, did, WithLoginHint(returnPath, did))
 	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
+		// Logged since it may be the store's rather than about the handle.
+		slog.WarnContext(ctx, "start sign-in", "error", err)
+		return webui.FormError(page, "handle", MsgCannotStart)
 	}
 	return res
 }

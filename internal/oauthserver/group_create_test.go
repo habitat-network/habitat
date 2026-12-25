@@ -345,7 +345,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.False(t, run.signedIn)
 		require.Empty(t, creator.created)
 		require.Equal(t, map[string]string{
-			"creator": "We couldn't find that account. Check your handle and try again.",
+			"creator": msgAccountNotFound,
 		}, run.sentBack)
 	})
 

@@ -400,9 +400,9 @@ func TestPickAccountSignsInTheHinted(t *testing.T) {
 func TestSessionSignInRefuses(t *testing.T) {
 	for name, tc := range map[string]struct{ handle, want string }{
 		"a group":           {testGroup.String(), "Sign in as a person, not an organization."},
-		"an unknown handle": {"nobody.example.com", "We couldn't find that account."},
-		"nothing":           {"", "We couldn't find that account."},
-		"not an identifier": {"???", "We couldn't find that account."},
+		"an unknown handle": {"nobody.example.com", "We couldn't find that account. Check the handle and try again."},
+		"nothing":           {"", "Enter your handle."},
+		"not an identifier": {"???", "We couldn't find that account. Check the handle and try again."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newSessionFixture(t)
@@ -478,7 +478,7 @@ func requireSignInRefused(b *testBrowser, res landing, returnPath, handle string
 		AssertInertia("session/sign-in").
 		AssertProp("return", returnPath).
 		AssertProp("loginHint", handle).
-		AssertProp("errors", map[string]string{"handle": "We couldn't find that account."})
+		AssertProp("errors", map[string]string{"handle": msgAccountNotFound})
 }
 
 const unknownHandle = "nobody.example.com"

@@ -516,6 +516,27 @@ func TestSessionSignInPrefillsFromHint(t *testing.T) {
 	b.visit(PageURL("/", handleB.String())).AssertProp("loginHint", handleB.String())
 }
 
+// A provider that can't start sends the form back rather than failing.
+func TestSessionSignInProviderCannotStart(t *testing.T) {
+	f := newFixture(t)
+	b := f.newBrowser(t)
+	f.provider.authorizeErr = errors.New("provider is down")
+	const returnPath = pickPath + "?x=1"
+
+	res := b.client.WithHeader("X-Inertia", "true").Post(
+		testSessionBase+PagePath,
+		url.Values{"return": {returnPath}, "handle": {" @" + handleA.String()}},
+	)
+
+	require.Equal(t, http.StatusFound, res.Status, res.Body)
+	require.Empty(t, res.Header.Get("X-Inertia-Location"))
+	b.visit(res.Header.Get("Location")).
+		AssertInertia("session/sign-in").
+		AssertProp("return", returnPath).
+		AssertProp("loginHint", handleA.String()).
+		AssertProp("errors", map[string]string{"handle": MsgCannotStart})
+}
+
 // requireSignedOut checks res ended every sign-in of the browser that was
 // browser with session cookie session.
 func (f *fixture) requireSignedOut(

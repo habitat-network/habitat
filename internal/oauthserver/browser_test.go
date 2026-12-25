@@ -747,6 +747,16 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 			AssertInertia("login/opensocial").
 			AssertProp("errors", map[string]string{"handle": "Enter your handle."})
 
+		// So is one that isn't a handle.
+		bad := b.inertiaPost(
+			"/oauth/opensocial",
+			url.Values{"request": {requestOf(t, landed.url)}, "handle": {"???"}},
+		)
+		require.Equal(t, http.StatusFound, bad.status, bad.body)
+		b.visit(bad.header.Get("Location")).
+			AssertInertia("login/opensocial").
+			AssertProp("errors", map[string]string{"handle": msgAccountNotFound})
+
 		res := b.inertiaPostJSON("/oauth/opensocial", map[string]string{
 			"request": requestOf(t, landed.url),
 			"handle":  "admin.example.com",

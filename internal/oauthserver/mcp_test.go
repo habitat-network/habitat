@@ -334,7 +334,7 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 	ts.startAuthorize(t, ts.register(t))
 
 	for handle, message := range map[string]string{
-		"not a valid handle or did": "Couldn't sign in with that handle. Check it and try again.",
+		"not a valid handle or did": msgAccountNotFound,
 		"":                          "Enter your handle.",
 	} {
 		submitted := ts.submitHandle(t, handle)

@@ -98,11 +98,10 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	// The client named who is creating the group: that's who signs in.
 	creator := hint.DID
 	if !hint.fixed() {
-		creator, err = o.signin.Resolve(ctx, strings.TrimSpace(form.Creator))
-		if err != nil || creator == "" {
-			return webui.FormError(
-				page, "creator", "We couldn't find that account. Check your handle and try again.",
-			)
+		var message string
+		creator, message = o.signin.ReadHandle(ctx, form.Creator)
+		if message != "" {
+			return webui.FormError(page, "creator", message)
 		}
 	}
 	// Until the group exists the request is the creator's, which also binds

@@ -37,9 +37,6 @@ const (
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
-	// msgHandleNotFound is the opensocial handle field's error for a handle
-	// that doesn't resolve.
-	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
 )
 
 // BrowserRoutes registers the browser half of pear's OAuth flows and package

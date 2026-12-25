@@ -3,6 +3,7 @@ package signin
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -14,6 +15,32 @@ import (
 // identity provisioned for it (see identity.EmailResolver).
 type EmailIdentityResolver interface {
 	ResolveEmailIdentity(ctx context.Context, email emaildomain.Email) (*identity.Identity, error)
+}
+
+// The messages a handle form shows beside its field.
+const (
+	// MsgCannotStart is what a handle form shows when Start fails.
+	MsgCannotStart = "Couldn't sign in with that handle. Check it and try again."
+
+	msgNothingTyped    = "Enter your handle."
+	msgAccountNotFound = "We couldn't find that account. Check the handle and try again."
+)
+
+// ReadHandle resolves what someone typed in a handle form: a handle, with or
+// without its @, a DID or a work email. If it names no account, message is what
+// to show beside the field, and did is empty.
+func (s *Service) ReadHandle(
+	ctx context.Context, typed string,
+) (did syntax.DID, message string) {
+	name := strings.TrimPrefix(strings.TrimSpace(typed), "@")
+	if name == "" {
+		return "", msgNothingTyped
+	}
+	did, err := s.Resolve(ctx, name)
+	if err != nil || did == "" {
+		return "", msgAccountNotFound
+	}
+	return did, ""
 }
 
 // Resolve returns the account typed names: a handle, a DID or, given an email

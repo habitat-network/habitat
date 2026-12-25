@@ -836,13 +836,10 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 		// The page leaves the field optional in the browser so an empty
 		// submit lands here and gets a message beside the field, rather than
 		// the Error page requireGroupAuthorizer would show.
-		page := pagePath(opensocialPath, requestKey)
-		if strings.TrimSpace(form.Handle) == "" {
-			return webui.FormError(page, "handle", "Enter your handle.")
-		}
-		memberID, err = o.signin.Resolve(ctx, form.Handle)
-		if err != nil {
-			return webui.FormError(page, "handle", msgHandleNotFound)
+		var message string
+		memberID, message = o.signin.ReadHandle(ctx, form.Handle)
+		if message != "" {
+			return webui.FormError(pagePath(opensocialPath, requestKey), "handle", message)
 		}
 	}
 	if stop := o.requireGroupAuthorizer(ctx, orgDID, memberID); stop != nil {

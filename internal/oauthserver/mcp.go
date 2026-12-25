@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/ory/fosite"
@@ -222,13 +221,9 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 		return stop
 	}
 	page := pagePath(MCPAuthorizePagePath, requestKey)
-	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
-	if handle == "" {
-		return webui.FormError(page, "handle", "Enter your handle.")
-	}
-	did, err := o.signin.Resolve(ctx, handle)
-	if err != nil || did == "" {
-		return webui.FormError(page, "handle", msgMCPHandleFailed)
+	did, message := o.signin.ReadHandle(ctx, form.Handle)
+	if message != "" {
+		return webui.FormError(page, "handle", message)
 	}
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
 		return web.Abortf(
@@ -242,14 +237,10 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	if err != nil {
 		// Logged since it may be the store's rather than about the handle.
 		slog.WarnContext(ctx, "start sign-in for MCP client", "error", err)
-		return webui.FormError(page, "handle", msgMCPHandleFailed)
+		return webui.FormError(page, "handle", signin.MsgCannotStart)
 	}
 	return res
 }
-
-// msgMCPHandleFailed is the MCP handle prompt's error for a handle pear can't
-// sign in with.
-const msgMCPHandleFailed = "Couldn't sign in with that handle. Check it and try again."
 
 func writeMCPOAuthError(ctx context.Context, w http.ResponseWriter, code, description string) {
 	w.Header().Set("Cache-Control", "no-store")
