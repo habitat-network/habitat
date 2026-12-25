@@ -4,7 +4,6 @@ import {
   fromRpcError,
   type LaneQueues,
 } from "@habitat-network/connector-sdk/worker";
-import type { FetchHandler } from "@habitat-network/connector-sdk";
 import {
   createNotionConnector,
   memberConnections,
@@ -17,7 +16,7 @@ import {
   NotionConnectorGroup as NotionGroupBase,
   workerSources,
 } from "@habitat-network/connector-notion/worker";
-import { connectorPearFetch, hostConnector } from "./host";
+import { hostConnector, withConnectorSession } from "./host";
 
 export { syncStart as notionSyncStart } from "@habitat-network/connector-notion";
 
@@ -30,17 +29,10 @@ export { syncStart as notionSyncStart } from "@habitat-network/connector-notion"
 // short cron, and an admin can "Sync now"; the long cron does nothing more.
 // See docs/superpowers/specs/2026-12-18-notion-connector-design.md.
 
-export class NotionConnectorGroup extends NotionGroupBase<Env> {
-  private fetchAsConnector: FetchHandler | undefined;
-
-  protected pearFetch(): FetchHandler {
-    return (this.fetchAsConnector ??= connectorPearFetch(
-      this.env,
-      "notion",
-      this.did,
-    ));
-  }
-}
+export class NotionConnectorGroup extends withConnectorSession(
+  NotionGroupBase<Env>,
+  "notion",
+) {}
 
 export class NotionConnectorRegistry extends ConnectorRegistry<Env> {}
 

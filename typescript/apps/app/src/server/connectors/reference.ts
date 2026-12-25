@@ -1,5 +1,6 @@
 import type { DidString } from "@atproto/syntax";
 import {
+  ConnectorGroup,
   ConnectorRegistry,
   type LaneQueues,
 } from "@habitat-network/connector-sdk/worker";
@@ -11,7 +12,7 @@ import {
   type ReferenceBody,
   type SourceUser,
 } from "@habitat-network/connector-reference";
-import { AppConnectorGroup, hostConnector } from "./host";
+import { hostConnector, withConnectorSession } from "./host";
 
 export {
   crawlStart,
@@ -31,9 +32,10 @@ export {
 // /connectors/reference/webhook/<group DID>; the cron trigger enqueues each
 // group's periodic crawl, which reconciles what webhooks missed.
 
-export class ReferenceConnectorGroup extends AppConnectorGroup {
-  protected readonly connectorId = "reference";
-}
+export class ReferenceConnectorGroup extends withConnectorSession(
+  ConnectorGroup<Env>,
+  "reference",
+) {}
 
 export class ReferenceConnectorRegistry extends ConnectorRegistry<Env> {}
 

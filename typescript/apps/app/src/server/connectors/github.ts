@@ -1,5 +1,6 @@
 import type { DidString } from "@atproto/syntax";
 import {
+  ConnectorGroup,
   ConnectorRegistry,
   type LaneQueues,
 } from "@habitat-network/connector-sdk/worker";
@@ -13,7 +14,7 @@ import {
   type GitHubBody,
   type GitHubUser,
 } from "@habitat-network/connector-github";
-import { AppConnectorGroup, hostConnector } from "./host";
+import { hostConnector, withConnectorSession } from "./host";
 
 export { identitiesSet as githubIdentitiesSet } from "@habitat-network/connector-github";
 
@@ -31,9 +32,10 @@ export { identitiesSet as githubIdentitiesSet } from "@habitat-network/connector
 // doesn't retry a failed delivery on its own; the periodic crawl picks up
 // what one missed.
 
-export class GitHubConnectorGroup extends AppConnectorGroup {
-  protected readonly connectorId = "github";
-}
+export class GitHubConnectorGroup extends withConnectorSession(
+  ConnectorGroup<Env>,
+  "github",
+) {}
 
 export class GitHubConnectorRegistry extends ConnectorRegistry<Env> {}
 

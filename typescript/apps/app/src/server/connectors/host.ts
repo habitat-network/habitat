@@ -36,7 +36,7 @@ export type Work<B> = { lane: Lane; body: B };
 
 /**
  * Sends to pear as the group, with the connector's session for it. It holds
- * the session, so a group object builds it once.
+ * the session, so a group object calls this once.
  */
 export function connectorPearFetch(
   env: Env,
@@ -50,18 +50,25 @@ export function connectorPearFetch(
     session.send(await hostRequest(path as `/${string}`, init));
 }
 
-/** A connector's group object, reaching pear with the connector's session. */
-export abstract class AppConnectorGroup extends ConnectorGroup<Env> {
-  protected abstract readonly connectorId: ConnectorId;
-  private fetchAsConnector: FetchHandler | undefined;
-
-  protected pearFetch(): FetchHandler {
-    return (this.fetchAsConnector ??= connectorPearFetch(
+/**
+ * base, reaching pear with the connector's session: what each connector's
+ * group object extends. The object holds the one session from the start.
+ */
+export function withConnectorSession<
+  B extends abstract new (...args: any[]) => ConnectorGroup<Env>,
+>(base: B, id: ConnectorId) {
+  abstract class WithConnectorSession extends base {
+    private readonly fetchAsConnector = connectorPearFetch(
       this.env,
-      this.connectorId,
+      id,
       this.did,
-    ));
+    );
+
+    protected pearFetch(): FetchHandler {
+      return this.fetchAsConnector;
+    }
   }
+  return WithConnectorSession;
 }
 
 export type GroupStub = DurableObjectStub<ConnectorGroup<Env>>;

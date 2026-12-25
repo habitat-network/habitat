@@ -1,5 +1,6 @@
 import type { DidString } from "@atproto/syntax";
 import {
+  ConnectorGroup,
   ConnectorRegistry,
   type LaneQueues,
 } from "@habitat-network/connector-sdk/worker";
@@ -13,7 +14,7 @@ import {
   type SlackBody,
   type SlackUser,
 } from "@habitat-network/connector-slack";
-import { AppConnectorGroup, hostConnector } from "./host";
+import { hostConnector, withConnectorSession } from "./host";
 
 export { identitiesSet as slackIdentitiesSet } from "@habitat-network/connector-slack";
 
@@ -32,9 +33,10 @@ export { identitiesSet as slackIdentitiesSet } from "@habitat-network/connector-
 // request not answered in 3 s, and work is idempotent, so a retry costs
 // only a repeat read.
 
-export class SlackConnectorGroup extends AppConnectorGroup {
-  protected readonly connectorId = "slack";
-}
+export class SlackConnectorGroup extends withConnectorSession(
+  ConnectorGroup<Env>,
+  "slack",
+) {}
 
 export class SlackConnectorRegistry extends ConnectorRegistry<Env> {}
 

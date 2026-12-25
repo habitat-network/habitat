@@ -3,10 +3,7 @@ import {
   ConnectorRegistry,
   type LaneQueues,
 } from "@habitat-network/connector-sdk/worker";
-import type {
-  FetchHandler,
-  GroupContext,
-} from "@habitat-network/connector-sdk";
+import type { GroupContext } from "@habitat-network/connector-sdk";
 import {
   crawlStart,
   createGongConnector,
@@ -40,7 +37,7 @@ import {
 import type { SourceUserView } from "@/server/fns/connectors";
 import { orgCanConnect } from "@/server/fns/orgClient";
 import { requireCan } from "@/server/group/access";
-import { connectorPearFetch, hostConnector } from "./host";
+import { hostConnector, withConnectorSession } from "./host";
 
 // The Gong connector (typescript/connectors/gong), hosted in this Worker
 // (./host.ts): the company's Gong token, which a tech admin approved, stays
@@ -48,17 +45,10 @@ import { connectorPearFetch, hostConnector } from "./host";
 // whatever is due and spends Gong's requests one a second.
 // See docs/superpowers/specs/2026-12-22-gong-connector-design.md.
 
-export class GongConnectorGroup extends GongGroupBase<Env> {
-  private fetchAsConnector: FetchHandler | undefined;
-
-  protected pearFetch(): FetchHandler {
-    return (this.fetchAsConnector ??= connectorPearFetch(
-      this.env,
-      "gong",
-      this.did,
-    ));
-  }
-}
+export class GongConnectorGroup extends withConnectorSession(
+  GongGroupBase<Env>,
+  "gong",
+) {}
 
 export class GongConnectorRegistry extends ConnectorRegistry<Env> {}
 

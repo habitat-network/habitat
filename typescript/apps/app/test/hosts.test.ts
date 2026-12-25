@@ -454,13 +454,34 @@ describe("a connector's session", () => {
   it("only reaches XRPC paths on its server", async () => {
     await storeSession(DID, { expiresIn: FRESH, connector: "slack" });
     const fetchHandler = connectorPearFetch(env, "slack", DID);
-    for (const target of [`${ELSEWHERE}/xrpc/x.y.z`, "/oauth/token"]) {
-      // An unhandled request would fail the test, so nothing was sent.
-      const error = await fetchHandler(target, {}).then(
-        () => undefined,
-        (e: unknown) => e,
-      );
-      assert.instanceOf(error, Error);
+    // Both targets answer, so only the check on the path keeps a call from
+    // them.
+    const arrived: string[] = [];
+    const targets = [`${ELSEWHERE}/xrpc/x.y.z`, `${PEAR}/oauth/token`];
+    server.use(
+      ...targets.map((url) =>
+        http.all(url, ({ request }) => {
+          arrived.push(request.url);
+          return HttpResponse.json({});
+        }),
+      ),
+    );
+    try {
+      const errors: unknown[] = [];
+      for (const path of [targets[0]!, "/oauth/token"]) {
+        errors.push(
+          await fetchHandler(path, {}).then(
+            () => "answered",
+            (e: unknown) => e,
+          ),
+        );
+      }
+      assert.deepStrictEqual(arrived, []);
+      for (const error of errors) {
+        assert.match(String(error), /starting with "\/xrpc\/"/);
+      }
+    } finally {
+      server.resetHandlers();
     }
   });
 });
