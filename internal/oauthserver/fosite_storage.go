@@ -2,7 +2,6 @@ package oauthserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -251,14 +250,11 @@ func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	err := s.db.WithContext(ctx).First(&row, "client_id = ?", id).Error
 	switch {
 	case err == nil:
-		dc := &dynamicClient{RegisteredClient: &row}
-		if err := json.Unmarshal(row.RedirectURIs, &dc.redirectURIs); err != nil {
-			return nil, fmt.Errorf("decode redirect uris: %w", err)
+		c, err := clientFromRow(&row)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal(row.GrantTypes, &dc.grantTypes); err != nil {
-			return nil, fmt.Errorf("decode grant types: %w", err)
-		}
-		return dc, nil
+		return c, nil
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		return nil, err
 	}
@@ -267,7 +263,7 @@ func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	if err != nil {
 		return nil, err
 	}
-	return &client{metadata}, nil
+	return clientFromMetadata(metadata), nil
 }
 
 // createRegisteredClient persists a client registered through RFC 7591

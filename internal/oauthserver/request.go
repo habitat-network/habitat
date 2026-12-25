@@ -27,7 +27,7 @@ const (
 // doorOf is the door of a request from client that came through door. A client
 // registered with pear is an MCP client, whichever endpoint it used.
 func doorOf(client fosite.Client, door Door) Door {
-	if _, registered := client.(*dynamicClient); registered {
+	if isRegistered(client) {
 		return MCP
 	}
 	return door
@@ -50,14 +50,11 @@ type ClientInfo struct {
 
 // Client is how the request's client presents itself.
 func (r *Request) Client() ClientInfo {
-	client := r.GetClient()
-	info := ClientInfo{ID: client.GetID()}
-	_, info.Registered = client.(*dynamicClient)
-	if c, ok := client.(clientDisplay); ok {
-		info.Name, info.URI, info.LogoURI = c.displayName(), c.displayURI(), c.logoURI()
-		info.TosURI, info.PolicyURI = c.tosURI(), c.policyURI()
+	if c, ok := r.GetClient().(*client); ok {
+		return c.info
 	}
-	return info
+	// fosite's stand-in, on a request whose client it couldn't get.
+	return ClientInfo{ID: r.GetClient().GetID()}
 }
 
 // ErrInvalidClient means the client's metadata document breaks the rules, so it

@@ -19,6 +19,16 @@ func registerTestClient(t *testing.T, srv *OAuthServer, clientID string, redirec
 	}))
 }
 
+// emptyRegisteredClient is a registered client with nothing to its name.
+func emptyRegisteredClient(t *testing.T) *client {
+	t.Helper()
+	c, err := clientFromRow(&RegisteredClient{
+		RedirectURIs: []byte("[]"), GrantTypes: []byte("[]"),
+	})
+	require.NoError(t, err)
+	return c
+}
+
 func TestNormalizeLoopbackRedirect(t *testing.T) {
 	oauthSrv := newTestServer(t)
 

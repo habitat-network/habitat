@@ -272,7 +272,7 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	// kind expects.
 	// TODO: implement real DPoP proof validation and key binding.
 	tokenType := "DPoP"
-	if _, ok := req.GetClient().(*dynamicClient); ok {
+	if isRegistered(req.GetClient()) {
 		tokenType = "Bearer"
 	}
 	resp.SetTokenType(tokenType)

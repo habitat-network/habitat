@@ -193,12 +193,12 @@ func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 func TestDropRetiredScopes(t *testing.T) {
 	scopes := []string{"atproto", "transition:generic", "space:*?authority=*&action=read"}
 
-	narrowed := &dynamicClient{RegisteredClient: &RegisteredClient{}}
+	narrowed := emptyRegisteredClient(t)
 	require.Equal(t,
 		[]string{"atproto", "space:*?authority=*&action=read"},
 		dropRetiredScopes(narrowed, scopes))
 
-	still := &client{ClientMetadata: &oauth.ClientMetadata{Scope: "atproto transition:generic"}}
+	still := clientFromMetadata(&oauth.ClientMetadata{Scope: "atproto transition:generic"})
 	require.Equal(t, scopes, dropRetiredScopes(still, scopes))
 }
 

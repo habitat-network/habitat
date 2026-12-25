@@ -60,8 +60,8 @@ func TestCanonicalResourceLogsFailedLookup(t *testing.T) {
 }
 
 func TestGrantedAudience(t *testing.T) {
-	registered := &dynamicClient{RegisteredClient: &RegisteredClient{}}
-	metadata := &client{&oauth.ClientMetadata{}}
+	registered := emptyRegisteredClient(t)
+	metadata := clientFromMetadata(&oauth.ClientMetadata{})
 	org := []string{mcpTestBase + "/did:plc:org"}
 	base := []string{mcpTestBase}
 
