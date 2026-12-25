@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { deleteConnectedOrg, isConnectedOrg } from "@/db";
 import { OrgNotConnected } from "@/server/effect/errors";
 import { ALL_CONNECTORS } from "@/server/connectors/catalog";
+import { HOSTED } from "@/server/connectors/host";
 import { AppEnv, messageOf, query, OAuth } from "@/server/effect/services";
 import { connectorSessions, createConnectorOAuthClient } from "@/server/oauth";
 import { requireGroupAdmin } from "./access";
@@ -20,24 +21,38 @@ export const requireConnected = Effect.fn("requireConnected")(function* (
 });
 
 // endConnectors ends every connector's session for org, those the deployment no
-// longer runs among them, which stops the connectors. What they mirrored stays,
-// with its readers. A session that can't be revoked is forgotten all the same.
-const endConnectors = Effect.fn("endConnectors")(function* (org: DidString) {
+// longer runs among them, and stops the connectors there. What they mirrored
+// stays, with its readers. A session that can't be revoked is forgotten all the
+// same, and a connector that can't be stopped is left without a session.
+export const endConnectors = Effect.fn("endConnectors")(function* (
+  org: DidString,
+) {
   const env = yield* AppEnv;
   yield* Effect.forEach(
     ALL_CONNECTORS,
-    ({ id }) =>
-      Effect.tryPromise(() =>
-        createConnectorOAuthClient(env, id).revoke(org),
-      ).pipe(
-        Effect.catch((e) =>
-          Effect.logWarning("revoking a connector's session failed", {
-            org,
-            connector: id,
-            error: messageOf(e.cause),
-          }),
-        ),
-      ),
+    ({ id }) => {
+      const attempt = (what: string, call: () => Promise<unknown>) =>
+        Effect.tryPromise(call).pipe(
+          Effect.catch((e) =>
+            Effect.logWarning(`${what} failed`, {
+              org,
+              connector: id,
+              error: messageOf(e.cause),
+            }),
+          ),
+        );
+      return Effect.all(
+        [
+          attempt("stopping a connector", async () =>
+            (await HOSTED[id]()).stop(env, org),
+          ),
+          attempt("revoking a connector's session", () =>
+            createConnectorOAuthClient(env, id).revoke(org),
+          ),
+        ],
+        { concurrency: "unbounded", discard: true },
+      );
+    },
     { concurrency: "unbounded", discard: true },
   );
   yield* query(() =>

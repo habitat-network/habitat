@@ -134,13 +134,20 @@ export interface Hosted<B> {
   /** The connection the group's connector reads with, if it has one. */
   connection(env: Env, org: DidString): Promise<string | undefined>;
   /**
-   * Takes the connection away: the connector then reads nothing, and changes
-   * nothing it has mirrored, until it is started with one again.
+   * Takes the connection away, and stops the connector as stop does: it reads
+   * nothing, and changes nothing it has mirrored, until it is started with one
+   * again.
    */
   clearConnection(env: Env, org: DidString): Promise<void>;
   /** The connections the connector's session for the group may use. */
   usable(env: Env, org: DidString): Promise<UsableConnection[]>;
   running(env: Env, org: DidString): Promise<boolean>;
+  /**
+   * Stops the connector for the group, until it is started again: no cron
+   * queues work for it, and no shared webhook reaches it. What it mirrored
+   * stays, with its readers.
+   */
+  stop(env: Env, org: DidString): Promise<void>;
   /**
    * Starts the connector for the group with connection, then its first
    * crawl. If that fails, a connector that wasn't running still isn't.
@@ -272,7 +279,10 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
 
     async clearConnection(env, org) {
       await groupOf(env, org).setSetting("source", undefined);
+      await registryOf(env).removeGroup(org);
     },
+
+    stop: (env, org) => registryOf(env).removeGroup(org),
 
     async usable(env, org) {
       try {
