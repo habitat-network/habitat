@@ -1,6 +1,8 @@
 package oauthserver
 
 import (
+	"time"
+
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/handler/rfc7523"
@@ -13,12 +15,25 @@ const authorizerClaim = "authorizer"
 
 // session is what a code or token stands for, whichever grant it came from.
 // fosite's own session keeps the subject, the expiry times and the header of
-// the access token. Its JWTClaims stay empty: see GetJWTClaims.
+// the access token. Its JWTClaims stay empty: see GetJWTClaims. Its
+// GetExtraClaims, which only fosite's introspection response asks for, would
+// leave out the subject and authorizer, so don't use it.
 type session struct {
 	*oauth2.JWTSession
 	// Authorizer is the personal account that authorized a group session, whose
 	// roles bound it. Empty for every other session.
 	Authorizer string
+
+	// The rest is kept for the token endpoint, and isn't in access tokens. It
+	// is empty for one issued to a service for its own assertion.
+
+	// Door is the door the client signed in at.
+	Door Door
+	// Began is when the person approved the session.
+	Began time.Time
+	// RedirectURI is the one the authorization request named, or "". Only a
+	// code's session has it.
+	RedirectURI string
 }
 
 var (
@@ -34,6 +49,10 @@ func newSession() *session {
 	}}
 }
 
+// sessionOf is the session of a request that was made with newSession, or read
+// from storage.
+func sessionOf(r fosite.Requester) *session { return r.GetSession().(*session) }
+
 // GetJWTClaims implements oauth2.JWTSessionContainer. The claims are new each
 // time, because fosite writes a token's own into them, such as when it was
 // issued, and the session's next token would keep those. fosite's own session
@@ -47,10 +66,9 @@ func (s *session) GetJWTClaims() jwt.JWTClaimsContainer {
 }
 
 // Clone implements fosite.Session. Without it a clone would be fosite's own
-// session, which has no authorizer.
+// session, without the fields added here.
 func (s *session) Clone() fosite.Session {
-	return &session{
-		JWTSession: s.JWTSession.Clone().(*oauth2.JWTSession),
-		Authorizer: s.Authorizer,
-	}
+	clone := *s
+	clone.JWTSession = s.JWTSession.Clone().(*oauth2.JWTSession)
+	return &clone
 }

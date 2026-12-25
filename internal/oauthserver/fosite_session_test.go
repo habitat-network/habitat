@@ -18,9 +18,12 @@ func TestSessionSubjectReachesTheToken(t *testing.T) {
 	group := newSession()
 	group.SetSubject("did:plc:group")
 	group.Authorizer = "did:plc:person"
+	// What the token doesn't say.
+	group.Door, group.Began, group.RedirectURI = MCP, time.Now(), "http://127.0.0.1/callback"
 	claims = group.GetJWTClaims().ToMapClaims()
 	require.Equal(t, "did:plc:group", claims["sub"])
 	require.Equal(t, "did:plc:person", claims[authorizerClaim])
+	require.Len(t, claims, 4, claims) // and its ID and audience
 
 	// The JWT bearer handler names the subject last, once fosite has the
 	// session.
@@ -53,6 +56,9 @@ func TestSessionClone(t *testing.T) {
 	original := newSession()
 	original.SetSubject("did:plc:group")
 	original.Authorizer = "did:plc:person"
+	original.Door = MCP
+	original.Began = time.Now()
+	original.RedirectURI = "http://127.0.0.1/callback"
 	original.SetExpiresAt(fosite.RefreshToken, expires)
 
 	clone, ok := original.Clone().(*session)

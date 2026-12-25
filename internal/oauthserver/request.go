@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ory/fosite"
@@ -264,6 +265,9 @@ func (o *OAuthServer) Approve(ctx context.Context, req *Request, a Approval) (An
 	sess := newSession()
 	sess.SetSubject(a.Subject.String())
 	sess.Authorizer = a.Authorizer.String()
+	sess.Door = req.Door
+	sess.Began = time.Now().UTC()
+	sess.RedirectURI = req.GetRequestForm().Get("redirect_uri")
 	resp, err := o.provider.NewAuthorizeResponse(ctx, req, sess)
 	if err != nil {
 		return Answer{}, err

@@ -196,12 +196,3 @@ func TestDropRetiredScopes(t *testing.T) {
 	still := clientFromMetadata(&oauth.ClientMetadata{Scope: "atproto transition:generic"})
 	require.Equal(t, scopes, dropRetiredScopes(still, scopes))
 }
-
-func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
-	record := codeRecord{
-		ClientID: "https://client", Subject: "did:plc:group",
-		Authorizer: "did:plc:member", Scopes: "atproto rpc:a",
-	}
-	client := &fosite.DefaultClient{ID: record.ClientID}
-	require.Equal(t, record, codeRecordFrom(record.toRequest(client)))
-}

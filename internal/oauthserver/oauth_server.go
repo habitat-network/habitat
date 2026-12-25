@@ -107,6 +107,9 @@ func NewOAuthServer(
 		// alike), so PKCE is mandatory across both endpoint sets.
 		EnforcePKCE:                 true,
 		EnforcePKCEForPublicClients: true,
+		// What a code's request keeps of its form when it is stored. The
+		// redirect URI is in the session.
+		SanitationWhiteList: []string{"code_challenge", "code_challenge_method"},
 	}
 
 	privateKey, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), secret)
@@ -230,12 +233,9 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteInvalidRequest(ctx, w, "failed to decode json request body", err)
 			return
 		}
-		// fosite's token handler reads r.PostForm. ParseForm then derives
-		// r.Form from it plus the URL query, rather than parsing the body.
+		// fosite's token handler reads r.PostForm. Setting it also makes the
+		// ParseMultipartForm call in there skip parsing the JSON body.
 		r.PostForm = body.formValues()
-	}
-	if err := r.ParseForm(); err == nil {
-		o.normalizeLoopbackRedirect(ctx, r.PostForm)
 	}
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {
@@ -245,6 +245,12 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.GetGrantTypes().ExactOne("refresh_token") {
 		o.metrics.refreshTokenRequestCtr.Add(ctx, 1)
+	}
+	// Before NewAccessResponse uses up the code.
+	if err := checkRedirectURI(req); err != nil {
+		logError(ctx, err)
+		o.provider.WriteAccessError(ctx, w, req, err)
+		return
 	}
 	resp, err := o.provider.NewAccessResponse(ctx, req)
 	if err != nil {
@@ -268,11 +274,12 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	// The atproto OAuth client requires DPoP-bound tokens and rejects any
 	// token_type other than "DPoP"; MCP clients expect plain bearer tokens.
 	// Habitat does not yet enforce DPoP server-side (tokens remain bearer
-	// tokens in practice either way), but we advertise the type each client
-	// kind expects.
+	// tokens in practice either way), but we advertise the type clients of each
+	// door expect. A service that came with its own assertion used neither, and
+	// expects DPoP (see pkg/oauthclient).
 	// TODO: implement real DPoP proof validation and key binding.
 	tokenType := "DPoP"
-	if isRegistered(req.GetClient()) {
+	if sessionOf(req).Door == MCP {
 		tokenType = "Bearer"
 	}
 	resp.SetTokenType(tokenType)

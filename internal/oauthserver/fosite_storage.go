@@ -43,83 +43,6 @@ type pushedRequest struct {
 	Form url.Values `json:"form"`
 }
 
-// codeRecord is what an issued authorization code stands for. fosite types are
-// not serialized directly because they embed a Client and Session whose
-// unexported state does not survive a JSON round trip.
-type codeRecord struct {
-	ClientID string `json:"client_id"`
-	Subject  string `json:"subject"`
-	// Authorizer is the personal account that authorized a group session.
-	Authorizer string `json:"authorizer,omitempty"`
-	// Scopes are the ones granted, which may be fewer than those requested, or
-	// none. They are space-separated.
-	Scopes              string `json:"scopes"`
-	CodeChallenge       string `json:"code_challenge"`
-	CodeChallengeMethod string `json:"code_challenge_method"`
-	// Audience is what the token is meant for, as granted.
-	Audience []string `json:"audience,omitempty"`
-}
-
-// toRequest rebuilds the request the code was issued for, from client.
-func (r *codeRecord) toRequest(client fosite.Client) *fosite.Request {
-	scopes := fosite.Arguments(strings.Fields(r.Scopes))
-	sess := newSession()
-	sess.SetSubject(r.Subject)
-	sess.Authorizer = r.Authorizer
-	return &fosite.Request{
-		Client:            client,
-		Session:           sess,
-		RequestedScope:    scopes,
-		GrantedScope:      scopes,
-		RequestedAudience: r.Audience,
-		GrantedAudience:   r.Audience,
-		Form:              r.pkceForm(),
-		RequestedAt:       time.Now().UTC(),
-	}
-}
-
-func codeRecordFrom(requester fosite.Requester) codeRecord {
-	form := requester.GetRequestForm()
-	sess := requester.GetSession().(*session)
-	return codeRecord{
-		ClientID:            requester.GetClient().GetID(),
-		Authorizer:          sess.Authorizer,
-		Scopes:              strings.Join(requester.GetGrantedScopes(), " "),
-		CodeChallenge:       form.Get("code_challenge"),
-		CodeChallengeMethod: form.Get("code_challenge_method"),
-		Subject:             sess.Subject,
-		Audience:            requester.GetGrantedAudience(),
-	}
-}
-
-// pkceForm reconstructs the code_challenge/code_challenge_method form values
-// for the PKCE handler from a stored code.
-func (r *codeRecord) pkceForm() url.Values {
-	v := url.Values{}
-	if r.CodeChallenge != "" {
-		v.Set("code_challenge", r.CodeChallenge)
-	}
-	if r.CodeChallengeMethod != "" {
-		v.Set("code_challenge_method", r.CodeChallengeMethod)
-	}
-	return v
-}
-
-// refreshRecord is what a refresh token's keyval entry holds: enough to
-// rebuild the session the token endpoint reads back. The entry expires with the
-// token, so ExpiresAt is only echoed back to fosite.
-type refreshRecord struct {
-	ClientID string `json:"client_id"`
-	Subject  string `json:"subject"`
-	// Authorizer is the personal account that authorized a group session.
-	Authorizer string `json:"authorizer,omitempty"`
-	Scopes     string `json:"scopes"` // space-separated
-	// Audience is the audience granted. It is empty when there was none, and in
-	// a record from before audiences were stored.
-	Audience  []string  `json:"audience,omitempty"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
 // The keys below separate the kinds of entry in the OAuth server's keyval
 // namespace. Browsers and clients name entries of each kind, so none may be
 // reachable by the name of another.
@@ -228,6 +151,15 @@ func (s *store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
 // registered client (RFC 7591, used by the MCP endpoints), then falls back to
 // resolving id as an atproto client-id metadata document URL.
 func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error) {
+	c, err := s.findClient(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// findClient is GetClient with the client's own type.
+func (s *store) findClient(ctx context.Context, id string) (*client, error) {
 	ctx, span := tracer.Start(ctx, "GetClient")
 	defer span.End()
 	span.SetAttributes(attribute.String("client_id", id))
@@ -236,11 +168,7 @@ func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	err := s.db.WithContext(ctx).First(&row, "client_id = ?", id).Error
 	switch {
 	case err == nil:
-		c, err := clientFromRow(&row)
-		if err != nil {
-			return nil, err
-		}
-		return c, nil
+		return clientFromRow(&row)
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		return nil, err
 	}
@@ -358,12 +286,7 @@ func (s *store) CreateAuthorizeCodeSession(
 	ctx, span := tracer.Start(ctx, "CreateAuthorizeCodeSession")
 	defer span.End()
 	span.SetAttributes(attribute.String("auth_signature", signature))
-	return s.kv.Put(
-		ctx,
-		codeKey(signature),
-		codeRecordFrom(requester),
-		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
-	)
+	return s.putGrant(ctx, codeKey(signature), grantFrom(requester, fosite.AuthorizeCode))
 }
 
 // GetAuthorizeCodeSession implements oauth2.CoreStorage.
@@ -376,26 +299,36 @@ func (s *store) GetAuthorizeCodeSession(
 	defer span.End()
 	span.SetAttributes(attribute.String("auth_signature", signature))
 
-	r, client, err := s.getCodeRecord(ctx, signature)
+	g, client, err := s.getGrant(ctx, codeKey(signature))
 	if err != nil {
 		return nil, err
 	}
-	return r.toRequest(client), nil
+	r := g.request(client, s.mcpResource)
+	r.GetSession().SetExpiresAt(fosite.AuthorizeCode, g.ExpiresAt)
+	return r, nil
 }
 
-// getCodeRecord returns the record of the code with signature, and its client.
-func (s *store) getCodeRecord(
-	ctx context.Context, signature string,
-) (codeRecord, fosite.Client, error) {
-	var r codeRecord
-	if err := s.kv.Get(ctx, codeKey(signature), &r); err != nil {
-		return codeRecord{}, nil, errors.Join(fosite.ErrNotFound, err)
+// putGrant stores g at key until it expires.
+func (s *store) putGrant(ctx context.Context, key string, g grant) error {
+	return s.kv.Put(ctx, key, g, time.Until(g.ExpiresAt))
+}
+
+// getGrant returns the grant stored at key, and its client. The error is
+// fosite.ErrNotFound only if there is no grant. Any other means that it can't be
+// read now, which must not look to the client like a bad code or token.
+func (s *store) getGrant(ctx context.Context, key string) (grant, *client, error) {
+	var g grant
+	if err := s.kv.Get(ctx, key, &g); err != nil {
+		if errors.Is(err, keyval.ErrNotFound) {
+			err = errors.Join(fosite.ErrNotFound, err)
+		}
+		return grant{}, nil, err
 	}
-	client, err := s.GetClient(ctx, r.ClientID)
+	client, err := s.findClient(ctx, g.ClientID)
 	if err != nil {
-		return codeRecord{}, nil, errors.Join(fosite.ErrNotFound, err)
+		return grant{}, nil, err
 	}
-	return r, client, nil
+	return g, client, nil
 }
 
 // InvalidateAuthorizeCodeSession implements oauth2.CoreStorage.
@@ -403,37 +336,18 @@ func (s *store) InvalidateAuthorizeCodeSession(ctx context.Context, signature st
 	return ignoreNotFound(s.kv.Delete(ctx, codeKey(signature)))
 }
 
-// CreatePKCERequestSession implements pkce.PKCERequestStorage. It writes the
-// challenge onto the authorize code's row: this is the only point in the flow
-// where fosite hands us the challenge un-sanitized.
+// CreatePKCERequestSession implements pkce.PKCERequestStorage. The challenge is
+// already in the code's grant (see SanitationWhiteList in NewOAuthServer).
 func (s *store) CreatePKCERequestSession(
-	ctx context.Context,
-	signature string,
-	requester fosite.Requester,
+	_ context.Context,
+	_ string,
+	_ fosite.Requester,
 ) error {
-	var r codeRecord
-	if err := s.kv.Get(ctx, codeKey(signature), &r); err != nil {
-		if errors.Is(err, keyval.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	form := requester.GetRequestForm()
-	r.CodeChallenge = form.Get("code_challenge")
-	r.CodeChallengeMethod = form.Get("code_challenge_method")
-	// Re-put with the authorize code's own lifetime so the update does not
-	// extend it.
-	return s.kv.Put(
-		ctx,
-		codeKey(signature),
-		r,
-		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
-	)
+	return nil
 }
 
 // DeletePKCERequestSession implements pkce.PKCERequestStorage. The challenge
-// lives on the authorize code's row, which InvalidateAuthorizeCodeSession
-// already deletes.
+// goes with the code's grant, in InvalidateAuthorizeCodeSession.
 func (s *store) DeletePKCERequestSession(ctx context.Context, signature string) error {
 	return nil
 }
@@ -445,11 +359,11 @@ func (s *store) GetPKCERequestSession(
 	signature string,
 	_ fosite.Session,
 ) (fosite.Requester, error) {
-	r, client, err := s.getCodeRecord(ctx, signature)
+	g, client, err := s.getGrant(ctx, codeKey(signature))
 	if err != nil {
 		return nil, err
 	}
-	return &fosite.Request{Client: client, Form: r.pkceForm()}, nil
+	return &fosite.Request{Client: client, Form: g.pkceForm()}, nil
 }
 
 // CreateAccessTokenSession implements oauth2.CoreStorage.
@@ -495,22 +409,7 @@ func (s *store) CreateRefreshTokenSession(
 		attribute.String("client_id", request.GetClient().GetID()),
 	)
 
-	sess := request.GetSession().(*session)
-	oauthSession := refreshRecord{
-		ClientID:   request.GetClient().GetID(),
-		Subject:    sess.Subject,
-		Authorizer: sess.Authorizer,
-		Scopes:     strings.Join(request.GetGrantedScopes(), " "),
-		Audience:   request.GetGrantedAudience(),
-		ExpiresAt:  sess.GetExpiresAt(fosite.RefreshToken),
-	}
-
-	return s.kv.Put(
-		ctx,
-		refreshKey(signature),
-		oauthSession,
-		time.Until(oauthSession.ExpiresAt),
-	)
+	return s.putGrant(ctx, refreshKey(signature), grantFrom(request, fosite.RefreshToken))
 }
 
 // DeleteRefreshTokenSession implements oauth2.CoreStorage.
@@ -531,43 +430,14 @@ func (s *store) GetRefreshTokenSession(
 	defer span.End()
 	span.SetAttributes(attribute.String("refresh_signature", signature))
 
-	var oauthSession refreshRecord
-	if err := s.kv.Get(ctx, refreshKey(signature), &oauthSession); err != nil {
-		if errors.Is(err, keyval.ErrNotFound) {
-			return nil, errors.Join(fosite.ErrNotFound, err)
-		}
-		return nil, err
-	}
-
-	client, err := s.GetClient(ctx, oauthSession.ClientID)
+	g, client, err := s.getGrant(ctx, refreshKey(signature))
 	if err != nil {
 		return nil, err
 	}
-
-	scopes := fosite.Arguments{}
-	if oauthSession.Scopes != "" {
-		scopes = dropRetiredScopes(client, strings.Split(oauthSession.Scopes, " "))
-	}
-
-	audience := oauthSession.Audience
-	if len(audience) == 0 {
-		// An MCP client that signed in before audiences were stored gains one
-		// here, so it needn't sign in again.
-		audience = grantedAudience(doorOf(client, ATProto), nil, scopes, s.mcpResource)
-	}
-
-	sess := newSession()
-	sess.SetSubject(oauthSession.Subject)
-	sess.Authorizer = oauthSession.Authorizer
-	sess.SetExpiresAt(fosite.RefreshToken, oauthSession.ExpiresAt)
-	return &fosite.Request{
-		Client:            client,
-		Session:           sess,
-		RequestedScope:    scopes,
-		GrantedScope:      scopes,
-		RequestedAudience: audience,
-		GrantedAudience:   audience,
-	}, nil
+	g.Scopes = strings.Join(dropRetiredScopes(client, strings.Fields(g.Scopes)), " ")
+	r := g.request(client, s.mcpResource)
+	r.GetSession().SetExpiresAt(fosite.RefreshToken, g.ExpiresAt)
+	return r, nil
 }
 
 // RotateRefreshToken implements oauth2.CoreStorage.

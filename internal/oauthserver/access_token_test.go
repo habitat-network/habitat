@@ -29,14 +29,22 @@ type issuedTokens struct {
 	Access  string `json:"access_token"`
 	Refresh string `json:"refresh_token"`
 	Subject string `json:"sub"`
+	Type    string `json:"token_type"`
 }
 
-func requestTokens(t *testing.T, o *OAuthServer, form url.Values) issuedTokens {
+// postToken sends form to the token endpoint.
+func postToken(t *testing.T, o *OAuthServer, form url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()
 	o.HandleToken(w, r)
+	return w
+}
+
+func requestTokens(t *testing.T, o *OAuthServer, form url.Values) issuedTokens {
+	t.Helper()
+	w := postToken(t, o, form)
 	require.Equal(t, http.StatusOK, w.Code, w.Body)
 	var tokens issuedTokens
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&tokens))
@@ -236,6 +244,8 @@ func TestAccessTokenOfAService(t *testing.T) {
 			})
 			require.Equal(t, subject, tokens.Subject)
 			require.Empty(t, tokens.Refresh)
+			// The client in pkg/oauthclient sends proofs.
+			require.Equal(t, "DPoP", tokens.Type)
 			requireAccessToken(t, o, tokens.Access, tt.want)
 		})
 	}

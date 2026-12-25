@@ -26,12 +26,15 @@ For it, this package reads the App's request (`OpenRequest`) and ends it (`Appro
 
 It keeps only the requests Apps push to `/oauth/par`, for 10 minutes, as the parameters that were validated without the App's credentials. A pushed request can be opened once.
 
-A request comes through one of two doors, the atproto endpoints or the MCP ones. The door decides which issuer answers it and what its tokens are for. A client registered with pear always counts as an MCP client.
+A request comes through one of two doors, the atproto endpoints or the MCP ones. The door decides which issuer answers it, what its tokens are for and which type they have: `Bearer` for MCP, `DPoP` for atproto. A client registered with pear always counts as an MCP client.
 
 ### 5. App issues a `/token` request
 
 The App now calls the `/oauth/token` endpoint to receive a Habitat Token.
-Habitat looks up the request the authorization code stands for and responds with an access token, which lasts 15 minutes, and a refresh token.
+Habitat looks up the request the authorization code stands for and responds with an access token, which lasts 15 minutes, and a refresh token, which lasts 30 days.
+If the App names a redirect URI, it must be the one its request named, or it gets `invalid_grant` and can try again with the right one. It may leave it out, as OAuth 2.1 does.
+
+What a code or refresh token stands for is stored as a `grant`. A code and every refresh token that comes from it hold the same request ID, door and start of the session. A record from before those were stored gets them the first time it is used.
 
 ### 6. App can now make authenticated resource requests to Habitat
 
