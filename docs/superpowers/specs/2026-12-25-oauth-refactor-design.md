@@ -145,9 +145,8 @@ func (s *Service) Resolve(ctx context.Context, typed string) (syntax.DID, error)
 **Authorization keeps its own sign-in.** An interaction stores the attempt it
 started, and only that attempt satisfies it. I first planned to accept any
 sign-in newer than the request. That would let signing in for one app also
-satisfy a request another app had open for the same person, and a request with
-no scopes finishes without showing consent. If single sign-on is wanted later,
-it is one extra condition in `next`.
+satisfy a request another app had open for the same person. If single sign-on is
+wanted later, it is one extra condition in `next`.
 
 ## Interactions
 
@@ -196,8 +195,11 @@ that `next` still leads to consent, then issues the code.
 | `Account` is a group and there is no `Actor` | the member page |
 | `SignIn` not completed by `Actor` | their login provider |
 | `NewGroup` is set | create it, set `Account` to it, and look again |
-| no scopes requested | finish |
 | otherwise | the consent page |
+
+Nothing finishes without consent, not even a request for no scopes. Anyone can
+register a client under any name, so the person must see who is asking and where
+the answer goes before a code is issued.
 
 If the provider can't start, `next` shows the account page again with the error.
 When the account was only remembered, it also clears the hint cookie, as today.
@@ -474,6 +476,8 @@ Everything else should look the same to people and apps.
 - `/oauth/authorize` with a `request_uri` needs `client_id`, as fosite requires.
 - Signing in with a group's handle from an MCP client asks which member is
   signing in, as atproto does. Today it fails after sign-in.
+- An app that asks for no scopes now gets a consent page too, and the page has a
+  Deny button, which answers the app with `access_denied`.
 - Access tokens last 15 minutes, so apps refresh four times as often.
 - An atproto token without an MCP scope stops working at `/mcp`.
 - An app that sends a different redirect URI when it exchanges a code is refused.
