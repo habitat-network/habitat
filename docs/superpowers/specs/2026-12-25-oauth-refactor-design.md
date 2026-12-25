@@ -465,8 +465,9 @@ method), since indigo's demands atproto's scope and DPoP. Registration stays.
 
 Everything else should look the same to people and apps.
 
-- **The first browser to open a pushed request keeps it.** Today the latest one
-  takes over. Reloading in the same browser still works. **(call)**
+- **A pushed request's link works once, as fosite does by default (decided).** The
+  first browser to open it keeps it, and a second one gets the "expired" page.
+  Today the latest browser takes over. Reloading in the first browser still works.
 - `/oauth/authorize` with a `request_uri` needs `client_id`, as fosite requires.
 - Signing in with a group's handle from an MCP client asks which member is
   signing in, as atproto does. Today it fails after sign-in.
