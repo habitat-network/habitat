@@ -133,6 +133,9 @@ func New(opts Options) (*UI, error) {
 			Handler: h,
 			Views:   newRootView(),
 			Proxies: opts.Proxies,
+			// A refused form is not kept in the session: no page reads it back,
+			// and it may hold secrets.
+			Errors: web.Errors{DontFlash: []string{"*"}},
 		},
 		assets: assets,
 		routed: map[string]bool{},

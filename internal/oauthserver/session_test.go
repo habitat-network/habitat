@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,41 +33,27 @@ const testSessionBase = "https://pear.test"
 // browserIDRecorder serves routes that note the browser ID each request saw,
 // without putting it in the response.
 type browserIDRecorder struct {
-	ui  *webui.UI
+	ui  *browserHandler
 	ids []BrowserID
 }
 
 func newBrowserIDRecorder(t *testing.T) *browserIDRecorder {
 	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", ".vite"), 0o755))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
-	))
 	rec := &browserIDRecorder{}
 	// route records the browser ID and then does to the session what after does.
 	route := func(after func(r *web.Request)) func(*web.Request) *web.Response {
 		return func(r *web.Request) *web.Response {
-			id, err := browserOf(r)
-			if err != nil {
-				return web.Fail(fmt.Errorf("browser id: %w", err))
-			}
+			id := browserOf(r)
 			rec.ids = append(rec.ids, id)
 			after(r)
 			return web.Text("ok")
 		}
 	}
-	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t)),
-		PublicDir: dir,
-		Routes: func(rt *routing.Router) {
-			rt.Get("/ui/id", route(func(*web.Request) {}))
-			rt.Get("/ui/regenerate", route(func(r *web.Request) { r.Session().Regenerate() }))
-			rt.Get("/ui/invalidate", route(func(r *web.Request) { r.Session().Invalidate() }))
-		},
+	rec.ui = newBrowserWith(t, keyval_testutil.New(t), func(rt *routing.Router) {
+		rt.Get("/ui/id", route(func(*web.Request) {}))
+		rt.Get("/ui/regenerate", route(func(r *web.Request) { r.Session().Regenerate() }))
+		rt.Get("/ui/invalidate", route(func(r *web.Request) { r.Session().Invalidate() }))
 	})
-	require.NoError(t, err)
-	rec.ui = ui
 	return rec
 }
 
@@ -246,10 +230,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 			return web.Text(did.String())
 		})
 		rt.Get(probePath, func(r *web.Request) *web.Response {
-			id, err := browserOf(r)
-			if err != nil {
-				return web.Fail(err)
-			}
+			id := browserOf(r)
 			f.browser, f.signedIn = id, didsOf(o.accounts(r))
 			f.isSignedIn = map[syntax.DID]bool{}
 			for _, did := range []syntax.DID{didA, didB} {

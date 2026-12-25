@@ -2,14 +2,16 @@ package oauthserver
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
+
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 const (
@@ -26,31 +28,23 @@ type BrowserID string
 const browserKey = "browser"
 
 // browserOf returns the session's browser ID, creating it on first use.
-func browserOf(r *web.Request) (BrowserID, error) {
+func browserOf(r *web.Request) BrowserID {
 	if id, ok := r.Session().Value[BrowserID](browserKey); ok && id != "" {
-		return id, nil
+		return id
 	}
-	token, err := randomToken(32)
-	if err != nil {
-		return "", fmt.Errorf("generate browser id: %w", err)
-	}
-	id := BrowserID(token)
+	id := BrowserID(utils.RandomNonce(32))
 	r.Session().Put(browserKey, id)
-	return id, nil
+	return id
 }
 
 // signIn records that did proved who they are in this browser and
 // regenerates the session ID.
-func (o *OAuthServer) signIn(r *web.Request, did syntax.DID) error {
-	if _, err := browserOf(r); err != nil {
-		return err
-	}
+func (o *OAuthServer) signIn(r *web.Request, did syntax.DID) {
 	r.Session().Put(accountsKey, addAccount(o.accounts(r), did, o.now()))
 	// Whoever held the session ID before the sign-in, such as someone who
 	// planted it, doesn't get the sign-in.
 	r.Session().Regenerate()
 	o.metrics.sessionSignIn(r.Context())
-	return nil
 }
 
 // accounts returns who is signed in to this browser, newest first.
@@ -196,48 +190,32 @@ type signInForm struct {
 // provider, outside any authorization request.
 func (o *OAuthServer) sessionSignIn(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
 	form, err := r.Bind[signInForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
-	// refuse goes back to the form, prefilled with what was typed. web.Invalid
-	// would go to the Referer, which a browser may strip.
-	refuse := func(message string) *web.Response {
-		return web.Redirect(signInURL(safeReturn(form.Return), handle)).
-			WithError("handle", message)
-	}
+	returnPath := safeReturn(form.Return)
+	// The form again, prefilled with what was typed.
+	page := signInURL(returnPath, handle)
 	did, err := o.resolveLoginHint(ctx, handle)
 	if err != nil || did == "" {
-		return refuse("We couldn't find that account.")
+		return formError(page, "handle", "We couldn't find that account.")
 	}
 	isGroup, err := o.isGroupAccount(ctx, did)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to check group account: %w", err)
 	}
 	if isGroup {
-		return refuse("Sign in as a person, not an organization.")
+		return formError(page, "handle", "Sign in as a person, not an organization.")
 	}
-	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
-	}
-	if err := o.flows.saveHop(ctx, state, browser, loginHop{
-		Return: safeReturn(form.Return), Subject: did, ProviderStateKey: providerStateKey,
-	}); err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
-	}
-	return inertia.Location(redirect)
+	return o.startLogin(r, loginHop{Return: returnPath, Subject: did})
 }
 
 // completeSignIn finishes a sign-in started from the sign-in page, going back
 // to where it was asked for as the person who signed in.
 func (o *OAuthServer) completeSignIn(r *web.Request, hop loginHop) *web.Response {
-	if stop := o.completeLogin(r, hop.Subject, hop.ProviderStateKey); stop != nil {
+	if stop := o.completeLogin(r, hop); stop != nil {
 		return stop
 	}
 	o.metrics.callbackSuccess()
@@ -262,13 +240,18 @@ func (o *OAuthServer) sessionChoosePage(r *web.Request) *web.Response {
 		return seeOther(another)
 	}
 	accounts := make([]chooserAccount, len(signedIn))
+	// At once, since each handle may be looked up over the network.
+	var lookups sync.WaitGroup
 	for i, a := range signedIn {
-		accounts[i] = chooserAccount{
-			DID:    a.DID,
-			Handle: o.handleOf(r.Context(), a.DID),
-			Href:   withLoginHint(returnPath, a.DID),
-		}
+		lookups.Go(func() {
+			accounts[i] = chooserAccount{
+				DID:    a.DID,
+				Handle: o.handleOf(r.Context(), a.DID),
+				Href:   withLoginHint(returnPath, a.DID),
+			}
+		})
 	}
+	lookups.Wait()
 	return inertia.Render("session/choose", inertia.Props{
 		"accounts": accounts,
 		"another":  another,

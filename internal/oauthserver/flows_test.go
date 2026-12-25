@@ -110,23 +110,20 @@ func TestFlowStoreSaveHopNeedsState(t *testing.T) {
 func TestFlowStoreHintRoundTripAndOwnership(t *testing.T) {
 	f := newTestFlows(t)
 	ctx := t.Context()
-	h := signInHint{Display: "alice.test", DID: "did:plc:abc", Fixed: true}
+	h := signInHint{Display: "alice.test", DID: "did:plc:abc"}
 
 	require.NoError(t, f.saveHint(ctx, "k", "A", h))
 	require.Equal(t, h, f.hint(ctx, "k", "A"))
 	require.Equal(t, signInHint{}, f.hint(ctx, "k", "B"))
 }
 
-func TestFlowStoreZeroHintDeletes(t *testing.T) {
+func TestFlowStoreZeroHintReplaces(t *testing.T) {
 	f := newTestFlows(t)
 	ctx := t.Context()
 
 	require.NoError(t, f.saveHint(ctx, "k", "A", signInHint{Display: "alice.test"}))
 	require.NoError(t, f.saveHint(ctx, "k", "A", signInHint{}))
 	require.Equal(t, signInHint{}, f.hint(ctx, "k", "A"))
-
-	// Clearing a hint that was never saved is not an error.
-	require.NoError(t, f.saveHint(ctx, "none", "A", signInHint{}))
 }
 
 // failingGets is a keyval.Store whose reads fail, as when the database is

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ory/fosite"
+	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
@@ -57,21 +58,14 @@ type connectForm struct {
 // page lists, by its form or by sending the member to the provider. Only a
 // member who holds manage for the provider may.
 func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
 	form, err := r.Bind[connectForm]()
 	if err != nil {
-		// Not web.Fail, which would flash the submitted secrets to the session.
+		// Not web.Fail: its errors are named after the form's fields, which the
+		// consent page doesn't show.
 		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	ctx := r.Context()
-	requester, stop := o.pageRequest(r, browser, form.Request)
-	if stop != nil {
-		return stop
-	}
-	proof, stop := o.consentProof(r, browser, form.Request, requester)
+	requester, proof, stop := o.consentRequest(r, form.Request)
 	if stop != nil {
 		return stop
 	}
@@ -86,7 +80,7 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	}
 	in := credentials.ConnectInput{Org: org, Provider: provider, Actor: authorizer}
 	if option.Kind == credentials.ConnectRedirect {
-		return o.startCredentialRedirect(r, browser, form, in)
+		return o.startCredentialRedirect(r, form, in)
 	}
 	names, err := o.freeNames(ctx, org, form.Provider)
 	if err != nil {
@@ -165,10 +159,7 @@ func (o *OAuthServer) freeNames(
 // startCredentialRedirect sends the member to the provider to connect. The
 // store picks the client: the org's for the provider's app, else Habitat's.
 func (o *OAuthServer) startCredentialRedirect(
-	r *web.Request,
-	browser BrowserID,
-	form connectForm,
-	in credentials.ConnectInput,
+	r *web.Request, form connectForm, in credentials.ConnectInput,
 ) *web.Response {
 	ctx := r.Context()
 	names, err := o.freeNames(ctx, in.Org, form.Provider)
@@ -194,24 +185,20 @@ func (o *OAuthServer) startCredentialRedirect(
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
 	if err := o.flows.saveCredentialState(
-		ctx, browser, form.Request, state, form.Provider,
+		ctx, browserOf(r), form.Request, state, form.Provider,
 	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
-	return leave(r, authURL, seeOther(authURL))
+	return inertia.Location(authURL)
 }
 
 // credentialCallback finishes a connection the member started at a provider,
 // in the browser that started it, and returns them to consent.
 func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
 	query := r.URL.Query()
 	state := query.Get("state")
-	flow, ok := o.flows.credentialState(ctx, browser, state)
+	flow, ok := o.flows.credentialState(ctx, browserOf(r), state)
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
@@ -220,11 +207,11 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 		// A reload: the connection was already made, or failed, once.
 		return seeOther(pagePath(consentPath, requestKey))
 	}
-	requester, stop := o.pageRequest(r, browser, requestKey)
+	requester, stop := o.pageRequest(r, requestKey)
 	if stop != nil {
 		// The request is gone but the member did connect: keep the
 		// connection, which they will find on their next sign-in.
-		if proof, ok := o.flows.proof(ctx, requestKey, browser); ok &&
+		if proof, ok := o.flows.proof(ctx, requestKey, browserOf(r)); ok &&
 			o.isSignedIn(r, proof.person()) &&
 			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil {
 			if _, err := o.credentials.CompleteConnection(
@@ -235,7 +222,7 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 		}
 		return stop
 	}
-	proof, stop := o.consentProof(r, browser, requestKey, requester)
+	proof, stop := o.consentProof(r, requestKey, requester)
 	if stop != nil {
 		return stop
 	}

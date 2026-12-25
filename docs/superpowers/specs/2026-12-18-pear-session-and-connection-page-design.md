@@ -252,8 +252,9 @@ accepting a POST there is optional (RFC 6749, section 3.1).
 Every page the kernel serves, consent and sign-in included, sends
 `Content-Security-Policy: frame-ancestors 'none'` and
 `Referrer-Policy: same-origin`, so the pages cannot be framed and their URLs
-do not leak to vendors or apps. Pear's own forms still send a Referer, which
-a validation error redirects back to.
+do not leak to vendors or apps. A form's error redirects to that form's own
+URL, not to the Referer, which a browser may strip. The kernel keeps none of a
+refused form's input in the session, since it may hold secrets.
 
 ## The connection page
 

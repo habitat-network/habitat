@@ -313,6 +313,34 @@ func TestKernelInvalidRedirectKeepsForwardedScheme(t *testing.T) {
 	require.False(t, strings.HasPrefix(loc, "http://"), "redirect %q left https", loc)
 }
 
+// A form sent back with an error isn't kept: it may hold secrets.
+func TestKernelDoesNotStoreRefusedInput(t *testing.T) {
+	sessions := keyval_testutil.New(t)
+	u := newTestUI(t, Options{
+		PublicDir: builtPublicDir(t),
+		Sessions:  KeyvalSessions(sessions),
+		Routes: func(rt *routing.Router) {
+			rt.Post("/ui/login/form", func(*web.Request) *web.Response {
+				return web.Invalid("key", "That key didn't work.")
+			})
+			rt.Get("/ui/login/form", func(r *web.Request) *web.Response {
+				old, _ := r.Session().Value[map[string]any]("_old_input")
+				return web.JSON(old)
+			})
+		},
+	})
+	client := webtest.New(t, u).WithHeader("Sec-Fetch-Site", "same-origin")
+	client.PostBody(
+		base+"/ui/login/form",
+		"application/json",
+		[]byte(`{"key":"s3cret","more":{"token":"s3cret"}}`),
+	).AssertInvalidMessage("key", "That key didn't work.")
+
+	res := client.Get(base + "/ui/login/form").AssertOK()
+
+	require.NotContains(t, res.Body, "s3cret")
+}
+
 func TestNewRequiresSessions(t *testing.T) {
 	_, err := New(Options{PublicDir: builtPublicDir(t), Routes: testRoutes})
 
