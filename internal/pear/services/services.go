@@ -60,7 +60,6 @@ import (
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
-	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -465,7 +464,6 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		s.Groups,
 		s.Provisioner,
 		s.EmailResolver,
-		signin.CookieDomain(cfg.LoginHintCookieDomain),
 		oauthserver.WithCredentialProviders(credentialRegistry),
 		oauthserver.WithCredentials(s.Credentials),
 		oauthserver.WithOutboundClient(outbound),

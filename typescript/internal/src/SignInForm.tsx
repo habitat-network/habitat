@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { CircleQuestionMarkIcon } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
@@ -15,7 +14,6 @@ import {
 } from "./components/ui";
 import { Field, FieldGroup, FieldLabel } from "./components/ui/field";
 import { truthy } from "./utils/arrays";
-import { readRememberedLogin } from "./rememberedLogin";
 
 // Shown when a work email's domain isn't mapped to any org, so there's no
 // identity to sign in as. Callers map their own "not found" failure to it.
@@ -45,24 +43,8 @@ export default function SignInForm({
   const {
     register,
     handleSubmit,
-    getValues,
-    setValue,
     formState: { errors },
   } = useForm<SignInFormData>();
-  // Fall back to whoever last signed in through pear on this domain, so a
-  // returning user only has to press Sign In.
-  // Read after mount rather than during render: apps like chalk render this
-  // form on the server, where there is no document.cookie.
-  useEffect(() => {
-    if (defaultHandle || getValues("loginHint")) {
-      return;
-    }
-    const remembered = readRememberedLogin();
-    const hint = remembered?.handle ?? remembered?.did;
-    if (hint) {
-      setValue("loginHint", hint);
-    }
-  }, [defaultHandle, getValues, setValue]);
   const {
     mutate: login,
     isPending,

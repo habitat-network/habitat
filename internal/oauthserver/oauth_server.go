@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -101,9 +100,7 @@ type OAuthServer struct {
 	// groupCreator creates groups for prompt=create; nil turns it off.
 	groupCreator GroupCreator
 
-	// signin keeps who is signed in to a browser, and remembers who last signed
-	// in, so a later authorize request without a login hint can skip the handle
-	// prompt (see authorize).
+	// signin keeps who is signed in to a browser.
 	signin *signin.Service
 
 	// credentialProviders says which providers an app may request credential
@@ -140,9 +137,6 @@ type OAuthServer struct {
 //     which the endpoint URLs in the discovery metadata and the token endpoint
 //     URL (used to validate the "aud" claim of JWT Bearer assertions) are built
 //   - emailResolver: resolves work-email login hints; nil disables them
-//   - loginHintDomain: the Domain the signed-in user's login-hint cookie is
-//     scoped to so sibling apps can read it (see signin.LoginHintCookieName);
-//     empty keeps it host-only
 //   - opts: optional settings, such as [WithCredentialProviders]
 //
 // loginRouter also drives the sign-in step for the MCP endpoints' handle
@@ -162,7 +156,6 @@ func NewOAuthServer(
 	groups Groups,
 	groupCreator GroupCreator,
 	emailResolver signin.EmailIdentityResolver,
-	loginHintDomain signin.CookieDomain,
 	opts ...Option,
 ) (*OAuthServer, error) {
 	mcpResource := issuer + MCPResourcePath
@@ -227,7 +220,7 @@ func NewOAuthServer(
 		now:          time.Now,
 	}
 	o.signin, err = signin.New(
-		secret, issuer, loginHintDomain, directory, emailResolver, meter,
+		directory, emailResolver, meter,
 		// Not o.now itself, so that tests can set it later.
 		func() time.Time { return o.now() },
 	)
@@ -280,24 +273,6 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 		return webui.SeeOther(pagePath(createGroupPath, requestKey))
 	}
 	did := syntax.DID(requester.GetSession().GetSubject())
-	// No login hint: sign in as whoever last signed in through pear, unless the
-	// client asked for the account prompt.
-	usingRemembered := false
-	if remembered, ok := o.signin.Remembered(
-		r.Request,
-	); did == "" && ok &&
-		!asksForAccount(requester) {
-		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, remembered.DID); err != nil {
-			o.metrics.authorizeErr(ctx, err, "update_subject")
-			return web.Abortf(
-				http.StatusInternalServerError,
-				"failed to update PAR subject: %w",
-				err,
-			)
-		}
-		did = remembered.DID
-		usingRemembered = true
-	}
 	if did == "" {
 		return webui.SeeOther(pagePath(disambiguationPath, requestKey))
 	}
@@ -315,12 +290,6 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 		return webui.SeeOther(pagePath(opensocialPath, requestKey))
 	}
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
-	if err != nil && usingRemembered {
-		// The remembered account can't sign in anymore (e.g. it left its
-		// org): forget it and fall back to asking who the user is.
-		return webui.SeeOther(pagePath(disambiguationPath, requestKey)).
-			WithCookie(o.signin.Forget())
-	}
 	if err != nil {
 		o.metrics.authorizeErr(ctx, err, "begin_login")
 		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
@@ -521,8 +490,7 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 		if requester == nil {
 			return res
 		}
-		return o.continueToConsent(r, hop, requester).
-			WithCookie(o.signin.Remember(ctx, hop.GroupAuthorizer))
+		return o.continueToConsent(r, hop, requester)
 	}
 
 	isGroupAccount, err := o.isGroupAccount(ctx, hop.Subject)
@@ -542,13 +510,8 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 		if stop := o.requireGroupAuthorizer(ctx, hop.Subject, hop.GroupAuthorizer); stop != nil {
 			return stop
 		}
-		return o.continueToConsent(r, hop, requester)
 	}
-	// The user just proved who they are: remember them for the next app.
-	// Skipped for opensocial org logins above, whose subject is the org,
-	// not the person (their own nested login sets it for them).
-	return o.continueToConsent(r, hop, requester).
-		WithCookie(o.signin.Remember(ctx, hop.Subject))
+	return o.continueToConsent(r, hop, requester)
 }
 
 // startLogin sends the person hop names to sign in with their login provider,
@@ -1011,19 +974,6 @@ func (o *OAuthServer) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Re
 // Metadata document at /.well-known/oauth-protected-resource.
 func (o *OAuthServer) HandleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(r.Context(), w, http.StatusOK, buildProtectedResourceMetadata(o.issuer))
-}
-
-// asksForAccount reports whether the authorize request asked the user to pick
-// or re-enter their account (OIDC prompt=login or prompt=select_account), in
-// which case a remembered login must not be used to skip that step.
-func asksForAccount(requester fosite.AuthorizeRequester) bool {
-	asked := prompts(requester)
-	return slices.Contains(asked, "login") || slices.Contains(asked, "select_account")
-}
-
-// prompts are the values of the authorize request's OIDC prompt parameter.
-func prompts(requester fosite.AuthorizeRequester) []string {
-	return strings.Fields(requester.GetRequestForm().Get("prompt"))
 }
 
 // subjectOf returns the account requester is for: a person, or the group a

@@ -47,7 +47,6 @@ var (
 	fSemanticRatio          = "search_semantic_ratio"
 	fSearchMinScore         = "search_min_score"
 	fMCPTextOverrides       = "mcp_text_overrides"
-	fLoginHintCookieDomain  = "login_hint_cookie_domain"
 	fCredentialGoogleID     = "credential_google_client_id"
 	fCredentialGoogleSecret = "credential_google_client_secret"
 	fCredentialSlackID      = "credential_slack_client_id"
@@ -232,11 +231,6 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fMCPTextOverrides),
 		},
 		&cli.StringFlag{
-			Name:    fLoginHintCookieDomain,
-			Usage:   "Parent domain (e.g. habitat.network) to scope the signed-in user's login-hint cookie to, so apps on its subdomains can read it and skip asking for a handle. Must cover --domain. Empty keeps the cookie on pear's own host",
-			Sources: getSources(fLoginHintCookieDomain),
-		},
-		&cli.StringFlag{
 			Name:    fCredentialGoogleID,
 			Usage:   "OAuth client ID Habitat uses to connect Google Drive, Calendar, Gmail and Cloud, shared by all orgs; an org can register its own client instead. Register it with pear's /mcp-oauth/callback and /oauth/credential-callback as redirect URIs. Unset leaves Google to orgs' own clients",
 			Sources: getSources(fCredentialGoogleID),
@@ -335,25 +329,24 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 	}
 	domain := cmd.String(fDomain)
 	return services.Config{
-		Debug:                 cmd.Bool(fDebug),
-		Port:                  cmd.String(fPort),
-		Domain:                domain,
-		HiveDomain:            cmp.Or(cmd.String(fHiveDomain), domain),
-		ClientURI:             "https://" + cmp.Or(cmd.String(fPdsOauthClientUri), domain),
-		DB:                    cmd.String(fDB),
-		PLCURL:                cmd.String(fPlcURL),
-		BlobBucket:            cmd.String(fBlobBucket),
-		AllowPrivateNets:      cmd.Bool(fAllowPrivateNets),
-		BuiltinApps:           cmd.StringSlice(fBuiltinApps),
-		UIDevProxy:            cmd.String(fUiDevProxy),
-		UIPublicDir:           cmd.String(fUiPublicDir),
-		TrustedProxies:        proxies,
-		LoginHintCookieDomain: cmd.String(fLoginHintCookieDomain),
-		HostKey:               hostKey,
-		OAuthServerSecret:     oauthServerSecret,
-		OAuthClientSecret:     cmd.String(fOauthClientSecret),
-		CredentialKey:         credentialKey,
-		CredentialSealer:      credentialSealer,
+		Debug:             cmd.Bool(fDebug),
+		Port:              cmd.String(fPort),
+		Domain:            domain,
+		HiveDomain:        cmp.Or(cmd.String(fHiveDomain), domain),
+		ClientURI:         "https://" + cmp.Or(cmd.String(fPdsOauthClientUri), domain),
+		DB:                cmd.String(fDB),
+		PLCURL:            cmd.String(fPlcURL),
+		BlobBucket:        cmd.String(fBlobBucket),
+		AllowPrivateNets:  cmd.Bool(fAllowPrivateNets),
+		BuiltinApps:       cmd.StringSlice(fBuiltinApps),
+		UIDevProxy:        cmd.String(fUiDevProxy),
+		UIPublicDir:       cmd.String(fUiPublicDir),
+		TrustedProxies:    proxies,
+		HostKey:           hostKey,
+		OAuthServerSecret: oauthServerSecret,
+		OAuthClientSecret: cmd.String(fOauthClientSecret),
+		CredentialKey:     credentialKey,
+		CredentialSealer:  credentialSealer,
 		Google: services.OAuthApp{
 			ClientID: cmd.String(fGoogleClientID),
 			Secret:   cmd.String(fGoogleClientSecret),

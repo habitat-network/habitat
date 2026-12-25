@@ -70,7 +70,6 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 			fakeGroups{},
 			nil,
 			nil,
-			"",
 		)
 		require.Error(t, err)
 	})
@@ -95,7 +94,6 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
@@ -186,7 +184,6 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
@@ -290,7 +287,6 @@ func TestOAuthServerE2E(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err, "failed to setup oauth server")
 
@@ -452,7 +448,6 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err, "failed to setup oauth server")
 
@@ -670,7 +665,6 @@ func TestValidate(t *testing.T) {
 			fakeGroups{},
 			nil,
 			nil,
-			"",
 		)
 		require.NoError(t, srvErr)
 		return s, p
@@ -788,7 +782,6 @@ func TestValidateWithScopeChecking(t *testing.T) {
 			fakeGroups{},
 			nil,
 			nil,
-			"",
 		)
 		require.NoError(t, srvErr)
 		return s, p
@@ -888,7 +881,6 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
@@ -1040,7 +1032,6 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
@@ -1163,7 +1154,6 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		groups,
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
@@ -1314,7 +1304,6 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 		groups,
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
@@ -1426,7 +1415,6 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 		groups,
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
@@ -1549,7 +1537,6 @@ func TestJWKSFetchedWithOutboundClient(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 		WithOutboundClient(&http.Client{Transport: host}),
 	)
 	require.NoError(t, err)

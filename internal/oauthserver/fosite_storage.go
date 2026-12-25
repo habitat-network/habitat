@@ -58,8 +58,8 @@ type requestRecord struct {
 	State        string `json:"state"` // the client's own OAuth state param
 	ResponseType string `json:"response_type"`
 	ResponseMode string `json:"response_mode"`
-	// Prompt is the client's OIDC prompt param; prompt=login/select_account
-	// stops a remembered login from skipping the account prompt.
+	// Prompt is the client's OIDC prompt param; prompt=create asks for a new
+	// group.
 	Prompt string `json:"prompt,omitempty"`
 	// Audience is what the token is meant for. Like Scopes, it is the one
 	// requested, or for a code the one granted.

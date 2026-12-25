@@ -88,7 +88,7 @@ On libraries:
 
 | Package | Owns | Knows nothing about |
 | --- | --- | --- |
-| `internal/signin` | People signed in to the browser, the sign-in, chooser and sign-out pages, the login provider callback, the login-hint cookie | OAuth, groups |
+| `internal/signin` | People signed in to the browser, the sign-in, chooser and sign-out pages, the login provider callback | OAuth, groups |
 | `internal/authorize` | One authorization request in the browser: account, member, group creation and consent pages | Tokens, fosite storage |
 | `internal/oauthserver` | fosite setup, storage, clients, PAR and token endpoints, metadata, verifying tokens | Browser sessions, pages |
 | `internal/connections` | Pages and callback for connecting a credential, used by consent and by the standalone pages | OAuth requests |
@@ -137,8 +137,8 @@ func (s *Service) Resolve(ctx context.Context, typed string) (syntax.DID, error)
   finished. A second single-use key maps the provider's `state` to the attempt
   and holds the provider's state key. Both last 10 minutes, as today.
 - The callback finishes the attempt, adds the person to the session, regenerates
-  the session ID, sets the hint cookie and goes to the return path. It has one
-  path, with no branch for authorization requests.
+  the session ID and goes to the return path. It has one path, with no branch for
+  authorization requests.
 - On failure (wrong account, the provider refused) it shows the error page, as
   today.
 
@@ -202,7 +202,6 @@ register a client under any name, so the person must see who is asking and where
 the answer goes before a code is issued.
 
 If the provider can't start, `next` shows the account page again with the error.
-When the account was only remembered, it also clears the hint cookie, as today.
 
 `next` checks group membership before sending someone to sign in, and the
 consent page and its submit check it again, since roles can change meanwhile.
@@ -226,9 +225,8 @@ Those are the only places that check.
   `Fixed`, never `Account`. The Habitat app relies on this (`withLoginHint` in
   `typescript/apps/app/src/server/fns/auth.ts`). It is read before fosite sees the
   request.
-- With no hint, the remembered person is used as the door says, unless the client
-  asked for the account prompt.
-- A person the client or pear named still signs in.
+- With no hint, the account page asks. pear doesn't remember who signed in before.
+- A person the client named still signs in.
 
 ### Pages
 
@@ -245,8 +243,7 @@ error messages. The account page accepts a group's handle; `session/sign-in`
 does not.
 
 Public URLs don't change: `/oauth/authorize`, `/oauth/par`, `/oauth/token`,
-`/oauth-callback`, `/oauth/credential-callback`, `/oauth/forget-login`,
-`/mcp/oauth/*`, `/ui/session/*` and the metadata documents.
+`/oauth-callback`, `/oauth/credential-callback`, `/mcp/oauth/*`, `/ui/session/*` and the metadata documents.
 
 ## Doors
 
@@ -259,7 +256,7 @@ Both authorize endpoints call the same handler with a `Door`:
 | Clients | metadata documents | registered, and metadata documents (advertised from stage 5) |
 | `resource` | ignored | must name this MCP server |
 | Token type | `DPoP` | `Bearer` |
-| Always ask for the account | no; a hint or the remembered person skips it | yes, prefilled |
+| Always ask for the account | no; a hint skips it | yes, prefilled |
 
 The door is stored in the interaction and then in the grant, so the token
 endpoint reads it instead of switching on the client's Go type. A registered
@@ -491,9 +488,9 @@ Each is one or more PRs that ship alone.
    `oauth_server.go` and `mcp.go`. Then the stage 0 rows above, each its own small
    PR. The MCP check follows the Brain change.
 1. **Move code**, with no behaviour change; records and URLs stay.
-   - `signin` gets the signed-in people, the chooser and sign-out pages, the hint
-     cookie and handle resolution. The provider callback stays in `oauthserver`
-     until stage 2, because it serves authorization too.
+   - `signin` gets the signed-in people, the chooser and sign-out pages and
+     handle resolution. The provider callback stays in `oauthserver` until stage 2,
+     because it serves authorization too.
    - `connections` gets listing, narrowing and connecting credentials, and their
      callback. Until stage 3 `oauthserver` gives it a function that checks a
      consent request still belongs to this browser and person.

@@ -202,15 +202,8 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	}
 	// The stored request keeps no login_hint, so the page's prefill is saved
 	// alongside it.
-	loginHint := r.Form.Get("login_hint")
-	remembered, ok := o.signin.Remembered(r.Request)
-	if loginHint == "" && ok && !asksForAccount(ar) {
-		// Prefill the prompt with whoever last signed in through pear.
-		loginHint = remembered.Display()
-	}
-	if err := o.flows.saveHint(
-		ctx, requestKey, signin.Browser(r), signInHint{Display: loginHint},
-	); err != nil {
+	hint := signInHint{Display: r.Form.Get("login_hint")}
+	if err := o.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save hint: %w", err)
 	}
 	return webui.SeeOther(pagePath(MCPAuthorizePagePath, requestKey))

@@ -22,18 +22,12 @@ func (s *Service) Routes(rt *routing.Router) {
 }
 
 // sessionSignInPage asks for the handle of the person signing in, prefilled
-// from the login hint, else with whoever last signed in through pear.
+// from the login hint.
 func (s *Service) sessionSignInPage(r *web.Request) *web.Response {
 	query := r.URL.Query()
-	hint := query.Get("login_hint")
-	if hint == "" {
-		if remembered, ok := s.loginHint.read(r.Request); ok {
-			hint = remembered.Handle
-		}
-	}
 	return inertia.Render("session/sign-in", inertia.Props{
 		"return":    SafeReturn(query.Get("return")),
-		"loginHint": hint,
+		"loginHint": query.Get("login_hint"),
 	})
 }
 
@@ -99,14 +93,11 @@ func (s *Service) sessionSignOut(r *web.Request) *web.Response {
 			s.metrics.signOut(r.Context())
 		}
 		r.Session().Invalidate()
-		return res.WithCookie(s.loginHint.clear())
+		return res
 	}
 	r.Session().Put(accountsKey, removeAccount(accounts, did))
 	// The session ID that had did signed in is destroyed.
 	r.Session().Regenerate()
 	s.metrics.signOut(r.Context())
-	if remembered, ok := s.loginHint.read(r.Request); ok && remembered.DID == did {
-		return res.WithCookie(s.loginHint.clear())
-	}
 	return res
 }

@@ -42,8 +42,6 @@ type Config struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-* headers the
 	// /ui/ pages and browser OAuth routes believe.
 	TrustedProxies web.Proxies
-	// LoginHintCookieDomain is the domain the login hint cookie is set for.
-	LoginHintCookieDomain string
 
 	// HostKey is the host's signing key: it signs delegation tokens and space
 	// credentials.

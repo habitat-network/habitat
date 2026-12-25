@@ -57,7 +57,6 @@ func newParityServer(t *testing.T) *OAuthServer {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 	return o

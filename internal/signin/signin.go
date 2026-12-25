@@ -1,6 +1,6 @@
 // Package signin keeps who is signed in to a browser. It owns the sign-in
-// page, the account chooser, sign-out and the login-hint cookie, and knows
-// nothing about OAuth or groups.
+// page, the account chooser and sign-out, and knows nothing about OAuth or
+// groups.
 //
 // For now the sign-in page's POST and the login provider's callback are in
 // oauthserver, which calls SignIn once someone has proved who they are.
@@ -29,33 +29,20 @@ type Service struct {
 	// emailResolver, if set, lets login hints be work emails.
 	emailResolver EmailIdentityResolver
 
-	// loginHint remembers who last signed in, so a later authorize request
-	// without a login hint can skip the handle prompt.
-	loginHint *loginHintCookie
-
 	// now is the clock sign-ins are recorded and expire by.
 	now func() time.Time
 }
 
 // New returns a Service.
 //
-//   - secret: what the login-hint cookie's signing key is derived from
-//   - issuer: pear's origin, which domain must cover
-//   - domain: the Domain the signed-in user's login-hint cookie is scoped to
-//     so sibling apps can read it (see LoginHintCookieName); empty keeps it
-//     host-only
 //   - dir: resolves handles to DIDs and back
 //   - emails: resolves work-email login hints; nil disables them
 //   - now: the clock sign-ins are recorded and expire by
 func New(
-	secret []byte, issuer string, domain CookieDomain, dir identity.Directory,
-	emails EmailIdentityResolver, meter metric.Meter, now func() time.Time,
+	dir identity.Directory, emails EmailIdentityResolver, meter metric.Meter,
+	now func() time.Time,
 ) (*Service, error) {
 	metrics, err := newMetrics(meter)
-	if err != nil {
-		return nil, err
-	}
-	loginHint, err := newLoginHintCookie(secret, domain, issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +50,6 @@ func New(
 		metrics:       metrics,
 		directory:     dir,
 		emailResolver: emails,
-		loginHint:     loginHint,
 		now:           now,
 	}, nil
 }

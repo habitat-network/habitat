@@ -72,7 +72,6 @@ func Register(m *mux.Router, s *services.Services, ui *webui.UI) {
 	m.PathPrefix("/ui/").Handler(ui)
 	m.HandleFunc("/oauth/par", o.HandlePAR)
 	m.HandleFunc("/oauth/token", o.HandleToken)
-	m.HandleFunc("/oauth/forget-login", o.HandleForgetLogin).Methods(http.MethodPost)
 
 	// MCP (Model Context Protocol) server. Its endpoints match what MCP
 	// clients expect (dynamic client registration, no PAR) but share the
