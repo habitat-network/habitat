@@ -1,4 +1,9 @@
-import type { OAuthClient, OAuthSession } from "@atproto/oauth-client";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type {
+  OAuthClient,
+  OAuthSession,
+  SessionStore,
+} from "@atproto/oauth-client";
 import { Effect, Schema } from "effect";
 import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb } from "@/db";
@@ -71,41 +76,71 @@ interface State {
   // Set for a connector's session.
   readonly connector: ConnectorId | undefined;
   readonly onForget: () => Promise<void>;
+  readonly store: Promise<DrizzleSessionStore>;
   client: Promise<OAuthClient>;
 }
+
+// Use is one use of the session, a restore or a call: the first session it
+// read, sealed. A use that fails may delete that one only: another may have
+// been stored meanwhile, by whoever signed in again.
+interface Use {
+  read?: Uint8Array;
+}
+const uses = new AsyncLocalStorage<Use>();
+
+// storeForUses is store as the OAuth client sees it, which deletes a session
+// that fails by its DID alone.
+const storeForUses = (store: DrizzleSessionStore): SessionStore => ({
+  get: async (did) => {
+    const sealed = await store.sealed(did);
+    if (!sealed) return undefined;
+    const use = uses.getStore();
+    if (use) use.read ??= sealed;
+    return store.open(sealed);
+  },
+  set: (did, session) => store.set(did, session),
+  del: async (did) => {
+    const read = uses.getStore()?.read;
+    if (read) await store.delSealed(did, read);
+  },
+});
 
 // oauthModule is imported here rather than at the top so the Worker entry
 // (which exports the hosts) doesn't evaluate it until a session is used.
 const oauthModule = () => import("../oauth");
 
-// newClient builds the session's OAuth client.
-async function newClient(
+// sessionsOf is where the session is stored.
+async function sessionsOf(
   env: Env,
   connector: ConnectorId | undefined,
-): Promise<OAuthClient> {
-  const oauth = await oauthModule();
-  return connector
-    ? oauth.createConnectorOAuthClient(env, connector)
-    : oauth.createOAuthClient(env);
-}
-
-// deleteCredential deletes the session's stored credential.
-async function deleteCredential({ env, did, connector }: State) {
-  if (connector) {
-    const { connectorSessions } = await oauthModule();
-    await connectorSessions(env, connector).del(did);
-    return;
+): Promise<DrizzleSessionStore> {
+  if (!connector) {
+    return new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY);
   }
-  await new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY).del(did);
+  return (await oauthModule()).connectorSessions(env, connector);
 }
 
-// forget deletes the session's credential, then whatever else the host
-// keeps for it (onForget).
-const forget = Effect.fn("PdsSession.forget")(function* (s: State) {
+// newClient builds the session's OAuth client.
+async function newClient({
+  env,
+  connector,
+  store,
+}: Pick<State, "env" | "connector" | "store">): Promise<OAuthClient> {
+  const oauth = await oauthModule();
+  const sessions = storeForUses(await store);
+  return connector
+    ? oauth.createConnectorOAuthClient(env, connector, sessions)
+    : oauth.createOAuthClient(env, sessions);
+}
+
+// forget deletes the session a failed use read, then, if that leaves the DID
+// with none, whatever else the host keeps for it (onForget).
+const forget = Effect.fn("PdsSession.forget")(function* (s: State, use: Use) {
   yield* Effect.tryPromise({
     try: async () => {
-      await deleteCredential(s);
-      await s.onForget();
+      const store = await s.store;
+      if (use.read) await store.delSealed(s.did, use.read);
+      if (!(await store.sealed(s.did))) await s.onForget();
     },
     catch: (cause) =>
       new ForgetFailed({ did: s.did, message: messageOf(cause), cause }),
@@ -118,18 +153,22 @@ const forget = Effect.fn("PdsSession.forget")(function* (s: State) {
 // one that was left behind. It also forgets the session: one that can't be
 // restored is no credential, and signing in again is the way back.
 const restore = Effect.fn("PdsSession.restore")(function* (s: State) {
+  const use: Use = {};
   return yield* Effect.tryPromise({
-    try: async (): Promise<OAuthSession> => (await s.client).restore(s.did),
+    try: async (): Promise<OAuthSession> => {
+      const client = await s.client;
+      return uses.run(use, () => client.restore(s.did));
+    },
     catch: (cause) =>
       new RestoreFailed({ did: s.did, message: messageOf(cause), cause }),
   }).pipe(
     Effect.tapError((error) =>
       Effect.gen(function* () {
-        s.client = newClient(s.env, s.connector);
+        s.client = newClient(s);
         yield* Effect.logWarning(
           "forgetting a session that failed to restore",
         ).pipe(Effect.annotateLogs({ did: s.did, reason: error.message }));
-        yield* forget(s).pipe(
+        yield* forget(s, use).pipe(
           Effect.catchTag("ForgetFailed", (e) =>
             Effect.logError("forgetting a session failed").pipe(
               Effect.annotateLogs({ did: s.did, reason: e.message }),
@@ -149,7 +188,7 @@ const call = Effect.fn("PdsSession.call")(
     yield* Effect.annotateCurrentSpan({ did: s.did });
     const session = yield* restore(s);
     return yield* Effect.tryPromise({
-      try: () => session.fetchHandler(target, init),
+      try: () => uses.run({}, () => session.fetchHandler(target, init)),
       catch: (cause) =>
         new PdsUnreachable({ did: s.did, message: messageOf(cause), cause }),
     });
@@ -184,8 +223,9 @@ export class PdsSession {
     onForget: () => Promise<void>,
     connector?: ConnectorId,
   ) {
-    const client = newClient(env, connector);
-    this.state = { env, did, connector, onForget, client };
+    const store = sessionsOf(env, connector);
+    const client = newClient({ env, connector, store });
+    this.state = { env, did, connector, onForget, store, client };
     this.run = objectRuntime(env);
   }
 

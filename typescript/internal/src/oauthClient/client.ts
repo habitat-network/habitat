@@ -112,7 +112,11 @@ export function createOAuthClient(options: {
       // deletes the old one once used), so two isolates racing is still
       // possible, and giving a requestLock turns off the client's
       // invalid_grant recovery; a rare lost race costs a re-login.
-      requestLock: boundedLock,
+      //
+      // The client names a lock by DID alone. A DID can have a session with
+      // several clients, which must not wait for each other.
+      requestLock: (name, fn) =>
+        boundedLock(`${options.clientMetadata.client_id} ${name}`, fn),
       createKey: (algs) => JoseKey.generate(algs),
       getRandomValues: (length) =>
         crypto.getRandomValues(new Uint8Array(length)),

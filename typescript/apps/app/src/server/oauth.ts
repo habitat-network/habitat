@@ -211,12 +211,14 @@ export function connectorSessions(
 // own and each group's one session, which an admin connected (pear limits
 // it to that admin's roles) and the app uses on every member's behalf after
 // checking their roles itself (see requireCan).
-export function createOAuthClient(env: Env) {
-  return oauthClient(
-    env,
-    clientMetadata(env),
-    new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY),
-  );
+export function createOAuthClient(
+  env: Env,
+  sessionStore: SessionStore = new DrizzleSessionStore(
+    getDb(env),
+    env.APP_CREDENTIALS_KEY,
+  ),
+) {
+  return oauthClient(env, clientMetadata(env), sessionStore);
 }
 
 // createConnectorOAuthClient is a connector's OAuth client.
