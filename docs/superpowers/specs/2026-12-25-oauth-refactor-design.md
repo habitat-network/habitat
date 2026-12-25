@@ -483,6 +483,8 @@ Everything else should look the same to people and apps.
 - Access tokens last 15 minutes, so apps refresh four times as often.
 - An atproto token without an MCP scope stops working at `/mcp`.
 - An app that sends a different redirect URI when it exchanges a code is refused.
+- A code or refresh token used a second time signs the app out. For a refresh token
+  that is only so after a minute; until then it is just refused.
 - Sign-ins in progress when stage 3 deploys must be started again.
 
 ## Stages

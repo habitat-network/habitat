@@ -23,6 +23,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// tracer's spans never hold the signature of a code or refresh token, nor a
+// request ID, which can be one. fosite looks a token up by its signature before
+// it checks the rest, so the signature of a used one is enough to end its session.
 var tracer = otel.Tracer("github.com/habitat-network/habitat/internal/oauthserver")
 
 type store struct {
@@ -36,13 +39,15 @@ type store struct {
 	// mcpResource is the MCP server's base URL, the audience a refresh token
 	// issued before audiences were stored may gain.
 	mcpResource string
-	// lifespans is how long the codes and refresh tokens fosite issues last.
-	lifespans interface {
-		fosite.AuthorizeCodeLifespanProvider
-		fosite.RefreshTokenLifespanProvider
-	}
+	lifespans   tokenLifespans
 	// now is the clock that tells a refresh token's reuse from two uses at once.
 	now func() time.Time
+}
+
+// tokenLifespans is how long the codes and refresh tokens fosite issues last.
+type tokenLifespans interface {
+	fosite.AuthorizeCodeLifespanProvider
+	fosite.RefreshTokenLifespanProvider
 }
 
 // pushedRequest is a pushed authorization request. It is kept as the form that
@@ -96,13 +101,14 @@ func newStore(
 	approvedJwtBearerClients ApprovedClientStore,
 	clientMeta *clientmetadata.Resolver,
 	kv keyval.Store,
+	lifespans tokenLifespans,
 ) (*store, error) {
 	return &store{
 		db:                       db,
 		approvedJwtBearerClients: approvedJwtBearerClients,
 		clientMeta:               clientMeta,
 		kv:                       kv,
-		lifespans:                &fosite.Config{}, // fosite's defaults
+		lifespans:                lifespans,
 		now:                      time.Now,
 	}, nil
 }
@@ -310,7 +316,6 @@ func (s *store) CreateAuthorizeCodeSession(
 ) (err error) {
 	ctx, span := tracer.Start(ctx, "CreateAuthorizeCodeSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("auth_signature", signature))
 	return s.putGrant(ctx, codeKey(signature), grantFrom(requester, fosite.AuthorizeCode))
 }
 
@@ -322,7 +327,6 @@ func (s *store) GetAuthorizeCodeSession(
 ) (request fosite.Requester, err error) {
 	ctx, span := tracer.Start(ctx, "GetAuthorizeCodeSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("auth_signature", signature))
 
 	g, err := s.readGrant(ctx, codeKey, signature)
 	if err != nil {
@@ -333,7 +337,8 @@ func (s *store) GetAuthorizeCodeSession(
 		return nil, err
 	}
 	if used {
-		slog.WarnContext(ctx, "authorization code used again", "client_id", g.ClientID)
+		slog.WarnContext(ctx, "authorization code used again, or by two requests at once",
+			"client_id", g.ClientID)
 		return reusedRequest(g.RequestID, g.ClientID), fosite.ErrInvalidatedAuthorizeCode
 	}
 	client, err := s.findClient(ctx, g.ClientID)
@@ -471,16 +476,12 @@ func (s *store) RevokeAccessToken(_ context.Context, _ string) error {
 func (s *store) CreateRefreshTokenSession(
 	ctx context.Context,
 	signature string,
-	accessSignature string,
+	_ string,
 	request fosite.Requester,
 ) error {
 	ctx, span := tracer.Start(ctx, "CreateRefreshTokenSession")
 	defer span.End()
-	span.SetAttributes(
-		attribute.String("refresh_signature", signature),
-		attribute.String("access_signature", accessSignature),
-		attribute.String("client_id", request.GetClient().GetID()),
-	)
+	span.SetAttributes(attribute.String("client_id", request.GetClient().GetID()))
 
 	return s.putGrant(ctx, refreshKey(signature), grantFrom(request, fosite.RefreshToken))
 }
@@ -489,7 +490,6 @@ func (s *store) CreateRefreshTokenSession(
 func (s *store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
 	ctx, span := tracer.Start(ctx, "DeleteRefreshTokenSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("refresh_signature", signature))
 	return ignoreNotFound(s.kv.Delete(ctx, refreshKey(signature)))
 }
 
@@ -503,7 +503,6 @@ func (s *store) GetRefreshTokenSession(
 ) (fosite.Requester, error) {
 	ctx, span := tracer.Start(ctx, "GetRefreshTokenSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("refresh_signature", signature))
 
 	g, err := s.readGrant(ctx, refreshKey, signature)
 	if errors.Is(err, fosite.ErrNotFound) {
@@ -547,15 +546,11 @@ func (s *store) usedRefreshToken(ctx context.Context, signature string) (fosite.
 // one that loses gets fosite.ErrNotFound.
 func (s *store) RotateRefreshToken(
 	ctx context.Context,
-	requestID string,
+	_ string,
 	refreshTokenSignature string,
 ) (err error) {
 	ctx, span := tracer.Start(ctx, "RotateRefreshToken")
 	defer span.End()
-	span.SetAttributes(
-		attribute.String("request_id", requestID),
-		attribute.String("refresh_signature", refreshTokenSignature),
-	)
 	g, err := s.readGrant(ctx, refreshKey, refreshTokenSignature)
 	if err != nil {
 		return err
@@ -582,9 +577,15 @@ func (s *store) refreshMarkerTTL(ctx context.Context) time.Duration {
 // was used twice.
 var errNotRevoked = errors.New("session not revoked")
 
+// revokeTimeout bounds how long a revocation goes on after its client is gone.
+const revokeTimeout = 10 * time.Second
+
 // RevokeRefreshToken implements oauth2.TokenRevocationStorage. It revokes every
-// refresh token with requestID, also one that is being issued.
+// refresh token with requestID, also one that is being issued. Whoever used a
+// token again can't stop this by hanging up.
 func (s *store) RevokeRefreshToken(ctx context.Context, requestID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
 	if err := s.kv.Put(
 		ctx, revokedKey(requestID), s.now(), s.refreshMarkerTTL(ctx),
 	); err != nil {

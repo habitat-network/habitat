@@ -901,3 +901,43 @@ func TestReuseIsLoggedWithoutSecrets(t *testing.T) {
 		require.NotContains(t, logs.String(), secret)
 	}
 }
+
+// Whoever replays a token can't stop its session from being signed out by
+// hanging up.
+func TestReuseSignsOutWhenTheClientHangsUp(t *testing.T) {
+	for name, kind := range map[string]fosite.TokenType{
+		"code": fosite.AuthorizeCode, "refresh token": fosite.RefreshToken,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newTestServer(t)
+			advance := moveClock(o)
+			params := newRequestForm()
+			clientID := params.Get("client_id")
+			form := codeForm(clientID, signIn(t, o, ATProto, params))
+			tokens := requestTokens(t, o, form)
+			if kind == fosite.RefreshToken {
+				form = refreshForm(clientID, tokens.Refresh)
+				tokens = requestTokens(t, o, form)
+				advance(pastGrace)
+			}
+
+			ctx, hangUp := context.WithCancel(t.Context())
+			kv := o.storage.kv
+			o.storage.kv = hookedStore{kv, func(op, key string, _ time.Duration) error {
+				if op == "Put" && strings.HasPrefix(key, "revoked/") {
+					hangUp()
+				}
+				return nil
+			}}
+			r := httptest.NewRequestWithContext(
+				ctx, http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()),
+			)
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			o.HandleToken(httptest.NewRecorder(), r)
+			require.Error(t, ctx.Err())
+
+			o.storage.kv = kv
+			requireInvalidGrant(t, o, refreshForm(clientID, tokens.Refresh), refreshIsWrong)
+		})
+	}
+}

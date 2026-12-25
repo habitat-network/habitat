@@ -119,12 +119,13 @@ func NewOAuthServer(
 	strategy := compose.NewOAuth2JWTStrategy(func(ctx context.Context) (any, error) {
 		return privateKey, nil
 	}, oauth2.NewHMACSHAStrategy(&hmac.HMACStrategy{Config: config}, config), config)
-	storage, err := newStore(db, approvedJwtBearerClients, clientmetadata.NewResolver(), kv)
+	storage, err := newStore(
+		db, approvedJwtBearerClients, clientmetadata.NewResolver(), kv, config,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create storage: %w", err)
 	}
 	storage.mcpResource = mcpResource
-	storage.lifespans = config
 
 	oauthMetrics, err := newMetrics(meter)
 	if err != nil {

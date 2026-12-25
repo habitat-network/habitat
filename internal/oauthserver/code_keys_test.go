@@ -18,6 +18,7 @@ func TestStoreKeepsCodesAndRequestsApart(t *testing.T) {
 	ctx := t.Context()
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	clientID := "http://localhost/?redirect_uri=" + url.QueryEscape("http://127.0.0.1/callback")

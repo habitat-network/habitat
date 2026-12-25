@@ -26,6 +26,7 @@ func TestGetClient(t *testing.T) {
 		nil,
 		clientmetadata.NewResolver(),
 		keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 
@@ -61,6 +62,7 @@ func TestGetClientRedirectUriPortNotMatched(t *testing.T) {
 		nil,
 		clientmetadata.NewResolver(),
 		keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 
@@ -83,6 +85,7 @@ func TestGetClientRedirectUriPortNotMatched(t *testing.T) {
 func TestStorePARSessionRoundTrip(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -116,6 +119,7 @@ func TestStorePARSessionRoundTrip(t *testing.T) {
 func TestStorePARSessionWithoutFormIsExpired(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	require.NoError(t, store.kv.Put(t.Context(), requestEntryKey("urn:req:1"), map[string]string{
@@ -133,6 +137,7 @@ func TestStorePARSessionWithoutFormIsExpired(t *testing.T) {
 func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -167,6 +172,7 @@ func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	ctx := t.Context()
