@@ -124,6 +124,12 @@ const server = setupServer(
   http.get(`${PEAR}/xrpc/x.y.z`, ({ request }) =>
     HttpResponse.json({ auth: request.headers.get("authorization") }),
   ),
+  http.get(`${PEAR}/xrpc/x.y.key`, ({ request }) =>
+    HttpResponse.json({
+      auth: request.headers.get("authorization"),
+      key: proofKey(request),
+    }),
+  ),
   http.post(`${PEAR}/xrpc/x.y.z`, async ({ request }) =>
     HttpResponse.json({
       auth: request.headers.get("authorization"),
@@ -149,6 +155,21 @@ const server = setupServer(
       },
     ),
   ),
+  // The first access token is refused, once a new session is stored.
+  http.get(`${PEAR}/xrpc/x.y.replaced`, async ({ request }) => {
+    const auth = request.headers.get("authorization");
+    if (auth !== "DPoP access-0") {
+      return HttpResponse.json({ auth, key: proofKey(request) });
+    }
+    await storeSession(DID, { expiresIn: FRESH, access: "access-new" });
+    return HttpResponse.json(
+      { error: "invalid_token" },
+      {
+        status: 401,
+        headers: { "www-authenticate": 'DPoP error="invalid_token"' },
+      },
+    );
+  }),
   ...[PEAR, ELSEWHERE].flatMap((origin) =>
     ["com.atproto.space.listSpaces", "network.habitat.space.listSpaces"].map(
       (nsid) =>
@@ -160,6 +181,14 @@ const server = setupServer(
     ),
   ),
 );
+
+// proofKey is the public key a request's DPoP proof is signed with. Pear
+// refuses a token sent with another session's.
+function proofKey(request: Request): string {
+  const [header] = request.headers.get("dpop")!.split(".");
+  const json = atob(header!.replaceAll("-", "+").replaceAll("_", "/"));
+  return (JSON.parse(json) as { jwk: { x: string } }).jwk.x;
+}
 
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterAll(() => server.close());
@@ -230,6 +259,13 @@ const get = (path: string): HostRequest => ({
   method: "GET",
   headers: {},
 });
+
+// storedKey is the public key of DID's session, as proofKey reads one.
+async function storedKey(): Promise<string> {
+  const store = new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY);
+  const session = await store.get(DID);
+  return (session!.dpopKey.bareJwk as { x: string }).x;
+}
 
 const sessionRows = () => getDb(env).select().from(oauthSessions);
 
@@ -340,6 +376,18 @@ describe("UserHost", () => {
     assert.deepStrictEqual(await sessionRows(), []);
   });
 
+  it.each([undefined, "slack"] as const)(
+    "a session pear still refuses once refreshed is forgotten (connector: %s)",
+    async (connector) => {
+      await storeSession(DID, { expiresIn: FRESH, connector });
+      const session = new PdsSession(env, DID, async () => {}, connector);
+      const res = await session.send(get("/xrpc/x.y.expired"));
+      assert.strictEqual(res.status, 401);
+      assert.deepStrictEqual(refreshes, ["refresh-0"]);
+      assert.deepStrictEqual(await sessionRows(), []);
+    },
+  );
+
   it.effect(
     "through the live transport, an unrestorable session is SessionExpired",
     () =>
@@ -449,6 +497,68 @@ describe("a session stored while the one before it fails to restore", () => {
     assert.isTrue(stored);
     assert.lengthOf(await sessionRows(), 1);
     assert.strictEqual((await session.status())._tag, "Usable");
+  });
+});
+
+describe("a session stored while the one before it is in use", () => {
+  const storeNew = () =>
+    storeSession(DID, { expiresIn: FRESH, access: "access-new" });
+  const newAnswer = async () => ({
+    auth: "DPoP access-new",
+    key: await storedKey(),
+  });
+
+  it("is not replaced by the old one refreshed, and answers the calls that waited", async () => {
+    await storeSession(DID, { expiresIn: EXPIRING });
+    let after: Promise<unknown> | undefined;
+    duringRefresh = async () => {
+      await storeNew();
+      after = userHost()
+        .send(get("/xrpc/x.y.key"))
+        .then((res) => res.json());
+    };
+    const before = await userHost().send(get("/xrpc/x.y.key"));
+    assert.deepStrictEqual(await before.json(), await newAnswer());
+    assert.deepStrictEqual(await after, await newAnswer());
+    assert.deepStrictEqual(refreshes, ["refresh-0"]);
+    assert.lengthOf(await sessionRows(), 1);
+  });
+
+  it("answers a call whose session was read before it", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    let stored = false;
+    const session = new PdsSession(
+      {
+        ...env,
+        DB: afterRead(async () => {
+          if (stored) return;
+          stored = true;
+          await storeNew();
+        }),
+      },
+      DID,
+      async () => {},
+    );
+    const res = await session.send(get("/xrpc/x.y.key"));
+    assert.isTrue(stored);
+    assert.deepStrictEqual(await res.json(), await newAnswer());
+  });
+
+  it("answers a call that pear refused with the old one", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    const res = await userHost().send(get("/xrpc/x.y.replaced"));
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(await res.json(), await newAnswer());
+    // Neither was refreshed: the new one is as it was stored.
+    assert.deepStrictEqual(refreshes, []);
+  });
+
+  it("stays gone when it was deleted instead", async () => {
+    await storeSession(DID, { expiresIn: EXPIRING });
+    duringRefresh = async () => void (await getDb(env).delete(oauthSessions));
+    const res = await userHost().send(get("/xrpc/x.y.z"));
+    assert.strictEqual(res.status, 401);
+    assert.deepStrictEqual(await sessionRows(), []);
   });
 });
 

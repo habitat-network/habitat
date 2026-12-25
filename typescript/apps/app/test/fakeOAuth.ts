@@ -33,6 +33,8 @@ export function createOAuthClient(_env?: unknown) {
 function session(did: string) {
   return {
     did,
+    // The key of the session's DPoP proofs, of which it sends none.
+    server: { dpopKey: { bareJwk: {} } },
     fetchHandler: (path: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       headers.set(TEST_DID_HEADER, did);

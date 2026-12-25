@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   OAuthClient,
   OAuthSession,
+  Session,
   SessionStore,
 } from "@atproto/oauth-client";
 import { Effect, Schema } from "effect";
@@ -80,28 +81,64 @@ interface State {
   client: Promise<OAuthClient>;
 }
 
-// Use is one use of the session, a restore or a call: the first session it
-// read, sealed. A use that fails may delete that one only: another may have
-// been stored meanwhile, by whoever signed in again.
+// Use is one use of the session, a restore or a call. It is of one session
+// from start to end, while another may be stored meanwhile by whoever signed
+// in again: that one it neither replaces, nor deletes, nor sends with. A
+// token only works with the key of its own session (DPoP), which each sign-in
+// makes anew and a refresh keeps, so the key tells sessions apart.
 interface Use {
-  read?: Uint8Array;
+  // The session's key, once known.
+  key?: string;
+  // The session as this use last read or stored it, sealed.
+  stored?: Uint8Array;
+  // Set when the session turned out not to be the stored one any more. The use
+  // then fails, and is to be done again with what is stored now.
+  replaced?: boolean;
 }
 const uses = new AsyncLocalStorage<Use>();
 
-// storeForUses is store as the OAuth client sees it, which deletes a session
-// that fails by its DID alone.
+const keyOf = (session: Pick<Session, "dpopKey">) =>
+  JSON.stringify(session.dpopKey.bareJwk);
+
+function replaced(use: Use): Error {
+  use.replaced = true;
+  return new Error("the session was replaced while in use");
+}
+
+// currentUse is the use the OAuth client reads or writes the store for.
+function currentUse(): Use {
+  const use = uses.getStore();
+  if (!use) throw new Error("the session's store is only for a use of it");
+  return use;
+}
+
+// storeForUses is store as the OAuth client sees it, which itself tells
+// sessions apart by DID alone.
 const storeForUses = (store: DrizzleSessionStore): SessionStore => ({
   get: async (did) => {
+    const use = currentUse();
     const sealed = await store.sealed(did);
     if (!sealed) return undefined;
-    const use = uses.getStore();
-    if (use) use.read ??= sealed;
-    return store.open(sealed);
+    // Before it is opened: one that can't be is to be forgotten.
+    use.stored ??= sealed;
+    const session = await store.open(sealed);
+    use.key ??= keyOf(session);
+    if (use.key !== keyOf(session)) throw replaced(use);
+    use.stored = sealed;
+    return session;
   },
-  set: (did, session) => store.set(did, session),
+  // Only a refresh stores a session here, in the use that read the one it
+  // refreshed. Failing makes the client drop the refreshed one.
+  set: async (did, session) => {
+    const use = currentUse();
+    const next =
+      use.stored && (await store.replaceSealed(did, use.stored, session));
+    if (!next) throw replaced(use);
+    use.stored = next;
+  },
   del: async (did) => {
-    const read = uses.getStore()?.read;
-    if (read) await store.delSealed(did, read);
+    const { stored } = currentUse();
+    if (stored) await store.delSealed(did, stored);
   },
 });
 
@@ -133,13 +170,13 @@ async function newClient({
     : oauth.createOAuthClient(env, sessions);
 }
 
-// forget deletes the session a failed use read, then, if that leaves the DID
-// with none, whatever else the host keeps for it (onForget).
+// forget deletes the session of a failed use, then, if that leaves the DID with
+// none, whatever else the host keeps for it (onForget).
 const forget = Effect.fn("PdsSession.forget")(function* (s: State, use: Use) {
   yield* Effect.tryPromise({
     try: async () => {
       const store = await s.store;
-      if (use.read) await store.delSealed(s.did, use.read);
+      if (use.stored) await store.delSealed(s.did, use.stored);
       if (!(await store.sealed(s.did))) await s.onForget();
     },
     catch: (cause) =>
@@ -151,13 +188,21 @@ const forget = Effect.fn("PdsSession.forget")(function* (s: State, use: Use) {
 // restore that fails starts the client over: it dedupes restores through a
 // map of pending promises, and a fresh one is the surest way to be rid of
 // one that was left behind. It also forgets the session: one that can't be
-// restored is no credential, and signing in again is the way back.
+// restored is no credential, and signing in again is the way back. A session
+// replaced meanwhile isn't a failure: the one stored now is restored instead.
 const restore = Effect.fn("PdsSession.restore")(function* (s: State) {
-  const use: Use = {};
+  let use: Use = {};
   return yield* Effect.tryPromise({
     try: async (): Promise<OAuthSession> => {
       const client = await s.client;
-      return uses.run(use, () => client.restore(s.did));
+      for (;;) {
+        try {
+          return await uses.run(use, () => client.restore(s.did));
+        } catch (err) {
+          if (!use.replaced) throw err;
+          use = {};
+        }
+      }
     },
     catch: (cause) =>
       new RestoreFailed({ did: s.did, message: messageOf(cause), cause }),
@@ -180,18 +225,38 @@ const restore = Effect.fn("PdsSession.restore")(function* (s: State) {
   );
 });
 
+// send makes one call with session. Undefined when another session replaced it
+// before pear accepted the call.
+async function send(
+  session: OAuthSession,
+  target: string,
+  init: RequestInit,
+): Promise<Response | undefined> {
+  const use: Use = { key: keyOf(session.server) };
+  try {
+    const res = await uses.run(use, () => session.fetchHandler(target, init));
+    return use.replaced ? undefined : res;
+  } catch (err) {
+    if (use.replaced) return undefined;
+    throw err;
+  }
+}
+
 // call makes one call as the session: to a path on its server, or to an
 // absolute URL (the stream's). A session that can't be restored is
 // answered with 401 SessionUnavailable.
 const call = Effect.fn("PdsSession.call")(
   function* (s: State, target: string, init: RequestInit) {
     yield* Effect.annotateCurrentSpan({ did: s.did });
-    const session = yield* restore(s);
-    return yield* Effect.tryPromise({
-      try: () => uses.run({}, () => session.fetchHandler(target, init)),
-      catch: (cause) =>
-        new PdsUnreachable({ did: s.did, message: messageOf(cause), cause }),
-    });
+    for (;;) {
+      const session = yield* restore(s);
+      const res = yield* Effect.tryPromise({
+        try: () => send(session, target, init),
+        catch: (cause) =>
+          new PdsUnreachable({ did: s.did, message: messageOf(cause), cause }),
+      });
+      if (res) return res;
+    }
   },
   Effect.catchTag("RestoreFailed", (e) =>
     Effect.succeed(unavailable(e.message)),

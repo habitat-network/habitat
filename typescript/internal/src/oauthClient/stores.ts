@@ -102,7 +102,8 @@ export class DrizzleSessionStore implements SessionStore {
   }
 
   // sealed is did's session as stored. No two writes store the same bytes,
-  // so they also tell this session from any stored later (see delSealed).
+  // so they also tell this session from any stored later (see replaceSealed
+  // and delSealed).
   async sealed(did: string): Promise<Uint8Array | undefined> {
     const [row] = await this.db
       .select()
@@ -138,15 +139,31 @@ export class DrizzleSessionStore implements SessionStore {
       .where(eq(oauthSessions.did, this.key(did)));
   }
 
+  // replaceSealed stores value if did's session is still the one sealed
+  // answered, and returns it as stored. Undefined if it isn't.
+  async replaceSealed(
+    did: string,
+    sealed: Uint8Array,
+    value: Session,
+  ): Promise<Uint8Array | undefined> {
+    const next = await seal(this.secret, toStored(value));
+    const replaced = await this.db
+      .update(oauthSessions)
+      .set({ value: next, updatedAt: Date.now() })
+      .where(this.stillSealed(did, sealed))
+      .returning({ did: oauthSessions.did });
+    return replaced.length > 0 ? next : undefined;
+  }
+
   // delSealed deletes did's session if it is still the one sealed answered.
   async delSealed(did: string, sealed: Uint8Array): Promise<void> {
-    await this.db
-      .delete(oauthSessions)
-      .where(
-        and(
-          eq(oauthSessions.did, this.key(did)),
-          eq(oauthSessions.value, sealed),
-        ),
-      );
+    await this.db.delete(oauthSessions).where(this.stillSealed(did, sealed));
+  }
+
+  private stillSealed(did: string, sealed: Uint8Array) {
+    return and(
+      eq(oauthSessions.did, this.key(did)),
+      eq(oauthSessions.value, sealed),
+    );
   }
 }
