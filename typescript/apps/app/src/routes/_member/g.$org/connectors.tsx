@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "internal/components/ui";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { z } from "zod";
 import {
   EmptyState,
@@ -82,6 +82,12 @@ function ConnectorsPage() {
       }),
       replace: true,
     });
+  // The same for the notice of a setup.
+  const onNoticeShown = () =>
+    void navigate({
+      search: (s) => ({ ...s, connector: undefined, problem: undefined }),
+      replace: true,
+    });
   const memberProps = { org, returned, onReturnHandled };
 
   return (
@@ -92,7 +98,13 @@ function ConnectorsPage() {
       />
       <PageBody>
         {group.can.configureConnectors ? (
-          <ConnectorSections org={org} notice={notice} member={memberProps} />
+          <ConnectorSections
+            key={org}
+            org={org}
+            returnedNotice={notice}
+            onNoticeShown={onNoticeShown}
+            member={memberProps}
+          />
         ) : (
           <MemberConnectors {...memberProps} />
         )}
@@ -119,17 +131,24 @@ const SECTIONS: Record<ConnectorId, (props: MemberProps) => ReactNode> = {
   reference: ({ org }) => <ReferenceConnector org={org} />,
 };
 
-// ConnectorSections shows the connectors this deployment runs.
+// ConnectorSections shows the connectors this deployment runs, with the notice
+// of the setup the admin just came back from until they leave the page.
 function ConnectorSections({
   org,
-  notice,
+  returnedNotice,
+  onNoticeShown,
   member,
 }: {
   org: string;
-  notice: ConnectorsNotice;
+  returnedNotice: ConnectorsNotice;
+  onNoticeShown: () => void;
   member: MemberProps;
 }) {
   const { data } = useSuspenseQuery(connectorsQuery({ org }));
+  const [notice] = useState(returnedNotice);
+  useEffect(() => {
+    if (returnedNotice.problem) onNoticeShown();
+  }, [returnedNotice.problem, onNoticeShown]);
   return (
     <div className="flex flex-col gap-12">
       {data.connectors.map((connector) => (

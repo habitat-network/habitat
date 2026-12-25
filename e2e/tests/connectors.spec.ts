@@ -159,6 +159,16 @@ test("an admin connects the reference chat and its records show up in the org", 
     await expect(page.getByTestId("connector-reference-status")).toHaveText(
       "No connection",
     );
+    // The notice is about the setup just made: a reload doesn't bring it back.
+    await expect(page).not.toHaveURL(/problem=/);
+    await expect(page.getByTestId("connector-reference-problem")).toBeVisible();
+    await page.reload();
+    await expect(page.getByTestId("connector-reference-status")).toHaveText(
+      "No connection",
+    );
+    await expect(page.getByTestId("connector-reference-problem")).toHaveCount(
+      0,
+    );
     await chalk.setUpConnector("Reference chat", olive, async ({ source }) => {
       await expect(source).toContainText("Fake chat");
       await source
