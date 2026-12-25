@@ -28,7 +28,9 @@ type grant struct {
 	Audience []string `json:"audience,omitempty"`
 	// Began is when the person approved the session. Nothing limits how long
 	// one lasts, so it is only recorded.
-	Began     time.Time `json:"began,omitzero"`
+	Began time.Time `json:"began,omitzero"`
+	// ClientKey is the session's.
+	ClientKey string    `json:"client_key,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
 
 	// The rest is for codes only.
@@ -63,6 +65,7 @@ func grantFrom(r fosite.Requester, kind fosite.TokenType) grant {
 		Scopes:     strings.Join(r.GetGrantedScopes(), " "),
 		Audience:   r.GetGrantedAudience(),
 		Began:      sess.Began,
+		ClientKey:  sess.ClientKey,
 		ExpiresAt:  sess.GetExpiresAt(kind),
 	}
 	if kind == fosite.AuthorizeCode {
@@ -86,6 +89,7 @@ func (g grant) request(client *client, mcpResource string) *fosite.Request {
 	if sess.Began.IsZero() {
 		sess.Began = time.Now().UTC()
 	}
+	sess.ClientKey = g.ClientKey
 	sess.RedirectURI = g.RedirectURI
 
 	scopes := fosite.Arguments(strings.Fields(g.Scopes))

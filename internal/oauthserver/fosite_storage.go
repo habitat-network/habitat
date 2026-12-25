@@ -3,6 +3,8 @@ package oauthserver
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,8 +35,8 @@ type store struct {
 	approvedJwtBearerClients ApprovedClientStore
 	clientMeta               *clientmetadata.Resolver
 	// kv holds pushed authorization requests, authorization codes and refresh
-	// tokens, and the markers of those that were used and the sessions that were
-	// revoked. It must already be namespaced.
+	// tokens, and the markers of those that were used, of used assertions, and of
+	// the sessions that were revoked. It must already be namespaced.
 	kv keyval.Store
 	// mcpResource is the MCP server's base URL, the audience a refresh token
 	// issued before audiences were stored may gain.
@@ -79,6 +81,14 @@ func usedRefreshKey(signature string) string { return "refresh-used/" + signatur
 // revokedKey is the marker of a session that was revoked: every refresh token
 // with requestID.
 func revokedKey(requestID string) string { return "revoked/" + requestID }
+
+// assertionKey is the marker of the used assertion that issuer named jti. Only
+// an issuer's own names must differ, and they can be of any length. An issuer
+// is a URL, so it has no newline.
+func assertionKey(issuer, jti string) string {
+	sum := sha256.Sum256([]byte(issuer + "\n" + jti))
+	return "jti/" + hex.EncodeToString(sum[:])
+}
 
 // markerSlack is how much longer a marker lasts than what it refuses. A refresh
 // in progress when its session is revoked may store its token a little later.
@@ -172,8 +182,9 @@ func ignoreNotFound(err error) error {
 	return err
 }
 
-// ClientAssertionJWTValid implements fosite.Storage. Client assertion JWTs are
-// never checked (see SetClientAssertionJWT), so there is nothing to validate.
+// ClientAssertionJWTValid implements fosite.Storage. fosite doesn't say here
+// which client named its assertion jti, and another may have chosen the same.
+// authenticateClient refuses used ones instead.
 func (s *store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
 	return nil
 }
@@ -290,20 +301,19 @@ func (s *store) GetPublicKeyScopes(
 	return cl.GetScopes(), nil
 }
 
-// IsJWTUsed implements rfc7523.RFC7523KeyStorage. Assertion JTIs are never
-// tracked (see SetClientAssertionJWT), so none are ever considered used.
+// IsJWTUsed implements rfc7523.RFC7523KeyStorage. fosite doesn't say here whose
+// assertion it is. claimBearer refuses used ones instead.
 func (s *store) IsJWTUsed(ctx context.Context, jti string) (bool, error) {
 	return false, nil
 }
 
-// MarkJWTUsedForTime implements rfc7523.RFC7523KeyStorage.
+// MarkJWTUsedForTime implements rfc7523.RFC7523KeyStorage. claimBearer does it.
 func (s *store) MarkJWTUsedForTime(ctx context.Context, jti string, exp time.Time) error {
 	return nil
 }
 
-// SetClientAssertionJWT implements fosite.Storage. Client assertion JWTs are
-// never checked by this server (see ClientAssertionJWTValid), so tracking
-// them is unnecessary.
+// SetClientAssertionJWT implements fosite.Storage. fosite calls it before it has
+// checked who the assertion is meant for. authenticateClient does it instead.
 func (s *store) SetClientAssertionJWT(ctx context.Context, jti string, exp time.Time) error {
 	return nil
 }

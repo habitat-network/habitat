@@ -1,7 +1,9 @@
 package oauthclient
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +23,7 @@ import (
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 )
@@ -193,6 +196,60 @@ func TestClient_SendJWTTokenRequest(t *testing.T) {
 	})
 }
 
+// nonceServer refuses the first token request for want of a DPoP nonce, before
+// next sees it, and records the assertion of each.
+type nonceServer struct {
+	next       http.RoundTripper
+	assertions []string
+}
+
+func (s *nonceServer) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/oauth/token" {
+		return s.next.RoundTrip(req)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return nil, err
+	}
+	s.assertions = append(s.assertions, form.Get("assertion"))
+	if len(s.assertions) == 1 {
+		w := httptest.NewRecorder()
+		w.Header().Set("DPoP-Nonce", "nonce")
+		w.WriteHeader(http.StatusBadRequest)
+		_, err := w.WriteString(`{"error":"use_dpop_nonce"}`)
+		return w.Result(), err
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	return s.next.RoundTrip(req)
+}
+
+// An assertion works once, so a retry needs another.
+func TestClient_RetryHasANewAssertion(t *testing.T) {
+	subject := syntax.DID("did:web:service-subject.example")
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID: subject,
+		Services: map[string]identity.ServiceEndpoint{
+			"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: jwtBearerIssuer},
+		},
+	})
+	client := newJWTBearerTestClient(t)
+	client.Dir = dir
+	_, server := setupJWTBearerTestServer(t, client.Config.ClientID)
+	rt := &nonceServer{next: &jwtBearerRoundTripper{t: t, server: server}}
+	client.Client = &http.Client{Transport: rt}
+	client.Resolver.Client = &http.Client{Transport: rt}
+
+	_, err := client.SendJWTTokenRequest(t.Context(), subject.String())
+	require.NoError(t, err)
+	require.Len(t, rt.assertions, 2)
+	require.NotEqual(t, rt.assertions[0], rt.assertions[1])
+}
+
 // A service reaches the MCP server only by naming it in the assertion it signs.
 func TestJWTBearerTokenAudience(t *testing.T) {
 	client := newJWTBearerTestClient(t)
@@ -207,7 +264,7 @@ func TestJWTBearerTokenAudience(t *testing.T) {
 			"aud": audience,
 			"iat": time.Now().Unix(),
 			"exp": time.Now().Add(time.Minute).Unix(),
-			"jti": "assertion-id",
+			"jti": utils.RandomNonce(16),
 		})
 		assertion.Header["kid"] = *client.Config.KeyID
 		signed, err := assertion.SignedString(client.Config.PrivateKey)

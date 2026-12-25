@@ -316,7 +316,8 @@ didn't register rewritten to `127.0.0.1`.
   revocation methods.
 - **The client's authentication key** never reaches storage by itself. Wrap
   fosite's `ClientAuthenticationStrategy` so the client it returns carries the key
-  that signed the assertion.
+  that signed the assertion: the published one that verifies it, whatever name
+  the assertion gives.
 - **Refresh tokens** rotate with `Consume`, so two requests can't both succeed. A
   used one leaves a marker holding its request ID. The marker is written first:
   if the server stops in between, the token still works, since its record counts
@@ -485,6 +486,8 @@ Everything else should look the same to people and apps.
 - An app that sends a different redirect URI when it exchanges a code is refused.
 - A code or refresh token used a second time signs the app out. For a refresh token
   that is only so after a minute; until then it is just refused.
+- An app that signs its requests needs a new assertion for each, and must keep the
+  key it signed in with. When it changes keys, its people sign in again.
 - Sign-ins in progress when stage 3 deploys must be started again.
 
 ## Stages

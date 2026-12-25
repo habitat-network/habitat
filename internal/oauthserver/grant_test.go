@@ -48,6 +48,7 @@ func newRefreshGrant() grant {
 		Scopes:     "atproto mcp",
 		Audience:   []string{mcpTestBase + "/did:plc:org"},
 		Began:      time.Now().Add(-48 * time.Hour).UTC(),
+		ClientKey:  "thumbprint",
 		ExpiresAt:  time.Now().Add(time.Hour).UTC(),
 	}
 }

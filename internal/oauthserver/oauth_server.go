@@ -151,6 +151,7 @@ func NewOAuthServer(
 		issuer:    issuer,
 		hooks:     hooks,
 	}
+	config.ClientAuthenticationStrategy = o.authenticateClient
 	for _, opt := range opts {
 		opt(o)
 	}
@@ -185,6 +186,10 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	}
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
+		if errors.Is(err, errNotClaimed) {
+			// fosite blames the client for whatever goes wrong here.
+			err = notClaimed(err)
+		}
 		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
@@ -239,6 +244,7 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		// ParseMultipartForm call in there skip parsing the JSON body.
 		r.PostForm = body.formValues()
 	}
+	clientAssertion := takeClientAssertion(r)
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {
 		err = correctReuseError(err)
@@ -249,8 +255,13 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	if req.GetGrantTypes().ExactOne("refresh_token") {
 		o.metrics.refreshTokenRequestCtr.Add(ctx, 1)
 	}
-	// Before NewAccessResponse uses up the code.
-	if err := checkRedirectURI(req); err != nil {
+	// Before NewAccessResponse uses up the code or refresh token.
+	if req.GetGrantTypes().ExactOne(grantJWTBearer) {
+		err = o.claimBearer(ctx, r, req, clientAssertion)
+	} else if err = checkRedirectURI(req); err == nil {
+		err = checkClientKey(req)
+	}
+	if err != nil {
 		logError(ctx, err)
 		o.provider.WriteAccessError(ctx, w, req, err)
 		return

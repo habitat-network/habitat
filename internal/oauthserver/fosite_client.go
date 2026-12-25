@@ -22,6 +22,9 @@ type client struct {
 	info ClientInfo
 	// metadata is its document, or nil for one registered with pear.
 	metadata *oauth.ClientMetadata
+	// key is the thumbprint of the key that signed this request's client
+	// assertion, or "" if it came with none (see authenticateClient).
+	key string
 }
 
 var (

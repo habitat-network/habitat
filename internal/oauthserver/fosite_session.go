@@ -31,6 +31,10 @@ type session struct {
 	Door Door
 	// Began is when the person approved the session.
 	Began time.Time
+	// ClientKey is the thumbprint of the key its client signs in with. It is empty
+	// for a client that doesn't sign, for one that hasn't come to the token
+	// endpoint yet, and in a session from before it was stored.
+	ClientKey string
 	// RedirectURI is the one the authorization request named, or "". Only a
 	// code's session has it.
 	RedirectURI string
