@@ -16,6 +16,7 @@ import (
 
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 const (
@@ -171,7 +172,7 @@ func TestAuthorizationCodeIsNotARequest(t *testing.T) {
 // returns the provider's URL.
 func (f browserFixture) redirectsToProvider(t *testing.T, b *testBrowser, u string) string {
 	t.Helper()
-	loc := redirectOf(t, b.step(u))
+	loc := redirectOf(t, b.open(u))
 	require.NotEmpty(t, loc.Host, "%s stays on pear", loc)
 	require.Equal(t, "/authorize", loc.Path)
 	return loc.String()
@@ -184,6 +185,7 @@ func TestPushedRequestBelongsToItsFirstBrowser(t *testing.T) {
 	start := f.par(t, flow)
 	provider := f.redirectsToProvider(t, owner, start)
 
+	other.step(start)
 	requireError(other, start, http.StatusBadRequest, msgRequestExpired)
 
 	consent := owner.get(provider)
@@ -266,14 +268,31 @@ func TestReloadingAPushedRequestCarriesOn(t *testing.T) {
 		finish(t, f, b, flow, start, first, second)
 	})
 
+	t.Run("both open it, since the first one's claim ran out", func(t *testing.T) {
+		f, b, hook, flow, start := setup(t)
+		u, err := url.Parse(start)
+		require.NoError(t, err)
+		claims := hook.store.Namespace(openingClaimNamespace)
+		var second landing
+		hook.once("Delete", "", func() {
+			require.NoError(t, claims.Delete(t.Context(), u.Query().Get("request_uri")))
+			second = b.step(start)
+		})
+
+		first := b.step(start)
+
+		finish(t, f, b, flow, start, first, second)
+	})
+
 	t.Run("a load whose wait came to nothing opens it", func(t *testing.T) {
 		f, b, hook, flow, start := setup(t)
 		u, err := url.Parse(start)
 		require.NoError(t, err)
 		openings := f.o.authorize.interactions.openings
 		id := u.Query().Get("request_uri")
-		require.NoError(t, openings.take(t.Context(), id))
-		hook.once("Get", openingClaimNamespace, func() { openings.release(t.Context(), id) })
+		held, err := openings.take(t.Context(), id)
+		require.NoError(t, err)
+		hook.once("Get", openingClaimNamespace, func() { held.release(t.Context()) })
 
 		finish(t, f, b, flow, start, b.step(start), b.step(start))
 	})
@@ -307,7 +326,7 @@ func TestTwoBrowsersOpenAPushedRequest(t *testing.T) {
 		switch {
 		case namespace != interactionNamespace:
 		case op == "PutIfAbsent" && held.CompareAndSwap(false, true):
-			go func() { second <- other.step(start) }()
+			go func() { second <- other.open(start) }()
 			// Once to begin with, and once while it waits.
 			receive(t, looked)
 			receive(t, looked)
@@ -316,7 +335,7 @@ func TestTwoBrowsersOpenAPushedRequest(t *testing.T) {
 		}
 	}
 
-	provider := redirectOf(t, owner.step(start))
+	provider := redirectOf(t, owner.open(start))
 
 	refused := receive(t, second)
 	require.Equal(t, http.StatusBadRequest, refused.status, refused.body)
@@ -338,7 +357,7 @@ func TestExpiredRequestAnswersAtOnce(t *testing.T) {
 			f.redirectsToProvider(t, newTestBrowser(t, f.srv), start)
 		},
 		"opening it failed": func(t *testing.T, f browserFixture, start string) {
-			res := newTestBrowser(t, f.srv).step(authorizeURL(t, start, url.Values{
+			res := newTestBrowser(t, f.srv).open(authorizeURL(t, start, url.Values{
 				"client_id": {"https://another.example/client-metadata.json"},
 			}))
 			require.Contains(t, res.body, msgClientMismatch)
@@ -356,7 +375,7 @@ func TestExpiredRequestAnswersAtOnce(t *testing.T) {
 				}
 			}
 
-			res := newTestBrowser(t, f.srv).step(start)
+			res := newTestBrowser(t, f.srv).open(start)
 
 			require.Equal(t, http.StatusBadRequest, res.status, res.body)
 			require.Contains(t, res.body, msgRequestExpired)
@@ -373,7 +392,7 @@ func TestOpeningEndsBeforeItsClaim(t *testing.T) {
 	start := f.par(t, f.newFlow("client-state"))
 	began := time.Now()
 
-	redirectOf(t, newTestBrowser(t, f.srv).step(start))
+	redirectOf(t, newTestBrowser(t, f.srv).open(start))
 
 	require.NotZero(t, directory.first)
 	require.Less(t, directory.first.Sub(began), openingClaimTTL)
@@ -405,6 +424,116 @@ func (d *deadlineDirectory) see(ctx context.Context) {
 	}
 }
 
+// A browser that has no session yet gets its cookie before the request is its.
+func TestNewBrowserOpensAPushedRequest(t *testing.T) {
+	setup := func(t *testing.T) (browserFixture, string) {
+		t.Helper()
+		f := newBrowserFixture(t)
+		return f, f.par(t, f.newFlow("client-state"))
+	}
+
+	t.Run("whose first load was dropped", func(t *testing.T) {
+		f, start := setup(t)
+		newTestBrowser(t, f.srv).step(start) // nobody gets this answer
+
+		consent := newTestBrowser(t, f.srv).get(start)
+
+		require.Equal(t, consentPath, consent.url.Path, consent.body)
+	})
+
+	t.Run("that loads it twice at once", func(t *testing.T) {
+		f, start := setup(t)
+		// Neither load brings a cookie, and the browser keeps the later one.
+		first := newTestBrowser(t, f.srv).step(start)
+		second := newTestBrowser(t, f.srv).step(start)
+		b := newTestBrowser(t, f.srv)
+		b.client.SetCookie(webui.SessionCookie, cookieNamed(t, second, webui.SessionCookie))
+
+		var ends []string
+		for _, load := range []landing{first, second} {
+			ends = append(ends, f.redirectsToProvider(t, b, redirectOf(t, load).String()))
+		}
+
+		u, err := url.Parse(start)
+		require.NoError(t, err)
+		requireAtConsent(t, b, ends[1], u.Query().Get("request_uri"))
+	})
+
+	t.Run("that refuses cookies", func(t *testing.T) {
+		f, start := setup(t)
+		again := redirectOf(t, newTestBrowser(t, f.srv).step(start))
+
+		res := newTestBrowser(t, f.srv).step(again.String())
+
+		require.Equal(t, http.StatusBadRequest, res.status, res.body)
+		require.Contains(t, res.body, msgNeedsCookies)
+		consent := newTestBrowser(t, f.srv).get(start)
+		require.Equal(t, consentPath, consent.url.Path, "one that accepts them can go on")
+	})
+
+	t.Run("not one that has a session", func(t *testing.T) {
+		f, start := setup(t)
+		b := newTestBrowser(t, f.srv)
+		b.step(pagePath(resumePath, "unknown")) // which gives it one
+
+		for _, extra := range []url.Values{nil, {cookieCheck: {"1"}}} {
+			provider := redirectOf(t, b.step(authorizeURL(t, start, extra)))
+			require.Equal(t, "/authorize", provider.Path, provider)
+		}
+	})
+}
+
+// Only what pear can have handed out is looked at.
+func TestMalformedRequestURIIsExpired(t *testing.T) {
+	kv, hook := newHookedStore(t)
+	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
+	start := f.par(t, f.newFlow("client-state"))
+	const prefix = "urn:ietf:params:oauth:request_uri:"
+	hook.before = func(op, namespace string) { t.Errorf("%s in %q", op, namespace) }
+	for _, uri := range []string{
+		"unknown", prefix, prefix + "unknown", prefix + strings.Repeat("a", 42) + "\x00",
+		prefix + strings.Repeat("a", 43) + "\n", prefix + strings.Repeat("a", 300), prefix + strings.Repeat("\xff", 43),
+	} {
+		malformed := authorizeURL(t, start, url.Values{"request_uri": {uri}})
+		res := newTestBrowser(t, f.srv).get(malformed)
+		require.Equal(t, http.StatusBadRequest, res.status, "%q: %s", uri, res.body)
+		require.Contains(t, res.body, msgRequestExpired, "%q", uri)
+	}
+}
+
+// The load that holds the claim may be on a server that stopped.
+func TestAbandonedOpeningIsTakenOver(t *testing.T) {
+	f := newBrowserFixture(t)
+	openings := &f.o.authorize.interactions.openings
+	openings.ttl = time.Second
+	start := f.par(t, f.newFlow("client-state"))
+	u, err := url.Parse(start)
+	require.NoError(t, err)
+	b := newTestBrowser(t, f.srv)
+	b.step(pagePath(resumePath, "unknown")) // for its cookie
+	_, err = openings.take(t.Context(), u.Query().Get("request_uri"))
+	require.NoError(t, err)
+
+	require.Equal(t, consentPath, b.get(start).url.Path)
+	require.Greater(t, openings.wait(), openings.ttl)
+}
+
+// Until a pushed request is opened, an app that can't be reached doesn't end it.
+func TestUnreachableAppKeepsItsPushedRequest(t *testing.T) {
+	f := newBrowserFixture(t)
+	f.app.uncached = true
+	start := f.par(t, f.newFlow("client-state"))
+	b := newTestBrowser(t, f.srv)
+
+	b.step(pagePath(resumePath, "unknown")) // for its cookie
+
+	f.app.down = true
+	requireError(b, start, http.StatusBadRequest, msgClientUnavailable)
+
+	f.app.down = false
+	require.Equal(t, consentPath, b.get(start).url.Path)
+}
+
 func TestAuthorizeWithRequestURINeedsClientID(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
@@ -423,32 +552,12 @@ func TestAuthorizeRefusesAnotherAppsClientID(t *testing.T) {
 	another := url.Values{"client_id": {"https://another.example/client-metadata.json"}}
 
 	start := f.par(t, f.newFlow("client-state"))
+	b.step(start) // for its cookie
 	requireError(b, authorizeURL(t, start, another), http.StatusBadRequest, msgClientMismatch)
 
 	start = f.par(t, f.newFlow("client-state"))
 	require.Equal(t, consentPath, b.get(start).url.Path)
 	requireError(b, authorizeURL(t, start, another), http.StatusBadRequest, msgClientMismatch)
-}
-
-// Request URIs become keys, which hold only so much.
-func TestAuthorizeRefusesOversizedRequestURI(t *testing.T) {
-	kv, hook := newHookedStore(t)
-	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
-	start := f.par(t, f.newFlow("client-state"))
-	u, err := url.Parse(start)
-	require.NoError(t, err)
-	uri := u.Query().Get("request_uri")
-	require.LessOrEqual(t, len(uri), maxRequestURI)
-
-	oversized := authorizeURL(t, start, url.Values{
-		"request_uri": {uri + strings.Repeat("x", maxRequestURI)},
-	})
-
-	hook.before = func(op, namespace string) {
-		require.NotEqual(t, interactionNamespace, namespace, op)
-	}
-
-	requireError(newTestBrowser(t, f.srv), oversized, http.StatusBadRequest, msgRequestExpired)
 }
 
 // What the app said about who is signing in is kept until a page can use it.

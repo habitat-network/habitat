@@ -1,6 +1,7 @@
 package oauthserver
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,8 +10,6 @@ import (
 
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
-
-	"github.com/habitat-network/habitat/internal/telemetry/testutil"
 )
 
 // newRequestForm returns a request that opens at either door, from a client
@@ -27,6 +26,11 @@ func newRequestForm() url.Values {
 		"code_challenge":        {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"},
 		"code_challenge_method": {"S256"},
 	}
+}
+
+// newRequestURI returns a name like those pushed requests get.
+func newRequestURI() string {
+	return pushedRequestPrefix + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 }
 
 func TestOpenedRequestReplays(t *testing.T) {
@@ -118,21 +122,19 @@ func TestOpenPushedRequest(t *testing.T) {
 		_, err = open(o, uri, clientID)
 		require.ErrorIs(t, err, fosite.ErrInvalidRequestURI)
 	})
-	t.Run("only a failure is logged", func(t *testing.T) {
-		logs := testutil.CaptureLogs(t)
+	t.Run("not while its client can't be reached", func(t *testing.T) {
 		o := newTestServer(t, WithOutboundClient(&http.Client{Transport: &jwksHost{}}))
-		_, err := open(o, "urn:ietf:params:oauth:request_uri:expired", clientID)
+		_, err := open(o, newRequestURI(), clientID)
 		require.ErrorIs(t, err, fosite.ErrInvalidRequestURI)
-		require.Empty(t, logs.String())
 
-		const uri = "urn:ietf:params:oauth:request_uri:unreachable-client"
+		uri := newRequestURI()
 		const unreachable = "https://client.example/client-metadata.json"
 		require.NoError(t, o.storage.kv.Put(t.Context(), requestEntryKey(uri), pushedRequest{
 			Form: url.Values{"client_id": {unreachable}},
 		}, parSessionTTL))
 		_, err = open(o, uri, unreachable)
-		require.ErrorIs(t, err, fosite.ErrInvalidRequestURI)
-		require.Contains(t, logs.String(), "Invalid PAR session")
+		require.ErrorIs(t, err, ErrPushedUnavailable)
+		require.NotErrorIs(t, err, fosite.ErrInvalidRequestURI)
 	})
 	t.Run("only by its client", func(t *testing.T) {
 		o := newTestServer(t)

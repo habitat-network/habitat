@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/utils"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 const (
@@ -84,10 +85,6 @@ func New(
 		interactions: newInteractionStore(kv),
 	}, nil
 }
-
-// maxRequestURI is longer than any request_uri pear hands out. One a browser
-// brings becomes a key of the store, which holds only so much.
-const maxRequestURI = 128
 
 // authorizeAt processes the authorization requests that clients send browsers to
 // door with. The browser owns the request from then on. OAuth-specific errors
@@ -153,17 +150,19 @@ func (s *Service) newInteraction(
 // Of the URL's other parameters only client_id counts, and login_hint, which may
 // say who is signing in for the account the client pushed.
 func (s *Service) pushedInteraction(r *web.Request) (interaction, *web.Response) {
-	ctx := r.Context()
 	params := r.URL.Query()
 	id, clientID := params.Get("request_uri"), params.Get("client_id")
 	if clientID == "" {
-		return interaction{}, respond(s.server.Refuse(ctx, nil,
+		return interaction{}, respond(s.server.Refuse(r.Context(), nil,
 			fosite.ErrInvalidRequest.WithHint("The 'client_id' parameter is required.")))
 	}
-	if len(id) > maxRequestURI {
+	if !oauthserver.IsPushedRequestURI(id) {
 		return interaction{}, expired()
 	}
-	i, ok := s.interactions.load(ctx, id, signin.Browser(r))
+	if !signin.HasBrowser(r) {
+		return interaction{}, giveCookie(r)
+	}
+	i, ok := s.interactions.load(r.Context(), id, signin.Browser(r))
 	if !ok {
 		var stop *web.Response
 		if i, stop = s.openPushed(r, id, clientID); stop != nil {
@@ -176,6 +175,23 @@ func (s *Service) pushedInteraction(r *web.Request) (interaction, *web.Response)
 	return i, nil
 }
 
+// cookieCheck is the parameter that marks the second load of a pushed request,
+// the one that has to bring a cookie.
+const cookieCheck = "cookie_check"
+
+// giveCookie sends a browser without a session to the same URL again. A pushed
+// request belongs to the browser that opens it, so the browser gets its cookie
+// first: if it drops this answer, nothing is lost.
+func giveCookie(r *web.Request) *web.Response {
+	params := r.URL.Query()
+	if params.Has(cookieCheck) {
+		return web.Abortf(http.StatusBadRequest, msgNeedsCookies)
+	}
+	signin.Browser(r) // creates the session the cookie is for
+	params.Set(cookieCheck, "1")
+	return webui.SeeOther(r.URL.Path + "?" + params.Encode())
+}
+
 // openPushed opens the request pushed as id, which has no interaction yet, or
 // waits for the one another load is making of it. A non-nil response means stop.
 func (s *Service) openPushed(
@@ -185,16 +201,16 @@ func (s *Service) openPushed(
 	// even if the browser gives up on this load.
 	ctx := context.WithoutCancel(r.Context())
 	for {
-		err := s.interactions.openings.take(ctx, id)
+		claim, err := s.interactions.openings.take(ctx, id)
 		if err == nil {
-			return s.openClaimed(ctx, r, id, clientID)
+			return s.openClaimed(ctx, r, claim, clientID)
 		}
 		if !errors.Is(err, keyval.ErrAlreadyExists) {
 			return interaction{}, s.notCreated(ctx, err)
 		}
 		var i interaction
 		var ok bool
-		if !poll(r.Context(), openingClaimTTL, func() bool {
+		if !poll(r.Context(), s.interactions.openings.wait(), func() bool {
 			i, ok = s.interactions.load(r.Context(), id, signin.Browser(r))
 			return ok || !s.interactions.openings.taken(r.Context(), id)
 		}) {
@@ -206,25 +222,28 @@ func (s *Service) openPushed(
 	}
 }
 
-// openClaimed is openPushed for the load that has the claim on opening id. It
-// gives the claim up, whatever came of it.
+// openClaimed is openPushed for the load that has the claim on opening the
+// request. It gives the claim up, whatever came of it.
 func (s *Service) openClaimed(
-	ctx context.Context, r *web.Request, id, clientID string,
+	ctx context.Context, r *web.Request, opening claim, clientID string,
 ) (interaction, *web.Response) {
-	defer s.interactions.openings.release(ctx, id)
-	browser := signin.Browser(r)
+	defer opening.release(ctx)
+	id, browser := opening.id, signin.Browser(r)
 	// Another load may have opened it since this one looked.
 	if i, ok := s.interactions.load(ctx, id, browser); ok {
 		return i, nil
 	}
-	opening, cancel := s.interactions.openings.limit(ctx)
+	limited, cancel := opening.limit(ctx)
 	defer cancel()
-	req, err := s.server.OpenRequest(opening, oauthserver.ATProto, url.Values{
+	req, err := s.server.OpenRequest(limited, oauthserver.ATProto, url.Values{
 		"request_uri": {id}, "client_id": {clientID},
 	})
 	switch {
 	case errors.Is(err, fosite.ErrInvalidRequestURI):
 		return interaction{}, expired()
+	case errors.Is(err, oauthserver.ErrPushedUnavailable):
+		slog.WarnContext(ctx, "open pushed request", "client_id", clientID, "error", err)
+		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientUnavailable)
 	case errors.Is(err, oauthserver.ErrClientMismatch):
 		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientMismatch)
 	case err != nil:
@@ -236,19 +255,28 @@ func (s *Service) openClaimed(
 		ID: id, Browser: browser, Door: oauthserver.ATProto, Form: form,
 		Hint: cmp.Or(hint, urlHint, r.URL.Query().Get("handle")),
 	}
-	did, err := s.signin.Resolve(opening, hint)
+	did, err := s.signin.Resolve(limited, hint)
 	if err != nil {
 		// It named someone when it was pushed, so it is still worth showing.
 		slog.WarnContext(ctx, "resolve pushed login hint", "error", err)
 	}
 	if s.asksToCreate(i) {
-		i.Named = s.namedBy(opening, cmp.Or(urlHint, did.String(), hint))
+		i.Named = s.namedBy(limited, cmp.Or(urlHint, did.String(), hint))
 	} else {
-		i.Account, i.Named = did, s.namedBy(opening, urlHint)
+		i.Account, i.Named = did, s.namedBy(limited, urlHint)
 	}
-	// Not on opening: if the lookups took all its time, what they didn't find is
+	// Not on limited: if the lookups took all its time, what they didn't find is
 	// asked for, but the request isn't lost.
-	if err := s.interactions.create(ctx, i); err != nil {
+	err = s.interactions.create(ctx, i)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		// This claim had run out, and the load that took the next was first.
+		first, ok := s.interactions.load(ctx, id, browser)
+		if !ok {
+			return interaction{}, expired()
+		}
+		return first, nil
+	}
+	if err != nil {
 		return interaction{}, s.notCreated(ctx, err)
 	}
 	return i, nil

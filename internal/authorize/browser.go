@@ -32,9 +32,11 @@ const (
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
-	// msgClientUnavailable is shown when the app of a request that was opened
-	// can't be looked up any more, which may be only for now.
+	// msgClientUnavailable is shown when a request that is still there can't go on
+	// because its app can't be looked up, which may be only for now.
 	msgClientUnavailable = "pear couldn't load this app's details. Reload this page in a moment to try again."
+	// msgNeedsCookies is shown to a browser that didn't send its cookie back.
+	msgNeedsCookies = "Signing in needs cookies. Allow them for this site, then go back to the app you came from and try again."
 )
 
 // Routes registers the authorization endpoints and pages, and those of signin

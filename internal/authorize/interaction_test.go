@@ -84,10 +84,11 @@ func TestInteractionStore(t *testing.T) {
 		_, err := s.group(t.Context(), i.ID)
 		require.ErrorIs(t, err, keyval.ErrNotFound)
 		made := madeGroup{Group: testGroup, Creator: didA}
-		require.NoError(t, s.creations.take(t.Context(), i.ID))
+		claim, err := s.creations.take(t.Context(), i.ID)
+		require.NoError(t, err)
 		require.NoError(t, s.saveGroup(t.Context(), i.ID, made))
 
-		s.creations.release(t.Context(), i.ID)
+		claim.release(t.Context())
 
 		got, err := s.group(t.Context(), i.ID)
 		require.NoError(t, err)
@@ -104,21 +105,53 @@ func TestInteractionStore(t *testing.T) {
 func TestClaims(t *testing.T) {
 	kv := keyval_testutil.New(t)
 	c := claims{kv: kv, ttl: time.Minute}
-	require.False(t, c.taken(t.Context(), "request"))
-	require.NoError(t, c.take(t.Context(), "request"))
-	require.ErrorIs(t, c.take(t.Context(), "request"), keyval.ErrAlreadyExists)
-	require.True(t, c.taken(t.Context(), "request"))
+	ctx := t.Context()
+	require.False(t, c.taken(ctx, "request"))
+	first, err := c.take(ctx, "request")
+	require.NoError(t, err)
+	_, err = c.take(ctx, "request")
+	require.ErrorIs(t, err, keyval.ErrAlreadyExists)
+	require.True(t, c.taken(ctx, "request"))
 
-	c.release(t.Context(), "request")
-	require.False(t, c.taken(t.Context(), "request"))
-	require.NoError(t, c.take(t.Context(), "request"))
+	first.release(ctx)
+	require.False(t, c.taken(ctx, "request"))
+
+	second, err := c.take(ctx, "request")
+	require.NoError(t, err)
+	first.release(ctx)
+	require.True(t, c.taken(ctx, "request"), "the second one's")
+	second.release(ctx)
+	require.False(t, c.taken(ctx, "request"))
 
 	unread := claims{kv: brokenStore{kv}, ttl: time.Minute}
-	require.True(t, unread.taken(t.Context(), "request"), "it may be")
+	require.True(t, unread.taken(ctx, "request"), "it may be")
 
 	abandoned := claims{kv: kv, ttl: -1}
-	require.NoError(t, abandoned.take(t.Context(), "another"))
-	require.NoError(t, c.take(t.Context(), "another"), "the first one ran out")
+	_, err = abandoned.take(ctx, "another")
+	require.NoError(t, err)
+	_, err = c.take(ctx, "another")
+	require.NoError(t, err, "the first one ran out")
+}
+
+// The work a claim is for ends before the claim does, however long the store
+// took to write it.
+func TestClaimLimitCountsFromBeforeItIsTaken(t *testing.T) {
+	kv, hook := newHookedStore(t)
+	var writing time.Time
+	hook.before = func(string, string) {
+		time.Sleep(50 * time.Millisecond)
+		writing = time.Now()
+	}
+	const ttl = 100 * time.Millisecond
+
+	c, err := claims{kv: kv, ttl: ttl}.take(t.Context(), "request")
+
+	require.NoError(t, err)
+	ctx, cancel := c.limit(t.Context())
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	require.True(t, ok)
+	require.Less(t, deadline.Sub(writing), ttl*4/5-40*time.Millisecond)
 }
 
 // A sign-in only ever counts for whoever it was started for.

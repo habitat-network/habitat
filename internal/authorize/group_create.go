@@ -155,7 +155,7 @@ func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
 	// Finished even if the browser gives up on this load, or there would be a
 	// group that no request points at.
 	ctx := context.WithoutCancel(r.Context())
-	err := s.interactions.creations.take(ctx, i.ID)
+	claim, err := s.interactions.creations.take(ctx, i.ID)
 	if errors.Is(err, keyval.ErrAlreadyExists) {
 		return s.awaitGroup(r, i)
 	}
@@ -168,10 +168,10 @@ func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
 		return s.useGroup(r, i, made)
 	}
 	if !errors.Is(err, keyval.ErrNotFound) {
-		s.interactions.creations.release(ctx, i.ID)
+		claim.release(ctx)
 		return web.Abortf(http.StatusInternalServerError, "read created group: %w", err)
 	}
-	creating, cancel := s.interactions.creations.limit(ctx)
+	creating, cancel := claim.limit(ctx)
 	defer cancel()
 	group, err := s.groupCreator.CreateGroup(creating, atgrp.CreateGroupInput{
 		Handle:  i.NewGroup.Handle,
@@ -182,7 +182,7 @@ func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
 		},
 	})
 	if err != nil {
-		defer s.interactions.creations.release(ctx, i.ID)
+		defer claim.release(ctx)
 		return s.groupNotMade(ctx, i, err)
 	}
 	made = madeGroup{Group: group, Creator: i.Actor}

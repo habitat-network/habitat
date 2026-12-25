@@ -51,7 +51,8 @@ Every page and form loads the interaction, changes it if it has something to add
 
 - The consent page and its forms go to `next` too, unless consent is all that is missing. They also check that a group's member still is one.
 - Approving or denying takes the interaction out of the store, which works once, before the App gets its answer. An approval only counts for the interaction as it was checked: if another tab changed it since, the request is over. A denial counts either way.
-- Opening a pushed request uses it up, and creating a group can't be undone. So of several loads that would do either, one claims it (`claim.go`) and finishes it even if its tab closes, while the others wait and go on with what came of it. A claim runs out, after 10 seconds for opening and a minute for a group, and the work it is for has to end before that.
+- A pushed request belongs to the browser that opens it. A browser without a session is therefore first sent to the same URL once more, marked `cookie_check`, so that it has its cookie before the request is opened. One that comes back without the cookie is told that signing in needs cookies, and the request stays for one that has it.
+- Opening a pushed request uses it up, and creating a group can't be undone. So of several loads that would do either, one claims it (`claim.go`) and finishes it even if its tab closes, while the others wait and go on with what came of it. A claim runs out, after 10 seconds for opening and a minute for a group, and the work it is for has to end before that. If the app's document can't be fetched, the pushed request isn't used up, and the page says to try again.
 - A record beside the interaction keeps which group was made for it. Giving up a claim never touches it.
 - An interaction lasts 10 minutes from its last change.
 

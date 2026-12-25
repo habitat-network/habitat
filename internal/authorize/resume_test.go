@@ -22,7 +22,7 @@ func (f *sessionFixture) startRequest(
 		t, f.newFlow("client-state"), url.Values{"login_hint": {did.String()}},
 	))
 	require.NoError(t, err)
-	provider := redirectOf(t, b.step(start.String()))
+	provider := redirectOf(t, b.open(start.String()))
 	return start.Query().Get("request_uri"), redirectOf(t, b.step(provider.String())).String()
 }
 
