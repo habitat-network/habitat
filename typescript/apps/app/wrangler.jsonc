@@ -326,11 +326,12 @@
     "APP_HANDLE_RESOLVER": "",
     "APP_PLC_URL": "",
     // The connectors this deployment runs, comma separated (see
-    // src/server/connectors/catalog.ts). Their credential scopes go on the
-    // group's sign-in and the registered client metadata, and pear refuses
-    // a sign-in that names a provider it doesn't offer, so only list
-    // connectors whose provider pear has. The e2e test bed adds
-    // "reference", whose fake source pear offers only there.
+    // src/server/connectors/catalog.ts). Each is an OAuth client of its own,
+    // and pear refuses a sign-in that names a provider it doesn't offer, so
+    // setting up a connector whose provider pear lacks fails (the others and
+    // the group's own sign-in are unaffected): only list those it has. The
+    // e2e test bed adds "reference", whose fake source pear offers only
+    // there.
     "APP_CONNECTORS": "slack",
   },
   // Preview builds (Workers Builds on non-production branches) reuse the

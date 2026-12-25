@@ -152,10 +152,8 @@ export type OAuthRedirect =
 //   then records the group as connected.
 // - A connector's setup checks the same, and starts that connector
 //   (completeSetup in src/server/connectors/setup.ts).
-// - A manage connect checks the same, and keeps the session as the one that
-//   member manages the group with.
-// - A group create keeps the new group's session as its own, which its
-//   creator also manages it with, and confirms the creator's membership.
+// - A group create keeps the new group's session as its own, and confirms the
+//   creator's membership.
 //
 // A connected group's stream starts at once: best-effort, since a hiccup
 // there shouldn't fail the connect (the cron run starts it anyway).
