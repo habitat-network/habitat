@@ -109,26 +109,6 @@ func TestResolverRefusesAnotherClientsMetadata(t *testing.T) {
 	require.ErrorIs(t, err, ErrClientIDMismatch)
 }
 
-func TestResolverFollowsNoRedirect(t *testing.T) {
-	targetRequested := false
-	mux := http.NewServeMux()
-	mux.HandleFunc("/client-metadata.json", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/moved.json", http.StatusFound)
-	})
-	mux.HandleFunc("/moved.json", func(w http.ResponseWriter, r *http.Request) {
-		targetRequested = true
-		require.NoError(t, json.NewEncoder(w).Encode(oauth.ClientMetadata{
-			ClientID: "http://" + r.Host + "/client-metadata.json",
-		}))
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-
-	_, err := NewResolver().FetchMetadata(t.Context(), server.URL+"/client-metadata.json")
-	require.Error(t, err)
-	require.False(t, targetRequested)
-}
-
 // fakeMetadataHost serves client metadata from memory, so it can run in a
 // synctest bubble.
 type fakeMetadataHost struct {
@@ -279,4 +259,59 @@ func TestResolverBoundsItsCache(t *testing.T) {
 			require.Zero(t, r.metadata.Len())
 		})
 	})
+}
+
+func TestResolverFetchMetadataClientID(t *testing.T) {
+	// The documents are served at /doc, and name claimed as their client_id.
+	// /moved redirects there.
+	var claimed string
+	var served int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/doc", func(w http.ResponseWriter, r *http.Request) {
+		served++
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(oauth.ClientMetadata{ClientID: claimed}))
+	})
+	mux.Handle("/moved", http.RedirectHandler("/doc", http.StatusFound))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name, asked, claimed string
+		wantErr              string
+	}{
+		{name: "matching", asked: "/doc", claimed: "/doc"},
+		{
+			name: "another client", asked: "/doc", claimed: "https://other.example/doc",
+			wantErr: "client_id",
+		},
+		{name: "missing", asked: "/doc", wantErr: "client_id"},
+		{name: "not the same string", asked: "/doc", claimed: "/doc/", wantErr: "client_id"},
+		{
+			name: "redirected, names URL asked for", asked: "/moved", claimed: "/moved",
+			wantErr: "status 302",
+		},
+		{
+			name: "redirected, names URL reached", asked: "/moved", claimed: "/doc",
+			wantErr: "status 302",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimed, served = tc.claimed, 0
+			if strings.HasPrefix(claimed, "/") {
+				claimed = server.URL + claimed
+			}
+			metadata, err := NewResolver().FetchMetadata(t.Context(), server.URL+tc.asked)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, metadata)
+				if tc.asked == "/moved" {
+					require.Zero(t, served, "the redirect target was requested")
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, server.URL+tc.asked, metadata.ClientID)
+		})
+	}
 }

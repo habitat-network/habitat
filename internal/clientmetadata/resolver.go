@@ -78,7 +78,10 @@ func NewResolver(opts ...utils.Opt[Resolver]) *Resolver {
 }
 
 // FetchMetadata fetches and decodes the client metadata document published
-// at clientID (the client's client_id URL). Localhost development client_ids
+// at clientID (the client's client_id URL). As the spec requires, the response
+// must be a 200 from that URL itself: redirects are not followed. The
+// document's client_id must be exactly clientID, since it is the identity the
+// rest of pear knows the client by. Localhost development client_ids
 // are the exception: nothing is fetched, the metadata is derived from the
 // client_id itself. See
 // https://atproto.com/specs/oauth#localhost-client-development.
