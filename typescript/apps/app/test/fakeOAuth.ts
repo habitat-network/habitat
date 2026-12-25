@@ -6,6 +6,7 @@
 // authorize() records its calls on `authorize` (a vi.fn) for startLogin's
 // tests to inspect or make fail.
 
+import { TokenRefreshError } from "@atproto/oauth-client";
 import { vi } from "vitest";
 
 export const PDS = "http://pds.test";
@@ -24,7 +25,9 @@ export function createOAuthClient(_env?: unknown) {
   return {
     authorize,
     restore: async (did: string) => {
-      if (missingSessions.has(did)) throw new Error(`no session for ${did}`);
+      if (missingSessions.has(did)) {
+        throw new TokenRefreshError(did, `no session for ${did}`);
+      }
       return session(did);
     },
   };
@@ -35,6 +38,7 @@ function session(did: string) {
     did,
     // The key of the session's DPoP proofs, of which it sends none.
     server: { dpopKey: { bareJwk: {} } },
+    getTokenSet: async () => ({}),
     fetchHandler: (path: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       headers.set(TEST_DID_HEADER, did);

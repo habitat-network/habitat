@@ -76,7 +76,8 @@ export async function hostRequest(
 
 // hostStatus asks the host whether its session is usable. The answer
 // crosses RPC as plain data and is decoded here. A host that can't be
-// reached is a defect: it says nothing about the session.
+// reached, or can't restore the session for now, is a defect: it says nothing
+// about the session.
 const hostStatus = Effect.fn("hostStatus")(function* (
   did: DidString,
   stub: () => SessionObject,

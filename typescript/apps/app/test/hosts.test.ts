@@ -48,49 +48,65 @@ let authorizations: (string | null)[];
 let refreshedBy: string[];
 // What happens while a refresh is with pear, before it answers.
 let duringRefresh: () => Promise<void>;
+// When set, what each request to pear fails with: a status, or no answer.
+let outage:
+  { at: "metadata" | "identity" | "token"; status?: number } | undefined;
+
+const down = (at: NonNullable<typeof outage>["at"]) => {
+  if (outage?.at !== at) return undefined;
+  return outage.status
+    ? new HttpResponse("unavailable", { status: outage.status })
+    : HttpResponse.error();
+};
 
 const authServer = (origin: string) => [
   http.get(`${origin}/.well-known/oauth-protected-resource`, () =>
     HttpResponse.json({ resource: origin, authorization_servers: [origin] }),
   ),
-  http.get(`${origin}/.well-known/oauth-authorization-server`, () =>
-    HttpResponse.json({
-      issuer: origin,
-      authorization_endpoint: `${origin}/oauth/authorize`,
-      token_endpoint: `${origin}/oauth/token`,
-      pushed_authorization_request_endpoint: `${origin}/oauth/par`,
-      require_pushed_authorization_requests: true,
-      response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code", "refresh_token"],
-      code_challenge_methods_supported: ["S256"],
-      token_endpoint_auth_methods_supported: ["none"],
-      dpop_signing_alg_values_supported: ["ES256"],
-      scopes_supported: ["atproto"],
-      authorization_response_iss_parameter_supported: true,
-      client_id_metadata_document_supported: true,
-    }),
+  http.get(
+    `${origin}/.well-known/oauth-authorization-server`,
+    () =>
+      down("metadata") ??
+      HttpResponse.json({
+        issuer: origin,
+        authorization_endpoint: `${origin}/oauth/authorize`,
+        token_endpoint: `${origin}/oauth/token`,
+        pushed_authorization_request_endpoint: `${origin}/oauth/par`,
+        require_pushed_authorization_requests: true,
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
+        dpop_signing_alg_values_supported: ["ES256"],
+        scopes_supported: ["atproto"],
+        authorization_response_iss_parameter_supported: true,
+        client_id_metadata_document_supported: true,
+      }),
   ),
 ];
 
 const server = setupServer(
   ...authServer(PEAR),
   ...authServer(ELSEWHERE),
-  http.get(`${PEAR}/xrpc/com.atproto.identity.resolveIdentity`, () =>
-    HttpResponse.json({
-      did: DID,
-      handle: "refresher.test",
-      didDoc: {
-        id: DID,
-        alsoKnownAs: ["at://refresher.test"],
-        service: [
-          {
-            id: "#atproto_pds",
-            type: "AtprotoPersonalDataServer",
-            serviceEndpoint: PEAR,
-          },
-        ],
-      },
-    }),
+  http.get(
+    `${PEAR}/xrpc/com.atproto.identity.resolveIdentity`,
+    () =>
+      down("identity") ??
+      HttpResponse.json({
+        did: DID,
+        handle: "refresher.test",
+        didDoc: {
+          id: DID,
+          alsoKnownAs: ["at://refresher.test"],
+          service: [
+            {
+              id: "#atproto_pds",
+              type: "AtprotoPersonalDataServer",
+              serviceEndpoint: PEAR,
+            },
+          ],
+        },
+      }),
   ),
   http.post(`${PEAR}/oauth/token`, async ({ request }) => {
     const form = await request.formData();
@@ -98,6 +114,8 @@ const server = setupServer(
     refreshes.push(token);
     refreshedBy.push(String(form.get("client_id")));
     await duringRefresh();
+    const failed = down("token");
+    if (failed) return failed;
     if (refusal) {
       return HttpResponse.json(
         { error: refusal.error, error_description: "refused" },
@@ -155,6 +173,18 @@ const server = setupServer(
       },
     ),
   ),
+  // The first access token is no longer accepted.
+  http.get(`${PEAR}/xrpc/x.y.stale`, ({ request }) => {
+    const auth = request.headers.get("authorization");
+    if (auth !== "DPoP access-0") return HttpResponse.json({ auth });
+    return HttpResponse.json(
+      { error: "invalid_token" },
+      {
+        status: 401,
+        headers: { "www-authenticate": 'DPoP error="invalid_token"' },
+      },
+    );
+  }),
   // The first access token is refused, once a new session is stored.
   http.get(`${PEAR}/xrpc/x.y.replaced`, async ({ request }) => {
     const auth = request.headers.get("authorization");
@@ -244,6 +274,7 @@ beforeEach(async () => {
   authorizations = [];
   refreshedBy = [];
   duringRefresh = async () => {};
+  outage = undefined;
   const db = getDb(env);
   await db.delete(oauthSessions);
   await db.delete(connectedOrgs);
@@ -404,19 +435,187 @@ describe("UserHost", () => {
       }).pipe(Effect.provide(LiveXrpc)),
   );
 
-  for (const refused of [
-    { status: 400, error: "invalid_scope" },
-    { status: 401, error: "invalid_client" },
-    { status: 500, error: "server_error" },
-  ]) {
-    it(`forgets a session whose refresh fails with ${refused.error}`, async () => {
+  it.each(["invalid_grant", "invalid_scope"])(
+    "forgets a session whose refresh is refused with %s",
+    async (error) => {
       await storeSession(DID, { expiresIn: EXPIRING });
-      refusal = refused;
+      refusal = { status: 400, error };
       const status = await userHost().status();
       assert.strictEqual(status._tag, "Unavailable");
       assert.deepStrictEqual(await sessionRows(), []);
+    },
+  );
+
+  it("forgets a session pear refuses mid-call, and whose scopes the client may no longer have", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    refusal = { status: 400, error: "invalid_scope" };
+    const res = await userHost().send(get("/xrpc/x.y.expired"));
+    assert.strictEqual(res.status, 401);
+    assert.deepStrictEqual(refreshes, ["refresh-0"]);
+    assert.deepStrictEqual(await sessionRows(), []);
+  });
+
+  it("forgets a session that can't be opened", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    await getDb(env)
+      .update(oauthSessions)
+      .set({ value: new Uint8Array(40) });
+    const res = await userHost().send(get("/xrpc/x.y.z"));
+    assert.strictEqual(res.status, 401);
+    assert.deepStrictEqual(await sessionRows(), []);
+  });
+});
+
+// Nothing here says the session is over: pear is down or restarting, or it
+// couldn't read the client's metadata from the app (invalid_client).
+describe("a session that can't be restored for now", () => {
+  const FAILURES: [string, () => void][] = [
+    ["a refresh answered 503", () => (outage = { at: "token", status: 503 })],
+    ["a refresh with no answer", () => (outage = { at: "token" })],
+    [
+      "a refresh answered server_error",
+      () => (refusal = { status: 500, error: "server_error" }),
+    ],
+    [
+      "a refresh answered invalid_client",
+      () => (refusal = { status: 401, error: "invalid_client" }),
+    ],
+    ["metadata answered 503", () => (outage = { at: "metadata", status: 503 })],
+    ["metadata with no answer", () => (outage = { at: "metadata" })],
+    [
+      "an identity answered 503",
+      () => (outage = { at: "identity", status: 503 }),
+    ],
+    ["an identity with no answer", () => (outage = { at: "identity" })],
+  ];
+  const recover = () => {
+    outage = undefined;
+    refusal = undefined;
+  };
+  // A session's host, which must not take the failure for the session's end.
+  const hostOf = (connector?: ConnectorId, on: Env = env) =>
+    new PdsSession(on, DID, async () => assert.fail("forgotten"), connector);
+  const rejects = async (call: Promise<unknown>) => {
+    const error = await call.then(
+      (answer) => assert.fail(`it answered ${JSON.stringify(answer)}`),
+      (e: unknown) => e,
+    );
+    assert.strictEqual((error as { _tag?: string })._tag, "PdsUnreachable");
+  };
+
+  describe.each([undefined, "slack"] as const)(
+    "(connector: %s)",
+    (connector) => {
+      it.each(FAILURES)(
+        "is kept after %s, and works afterwards",
+        async (_, fail) => {
+          await storeSession(DID, { expiresIn: EXPIRING, connector });
+          const rows = await sessionRows();
+          const host = hostOf(connector);
+          fail();
+          await rejects(host.send(get("/xrpc/x.y.z")));
+          await rejects(host.status());
+          assert.deepStrictEqual(await sessionRows(), rows);
+          recover();
+          const res = await host.send(get("/xrpc/x.y.z"));
+          assert.deepStrictEqual(await res.json(), { auth: "DPoP access-1" });
+          assert.strictEqual(refreshes.at(-1), "refresh-0");
+        },
+      );
+
+      it.each(FAILURES.slice(0, 4))(
+        "is kept when its token is refused mid-call, then %s",
+        async (_, fail) => {
+          await storeSession(DID, {
+            expiresIn: FRESH,
+            connector,
+            access: "access-0",
+          });
+          const rows = await sessionRows();
+          const host = hostOf(connector);
+          fail();
+          await rejects(host.send(get("/xrpc/x.y.stale")));
+          assert.deepStrictEqual(await sessionRows(), rows);
+          recover();
+          const res = await host.send(get("/xrpc/x.y.stale"));
+          assert.deepStrictEqual(await res.json(), { auth: "DPoP access-1" });
+        },
+      );
+    },
+  );
+
+  it("is kept, unexpired, when the metadata is answered 503 once", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    const rows = await sessionRows();
+    const host = hostOf();
+    outage = { at: "metadata", status: 503 };
+    await rejects(host.send(get("/xrpc/x.y.z")));
+    recover();
+    const res = await host.send(get("/xrpc/x.y.z"));
+    assert.deepStrictEqual(await res.json(), { auth: "DPoP access-0" });
+    assert.deepStrictEqual(refreshes, []);
+    assert.deepStrictEqual(await sessionRows(), rows);
+  });
+
+  // The OAuth client takes a TypeError for a broken session.
+  it.each([Error, TypeError])(
+    "is kept when it can't be read from the database (%o)",
+    async (Failure) => {
+      await storeSession(DID, { expiresIn: FRESH });
+      const rows = await sessionRows();
+      let failing = true;
+      const DB = afterRead(async () => {
+        if (failing) throw new Failure("the database is down");
+      });
+      const host = hostOf(undefined, { ...env, DB });
+      await rejects(host.send(get("/xrpc/x.y.z")));
+      assert.deepStrictEqual(await sessionRows(), rows);
+      failing = false;
+      const res = await host.send(get("/xrpc/x.y.z"));
+      assert.strictEqual(res.status, 200);
+    },
+  );
+
+  it("is not the one used next, when another was stored meanwhile", async () => {
+    await storeSession(DID, { expiresIn: EXPIRING });
+    const host = hostOf();
+    outage = { at: "token", status: 503 };
+    duringRefresh = () =>
+      storeSession(DID, { expiresIn: FRESH, access: "access-new" });
+    await rejects(host.send(get("/xrpc/x.y.z")));
+    assert.lengthOf(await sessionRows(), 1);
+    const res = await host.send(get("/xrpc/x.y.z"));
+    assert.deepStrictEqual(await res.json(), { auth: "DPoP access-new" });
+    assert.deepStrictEqual(refreshes, ["refresh-0"]);
+  });
+
+  it("leaves its group connected", async () => {
+    const db = getDb(env);
+    await upsertConnectedOrg(db, {
+      orgDid: DID,
+      name: "group",
+      connectedBy: "did:web:admin.test",
     });
-  }
+    await storeSession(DID, { expiresIn: EXPIRING });
+    outage = { at: "token", status: 503 };
+    // Inside the object: an RPC rejection would also be logged as uncaught.
+    await runInDurableObject(groupHost(), (host) => rejects(host.status()));
+    assert.isTrue(await isConnectedOrg(db, DID));
+    assert.lengthOf(await sessionRows(), 1);
+  });
+
+  it.effect("doesn't sign the member out: the call got no answer", () =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() => storeSession(DID, { expiresIn: EXPIRING }));
+      outage = { at: "token", status: 503 };
+      const xrpc = yield* Xrpc;
+      const error = yield* xrpc
+        .asUser(DID)
+        .call(com.atproto.space.listSpaces.main, { params: {} })
+        .pipe(Effect.flip);
+      assert.deepInclude(error, { _tag: "HabitatError", status: 0 });
+    }).pipe(Effect.provide(LiveXrpc)),
+  );
 });
 
 describe("PdsSession.fetch", () => {
@@ -438,11 +637,11 @@ describe("PdsSession.fetch", () => {
   });
 });
 
-// Each way for a refresh to fail: the OAuth client itself deletes a session
-// for the first, and PdsSession for the second.
+// Each refusal of a refresh that ends a session: the OAuth client takes the
+// first for the end itself, the second only PdsSession does.
 const REFUSALS = [
   { status: 400, error: "invalid_grant" },
-  { status: 500, error: "server_error" },
+  { status: 400, error: "invalid_scope" },
 ];
 
 describe("a session stored while the one before it fails to restore", () => {

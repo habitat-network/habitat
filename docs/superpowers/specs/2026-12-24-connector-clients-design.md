@@ -100,9 +100,16 @@ sessions can read them too.
   namespace `connector:<id>`. The connector's own group object holds it and
   makes its calls, as `GroupHost` does for the app, so its refresh tokens are
   used from one place.
-- **A session that cannot be restored** is forgotten, which does not disconnect the
-  group. The connector answers 401 `SessionUnavailable`
-  to itself, which changes no readers, and its state becomes "Not set up".
+- **A session that is over** is forgotten: pear refused to refresh it for good
+  (`invalid_grant`, `invalid_scope`), or it cannot be opened. That does not
+  disconnect the group. The connector answers 401 `SessionUnavailable` to
+  itself, which changes no readers, and its state becomes "Not set up".
+- **A session that cannot be restored for now** is kept: pear does not answer,
+  fails (5xx), or answers `invalid_client`, as it also does when it cannot read
+  the client's metadata from the app. The connector's call fails as one that got
+  no answer, so its queues retry it, and its state stays. Members' and groups'
+  own sessions work the same way: an outage signs no one out and disconnects no
+  group.
 - **Covered.** Pear leaves a requested scope as written when the admin can grant
   all of it, and narrows it otherwise. So a session covers a connector when each
   scope it asked for is there as written; for credentials, when each action is,
