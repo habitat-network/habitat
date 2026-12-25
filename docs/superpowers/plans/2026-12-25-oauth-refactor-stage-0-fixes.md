@@ -289,8 +289,12 @@ Also require that the directory is asked nothing when the audience is the base o
 
 **Wait until all of these are true:** Tasks 6 to 8 have been in production for over an hour, so every older access token has expired; Brain's change is deployed; and `mcp.admission.refused` has settled at a level the team accepts. What remains is mostly Brain sessions from before Task 7, whose people will have to sign in again.
 
+**Reading the counter:** it counts requests, not tokens or people. `reason="no_scope"` is complete. `other_org` can be low: production may slow or drop work done after a response, and at most 8 handles are looked up at once, cached ones included. Read it beside the "token couldn't be checked" warnings, or fix the cap first if they are common.
+
+**Decide first:** what a request gets when the org's handle in its URL can't be resolved. Today it is logged and admitted.
+
 **Files:**
-- Modify: `internal/mcpserver/mcpserver.go`
+- Modify: `internal/mcpserver/mcpserver.go`, `internal/mcpserver/admission.go` (the check moves from the background into the request, so `admission` takes the plain directory without the cap)
 - Test: `internal/mcpserver/mcpserver_test.go`
 
 - [ ] **Step 1: Replace `TestMCPServerLogsButAdmits` with the failing** `TestMCPServerRefusesOtherTokens`:
@@ -302,6 +306,6 @@ Also require that the directory is asked nothing when the audience is the base o
 - [ ] **Step 4: Run** `go test ./internal/mcpserver/ ./internal/oauthserver/`. Expected: PASS. Then connect one MCP client and Brain to a local pear and call a tool from each.
 - [ ] **Step 5: Commit** `[mcp]: accept only tokens issued for the MCP server or holding an MCP scope`
 
-The 401 now names `mcp`, so MCP clients that asked for no scopes will ask for it, and their users will see the consent page.
+The 401 now names `mcp`, so MCP clients that asked for no scopes will ask for it. An approved JWT bearer service can hold the audience without an MCP scope, so compare audiences only.
 
 [PR 1816](https://github.com/habitat-network/habitat/pull/1816) refuses a person's own atproto session at `/mcp`. It has to drop that rule, and can use `scope.IsMCP`, before it merges.
