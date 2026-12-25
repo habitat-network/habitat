@@ -12,7 +12,7 @@
 
 ## Before starting
 
-[PR 1886](https://github.com/habitat-network/habitat/pull/1886) is on `main`. Do this before [PR 1885](https://github.com/habitat-network/habitat/pull/1885) merges. Stage 0 can land before, after or between these tasks. Each task is one PR.
+[PR 1886](https://github.com/habitat-network/habitat/pull/1886) is on `main` (`e5a1ecc2`). Do this before [PR 1885](https://github.com/habitat-network/habitat/pull/1885) merges. Stage 0 can land before, after or between these tasks. Each task is one PR.
 
 ## Global Constraints
 

@@ -12,7 +12,7 @@
 
 ## Before starting
 
-[PR 1886](https://github.com/habitat-network/habitat/pull/1886) must be on `main`. It conflicts with `main` today in `internal/oauthserver/mcp.go` and `oauth_server.go`. This plan names functions as they are on that PR's branch; a few helpers (`authorizeError`, `randomToken`) changed on `main`, so use whichever form the merge keeps.
+[PR 1886](https://github.com/habitat-network/habitat/pull/1886) is on `main` (`e5a1ecc2`). The names in this plan were checked against that commit, and the packages it touches pass their tests there.
 
 Each task is one PR, in this order. Tasks 1, 2, 3, 4 and 7 don't depend on the others, except that 3 follows 2. **Task 9 waits** for the conditions it lists.
 
