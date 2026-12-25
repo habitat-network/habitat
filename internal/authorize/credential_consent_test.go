@@ -72,6 +72,15 @@ func startCredentialConsent(
 		flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
 			"&handle=" + url.QueryEscape(org.String()),
 	)
+	return consentOfMember(t, f, b, flow, landed)
+}
+
+// consentOfMember signs testCreator in at landed, the page that asks who signs
+// in for an org, and goes on to the consent page of flow's request.
+func consentOfMember(
+	t *testing.T, f browserFixture, b *testBrowser, flow pkceFlow, landed landing,
+) credentialConsent {
+	t.Helper()
 	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
 	request := requestOf(t, landed.url)
 	toProvider := b.inertiaPost("/oauth/opensocial", url.Values{

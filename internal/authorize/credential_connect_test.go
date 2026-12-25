@@ -15,7 +15,6 @@ import (
 	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/connections/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
-	"github.com/habitat-network/habitat/internal/oauthserver"
 )
 
 const (
@@ -307,19 +306,18 @@ func (c credentialConsent) requireRequestExpired(t *testing.T) {
 	require.Contains(t, page.body, "This sign-in request expired.")
 }
 
-func TestCredentialConnectRedirectUsesAtprotoCallbackForMCPClient(t *testing.T) {
+// The MCP door has an issuer of its own, but credentials come back to the one
+// callback.
+func TestCredentialConnectRedirectUsesAtprotoCallbackAtTheMCPDoor(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
-	c := newConnectConsent(t, true, st, redirectOption)
-
-	// Make it a request that came through the MCP door, which has an issuer of
-	// its own.
-	req, err := c.f.o.LoadRequest(t.Context(), c.request)
-	require.NoError(t, err)
-	req.Door = oauthserver.MCP
-	require.NoError(t, c.f.o.SaveRequest(t.Context(), c.request, req))
-	req, err = c.f.o.LoadRequest(t.Context(), c.request)
-	require.NoError(t, err)
-	require.Equal(t, oauthserver.MCP, req.Door)
+	started := newConnectConsent(t, true, st, redirectOption)
+	f, flow, b := started.f, started.flow, newTestBrowser(t, started.f.srv)
+	account := b.get(unpushedURL(t, f.atMCPDoor(flow), nil))
+	require.Equal(t, mcpPagePath, account.url.Path, account.body)
+	c := consentOfMember(t, f, b, flow, b.get("/oauth/authorize?"+url.Values{
+		"request_uri":    {requestOf(t, account.url)},
+		"disambiguation": {testGroup.String()},
+	}.Encode()))
 
 	res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 	require.Equal(t, http.StatusConflict, res.status, res.body)

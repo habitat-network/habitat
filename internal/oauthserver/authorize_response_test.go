@@ -190,3 +190,11 @@ func TestAuthorizeErrorLogsDebugText(t *testing.T) {
 	require.Contains(t, logs.String(), "invalid_request")
 	require.NotContains(t, logs.String(), "token")
 }
+
+// A person's no isn't a failure.
+func TestDenialIsNotLogged(t *testing.T) {
+	o := newTestServer(t)
+	logs := testutil.CaptureLogs(t)
+	o.Refuse(t.Context(), nil, fosite.ErrAccessDenied.WithDebug("the detail"))
+	require.Empty(t, logs.String())
+}
