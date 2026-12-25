@@ -5,6 +5,8 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +17,10 @@ import (
 
 	jose "github.com/go-jose/go-jose/v3"
 	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
 // rsaJWK is an RSA key of size bits, as a client publishes it. Nothing can sign
@@ -93,26 +98,67 @@ func TestCostlyKeysAreLeftOut(t *testing.T) {
 }
 
 func TestUnreadableKeySets(t *testing.T) {
-	for name, body := range map[string]string{
-		"not JSON": "<html>", "cut off": `{"keys":[`, "keys are no list": `{"keys":5}`,
-		"larger than allowed": `{"keys":[` + strings.Repeat(" ", 256<<10) + `]}`,
+	for name, tt := range map[string]struct{ body, cause string }{
+		"not JSON":         {"<html>", "invalid character '<'"},
+		"cut off":          {`{"keys":[`, "unexpected EOF"},
+		"keys are no list": {`{"keys":5}`, "cannot unmarshal number"},
+		"larger than allowed": {
+			`{"keys":[` + strings.Repeat(" ", 256<<10) + `]}`, "too large",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			asked := 0
+			asked, closed := 0, 0
 			o := newTestServer(t, WithOutboundClient(&http.Client{
 				Transport: roundTripper(func(*http.Request) (*http.Response, error) {
 					asked++
-					w := httptest.NewRecorder()
-					_, err := w.WriteString(body)
-					return w.Result(), err
+					return keySetResponse(tt.body, &closed), nil
 				}),
 			}))
 			_, err := o.config.GetJWKSFetcherStrategy(t.Context()).
 				Resolve(t.Context(), signingKeysURI, false)
 			require.ErrorContains(t, err, "server_error")
 			require.Equal(t, 1, asked, "asking again won't help")
+			require.Equal(t, 1, closed)
+			// logError logs this.
+			rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err)
+			require.True(t, ok)
+			require.Contains(t, rfcErr.Debug(), tt.cause)
 		})
 	}
+}
+
+// A connection is kept, and the fetch traced as going on, until the body is
+// closed.
+func TestKeySetBodyIsClosed(t *testing.T) {
+	closed := 0
+	o := newTestServer(t, WithOutboundClient(&http.Client{
+		Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+			return keySetResponse(`{"keys":[]}`, &closed), nil
+		}),
+	}))
+	_, err := o.config.GetJWKSFetcherStrategy(t.Context()).
+		Resolve(t.Context(), signingKeysURI, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, closed)
+}
+
+// keySetResponse has body, and adds one to closed when that is closed.
+func keySetResponse(body string, closed *int) *http.Response {
+	w := httptest.NewRecorder()
+	w.Body.WriteString(body)
+	resp := w.Result()
+	resp.Body = &countedBody{resp.Body, closed}
+	return resp
+}
+
+type countedBody struct {
+	io.ReadCloser
+	closed *int
+}
+
+func (b *countedBody) Close() error {
+	*b.closed++
+	return b.ReadCloser.Close()
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)
@@ -198,7 +244,7 @@ func TestCostlyTokensAreNotParsed(t *testing.T) {
 			return token(t, jose.SignerOptions{EmbedJWK: true}, claims)
 		},
 		"very long": func(t *testing.T, claims map[string]any) string {
-			long := map[string]any{"padding": strings.Repeat("x", maxTokenLength)}
+			long := map[string]any{"padding": strings.Repeat("x", signedtoken.MaxLength)}
 			for name, value := range claims {
 				long[name] = value
 			}
@@ -214,27 +260,45 @@ func TestCostlyTokensAreNotParsed(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			refused := func(w *httptest.ResponseRecorder, status int, want string) {
+			refused := func(
+				t *testing.T, w *httptest.ResponseRecorder, status int, want string,
+			) {
 				t.Helper()
 				requireOAuthError(t, w, status, want)
 				require.Contains(t, w.Body.String(), "must be a compact JWT")
 			}
-			refused(postToken(t, o, signedForm(newCodeForm(t, o, signingClientID), make(t, nil))),
-				http.StatusUnauthorized, "invalid_client")
-			refused(postPAR(t, o, signedForm(signingRequest(signingClientID), make(t, nil))),
-				http.StatusUnauthorized, "invalid_client")
-			refused(postToken(t, o, bearerForm(make(t, service))),
-				http.StatusBadRequest, "invalid_grant")
-			refused(postToken(t, o, signedForm(
-				bearerForm(token(t, jose.SignerOptions{}, service)), make(t, nil),
-			)), http.StatusUnauthorized, "invalid_client")
+			for encoding, encode := range bodyEncodings {
+				t.Run(encoding, func(t *testing.T) {
+					refused(t, postBody(t, o.HandleToken, encode, signedForm(
+						newCodeForm(t, o, signingClientID), make(t, nil),
+					)), http.StatusUnauthorized, "invalid_client")
+					refused(t, postBody(t, o.HandlePAR, encode, signedForm(
+						signingRequest(signingClientID), make(t, nil),
+					)), http.StatusUnauthorized, "invalid_client")
+					if encoding == "JSON" {
+						return // which has no field for the others
+					}
 
-			// OpenID's request object, which fosite reads at the scope openid.
+					refused(t, postBody(t, o.HandleToken, encode, bearerForm(make(t, service))),
+						http.StatusBadRequest, "invalid_grant")
+					refused(t, postBody(t, o.HandleToken, encode, signedForm(
+						bearerForm(token(t, jose.SignerOptions{}, service)), make(t, nil),
+					)), http.StatusUnauthorized, "invalid_client")
+					// OpenID's request object. fosite reads it only at the scope openid,
+					// but one that is no good is refused without.
+					for _, scope := range []string{"atproto openid", "atproto"} {
+						params := signingRequest(signingClientID)
+						params.Set("scope", scope)
+						params.Set("request", make(t, nil))
+						refused(t, postBody(t, o.HandlePAR, encode, key.signed(t, params)),
+							http.StatusBadRequest, "invalid_request_object")
+					}
+				})
+			}
+
 			params := signingRequest(signingClientID)
 			params.Set("scope", "atproto openid")
 			params.Set("request", make(t, nil))
-			refused(postPAR(t, o, key.signed(t, params)),
-				http.StatusBadRequest, "invalid_request_object")
 			for _, door := range []Door{ATProto, MCP} {
 				_, err := o.OpenRequest(t.Context(), door, params)
 				require.ErrorContains(t, err, "invalid_request_object")

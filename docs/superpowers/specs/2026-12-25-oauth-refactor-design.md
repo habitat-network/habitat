@@ -487,8 +487,9 @@ Everything else should look the same to people and apps.
 - A code or refresh token used a second time signs the app out. For a refresh token
   that is only so after a minute; until then it is just refused. Of two requests
   at the same moment, only one gets tokens.
-- When a code can't be read, or its client's document can't be fetched then, the
-  answer is a 500 and no longer `invalid_grant`.
+- When a code can't be read, or its client's document can't be read again later in
+  the same request, the answer is a 500 and no longer `invalid_grant`. A document
+  that can't be fetched at all is still a 401 `invalid_client`.
 - Tokens for a client with a metadata document are `Bearer` for people who sign in
   at the MCP endpoints after stage 4 deploys. Older sessions stay `DPoP`.
 - An app that signs its requests needs a new assertion for each, at `/oauth/par`
@@ -496,8 +497,9 @@ Everything else should look the same to people and apps.
   keep the key of the session's first token request, or for an older session the
   first it refreshes with. When it changes keys, its people sign in again.
 - An assertion must expire within 24 hours from now by pear's clock, give or take a
-  minute, or it is refused. So is one over 16 KiB or with a key in its header. RSA
-  keys over 8192 bits at a `jwks_uri` are ignored.
+  minute, or it is refused. So is one over 64 KiB or with a key in its header, and
+  so is such an access token or service auth token. RSA keys over 8192 bits at a
+  `jwks_uri` are ignored.
 - A JWT bearer request that also carries a client assertion is refused if that one
   is wrong or was used before.
 - Sign-ins in progress when stage 3 deploys must be started again.

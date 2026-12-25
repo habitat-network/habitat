@@ -20,6 +20,7 @@ import (
 	"github.com/ory/fosite"
 
 	"github.com/habitat-network/habitat/internal/keyval"
+	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
 // grantJWTBearer is the grant type of a request with a service's own assertion.
@@ -45,7 +46,7 @@ func (o *OAuthServer) authenticateClient(
 	if !signs {
 		return c, nil
 	}
-	assertion, err := jwt.ParseSigned(form.Get("client_assertion"))
+	assertion, err := signedtoken.Parse(form.Get("client_assertion"))
 	if err != nil {
 		return nil, fosite.ErrInvalidClient.WithWrap(err).WithDebug(err.Error())
 	}
@@ -204,22 +205,15 @@ func isJWTBearer(form url.Values) bool {
 // and returns the form it came in, or nil if there was none. This grant needs
 // none, so fosite would go on with the request when it is wrong, and use it up
 // when the bearer assertion is wrong. claimBearer checks it instead.
-func takeClientAssertion(r *http.Request) (url.Values, error) {
-	// As fosite does it, which wouldn't see an error a second time.
-	err := r.ParseMultipartForm(1 << 20)
-	if err != nil && !errors.Is(err, http.ErrNotMultipart) {
-		return nil, fosite.ErrInvalidRequest.WithWrap(err).WithDebug(err.Error()).WithHint(
-			"Unable to parse HTTP body, make sure to send a properly formatted form request body.",
-		)
-	}
+func takeClientAssertion(r *http.Request) url.Values {
 	if !isJWTBearer(r.PostForm) ||
 		!r.PostForm.Has("client_assertion") && !r.PostForm.Has("client_assertion_type") {
-		return nil, nil
+		return nil
 	}
 	taken := maps.Clone(r.PostForm)
 	r.PostForm.Del("client_assertion")
 	r.PostForm.Del("client_assertion_type")
-	return taken, nil
+	return taken
 }
 
 // claimBearer uses up the assertion of a JWT bearer request that fosite has
@@ -228,7 +222,7 @@ func takeClientAssertion(r *http.Request) (url.Values, error) {
 func (o *OAuthServer) claimBearer(
 	ctx context.Context, r *http.Request, req fosite.AccessRequester, taken url.Values,
 ) error {
-	assertion, err := jwt.ParseSigned(req.GetRequestForm().Get("assertion"))
+	assertion, err := signedtoken.Parse(req.GetRequestForm().Get("assertion"))
 	if err != nil {
 		return fosite.ErrInvalidGrant.WithWrap(err).WithDebug(err.Error())
 	}

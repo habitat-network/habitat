@@ -15,6 +15,7 @@ import (
 	"github.com/ory/fosite"
 
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
 // newKeyFetcher is what fosite and signingKey get the keys at a client's
@@ -43,8 +44,9 @@ func (t keySetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	set, err := affordableKeys(resp.Body)
+	document := resp.Body // not the one it is replaced with
+	defer func() { _ = document.Close() }()
+	set, err := affordableKeys(document)
 	resp.Body = io.NopCloser(bytes.NewReader(set))
 	if err != nil {
 		// It is for whoever reads the body. Returned from here, it would make the
@@ -99,29 +101,17 @@ func isAffordable(key json.RawMessage) bool {
 	return err == nil && new(big.Int).SetBytes(n).BitLen() <= maxRSABits
 }
 
-// maxTokenLength is far more than an assertion needs.
-const maxTokenLength = 16 << 10
-
-// checkToken refuses, with refusal, a token that would be costly to parse, or
-// isn't a compact JWT. go-jose decodes a key in a token's header with the rest,
-// so whoever sent it could make that as costly as isAffordable says. Our clients
-// have no reason to put one there, since it proves nothing. Every token from a
-// client must pass this before fosite sees it.
+// checkToken refuses, with refusal, a token that isn't one to parse (see
+// signedtoken.Check). Every token from a client must pass this before fosite
+// sees it.
 func checkToken(token string, refusal *fosite.RFC6749Error) error {
 	if token == "" {
 		return nil // fosite says what is missing
 	}
-	encoded, _, _ := strings.Cut(token, ".")
-	var header map[string]json.RawMessage
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err == nil {
-		err = josejson.Unmarshal(raw, &header)
-	}
-	_, hasKey := header["jwk"]
-	if len(token) > maxTokenLength || err != nil || hasKey {
-		return refusal.WithHintf(
+	if err := signedtoken.Check(token); err != nil {
+		return refusal.WithWrap(err).WithDebug(err.Error()).WithHintf(
 			"A token must be a compact JWT of at most %d characters without a key in its header.",
-			maxTokenLength,
+			signedtoken.MaxLength,
 		)
 	}
 	return nil

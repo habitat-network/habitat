@@ -179,9 +179,12 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		// ParseMultipartForm call in there skip parsing the JSON body.
 		r.Form = body.formValues()
 	}
-	if err := r.ParseForm(); err == nil {
-		o.normalizeLoopbackRedirect(ctx, r.Form)
+	if err := parseForm(r); err != nil {
+		logError(ctx, err)
+		o.provider.WritePushedAuthorizeError(ctx, w, nil, err)
+		return
 	}
+	o.normalizeLoopbackRedirect(ctx, r.Form)
 	// Checked now, while the client can still be told. Who it names is worked out
 	// when the request is opened.
 	if err := o.hooks.CheckHint(ctx, r.FormValue("login_hint")); err != nil {
@@ -253,12 +256,12 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		// ParseMultipartForm call in there skip parsing the JSON body.
 		r.PostForm = body.formValues()
 	}
-	clientAssertion, err := takeClientAssertion(r)
-	if err != nil {
+	if err := parseForm(r); err != nil {
 		logError(ctx, err)
 		o.provider.WriteAccessError(ctx, w, nil, err)
 		return
 	}
+	clientAssertion := takeClientAssertion(r)
 	if isJWTBearer(r.PostForm) {
 		if err := checkToken(r.PostForm.Get("assertion"), fosite.ErrInvalidGrant); err != nil {
 			logError(ctx, err)
