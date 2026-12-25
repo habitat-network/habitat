@@ -98,7 +98,8 @@ Habitat: readers are only the members whose own tokens reach the page.
      re-read per sync. **(call)** Incremental by `last_edited_time` is a
      later step: removals and reader changes need the full set anyway.
 5. **The app.**
-   - An admin starts the connector by authorizing the group with
+   - An admin starts the connector by setting it up on the connectors page,
+     which authorizes the Notion connector's own client with
      `credential:notion.com?action=proxy`.
    - Every member sees "Connect your Notion", a link to pear's connection
      page (`owner=member`, `share=1`, `return_to` the connectors page), and

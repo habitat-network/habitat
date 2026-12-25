@@ -54,9 +54,12 @@ Every call is typed from the generated `api` and goes through
   `org.atgrp.*` method as a user without `proxyTo` is a defect.
 
 **Two hosts** (`src/server/hosts/`). Every call as a session runs in a
-Durable Object, so a DID's token is never refreshed concurrently:
-`UserHost` per member, `GroupHost` per group. An unusable session comes
-back as an ordinary XRPC error (`401 SessionUnavailable`).
+Durable Object, so a session's token is never refreshed concurrently:
+`UserHost` per member, `GroupHost` per group. Each connector is an OAuth
+client of its own, so its group object (one per group and connector) holds
+that connector's session for the group in the same way
+(`src/server/connectors/host.ts`). An unusable session comes back as an
+ordinary XRPC error (`401 SessionUnavailable`).
 
 **The stream is best effort.** `GroupHost` also follows the group's
 `network.habitat.space.subscribe` stream (`hosts/groupStream.ts`). Any

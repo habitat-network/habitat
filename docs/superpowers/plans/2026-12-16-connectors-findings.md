@@ -263,9 +263,9 @@ closed, and a message posted afterwards arrives by signed webhook. Passes.
     permission set (or the set must grant read on group-owned spaces
     generally). Open: a wildcard read for spaces whose authority is the
     group.
-42. **Existing groups must reconnect for new scopes.** The connector's
-    `authGroup` additions (credential RPCs, connector space types) apply
-    only to group sessions created afterwards.
+42. **A new scope needs a new authorization.** A connector that starts to
+    ask for another scope has to be authorized again in each group. What is
+    added to its permission set needs no new authorization (116).
 43. **Deploying needs the queues.** `wrangler.jsonc` names four queues
     (`connector-reference-{access,content}` and their DLQs) that must exist
     before deploy; the `previews` block was not updated.
@@ -460,56 +460,49 @@ the code; 82 onward come from building it.
 77. **Provider IDs become domains.** `slack` → `slack.com`. A provider
     without a domain ID cannot be requested by an app, so the `fakechat`
     test provider needs one.
-78. **Hosted connectors share the app's org session.** Credential checks
-    follow whoever signed the org in last. A non-admin re-signing the org in
-    would leave every connector without its credential. Decided: a
-    connector declares the scopes it needs, tells the member when the
-    narrowed grant falls short, and the app never replaces a working
-    session with a narrower one.
+78. **Each hosted connector has its own session.** Credential checks follow
+    whoever authorized that connector last. Decided: a connector declares
+    the scopes it needs, tells the member when the narrowed grant falls
+    short, and the app never replaces a working session with one that
+    doesn't cover the connector.
 79. **Integrations are outside consent.** Slack needs the org's own app
     saved first; the scopes design has no method for that, so the branch's
     `putIntegration` stays, gated on `manage`.
 80. **The use methods are not in the PR.** `listConnections`, `proxy`,
     `getAccessToken` and `verifyWebhook` by scope are its phase 3. The
     branch's `proxy` and `verifyWebhook` are the nearest thing built.
-81. **Credential scopes cannot go in a permission set yet,** so the app
-    lists them directly in its scope, not in `authGroup`.
+81. **Credential scopes cannot go in a permission set yet,** so each
+    connector's client lists its own directly in its scope, not in its set.
 
 ### Moving the connectors onto credential scopes (2026-12-17)
 
 82. **The app picks its connectors by configuration.** Pear refuses a
     sign-in naming a provider it doesn't offer, and the reference
-    connector's `fakechat.test` exists only with test providers. So the
-    scopes the app asks for (and registers in its client metadata) come from
-    `APP_CONNECTORS`: `slack` in production, `slack,reference` in the e2e
-    bed. A deployment that lists a connector its pear lacks can't sign the
-    group in at all.
-83. **"Narrower" is decided per connector.** The app compares the old and
-    new session's credential scopes against each connector's needed actions.
-    A new session that runs every connector the old one ran replaces it,
-    even if it is narrower elsewhere (fewer connections ticked, other
-    scopes). The session-wide space scopes aren't compared: only an admin
-    may authorize the group, and admins hold them.
-84. **Keeping the old session overwrites the new one in the store.** The
-    new session's tokens stay valid at pear until they expire, unused. The
-    app doesn't revoke them yet; doing so needs a revoke that can't touch
-    the session being kept.
-85. **The previous session is read through the pending OAuth state.** The
-    callback stores the new session before the app sees it, so the app
-    reads the pending request's state (it names the group) and the group's
-    current session before running the callback.
-86. **The connection is chosen by listing.** After authorizing, the app
-    lists the connections its session may use (with their allowed actions)
-    and keeps the one a running connector already uses while it is still
+    connector's `fakechat.test` exists only with test providers. So
+    `APP_CONNECTORS` names the connectors the page offers: `slack` in
+    production, all of them in the e2e bed. If it lists a connector its pear
+    lacks, only that connector's setup fails.
+83. **A new session must cover its connector.** It covers it when each scope
+    the connector asks for came back as written, and each action of its
+    credential was granted. One that does replaces the old session, even if
+    it is limited to fewer connections.
+84. **A session that isn't kept stays valid at pear.** Its tokens, and those
+    of a session that was replaced, work until they expire: pear can't revoke
+    tokens it has issued. The app doesn't store or use them.
+85. **The new session is stored only after the checks.** The callback runs
+    with a store of its own in memory. The pending OAuth state says which
+    connector, group and member began the flow.
+86. **The connection is chosen by listing.** After a setup, the app
+    lists the connections the connector's session may use (with their
+    allowed actions) and keeps the one it already uses while it is still
     listed, otherwise the first. Picking among several is not on the page
     yet: the admin narrows at consent by unticking.
 87. **Configuring connectors means being a group admin** in the app
-    (`isGroupAdmin`), since the connectors run on the group's one session
-    and only an admin authorizes it. Saving the Slack app additionally needs
-    `manage` on `slack.com`, which pear checks.
-88. **The e2e specs use a group of their own.** Authorizing replaces the
-    group's session, which the shared org's other tests rely on, and the
-    two specs would race each other's authorizations under `fullyParallel`.
+    (`isGroupAdmin`), since only an admin authorizes their sessions. Saving
+    the Slack app additionally needs `manage` on `slack.com`, which pear
+    checks.
+88. **The e2e specs use a group of their own,** so that they don't meet each
+    other's connectors and members under `fullyParallel`.
 89. **The e2e sandbox's pear image had a stale pear-pages build.** The
     consent page showed the credential scopes under "Other access" with no
     "Connected accounts" until the pages were rebuilt into the image. CI
@@ -575,15 +568,16 @@ the code; 82 onward come from building it.
 100. **The repository crawl re-reads the org per private repository** (base
      permission, owners). Fine for small orgs; a per-sync cache would save
      requests on large ones.
-101. **Each connector's space types go in two permission sets.** The group
-     session creates and writes them (`authGroup`: action and manage), and
+101. **Each connector's space types go in two permission sets.** Its own
+     session creates and writes them
+     (`network.habitat.connector.<id>.auth`: action and manage), and
      members read them (`authMember`: read). Pear embeds these sets
      (`lexicons/atgrp.go`) to check sessions, so a new connector needs a pear
      release as well as the published sets. The e2e run caught both: the
      crawl was refused creating the space, then the explorer was refused
      reading it.
-102. **Relation writes need manage on the space,** which the `authGroup`
-     space permission already grants (manage update); the relation records'
+102. **Relation writes need manage on the space,** which the connector's
+     own set already grants (manage update); the relation records'
      own collections need no scope.
 103. **The e2e bed's network numbered a container onto caddy's fixed
      address** once the fake GitHub was added: Docker doesn't keep fixed
@@ -919,7 +913,7 @@ Design: `docs/superpowers/specs/2026-12-22-gong-connector-design.md`.
      connector takes `SpaceNotFound` as "make the space again", so with an
      older pear it does that, and writes the space's records again, whenever
      it is refused. The space types and permission sets are new too, and a
-     group session gets them only from a pear that has them (101).
+     connector's session gets them only from a pear that has them (101).
 142. **The Worker needs a paid Cloudflare plan.** A tick makes one to a few
      thousand calls to pear and its Durable Object, near the default limit of
      10,000 subrequests with full pages, so `limits.subrequests` is 50,000. A
@@ -1055,10 +1049,10 @@ ran against a real Salesforce org.
        needed here too.
      - Deploy the app.
      - Add `salesforce` to `APP_CONNECTORS`, which lists only Slack in
-       `wrangler.jsonc`. If it is listed while pear lacks the provider, no
-       group can sign in for any connector (82).
-     - The admin of each org authorizes the connectors again: the session
-       they gave before does not cover Salesforce.
+       `wrangler.jsonc`. If it is listed while pear lacks the provider, only
+       setting up Salesforce fails (82).
+     - An admin of each org sets Salesforce up on the connectors page. Its
+       other connectors run on as they are.
 
      Taking `salesforce` out of `APP_CONNECTORS` again hides the page, but does
      not stop the mirror.

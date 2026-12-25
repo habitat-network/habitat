@@ -1,16 +1,14 @@
 # One OAuth client per connector
 
-Status: design agreed in conversation on 2026-12-24, for review.
-Replaces, in the [external connectors design](./2026-12-15-external-connectors-design.md),
-what it says about first-party connectors running on the app's one group
-session ("What this changes for first-party connectors in the Habitat app"
-and the second paragraph of "Runtime for first-party connectors").
+Status: built.
+Part of the [external connectors design](./2026-12-15-external-connectors-design.md).
 
 ## Why
 
-All connectors share the Habitat app's OAuth client today, and one session per
-group. So the Gong connector's session can use Salesforce's credentials, pear
-cannot tell connectors apart, and adding one means authorizing them all again.
+If all connectors shared the Habitat app's OAuth client, and one session per
+group, the Gong connector's session could use Salesforce's credentials, pear
+could not tell connectors apart, and adding one would mean authorizing them all
+again.
 Each connector should hold only what it needs, granted when an admin sets that
 connector up.
 
@@ -28,20 +26,38 @@ new checks in pear, moving existing groups over (no connector is live).
 
 On the Connectors page each connector is one entry with its state and a button:
 
-| State         | Meaning                                    | Button          |
-| ------------- | ------------------------------------------ | --------------- |
-| Not set up    | It has no session for the group            | Set up          |
-| No connection | It has a session, but no source was picked | Set up          |
-| Running       | It syncs                                   | Authorize again |
+| State         | Meaning                                                      | Button          |
+| ------------- | ------------------------------------------------------------ | --------------- |
+| Not set up    | It has no session for the group that covers it               | Set up          |
+| No connection | It has a session, but no connection to its source it can use | Set up          |
+| Not started   | It has all it needs, but starting it failed                  | Set up          |
+| Running       | It syncs                                                     | Authorize again |
 
 The button goes to pear's group sign-in and consent, which names the client
 ("Habitat Salesforce connector") and lists only its permissions. The admin
 connects or picks the source there and comes back to the page, where that
-connector runs. "Authorize connectors" goes.
+connector runs.
 
-If the admin's roles do not cover everything the connector asks for, it does not
-start, and the page says so. If it already ran, it keeps its previous session
-and the page says that instead.
+Back on the page, a notice says what went wrong, if anything did:
+
+- **The admin's roles do not cover everything the connector asks for.** It does
+  not start and its session is not stored, so it stays "Not set up".
+- **It got no connection.** An admin who authorizes without connecting the
+  source gets a session without the credential, so this too stays "Not set
+  up". Pear answers the same when the admin's roles allow no use of the
+  source, so the notice names both. The reference connector is "No connection"
+  instead: members may share accounts of its source, and for such a source pear
+  grants the credential without a connection.
+- **It already ran, and the new session does not cover it.** It keeps its
+  previous session.
+- **It could not be started.** Its session is stored, and it is "Not started"
+  unless it already ran. Setting it up again tries again.
+
+Otherwise "No connection" is for a connector whose session covers it but can use
+none of the source's connections any more.
+
+Disconnecting the group from the app ends every connector's session. After the
+group is connected again, each connector has to be set up again.
 
 Members connect and share their own Notion and Salesforce accounts as today.
 
@@ -61,10 +77,10 @@ Members connect and share their own Notion and Salesforce accounts as today.
   These methods are not limited to a space type by their scope, but pear checks
   that the session may manage the space they change.
 
-The app's group client loses the credential scopes and every connector entry of
-`network.habitat.authGroup`. It keeps reading all of the group's spaces, so
-mirrored records still show and are searched. Members' own sessions keep their
-read access to them too.
+The app's group client asks for no credential scope, and
+`network.habitat.authGroup` names nothing of the connectors. It reads all of the
+group's spaces, so mirrored records show and are searched. Members' own
+sessions can read them too.
 
 ## How it works
 
@@ -74,13 +90,15 @@ read access to them too.
   it: without it, readers would freeze where they are.
 - **Callback.** The app's `/oauth/callback`, for all. The pending request, which
   the app stores sealed, says which connector began it, and so which client
-  completes it.
+  completes it. The new session is stored only once it is checked: the same
+  member is signed in and still may configure connectors, the session is the
+  group's, and it covers the connector.
 - **Session.** One per group and connector, in the same table, under the
   namespace `connector:<id>`. The connector's own group object holds it and
   makes its calls, as `GroupHost` does for the app, so its refresh tokens are
   used from one place.
-- **A session that cannot be restored** is forgotten, as today, but that no
-  longer disconnects the group. The connector answers 401 `SessionUnavailable`
+- **A session that cannot be restored** is forgotten, which does not disconnect the
+  group. The connector answers 401 `SessionUnavailable`
   to itself, which changes no readers, and its state becomes "Not set up".
 - **Covered.** Pear leaves a requested scope as written when the admin can grant
   all of it, and narrows it otherwise. So a session covers a connector when each
@@ -105,6 +123,9 @@ read access to them too.
 
 ## Risks
 
+- Pear cannot revoke tokens it has issued. When a session is replaced, refused
+  or ended by a disconnect, the app forgets it, but its tokens work until they
+  expire.
 - An admin who sets up five connectors goes through pear five times. Signed in,
   each is two or three clicks.
 - A connector that starts using a new space type or method must have it in its

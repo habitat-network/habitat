@@ -64,11 +64,11 @@ that a member who has not connected sees nothing.
 
 ## How it works
 
-**Connecting.** An admin authorizes the group with
-`credential:salesforce.com?action=proxy`. Each member connects Salesforce on
-pear's connection page and shares the connection with the org's connectors,
-as with Notion. Shared member connections are proxy only, so every request
-goes through pear.
+**Connecting.** An admin sets the connector up on the connectors page, which
+authorizes its own client with `credential:salesforce.com?action=proxy`. Each
+member connects Salesforce on pear's connection page and shares the connection
+with the org's connectors, as with Notion. Shared member connections are proxy
+only, so every request goes through pear.
 
 **One Salesforce org per group.** Salesforce copies record ids into full
 sandboxes, so two orgs could collide. The admin picks the org on the
@@ -232,7 +232,7 @@ first load never ends gets no warning.
 - A failure that may pass (rate limit, 5xx) keeps the last known readers for
   up to 24 hours since that member's last complete listing. After that they
   stop reading until one completes. **(call)**
-- **When the admin who authorized the group loses their role,** the connector
+- **When the admin who authorized the connector loses their role,** the connector
   may use no connection at all. It keeps every space and reader as they were,
   as the main design decided, and asks for an admin to authorize again. Only
   losses it had already learned of are still carried out. The 24 hours do not
