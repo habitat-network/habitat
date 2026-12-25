@@ -3,9 +3,20 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - forbidigo
     - sloglint
     - gocritic
   settings:
+    forbidigo:
+      # Tells packages apart by their path, whatever name they are imported as.
+      analyze-types: true
+      forbid:
+        - pattern: ^(jose|jwt)\.Parse
+          pkg: ^github\.com/go-jose/go-jose/
+          msg: use internal/signedtoken, since anyone may have sent the token
+        - pattern: ^jwt\.Parse
+          pkg: ^github\.com/ory/fosite/token/jwt$
+          msg: use internal/signedtoken, since anyone may have sent the token
     sloglint:
       static-msg: true
       context: "all"
@@ -24,6 +35,9 @@ linters:
   exclusions:
     paths:
       - ^external/
+    rules:
+      - linters: [forbidigo]
+        path: _test\.go$|^internal/signedtoken/
 formatters:
   enable:
     - golines
