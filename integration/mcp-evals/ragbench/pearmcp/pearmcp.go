@@ -118,7 +118,7 @@ func Start(slice *corpus.Slice, opts Options) (*Stack, error) {
 	// No Habitat stores: with no records to find, the tools reading them
 	// (get_record, get_blob) are never pointed at anything.
 	pear := mcpserver.New(
-		staticToken{}, nil, nil, connected, nil, directory{},
+		staticToken{origin: origin}, nil, nil, connected, nil, directory{},
 		origin, origin, serverOpts...,
 	)
 	mux := http.NewServeMux()
@@ -203,8 +203,8 @@ func (c *connectedServers) Downstream(
 	return &mcpgateway.Downstream{URL: url}, nil
 }
 
-// staticToken accepts Token as Caller's.
-type staticToken struct{}
+// staticToken accepts Token as Caller's, meant for the MCP server at origin.
+type staticToken struct{ origin string }
 
 var _ mcpserver.TokenVerifier = staticToken{}
 
@@ -213,6 +213,10 @@ func (staticToken) VerifyToken(_ context.Context, token string) (authn.Caller, e
 		return nil, authn.ErrInvalidToken
 	}
 	return authn.Account{DID: Caller}, nil
+}
+
+func (t staticToken) TokenAudience(string) []string {
+	return []string{t.origin + mcpserver.Path}
 }
 
 // directory resolves Org, the only identity the server looks up.

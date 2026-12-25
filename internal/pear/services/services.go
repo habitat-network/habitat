@@ -574,7 +574,10 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 
 	// pear's own MCP server. Its endpoints share OAuthServer's provider,
 	// storage and sign-in with the atproto endpoints.
-	mcpOpts := []mcpserver.Option{mcpserver.WithSearch(s.FedSearch)}
+	mcpOpts := []mcpserver.Option{
+		mcpserver.WithSearch(s.FedSearch),
+		mcpserver.WithMeter(otel.Meter("habitat-meter")),
+	}
 	if cfg.MCPTextOverrides {
 		mcpOpts = append(mcpOpts, mcpserver.WithTextOverrides())
 	}
