@@ -110,10 +110,7 @@ func TestStorePARSessionRoundTrip(t *testing.T) {
 	require.Equal(t, "did:plc:two", got.GetSession().GetSubject())
 	require.Equal(t, "st", got.GetState())
 	require.Equal(t, "challenge", got.GetRequestForm().Get("code_challenge"))
-
-	pkceReq, err := store.GetPKCERequestSession(ctx, "urn:req:1", nil)
-	require.NoError(t, err)
-	require.Equal(t, "S256", pkceReq.GetRequestForm().Get("code_challenge_method"))
+	require.Equal(t, "S256", got.GetRequestForm().Get("code_challenge_method"))
 
 	require.NoError(t, store.DeletePARSession(ctx, "urn:req:1"))
 	_, err = store.GetPARSession(ctx, "urn:req:1")
