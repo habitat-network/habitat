@@ -10,6 +10,7 @@ import {
 import { Unplug } from "lucide-react";
 import type { FormEvent } from "react";
 import { fieldError, useFieldErrors } from "@/components/errors";
+import { RedirectNote } from "@/components/RedirectNote";
 
 // A legacy opensocial org's profile has a name; an org.atgrp group's about
 // record has a displayName instead.
@@ -31,6 +32,8 @@ type Props = {
   // Set when the app named the member: they can't change it, and pear
   // signs in that account.
   memberFixed?: boolean;
+  // Where the answer goes; see RedirectNote.
+  redirectTarget?: string;
 };
 
 // Asks who signs in for a group. pear redirects here, rather than to a login
@@ -45,6 +48,7 @@ export default function MemberPage({
   logoUri,
   member,
   memberFixed,
+  redirectTarget,
 }: Props) {
   const orgName = orgProfile.name || orgProfile.displayName || "this group";
   const form = useForm({ request, handle: member ?? "" });
@@ -106,6 +110,7 @@ export default function MemberPage({
             )}
             <FieldError errors={fieldError(errors.handle)} />
           </Field>
+          <RedirectNote target={redirectTarget} />
           <Button type="submit" disabled={form.processing}>
             {form.processing ? "Continuing..." : "Continue"}
           </Button>

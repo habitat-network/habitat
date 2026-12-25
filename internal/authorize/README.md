@@ -15,7 +15,7 @@ The request then becomes an interaction (see below), which belongs to the browse
 
 ### 2. Habitat begins PDS OAuth Flow
 
-Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group. An MCP client's request always gets the page that asks for the account, starting with its `login_hint`. That page also says where the answer goes, for every app, since anyone can choose an app's name. Each page posts to its own URL.
+Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group. An MCP client's request always gets the page that asks for the account, starting with its `login_hint`. Each of these pages also says where the answer goes, for every app, since anyone can choose an app's name. Each page posts to its own URL.
 If the request is valid, Habitat will initiate the PDS OAuth Flow (or the flow of whichever other login provider the user's org uses).
 `internal/signin` does this: its `Start` calls `Authorize` on the login router (`internal/login`), which returns a url where the User can enter their credentials.
 The response to `/oauth/authorize`, or to the form of the last page Habitat showed, redirects the User to this url.
@@ -43,18 +43,18 @@ Each authorization request is one record, the interaction (`interaction.go`): th
 | `prompt=create`, and the new group isn't named | `create-group` page |
 | The account isn't known | `account` page |
 | The account is a group, and the member who signs in isn't known | `member` page |
-| That person hasn't signed in for this request, or signed out since | their login provider |
+| That person hasn't signed in for this request, or isn't signed in any more | their login provider |
 | A group is to be created | create it, with them as its admin |
 | Nothing | `consent` page |
 
 Every page and form loads the interaction, changes it if it has something to add, saves it, and ends in `next`, which takes the browser to that step. So reloading, going back or changing an answer always leads somewhere sensible, and an answer that changes who signs in needs their sign-in.
 
-- The consent page and its forms go to `next` too, unless consent is all that is missing. They also check that a group's member still is one.
+- The consent page and its forms go to `next` too, unless consent is all that is missing. They also check that a group's member still is one. Approving and connecting a credential say which account and member the page was shown for: if another tab changed that, nothing is approved or connected, and the page shows again for who it is now.
 - Approving or denying takes the interaction out of the store, which works once, before the App gets its answer. An approval only counts for the interaction as it was checked: if another tab changed it since, the request is over. A denial counts either way.
 - A pushed request belongs to the browser that opens it. A browser without a session is therefore first sent to the same URL once more, marked `cookie_check`, so that it has its cookie before the request is opened. One that comes back without the cookie is told that signing in needs cookies, and the request stays for one that has it.
 - Opening a pushed request uses it up, and creating a group can't be undone. So of several loads that would do either, one claims it (`claim.go`) and finishes it even if its tab closes, while the others wait and go on with what came of it. A claim runs out, after 10 seconds for opening and a minute for a group, and the work it is for has to end before that. If the app's document can't be fetched, the pushed request isn't used up, and the page says to try again.
 - A record beside the interaction keeps which group was made for it. Giving up a claim never touches it.
-- An interaction lasts 10 minutes from its last change.
+- An interaction lasts 10 minutes from its last change. When the last person signs out of a browser, its ID goes too, so its requests are over; someone who signs out while another person stays signed in is asked to sign in again.
 
 ## Browser sessions and flow state
 

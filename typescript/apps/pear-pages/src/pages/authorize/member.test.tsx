@@ -38,4 +38,22 @@ describe("authorize/member", () => {
     const form = vi.mocked(useForm).mock.results[0]?.value;
     expect(form.post).toHaveBeenCalledWith("/ui/authorize/member");
   });
+
+  it("says where the answer goes", () => {
+    mockInertia();
+    render(
+      <Member
+        request="req-1"
+        orgProfile={{ displayName: "Acme" }}
+        clientName="Example"
+        clientUri=""
+        logoUri=""
+        redirectTarget="app.example"
+      />,
+    );
+
+    expect(
+      screen.getByText("You'll be sent to app.example when you finish."),
+    ).toBeTruthy();
+  });
 });

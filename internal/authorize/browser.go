@@ -29,6 +29,9 @@ const (
 	// msgClientMismatch is shown when an authorize request names a different
 	// app than the one that started it.
 	msgClientMismatch = "This sign-in request belongs to a different app. Go back to the app you came from and try again."
+	// msgClientMissing is shown when an authorize request with a request_uri
+	// doesn't say which app it is for.
+	msgClientMissing = "This sign-in link is incomplete. Go back to the app you came from and try again."
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
@@ -128,8 +131,16 @@ func (s *Service) replay(
 // requestForm is a form that only names its request.
 type requestForm struct {
 	Request string `json:"request"`
+}
+
+// consentForm is the consent page's form.
+type consentForm struct {
+	Request string `json:"request"`
+	// Account and Member are who the page was shown for.
+	Account string `json:"account"`
+	Member  string `json:"member"`
 	// Credentials is the connections the member ticked, by credential
-	// provider. Only the consent form sends it.
+	// provider.
 	Credentials map[string][]string `json:"credentials"`
 }
 

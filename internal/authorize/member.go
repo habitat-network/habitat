@@ -36,6 +36,8 @@ func (s *Service) memberPage(r *web.Request) *web.Response {
 		"logoUri":     c.LogoURI,
 		"member":      member.Display,
 		"memberFixed": member.Fixed,
+		// For every app, as on the account page.
+		"redirectTarget": redirectTarget(req),
 	})
 }
 

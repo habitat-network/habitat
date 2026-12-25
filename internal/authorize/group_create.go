@@ -66,6 +66,8 @@ func (s *Service) createGroupPage(r *web.Request) *web.Response {
 		"logoUri":      c.LogoURI,
 		"creator":      creator.Display,
 		"creatorFixed": creator.Fixed,
+		// For every app, as on the account page.
+		"redirectTarget": redirectTarget(req),
 	})
 }
 

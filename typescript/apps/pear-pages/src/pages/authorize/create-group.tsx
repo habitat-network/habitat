@@ -10,6 +10,7 @@ import {
 } from "internal/components/ui";
 import type { FormEvent } from "react";
 import { fieldError, useFieldErrors } from "@/components/errors";
+import { RedirectNote } from "@/components/RedirectNote";
 
 type Props = {
   request: string;
@@ -22,6 +23,8 @@ type Props = {
   // Set when the app named the creator: they can't change it, and pear
   // signs in that account.
   creatorFixed?: boolean;
+  // Where the answer goes; see RedirectNote.
+  redirectTarget?: string;
 };
 
 // Create-group page. pear's authorization endpoint redirects here when an
@@ -39,6 +42,7 @@ export default function CreateGroupPage({
   logoUri,
   creator,
   creatorFixed,
+  redirectTarget,
 }: Props) {
   const form = useForm({
     request,
@@ -149,6 +153,7 @@ export default function CreateGroupPage({
             <FieldError errors={fieldError(errors.creator)} />
           </Field>
           <FieldError errors={fieldError(errors.form)} />
+          <RedirectNote target={redirectTarget} />
           <Button type="submit" disabled={form.processing}>
             {form.processing ? "Continuing..." : "Create group"}
           </Button>

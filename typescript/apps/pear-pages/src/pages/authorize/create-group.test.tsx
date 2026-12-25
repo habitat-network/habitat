@@ -47,6 +47,15 @@ describe("authorize/create-group", () => {
     expect(creator.value).toBe("alice.example.com");
   });
 
+  it("says where the answer goes", () => {
+    mockInertia();
+    render(<CreateGroup {...props} redirectTarget="app.example" />);
+
+    expect(
+      screen.getByText("You'll be sent to app.example when you finish."),
+    ).toBeTruthy();
+  });
+
   it("posts to its own URL", () => {
     mockInertia();
     render(<CreateGroup {...props} creator="" creatorFixed={false} />);

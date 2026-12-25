@@ -30,10 +30,15 @@ import { type FormEvent, useMemo, useState } from "react";
 
 type Props = {
   request: string;
+  // Who the page is shown for: the account, and the member who signed in if it
+  // is a group. pear takes an answer only while the request is still for them.
+  account: string;
+  member: string;
   scopes: string[];
   // described and spaceTypes resolve the scopes for display; see
   // scope.Describe. described can hold access that comes without a scope: the
-  // MCP server's, for a client registered with pear.
+  // MCP server's, for a client registered with pear, or one with a metadata
+  // document that signs in at the MCP endpoint.
   described?: DescribedScope[];
   spaceTypes?: SpaceTypes;
   // credentials has one entry per credential: scope requested; see
@@ -60,8 +65,21 @@ function hostname(uri: string): string | undefined {
   }
 }
 
-export default function ConsentPage({
+// Another tab may change who the request is for. The page then starts over, so
+// that nothing chosen or typed for one account is sent for another.
+export default function ConsentPage(props: Props) {
+  return (
+    <Consent
+      key={[props.request, props.account, props.member].join(" ")}
+      {...props}
+    />
+  );
+}
+
+function Consent({
   request,
+  account,
+  member,
   scopes,
   described,
   spaceTypes,
@@ -91,7 +109,7 @@ export default function ConsentPage({
   const identifies = signsIn(describedScopes);
   const listsAccess = identifies || sections.length > 0 || entries.length > 0;
   const [ticked, setTicked] = useState<Record<string, string[]>>({});
-  const form = useForm({ request });
+  const form = useForm({ request, account, member });
   form.transform((data) => ({
     ...data,
     credentials: chosenConnections(entries, ticked),
@@ -158,7 +176,7 @@ export default function ConsentPage({
           <ScopeAccordion sections={sections} spaceTypes={spaceTypes ?? {}} />
 
           <CredentialSection
-            request={request}
+            fields={{ request, account, member }}
             entries={entries}
             ticked={ticked}
             onTick={(provider, ids) =>

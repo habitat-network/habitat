@@ -38,10 +38,20 @@ func authorizeURL(t *testing.T, pushed string, extra url.Values) string {
 	return u.String()
 }
 
+// consentFields is what the consent page of request sends back, with nothing ticked.
+func consentFields(b *testBrowser, request string) url.Values {
+	b.t.Helper()
+	page := b.visit(pagePath(consentPath, request))
+	return url.Values{
+		"request": {request},
+		"account": {page.Prop[string]("account")}, "member": {page.Prop[string]("member")},
+	}
+}
+
 // approveRequest approves the request and returns where the client is sent.
 func approveRequest(t *testing.T, b *testBrowser, request string) *url.URL {
 	t.Helper()
-	res := b.inertiaPostJSON(consentPath, map[string]any{"request": request})
+	res := b.inertiaPost(consentPath, consentFields(b, request))
 	loc, err := url.Parse(res.header.Get("X-Inertia-Location"))
 	require.NoError(t, err)
 	require.NotEmpty(t, loc.Host, res.body)
@@ -139,9 +149,7 @@ func TestAuthorizationCodeIsNotARequest(t *testing.T) {
 	flow := f.newFlow("state-aaaa")
 	start := f.par(t, flow)
 	page := b.get(start)
-	approved := b.inertiaPostJSON(
-		consentPath, map[string]any{"request": requestOf(t, page.url)},
-	)
+	approved := b.inertiaPost(consentPath, consentFields(b, requestOf(t, page.url)))
 	loc, err := url.Parse(approved.header.Get("X-Inertia-Location"))
 	require.NoError(t, err)
 	code := loc.Query().Get("code")
@@ -492,7 +500,8 @@ func TestMalformedRequestURIIsExpired(t *testing.T) {
 	hook.before = func(op, namespace string) { t.Errorf("%s in %q", op, namespace) }
 	for _, uri := range []string{
 		"unknown", prefix, prefix + "unknown", prefix + strings.Repeat("a", 42) + "\x00",
-		prefix + strings.Repeat("a", 43) + "\n", prefix + strings.Repeat("a", 300), prefix + strings.Repeat("\xff", 43),
+		prefix + strings.Repeat("a", 42) + "\n", prefix + strings.Repeat("a", 300),
+		prefix + strings.Repeat("\xff", 43),
 	} {
 		malformed := authorizeURL(t, start, url.Values{"request_uri": {uri}})
 		res := newTestBrowser(t, f.srv).get(malformed)
@@ -542,6 +551,7 @@ func TestAuthorizeWithRequestURINeedsClientID(t *testing.T) {
 	res := b.step(authorizeURL(t, start, url.Values{"client_id": nil}))
 
 	require.Equal(t, http.StatusBadRequest, res.status, res.body)
+	require.Contains(t, res.body, msgClientMissing)
 	page := b.get(start)
 	require.Equal(t, consentPath, page.url.Path, "the pushed request is still there")
 }
@@ -571,6 +581,15 @@ func TestPushedRequestKeepsItsHints(t *testing.T) {
 		b.visit(page.url.String()).AssertProp("loginHint", hint)
 	})
 
+	t.Run("the URL's handle isn't one", func(t *testing.T) {
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+		start := f.parWith(t, f.newFlow("client-state"), noHint)
+		page := b.get(authorizeURL(t, start, url.Values{"handle": {handleB.String()}}))
+		require.Equal(t, accountPath, page.url.Path, page.body)
+		b.visit(page.url.String()).AssertProp("loginHint", "")
+	})
+
 	t.Run("one that no longer names an account does too", func(t *testing.T) {
 		f := newSessionFixture(t)
 		b := newTestBrowser(t, f.srv)
@@ -596,6 +615,7 @@ func TestPushedRequestKeepsItsHints(t *testing.T) {
 
 		require.Equal(t, memberPath, member.Path)
 		b.visit(member.String()).
+			AssertProp("redirectTarget", "127.0.0.1").
 			AssertProp("member", handleA.String()).
 			AssertProp("memberFixed", true)
 		res := b.inertiaPost(memberPath, url.Values{"request": {request}})

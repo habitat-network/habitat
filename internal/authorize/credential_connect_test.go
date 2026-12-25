@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/connections"
@@ -47,17 +49,40 @@ func newConnectConsent(
 	)
 }
 
-// connect posts the connect form as pear-pages does.
+// connect posts the connect form as pear-pages does, for the group and member
+// the consent page is shown for unless fields names others.
 func (c credentialConsent) connect(
 	t *testing.T, b *testBrowser, fields map[string]any,
 ) landing {
 	t.Helper()
+	fields = maps.Clone(fields)
+	for field, did := range map[string]syntax.DID{"account": testGroup, "member": testCreator} {
+		if _, ok := fields[field]; !ok {
+			fields[field] = did
+		}
+	}
 	return b.inertiaPostJSON(connectPath, fields)
 }
 
 func (c credentialConsent) entries(t *testing.T) []connections.Entry {
 	t.Helper()
 	return c.b.visit(pagePath(consentPath, c.request)).Prop[[]connections.Entry]("credentials")
+}
+
+// A credential typed into a page shown for one group or member isn't kept for
+// another.
+func TestOldConsentPageConnectsNothing(t *testing.T) {
+	st := &testutil.ConnectState{}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+	for _, field := range []string{"account", "member"} {
+		res := c.connect(t, c.b, map[string]any{
+			"request": c.request, "provider": "openai.com",
+			"values": map[string]string{"apiKey": "sk-secret"}, field: "did:plc:someone-else",
+		})
+		require.Equal(t, http.StatusSeeOther, res.status, res.body)
+		require.Equal(t, pagePath(consentPath, c.request), res.header.Get("Location"))
+		require.Empty(t, st.Forms, field)
+	}
 }
 
 func TestCredentialConnectForm(t *testing.T) {

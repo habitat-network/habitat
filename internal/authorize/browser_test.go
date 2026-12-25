@@ -446,7 +446,7 @@ func TestParallelAuthorizeFlowsBothComplete(t *testing.T) {
 
 	// Consent to A, then to B.
 	for i, flow := range flows {
-		done := b.post(consentPath, url.Values{"request": {requests[i]}})
+		done := b.post(consentPath, consentFields(b, requests[i]))
 		require.Equal(t, http.StatusOK, done.status, done.body)
 		require.Len(t, f.app.callbacks, i+1)
 		got := f.app.callbacks[i]
@@ -469,12 +469,12 @@ func TestConsentRefusesRequestBoundToAnotherSession(t *testing.T) {
 		AssertInertia("Error").
 		AssertProp("error.message", msgRequestExpired)
 
-	approve := other.post(consentPath, url.Values{"request": {requestKey}})
+	approve := other.post(consentPath, consentFields(owner, requestKey))
 	require.Equal(t, http.StatusBadRequest, approve.status)
 	require.Empty(t, f.app.callbacks, "no code for the other browser")
 
 	// The owner can still finish.
-	done := owner.post(consentPath, url.Values{"request": {requestKey}})
+	done := owner.post(consentPath, consentFields(owner, requestKey))
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))
@@ -657,7 +657,7 @@ func TestStaleAuthSessionCookieDoesNotBreakAuthorize(t *testing.T) {
 	flow := f.newFlow("client-state")
 	consent := b.get(f.par(t, flow))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, consentFields(b, requestOf(t, consent.url)))
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.exchange(t, flow, f.app.callbacks[0].Get("code")).AccessToken)
@@ -705,7 +705,7 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		// Approving leaves for the app as a full page visit, which an XHR
 		// can't make by following a redirect across origins.
 		res := b.inertiaPostJSON(consentPath, map[string]string{
-			"request": requestOf(t, consent.url),
+			"request": requestOf(t, consent.url), "account": testPerson,
 		})
 		require.Equal(t, http.StatusConflict, res.status, res.body)
 		loc, err := url.Parse(res.header.Get("X-Inertia-Location"))

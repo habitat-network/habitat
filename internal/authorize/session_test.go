@@ -292,7 +292,7 @@ func TestFlowSurvivesSignInSameTab(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	consent := f.signInAs(t, b, didA)
 
-	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, consentFields(b, requestOf(t, consent.url)))
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))
@@ -312,7 +312,7 @@ func TestFlowSurvivesSignInInSecondTab(t *testing.T) {
 
 	approve := func(token string) landing {
 		req := b.newRequest(http.MethodPost, consentPath, url.Values{
-			"request": {requestA}, "_token": {token},
+			"request": {requestA}, "account": {didA.String()}, "_token": {token},
 		})
 		req.Header.Set("Sec-Fetch-Site", "none")
 		return b.do(req, true)
@@ -630,8 +630,21 @@ func (f *sessionFixture) requireConsentSignsIn(
 	return provider.String()
 }
 
-// Signing out takes back what the request had, and signing in again carries on.
+// Signing out takes back what the request had. While someone else is signed in,
+// signing in again carries on.
 func TestSignedOutRequestSignsInAgain(t *testing.T) {
+	t.Run("the only person", func(t *testing.T) {
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+		consent := b.get(f.authorizeURL(f.newFlow("client-state"), didA))
+		require.Equal(t, consentPath, consent.url.Path, consent.body)
+
+		signOut(b, "/", didA)
+
+		// The browser's ID went with its last sign-in.
+		requireError(b, consent.url.String(), http.StatusBadRequest, msgRequestExpired)
+	})
+
 	f := newSessionFixture(t)
 	b := newTestBrowser(t, f.srv)
 	flow := f.newFlow("client-state")
@@ -678,7 +691,7 @@ func TestConsentSurvivesAnothersSignOut(t *testing.T) {
 	require.Equal(t, probePath, redirectOf(t, res).String())
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
-	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, consentFields(b, requestOf(t, consent.url)))
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))

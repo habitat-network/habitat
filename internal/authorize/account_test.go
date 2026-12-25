@@ -352,6 +352,59 @@ func TestNamingANonMemberCanBeCorrected(t *testing.T) {
 	require.Equal(t, pagePath(memberPath, request), redirectOf(t, resume).String())
 }
 
+// A page left open from before another tab changed who the request is for
+// approves nothing: the person sees the page for who it is now first.
+func TestOldConsentPageApprovesNothing(t *testing.T) {
+	for name, tt := range map[string]struct {
+		hint   syntax.DID
+		groups Groups
+		// signIn answers the page that asks who the request is for.
+		signIn          func(b *testBrowser, request string, did syntax.DID) landing
+		account, member syntax.DID
+	}{
+		"another account": {
+			groups: fakeGroups{},
+			signIn: func(b *testBrowser, request string, did syntax.DID) landing {
+				return submitAccount(b, request, did.String())
+			},
+			account: didB,
+		},
+		"another member of the group": {
+			hint: testGroup, groups: anyMember{},
+			signIn: func(b *testBrowser, request string, did syntax.DID) landing {
+				return b.inertiaPost(memberPath, url.Values{
+					"request": {request}, "handle": {did.String()},
+				})
+			},
+			account: testGroup, member: didB,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSessionFixture(t)
+			f.o.authorize.groups = tt.groups
+			b := newTestBrowser(t, f.srv)
+			flow := f.newFlow("client-state")
+			request := requestOf(t, b.get(f.authorizeURL(flow, tt.hint)).url)
+			alice := tt.signIn(b, request, didA)
+			requireAtConsent(t, b, alice.header.Get("X-Inertia-Location"), request)
+			old := consentFields(b, request)
+			bob := tt.signIn(b, request, didB)
+			requireAtConsent(t, b, bob.header.Get("X-Inertia-Location"), request)
+
+			res := b.inertiaPost(consentPath, old)
+
+			require.Empty(t, res.header.Get("X-Inertia-Location"))
+			require.Equal(t, pagePath(consentPath, request), redirectOf(t, res).String())
+			code := approveRequest(t, b, request).Query().Get("code")
+			token, ok, err := f.o.ValidateRaw(t.Context(), f.exchange(t, flow, code).AccessToken)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, tt.account, token.Subject)
+			require.Equal(t, tt.member, token.Authorizer)
+		})
+	}
+}
+
 // Someone who left the group since they signed in for it approves nothing.
 func TestConsentNeedsAMember(t *testing.T) {
 	f := newSessionFixture(t)

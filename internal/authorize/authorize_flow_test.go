@@ -27,7 +27,7 @@ func TestReloadingAuthorizeCarriesOn(t *testing.T) {
 	consent := b.get(redirectOf(t, b.step(start)).String())
 	require.Equal(t, http.StatusOK, consent.status, consent.body)
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, consentFields(b, requestOf(t, consent.url)))
 
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
@@ -59,7 +59,7 @@ func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
 	require.Equal(t, "/authorize", redirectOf(t, refused).Path)
 	require.Empty(t, second.app.callbacks)
 
-	done := b.post(consentPath, url.Values{"request": {requestOf(t, consentA.url)}})
+	done := b.post(consentPath, consentFields(b, requestOf(t, consentA.url)))
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, first.app.callbacks, 1)
 	require.Empty(t, second.app.callbacks)
@@ -67,7 +67,7 @@ func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
 	// The second request is still waiting for its own sign-in.
 	consentB := b.get(toProviderB.String())
 	require.Equal(t, consentPath, consentB.url.Path, consentB.body)
-	done = b.post(consentPath, url.Values{"request": {requestOf(t, consentB.url)}})
+	done = b.post(consentPath, consentFields(b, requestOf(t, consentB.url)))
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, second.app.callbacks, 1)
 	require.NotEmpty(t, second.exchange(t, flowB, second.app.callbacks[0].Get("code")).AccessToken)
@@ -78,7 +78,7 @@ func TestDoubleSubmitOfConsent(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	consent := b.get(f.par(t, f.newFlow("client-state")))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	form := url.Values{"request": {requestOf(t, consent.url)}}
+	form := consentFields(b, requestOf(t, consent.url))
 	done := b.post(consentPath, form)
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
@@ -142,14 +142,14 @@ func TestConsentIssuesOneCode(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	consent := b.get(f.par(t, f.newFlow("client-state")))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	form := map[string]any{"request": requestOf(t, consent.url)}
+	form := consentFields(b, requestOf(t, consent.url))
 	var second landing
 	// Both submits have passed every check by the time either finishes.
 	hook.once("Consume", interactionNamespace, func() {
-		second = b.inertiaPostJSON(consentPath, form)
+		second = b.inertiaPost(consentPath, form)
 	})
 
-	first := b.inertiaPostJSON(consentPath, form)
+	first := b.inertiaPost(consentPath, form)
 
 	require.Contains(t, second.header.Get("X-Inertia-Location"), "code=")
 	requireExpired(t, first)
@@ -171,12 +171,13 @@ func TestConsentIsForTheAccountThatWasChecked(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	consent := b.get(f.par(t, f.newFlow("client-state")))
 	request := requestOf(t, consent.url)
+	form := consentFields(b, request)
 	var other landing
 	hook.once("Consume", interactionNamespace, func() {
 		other = submitAccount(b, request, testAnother)
 	})
 
-	res := b.inertiaPostJSON(consentPath, map[string]any{"request": request})
+	res := b.inertiaPost(consentPath, form)
 
 	require.Equal(t, http.StatusConflict, other.status, other.body)
 	requireExpired(t, res)
@@ -215,20 +216,20 @@ func TestUnreachableAppCanBeTriedAgain(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	consent := b.get(f.par(t, f.newFlow("client-state")))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	request := map[string]any{"request": requestOf(t, consent.url)}
+	form := consentFields(b, requestOf(t, consent.url))
 
 	f.app.down = true
 	for _, res := range []landing{
 		inertiaGet(b, consent.url.String()),
-		b.inertiaPostJSON(consentPath, request),
-		b.inertiaPostJSON(denyPath, request),
+		b.inertiaPost(consentPath, form),
+		b.inertiaPost(denyPath, form),
 	} {
 		require.Equal(t, http.StatusBadRequest, res.status, res.body)
 		res.res.AssertInertia("Error").AssertProp("error.message", msgClientUnavailable)
 	}
 
 	f.app.down = false
-	done := b.inertiaPostJSON(consentPath, request)
+	done := b.inertiaPost(consentPath, form)
 	require.Contains(t, done.header.Get("X-Inertia-Location"), "code=")
 }
 
@@ -241,11 +242,10 @@ func TestApprovalOutlastsItsTab(t *testing.T) {
 	})
 	b := newTestBrowser(t, f.srv)
 	consent := b.get(f.par(t, f.newFlow("client-state")))
+	form := consentFields(b, requestOf(t, consent.url))
 	ctx, closeTab := context.WithCancel(t.Context())
 	hook.once("Consume", interactionNamespace, closeTab)
-	req := b.newRequest(
-		http.MethodPost, consentPath, url.Values{"request": {requestOf(t, consent.url)}},
-	)
+	req := b.newRequest(http.MethodPost, consentPath, form)
 
 	b.do(req.WithContext(ctx), false)
 
@@ -264,7 +264,7 @@ func TestFinishedRequestStaysFinished(t *testing.T) {
 			consent := b.get(start)
 			require.Equal(t, consentPath, consent.url.Path, consent.body)
 			request := requestOf(t, consent.url)
-			done := b.inertiaPostJSON(path, map[string]any{"request": request})
+			done := b.inertiaPost(path, consentFields(b, request))
 			require.Equal(t, http.StatusConflict, done.status, done.body)
 
 			for _, page := range []string{

@@ -45,6 +45,20 @@ func (s *Service) atConsent(
 	return i, req, stop
 }
 
+// submitted is atConsent for a form of the consent page, which says which
+// account and which member of it the page was shown for. If another tab changed
+// that since, what the person chose there doesn't count, and they see the page
+// for who it is now.
+func (s *Service) submitted(
+	r *web.Request, id, account, member string,
+) (interaction, *oauthserver.Request, *web.Response) {
+	i, req, stop := s.atConsent(r, id)
+	if stop == nil && (account != i.Account.String() || member != i.Actor.String()) {
+		return interaction{}, nil, s.next(r, i)
+	}
+	return i, req, stop
+}
+
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
 func (s *Service) consentPage(r *web.Request) *web.Response {
@@ -79,7 +93,10 @@ func (s *Service) consentPage(r *web.Request) *web.Response {
 		target = redirectTarget(req)
 	}
 	props := inertia.Props{
-		"request":     i.ID,
+		"request": i.ID,
+		// Who the page is shown for. Its forms send them back; see submitted.
+		"account":     i.Account,
+		"member":      i.Actor,
 		"scopes":      scopes,
 		"described":   described,
 		"spaceTypes":  spaceTypes,
@@ -107,11 +124,11 @@ func (s *Service) consentPage(r *web.Request) *web.Response {
 // a client under any name, and send someone a link that signs them in to it, so
 // they must see who is asking before it gets a code.
 func (s *Service) consent(r *web.Request) *web.Response {
-	form, err := r.Bind[requestForm]()
+	form, err := r.Bind[consentForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	i, req, stop := s.atConsent(r, form.Request)
+	i, req, stop := s.submitted(r, form.Request, form.Account, form.Member)
 	if stop != nil {
 		return stop
 	}

@@ -283,7 +283,7 @@ func TestOAuthServerE2E(t *testing.T) {
 	require.NoError(t, err)
 
 	// approve the request, and follow redirects all the way to token response
-	result := approveConsent(t, server, authRequest)
+	result := approveConsent(t, server, authRequest, testPerson)
 	respBytes, err := io.ReadAll(result.Body)
 	require.NoError(t, err, "failed to read response body")
 	require.NoError(t, result.Body.Close())
@@ -424,7 +424,7 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	// approve the request, and follow redirects all the way to token response
-	result := approveConsent(t, server, authRequest)
+	result := approveConsent(t, server, authRequest, member.DID)
 	respBytes, err := io.ReadAll(result.Body)
 	require.NoError(t, err, "failed to read response body")
 	require.NoError(t, result.Body.Close())
@@ -457,10 +457,10 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 }
 
 // approveConsent sends authRequest with server's client, whose cookie jar makes
-// it one browser, approves the consent page it leads to, and follows the answer
-// to the client app.
+// it one browser, approves the consent page it leads to for account, and
+// follows the answer to the client app.
 func approveConsent(
-	t *testing.T, server *httptest.Server, authRequest *http.Request,
+	t *testing.T, server *httptest.Server, authRequest *http.Request, account syntax.DID,
 ) *http.Response {
 	t.Helper()
 	page, err := server.Client().Do(authRequest)
@@ -468,7 +468,7 @@ func approveConsent(
 	require.NoError(t, page.Body.Close())
 	require.Equal(t, consentPath, page.Request.URL.Path)
 	res, err := server.Client().PostForm(server.URL+consentPath, url.Values{
-		"request": {requestOf(t, page.Request.URL)},
+		"request": {requestOf(t, page.Request.URL)}, "account": {account.String()},
 	})
 	require.NoError(t, err, "failed to approve")
 	return res
@@ -534,7 +534,7 @@ func acquireAccessToken(
 		oauth2.S256ChallengeOption(verifier),
 	)+"&handle=did:web:example.did.com", http.NoBody)
 	require.NoError(t, err)
-	resp := approveConsent(t, flowServer, authReq)
+	resp := approveConsent(t, flowServer, authReq, testPerson)
 	defer func() { _ = resp.Body.Close() }()
 	require.NotEmpty(t, capturedToken, "no access token captured during OAuth flow")
 	return capturedToken
@@ -816,7 +816,7 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 	// authorization, redirecting to the client's callback with a code.
 	consentResp := b.post(
 		consentPath,
-		url.Values{"request": {consentPage.Prop[string]("request")}},
+		consentFields(b, consentPage.Prop[string]("request")),
 	)
 	var respJson map[string]string
 	require.NoError(t, json.Unmarshal([]byte(consentResp.body), &respJson))
@@ -934,7 +934,7 @@ func TestHandleAuthorizeAsksForTheAccount(t *testing.T) {
 	result := b.get(toProvider.header.Get("X-Inertia-Location"))
 	require.Equal(t, consentPath, result.url.Path, result.body)
 	require.Empty(t, capturedToken, "no token before consent")
-	result = b.post(consentPath, url.Values{"request": {requestOf(t, result.url)}})
+	result = b.post(consentPath, consentFields(b, requestOf(t, result.url)))
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after the account page")
 }
@@ -1054,7 +1054,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	landed = b.get(pdsLocation)
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
 	require.Equal(t, consentPath, landed.url.Path, "legacy group sign-in should reach consent")
-	consentPage := b.visit(landed.url.String()).AssertInertia("authorize/consent")
+	form := consentFields(b, requestOf(t, landed.url))
 	if removeAdmin {
 		// Another admin first, since a group keeps at least one.
 		_, err := groups.CreateMembership(
@@ -1064,7 +1064,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		require.NoError(t, err)
 		require.NoError(t, groups.DeleteMembership(t.Context(), orgDID, adminDID))
 	}
-	result := b.post(consentPath, url.Values{"request": {consentPage.Prop[string]("request")}})
+	result := b.post(consentPath, form)
 	if removeAdmin {
 		require.Equal(t, http.StatusUnauthorized, result.status, "%s", result.body)
 		require.Empty(t, capturedToken)
@@ -1277,7 +1277,7 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 
 	result := b.get(toProvider.header.Get("X-Inertia-Location"))
 	require.Equal(t, consentPath, result.url.Path, result.body)
-	result = b.post(consentPath, url.Values{"request": {outerRequest}})
+	result = b.post(consentPath, consentFields(b, outerRequest))
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "outer flow should resume after the nested flow")
 }

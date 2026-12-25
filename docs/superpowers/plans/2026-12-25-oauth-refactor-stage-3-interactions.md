@@ -31,7 +31,7 @@ Stage 2 must be on the branch this starts from (`internal/signin/attempts.go` ex
 - `/oauth/authorize` with a `request_uri` needs a `client_id` too.
 - A group's handle typed for an MCP client asks which member signs in, as it does for other apps.
 - The page that asks for an account is the same for every app. A handle that can't be found is answered beside the field; for atproto apps it was an error page.
-- A request whose person signed out, or whose sign-in ran out, sends them to sign in again. It used to show an error page.
+- A request whose sign-in ran out, or whose person signed out while someone else is still signed in to the browser, sends them to sign in again. It used to show an error page. When the last person signs out, the browser's requests are over, and show the "expired" page.
 - Going back after a group was created goes on with that group. It used to be possible to create a second one.
 - When a provider can't start, the page that asks who is signing in shows again with a message, also for a request that named the person.
 - Sign-ins in progress when this deploys start again.

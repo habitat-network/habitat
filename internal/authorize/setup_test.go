@@ -30,12 +30,18 @@ type pearSetup struct {
 	directory identity.Directory // one that resolves everyone to testPerson
 	db        *gorm.DB           // a new one
 	kv        keyval.Store       // a new one
-	groups    Groups             // fakeGroups{}
+	groups    testGroups         // fakeGroups{}
 	creator   GroupCreator       // nil: no prompt=create
 	// credentials and providers are nil by default, for no credentials.
 	credentials connections.Store
 	providers   connections.Providers
 	meter       metric.Meter // one that records nothing
+}
+
+// testGroups is the part of an atgrp.Store that authorize and connections use.
+type testGroups interface {
+	Groups
+	connections.Roles
 }
 
 // testPear is the OAuth part of pear, for tests to serve.

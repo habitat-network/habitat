@@ -14,7 +14,10 @@ const msgBadForm = "We couldn't read that form."
 
 // connectForm is the consent page's form that connects a missing credential.
 type connectForm struct {
-	Request  string `json:"request"`
+	Request string `json:"request"`
+	// Account and Member are who the page was shown for.
+	Account  string `json:"account"`
+	Member   string `json:"member"`
 	Provider string `json:"provider"`
 	// Values are the provider's form fields. They are secrets: they are never
 	// sent back to the browser.
@@ -31,7 +34,7 @@ func (s *Service) connectCredential(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	ctx := r.Context()
-	i, req, stop := s.atConsent(r, form.Request)
+	i, req, stop := s.submitted(r, form.Request, form.Account, form.Member)
 	if stop != nil {
 		return stop
 	}

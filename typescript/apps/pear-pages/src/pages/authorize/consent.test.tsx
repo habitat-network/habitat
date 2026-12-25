@@ -21,6 +21,8 @@ describe("authorize/consent", () => {
     render(
       <ConsentPage
         request="req-1"
+        account="did:plc:org"
+        member="did:plc:alice"
         scopes={["atproto"]}
         clientId="https://app.example/client-metadata.json"
         clientName="Example"
@@ -33,11 +35,48 @@ describe("authorize/consent", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
 
-    expect(vi.mocked(useForm)).toHaveBeenCalledWith({ request: "req-1" });
+    expect(vi.mocked(useForm)).toHaveBeenCalledWith({
+      request: "req-1",
+      account: "did:plc:org",
+      member: "did:plc:alice",
+    });
     const form = vi.mocked(useForm).mock.results[0]?.value as {
       post: ReturnType<typeof vi.fn>;
     };
     expect(form.post).toHaveBeenCalledWith("/ui/authorize/consent");
+  });
+
+  it("starts over when the request is for someone else", () => {
+    mockInertia();
+    const page = (account: string) => (
+      <ConsentPage
+        request="req-1"
+        account={account}
+        member=""
+        scopes={["atproto"]}
+        credentials={credentials}
+        clientId="https://app.example/client-metadata.json"
+        clientName="Example"
+        clientUri=""
+        logoUri=""
+        tosUri=""
+        policyUri=""
+      />
+    );
+    const boxes = () =>
+      screen.getAllByRole<HTMLInputElement>("checkbox").map((b) => b.checked);
+    const { rerender } = render(page("did:plc:alice"));
+    fireEvent.click(screen.getAllByRole("checkbox")[1]!);
+    expect(boxes()).toEqual([true, false]);
+
+    rerender(page("did:plc:bob"));
+
+    expect(boxes()).toEqual([true, true]);
+    expect(vi.mocked(useForm)).toHaveBeenCalledWith({
+      request: "req-1",
+      account: "did:plc:bob",
+      member: "",
+    });
   });
 
   const credentials = [
@@ -67,6 +106,8 @@ describe("authorize/consent", () => {
     render(
       <ConsentPage
         request="req-1"
+        account="did:plc:org"
+        member="did:plc:alice"
         scopes={["atproto"]}
         credentials={list}
         clientId="https://app.example/client-metadata.json"
@@ -118,6 +159,8 @@ describe("authorize/consent", () => {
     render(
       <ConsentPage
         request="req-1"
+        account="did:plc:org"
+        member="did:plc:alice"
         scopes={["mcp"]}
         clientId="mcp-1"
         clientName="Example"
@@ -144,6 +187,8 @@ describe("authorize/consent", () => {
     render(
       <ConsentPage
         request="req-1"
+        account="did:plc:org"
+        member="did:plc:alice"
         scopes={[]}
         described={[]}
         spaceTypes={{}}

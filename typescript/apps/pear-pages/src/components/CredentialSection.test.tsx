@@ -21,6 +21,13 @@ const base: CredentialEntry = {
   connections: [],
 };
 
+// What every form sends along.
+const fields = {
+  request: "req-1",
+  account: "did:plc:org",
+  member: "did:plc:alice",
+};
+
 type Posted = { url: string; data: unknown };
 
 // mockForm stands in for useForm: transform records the payload builder and
@@ -45,7 +52,7 @@ function renderSection(
 ) {
   return render(
     <CredentialSection
-      request="req-1"
+      fields={fields}
       entries={entries}
       ticked={{}}
       onTick={vi.fn()}
@@ -213,7 +220,7 @@ describe("CredentialSection", () => {
       {
         url: "/ui/authorize/consent/credential",
         data: {
-          request: "req-1",
+          ...fields,
           provider: "openai.com",
           values: { apiKey: "sk-2" },
         },
@@ -236,7 +243,7 @@ describe("CredentialSection", () => {
     expect(posted).toEqual([
       {
         url: "/ui/authorize/consent/credential",
-        data: { request: "req-1", provider: "github.com", values: {} },
+        data: { ...fields, provider: "github.com", values: {} },
       },
     ]);
   });
@@ -274,7 +281,7 @@ describe("CredentialSection", () => {
       {
         url: "/ui/authorize/consent/credential",
         data: {
-          request: "req-1",
+          ...fields,
           provider: "openai.com",
           values: { label: "Work", apiKey: "sk-1" },
         },
@@ -298,7 +305,7 @@ describe("CredentialSection", () => {
     expect(posted).toEqual([
       {
         url: "/ui/authorize/consent/credential",
-        data: { request: "req-1", provider: "github.com", values: {} },
+        data: { ...fields, provider: "github.com", values: {} },
       },
     ]);
   });

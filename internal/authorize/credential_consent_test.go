@@ -96,10 +96,11 @@ func consentOfMember(
 // does.
 func (c credentialConsent) approve(t *testing.T, chosen map[string][]string) landing {
 	t.Helper()
-	return c.b.inertiaPostJSON(
-		consentPath,
-		map[string]any{"request": c.request, "credentials": chosen},
-	)
+	shown := consentFields(c.b, c.request)
+	return c.b.inertiaPostJSON(consentPath, map[string]any{
+		"request": c.request, "credentials": chosen,
+		"account": shown.Get("account"), "member": shown.Get("member"),
+	})
 }
 
 // token approves and returns the app's token.
@@ -308,7 +309,7 @@ func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {
 			"&handle=" + url.QueryEscape("did:web:example.did.com"),
 	)
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, consentFields(b, requestOf(t, consent.url)))
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 

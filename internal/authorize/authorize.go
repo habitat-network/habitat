@@ -153,8 +153,7 @@ func (s *Service) pushedInteraction(r *web.Request) (interaction, *web.Response)
 	params := r.URL.Query()
 	id, clientID := params.Get("request_uri"), params.Get("client_id")
 	if clientID == "" {
-		return interaction{}, respond(s.server.Refuse(r.Context(), nil,
-			fosite.ErrInvalidRequest.WithHint("The 'client_id' parameter is required.")))
+		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientMissing)
 	}
 	if !oauthserver.IsPushedRequestURI(id) {
 		return interaction{}, expired()
@@ -253,7 +252,7 @@ func (s *Service) openClaimed(
 	urlHint, hint := r.URL.Query().Get("login_hint"), form.Get("login_hint")
 	i := interaction{
 		ID: id, Browser: browser, Door: oauthserver.ATProto, Form: form,
-		Hint: cmp.Or(hint, urlHint, r.URL.Query().Get("handle")),
+		Hint: cmp.Or(hint, urlHint),
 	}
 	did, err := s.signin.Resolve(limited, hint)
 	if err != nil {

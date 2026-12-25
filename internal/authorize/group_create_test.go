@@ -244,7 +244,7 @@ func runCreateGroup(
 	case http.StatusConflict:
 		landed = b.get(submitted.header.Get("X-Inertia-Location"))
 		if landed.url.Path == consentPath {
-			landed = b.post(consentPath, url.Values{"request": {requestOf(t, landed.url)}})
+			landed = b.post(consentPath, consentFields(b, requestOf(t, landed.url)))
 		}
 	default:
 		t.Fatalf("create-group form got %d: %s", submitted.status, submitted.body)
@@ -676,6 +676,7 @@ func TestGroupNamedAsCreatorCanBeCorrected(t *testing.T) {
 	}))
 	require.Equal(t, createGroupPath, page.url.Path, page.body)
 	b.visit(page.url.String()).
+		AssertProp("redirectTarget", "127.0.0.1").
 		AssertProp("creator", "example.handle.com").
 		AssertProp("creatorFixed", false)
 
