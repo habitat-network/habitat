@@ -1,7 +1,10 @@
 package oauthserver
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -232,6 +235,35 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 		require.NoError(t, json.NewDecoder(got.Body).Decode(&body))
 		require.Equal(t, "invalid_request", body["error"])
 	})
+}
+
+// captureLogs returns what is logged from here to the end of the test.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+// The debug text is kept from clients, so the log is the only place for it.
+func TestAuthorizeErrorLogsDebugText(t *testing.T) {
+	o := newParityServer(t)
+	logs := captureLogs(t)
+	got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
+		func(r *web.Request) *web.Response {
+			return o.authorizeError(
+				r.Context(), nil, fosite.ErrInvalidRequest.WithDebug("the detail"),
+			)
+		})
+	defer func() { _ = got.Body.Close() }()
+	body, err := io.ReadAll(got.Body)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "the detail")
+	require.Contains(t, logs.String(), "the detail")
+	require.Contains(t, logs.String(), "invalid_request")
+	require.NotContains(t, logs.String(), "token")
 }
 
 func TestLeaveUsesInertiaLocation(t *testing.T) {

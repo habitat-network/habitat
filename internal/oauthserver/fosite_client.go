@@ -33,6 +33,17 @@ var (
 	_ clientDisplay              = (*client)(nil)
 )
 
+// checkClientMetadata checks the document c was read from against the rules
+// for atproto clients. Only a new authorization request is checked, so a fault
+// that appears later doesn't end the sessions the app already has. A client
+// registered with pear has no document to check.
+func checkClientMetadata(c fosite.Client) error {
+	if atproto, ok := c.(*client); ok {
+		return atproto.Validate(c.GetID())
+	}
+	return nil
+}
+
 func (c *client) displayName() string {
 	if c.ClientName != nil {
 		return *c.ClientName

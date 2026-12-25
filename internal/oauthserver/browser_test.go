@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/webtest"
 	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
+	"gorm.io/gorm"
 
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -305,6 +306,8 @@ func (b *testBrowser) visit(u string) *webtest.Response {
 type testClientApp struct {
 	*httptest.Server
 	callbacks []url.Values
+	// invalid makes its metadata break a rule every atproto client must follow.
+	invalid bool
 }
 
 func (c *testClientApp) clientID() string    { return c.URL + "/client-metadata.json" }
@@ -318,11 +321,13 @@ func newTestClientApp(t *testing.T, scope string) *testClientApp {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         scope,
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   scope,
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   !app.invalid,
 			}))
 		case "/oauth-callback":
 			app.callbacks = append(app.callbacks, r.URL.Query())
@@ -344,13 +349,22 @@ type browserFixture struct {
 
 func newBrowserFixture(t *testing.T, opts ...Option) browserFixture {
 	t.Helper()
+	return newBrowserFixtureOn(t, dbtestutil.NewDB(t, Models()), keyval_testutil.New(t), opts...)
+}
+
+// newBrowserFixtureOn is newBrowserFixture with the server's stores given, for
+// a test that starts a second server on them.
+func newBrowserFixtureOn(
+	t *testing.T, db *gorm.DB, kv keyval.Store, opts ...Option,
+) browserFixture {
+	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
 	o, err := NewOAuthServer(
 		encrypt.TestKey,
 		&login.Router{Pds: pds},
 		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
+		db,
+		kv,
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
@@ -488,6 +502,73 @@ func TestConsentRefusesRequestBoundToAnotherSession(t *testing.T) {
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))
+}
+
+// Only new sign-ins need valid metadata: a session its app already has must not
+// end because the app's document has a fault.
+func TestInvalidClientMetadataRefused(t *testing.T) {
+	db, kv := dbtestutil.NewDB(t, Models()), keyval_testutil.New(t)
+	before := newBrowserFixtureOn(t, db, kv)
+	flow := before.newFlow("client-state")
+	b := newTestBrowser(t, before.srv)
+	consent := b.get(before.par(t, flow))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	code := approveRequest(t, b, requestOf(t, consent.url)).Query().Get("code")
+	refreshToken := before.exchange(t, flow, code).RefreshToken
+	require.NotEmpty(t, refreshToken)
+
+	// A new server has no copy of the document from when it was valid.
+	before.app.invalid = true
+	f := newBrowserFixtureOn(t, db, kv)
+	f.app = before.app
+	flow = f.newFlow("client-state")
+
+	t.Run("pushed request", func(t *testing.T) {
+		res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", url.Values{
+			"client_id":             {f.app.clientID()},
+			"redirect_uri":          {f.app.redirectURI()},
+			"response_type":         {"code"},
+			"scope":                 {"atproto"},
+			"state":                 {flow.state},
+			"code_challenge":        {oauth2.S256ChallengeFromVerifier(flow.verifier)},
+			"code_challenge_method": {"S256"},
+		})
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+		var out struct {
+			Error       string `json:"error"`
+			Description string `json:"error_description"`
+		}
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
+		require.Equal(t, http.StatusUnauthorized, res.StatusCode)
+		require.Equal(t, "invalid_client", out.Error)
+		require.Contains(t, out.Description, "dpop_bound_access_tokens")
+	})
+
+	t.Run("authorize", func(t *testing.T) {
+		logs := captureLogs(t)
+		page := newTestBrowser(t, f.srv).get(flow.config.AuthCodeURL(
+			flow.state,
+			oauth2.S256ChallengeOption(flow.verifier),
+			oauth2.SetAuthURLParam("login_hint", testPerson),
+		))
+		page.res.
+			AssertBadRequest().
+			AssertInertia("Error").
+			AssertProp("error.message", msgClientInvalid)
+		require.Equal(t, "/oauth/authorize", page.url.Path)
+		require.Empty(t, f.app.callbacks, "the client hears nothing")
+		require.Contains(t, logs.String(), "dpop_bound_access_tokens")
+	})
+
+	t.Run("refresh", func(t *testing.T) {
+		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, f.srv.Client())
+		tok, err := flow.config.TokenSource(
+			ctx, &oauth2.Token{RefreshToken: refreshToken},
+		).Token()
+		require.NoError(t, err)
+		require.NotEmpty(t, tok.AccessToken)
+	})
 }
 
 func TestConsentPageProps(t *testing.T) {

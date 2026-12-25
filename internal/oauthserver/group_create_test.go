@@ -174,11 +174,13 @@ func runCreateGroup(
 		switch r.URL.Path {
 		case "/client-metadata.json":
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         "atproto",
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())

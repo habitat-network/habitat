@@ -137,10 +137,13 @@ func TestOAuthServerRemembersLogin(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-			ClientID:      "http://" + r.Host + "/client-metadata.json",
-			RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-			ResponseTypes: []string{"code"},
-			GrantTypes:    []string{"authorization_code", "refresh_token"},
+			ClientID:                "http://" + r.Host + "/client-metadata.json",
+			RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+			ResponseTypes:           []string{"code"},
+			GrantTypes:              []string{"authorization_code", "refresh_token"},
+			Scope:                   "atproto",
+			TokenEndpointAuthMethod: "none",
+			DPoPBoundAccessTokens:   true,
 		}))
 	}))
 	defer clientApp.Close()

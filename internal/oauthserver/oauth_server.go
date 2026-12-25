@@ -369,6 +369,11 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if err != nil {
 			return nil, "", o.authorizeError(ctx, requester, err)
 		}
+		if err := checkClientMetadata(requester.GetClient()); err != nil {
+			slog.WarnContext(ctx, "refuse client with invalid metadata",
+				"client_id", requester.GetClient().GetID(), "err", err)
+			return nil, "", web.Abortf(http.StatusBadRequest, msgClientInvalid)
+		}
 		if err := o.checkCredentialScopes(requester.GetRequestedScopes()); err != nil {
 			return nil, "", o.authorizeError(ctx, requester, err)
 		}
@@ -449,6 +454,12 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
+		return
+	}
+	if err := checkClientMetadata(req.GetClient()); err != nil {
+		o.provider.WritePushedAuthorizeError(
+			ctx, w, req, fosite.ErrInvalidClient.WithHint(err.Error()),
+		)
 		return
 	}
 	if err := o.checkCredentialScopes(req.GetRequestedScopes()); err != nil {
@@ -867,17 +878,19 @@ func (o *OAuthServer) narrowedScopes(
 	return scopes, nil
 }
 
+// logError logs why a token or authorize request was refused, with the debug
+// text that clients aren't sent.
 func logError(ctx context.Context, err error) {
 	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok {
 		slog.ErrorContext(
-			ctx, "token access error",
+			ctx, "oauth request error",
 			"err", err,
 			"error_field", rfcErr.ErrorField,
 			"hint", rfcErr.HintField,
 			"debug", rfcErr.DebugField,
 		)
 	} else {
-		slog.ErrorContext(ctx, "token access error", "err", err)
+		slog.ErrorContext(ctx, "oauth request error", "err", err)
 	}
 }
 

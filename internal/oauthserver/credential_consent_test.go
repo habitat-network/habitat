@@ -671,7 +671,7 @@ func TestConsentGrantsRequestedCredentialScope(t *testing.T) {
 }
 
 func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {
-	const requested = "credential:openai.com"
+	const requested = "atproto credential:openai.com"
 	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
 	f.app = newTestClientApp(t, requested)
 	flow := f.newFlow("client-state")

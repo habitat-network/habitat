@@ -54,10 +54,12 @@ func authorizeRedirect(
 
 // authorizeError returns fosite's answer to a failed authorize request: a
 // redirect back to the client with the error, or, when the client's redirect
-// URI can't be trusted, the error as JSON.
+// URI can't be trusted, the error as JSON. It logs err, whose debug text the
+// client isn't sent, so callers don't.
 func (o *OAuthServer) authorizeError(
 	ctx context.Context, ar fosite.AuthorizeRequester, err error,
 ) *web.Response {
+	logError(ctx, err)
 	rfc := fosite.ErrorToRFC6749Error(err).
 		WithLegacyFormat(o.config.GetUseLegacyErrorFormat(ctx)).
 		WithExposeDebug(o.config.GetSendDebugMessagesToClients(ctx))

@@ -211,10 +211,13 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 			case "/client-metadata.json":
 				w.Header().Set("Content-Type", "application/json")
 				require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-					ClientID:      "http://" + r.Host + "/client-metadata.json",
-					RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-					ResponseTypes: []string{"code"},
-					GrantTypes:    []string{"authorization_code", "refresh_token"},
+					ClientID:                "http://" + r.Host + "/client-metadata.json",
+					RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+					ResponseTypes:           []string{"code"},
+					GrantTypes:              []string{"authorization_code", "refresh_token"},
+					Scope:                   "atproto",
+					TokenEndpointAuthMethod: "none",
+					DPoPBoundAccessTokens:   true,
 				}))
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -320,10 +323,13 @@ func TestOAuthServerE2E(t *testing.T) {
 			case "/client-metadata.json":
 				w.Header().Set("Content-Type", "application/json")
 				err := json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-					ClientID:      "http://" + r.Host + "/client-metadata.json",
-					RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-					ResponseTypes: []string{"code"},
-					GrantTypes:    []string{"authorization_code", "refresh_token"},
+					ClientID:                "http://" + r.Host + "/client-metadata.json",
+					RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+					ResponseTypes:           []string{"code"},
+					GrantTypes:              []string{"authorization_code", "refresh_token"},
+					Scope:                   "atproto",
+					TokenEndpointAuthMethod: "none",
+					DPoPBoundAccessTokens:   true,
 				})
 				require.NoError(t, err, "failed to encode client metadata")
 				return
@@ -480,10 +486,13 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 			case "/client-metadata.json":
 				w.Header().Set("Content-Type", "application/json")
 				err := json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-					ClientID:      "http://" + r.Host + "/client-metadata.json",
-					RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-					ResponseTypes: []string{"code"},
-					GrantTypes:    []string{"authorization_code", "refresh_token"},
+					ClientID:                "http://" + r.Host + "/client-metadata.json",
+					RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+					ResponseTypes:           []string{"code"},
+					GrantTypes:              []string{"authorization_code", "refresh_token"},
+					Scope:                   "atproto",
+					TokenEndpointAuthMethod: "none",
+					DPoPBoundAccessTokens:   true,
 				})
 				require.NoError(t, err, "failed to encode client metadata")
 				return
@@ -579,10 +588,13 @@ func acquireAccessToken(
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, flowServer.Client())
@@ -1034,10 +1046,13 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -1152,11 +1167,13 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         "atproto",
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -1290,10 +1307,13 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1435,10 +1455,13 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())

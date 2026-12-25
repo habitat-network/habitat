@@ -25,6 +25,9 @@ const (
 	// msgClientMismatch is shown when an authorize request names a different
 	// app than the one that started it.
 	msgClientMismatch = "This sign-in request belongs to a different app. Go back to the app you came from and try again."
+	// msgClientInvalid is shown when the app's client metadata breaks the
+	// rules for atproto clients.
+	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
 	// msgHandleNotFound is the opensocial handle field's error for a handle
 	// that doesn't resolve.
 	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
