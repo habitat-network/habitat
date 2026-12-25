@@ -8,18 +8,14 @@ import (
 )
 
 // ID is the provider ID.
-const ID credentials.ProviderID = "openai"
+const ID credentials.ProviderID = "openai.com"
 
-// provider takes an optional baseUrl param; without one it uses the default
-// API host.
-type provider struct{ helpers.BaseURLAPIKey }
-
-// New returns the openai provider.
+// New returns the openai provider. It takes an optional baseUrl param;
+// without one it uses the default API host.
 func New() credentials.Provider {
-	return provider{helpers.BaseURLAPIKey{
+	k := helpers.BaseURLAPIKey{
 		APIKey:      helpers.APIKey{Header: "Authorization", Format: "Bearer %s"},
 		DefaultHost: "api.openai.com",
-	}}
+	}
+	return credentials.Provider{ID: ID, Hosts: k.Hosts, Authorizer: k, Form: k}
 }
-
-func (provider) ID() credentials.ProviderID { return ID }

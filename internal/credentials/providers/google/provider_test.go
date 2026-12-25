@@ -1,81 +1,304 @@
 package google_test
 
 import (
-	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
 	"testing"
 
-	"github.com/habitat-network/habitat/internal/credentials"
-	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/google"
+	"github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/encrypt"
+	kvtestutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 )
 
-func TestProviderHosts(t *testing.T) {
-	got, err := google.New().Hosts(nil, nil)
-	require.NoError(t, err)
-	require.Equal(t, []credentials.HostRule{"generativelanguage.googleapis.com"}, got)
+const (
+	org    = syntax.DID("did:plc:org")
+	alice  = syntax.DID("did:plc:alice")
+	cbURL  = "https://pear.example/cb"
+	client = "habitat-google"
+)
 
-	_, err = google.New().Hosts(credentials.Params{"baseUrl": "https://x.example.com"}, nil)
+func TestProvidersRegister(t *testing.T) {
+	ps := google.Providers()
+	_, err := credentials.NewRegistry(ps...)
+	require.NoError(t, err)
+
+	mcpURLs := map[credentials.ProviderID]string{}
+	names := map[credentials.ProviderID]string{}
+	for _, p := range ps {
+		require.Equal(t, google.App, p.App, p.ID)
+		require.NotNil(t, p.Redirect, p.ID)
+		require.NotNil(t, p.Refresher, p.ID)
+		require.NotNil(t, p.Exporter, p.ID)
+		require.NotNil(t, p.AfterConnect, p.ID)
+		mcpURLs[p.ID] = p.MCPURL
+		names[p.ID] = p.Name
+	}
+	require.Equal(t, map[credentials.ProviderID]string{
+		google.Drive:    "https://drivemcp.googleapis.com/mcp/v1",
+		google.Calendar: "https://calendarmcp.googleapis.com/mcp/v1",
+		google.Mail:     "https://gmailmcp.googleapis.com/mcp/v1",
+		google.Cloud:    "https://cloudcli.googleapis.com/mcp",
+	}, mcpURLs)
+	require.Equal(t, map[credentials.ProviderID]string{
+		google.Drive:    "Google Drive",
+		google.Calendar: "Google Calendar",
+		google.Mail:     "Gmail",
+		google.Cloud:    "Google Cloud",
+	}, names)
+}
+
+func TestScopesFollowOwner(t *testing.T) {
+	for _, tc := range []struct {
+		id           credentials.ProviderID
+		org, member  []string
+		apiHost, mcp string
+	}{
+		{
+			id: google.Drive,
+			org: []string{"openid", "email",
+				"https://www.googleapis.com/auth/drive.readonly",
+				"https://www.googleapis.com/auth/drive.file"},
+			apiHost: "www.googleapis.com",
+			mcp:     "drivemcp.googleapis.com",
+		},
+		{
+			id: google.Calendar,
+			org: []string{"openid", "email",
+				"https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+				"https://www.googleapis.com/auth/calendar.events.freebusy",
+				"https://www.googleapis.com/auth/calendar.events.readonly",
+				"https://www.googleapis.com/auth/calendar.events"},
+			apiHost: "www.googleapis.com",
+			mcp:     "calendarmcp.googleapis.com",
+		},
+		{
+			id: google.Mail,
+			org: []string{"openid", "email",
+				"https://www.googleapis.com/auth/gmail.readonly",
+				"https://www.googleapis.com/auth/gmail.compose",
+				"https://www.googleapis.com/auth/gmail.modify"},
+			apiHost: "gmail.googleapis.com",
+			mcp:     "gmailmcp.googleapis.com",
+		},
+		{
+			id: google.Cloud,
+			org: []string{"openid", "email",
+				"https://www.googleapis.com/auth/cloud-platform"},
+			apiHost: "cloudcli.googleapis.com",
+			mcp:     "cloudcli.googleapis.com",
+		},
+	} {
+		t.Run(string(tc.id), func(t *testing.T) {
+			p := provider(t, tc.id)
+			for _, owner := range []syntax.DID{"", alice} {
+				u, _, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
+					State: "st", RedirectURI: cbURL, Member: owner,
+					Client: credentials.Client{ID: client},
+				})
+				require.NoError(t, err)
+				parsed, err := url.Parse(u)
+				require.NoError(t, err)
+				require.Equal(t, "accounts.google.com", parsed.Host)
+				require.Equal(t, "/o/oauth2/v2/auth", parsed.Path)
+				q := parsed.Query()
+				// The org and member scopes of every product are the same.
+				require.Equal(t, tc.org, strings.Fields(q.Get("scope")), owner)
+				require.Equal(t, "offline", q.Get("access_type"))
+				require.Equal(t, "consent", q.Get("prompt"))
+				require.Equal(t, client, q.Get("client_id"))
+				require.Equal(t, "st", q.Get("state"))
+			}
+			hosts, err := p.Hosts(nil)
+			require.NoError(t, err)
+			for _, h := range []string{tc.apiHost, tc.mcp} {
+				require.True(t, matches(hosts, h), h)
+			}
+			require.False(t, matches(hosts, "oauth2.googleapis.com"))
+		})
+	}
+}
+
+func TestTwoProductsTwoConnections(t *testing.T) {
+	g := newFakeGoogle(t)
+	s := newStore(t, g)
+
+	drive := connect(t, s, google.Drive, "drive")
+	cal := connect(t, s, google.Calendar, "calendar")
+	require.NotEqual(t, drive.ID, cal.ID)
+	require.Equal(t, google.Drive, drive.Provider)
+	require.Equal(t, google.Calendar, cal.Provider)
+
+	require.Equal(t, []string{client, client}, g.exchangeClients())
+	list, err := s.ListConnections(t.Context(), org, "")
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+
+}
+
+func TestAccountIsEmail(t *testing.T) {
+	g := newFakeGoogle(t)
+	s := newStore(t, g)
+	conn := connect(t, s, google.Mail, "mail")
+	require.Equal(t, "alice@example.com", conn.Account)
+	require.NotContains(t, conn.Params, credentials.AccountParam)
+	// The userinfo request carried the new connection's token.
+	require.Equal(t, "Bearer access-1", g.userinfoAuth())
+}
+
+func TestAccountNeedsEmail(t *testing.T) {
+	g := newFakeGoogle(t)
+	g.email = ""
+	s := newStore(t, g)
+	authURL, err := s.StartConnection(t.Context(), credentials.ConnectInput{
+		Org: org, Provider: google.Drive, Name: "drive", Actor: alice,
+	}, cbURL)
+	require.NoError(t, err)
+	state := stateOf(t, authURL)
+	_, err = s.CompleteConnection(t.Context(), alice, state, url.Values{
+		"code": {"code"}, "state": {state},
+	})
 	require.Error(t, err)
 }
 
-func TestProviderAuthorize(t *testing.T) {
-	r, _ := http.NewRequest(http.MethodGet, "https://x.example.com", http.NoBody)
-	err := google.New().Authorize(
-		r,
-		credentials.Source{Credential: credentials.Credential{Data: []byte("sk-1")}},
-	)
-	require.NoError(t, err)
-	require.Equal(t, "sk-1", r.Header.Get("x-goog-api-key"))
+func provider(t *testing.T, id credentials.ProviderID) credentials.Provider {
+	t.Helper()
+	for _, p := range google.Providers() {
+		if p.ID == id {
+			return p
+		}
+	}
+	t.Fatalf("no provider %s", id)
+	return credentials.Provider{}
 }
 
-func TestProviderAuthorizeConfigOverride(t *testing.T) {
-	r, _ := http.NewRequest(http.MethodGet, "https://x.example.com", http.NoBody)
-	err := google.New().Authorize(r, credentials.Source{
-		Credential: credentials.Credential{Data: []byte("sk-1")},
-		Integration: credentials.IntegrationConfig{
-			Config: credentials.Params{"header": "X-Custom", "format": "Token %s"},
-		},
+func matches(rules []credentials.HostRule, host string) bool {
+	for _, r := range rules {
+		if r.Matches(host) {
+			return true
+		}
+	}
+	return false
+}
+
+// fakeGoogle serves Google's token and userinfo endpoints, whatever host a
+// request names.
+type fakeGoogle struct {
+	srv   *httptest.Server
+	email string
+
+	mu      sync.Mutex
+	clients []string
+	authz   string
+}
+
+func newFakeGoogle(t *testing.T) *fakeGoogle {
+	t.Helper()
+	g := &fakeGoogle{email: "alice@example.com"}
+	g.srv = httptest.NewServer(http.HandlerFunc(g.serve))
+	t.Cleanup(g.srv.Close)
+	return g
+}
+
+func (g *fakeGoogle) serve(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch r.Host + r.URL.Path {
+	case "oauth2.googleapis.com/token":
+		_ = r.ParseForm()
+		g.clients = append(g.clients, r.PostForm.Get("client_id"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "access-1",
+			"refresh_token": "refresh-1",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	case "openidconnect.googleapis.com/v1/userinfo":
+		g.authz = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sub": "1", "email": g.email, "email_verified": g.email != "",
+		})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (g *fakeGoogle) exchangeClients() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.clients
+}
+
+func (g *fakeGoogle) userinfoAuth() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.authz
+}
+
+// RoundTrip sends every request to the fake, keeping its Host.
+func (g *fakeGoogle) RoundTrip(req *http.Request) (*http.Response, error) {
+	out := req.Clone(req.Context())
+	out.Host = req.URL.Host
+	out.URL.Scheme = "http"
+	out.URL.Host = g.srv.Listener.Addr().String()
+	return http.DefaultTransport.RoundTrip(out)
+}
+
+func newStore(t *testing.T, g *fakeGoogle) *credentials.Store {
+	t.Helper()
+	reg, err := credentials.NewRegistry(google.Providers()...)
+	require.NoError(t, err)
+	hc := &http.Client{Transport: g}
+	s, err := credentials.NewStore(
+		testutil.NewDB(t, credentials.Models()),
+		encrypt.TestSealer(t),
+		kvtestutil.NewEncrypted(t),
+		reg,
+		credentials.WithClients(map[credentials.AppID]credentials.Client{
+			google.App: {ID: client, Secrets: map[string]string{
+				helpers.ClientSecretKey: "habitat-5ecret",
+			}},
+		}),
+		credentials.WithHTTPClients(hc, hc),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	return s
+}
+
+// connect connects an org connection of id through a redirect flow.
+func connect(
+	t *testing.T,
+	s *credentials.Store,
+	id credentials.ProviderID,
+	name string,
+) credentials.Connection {
+	t.Helper()
+	authURL, err := s.StartConnection(t.Context(), credentials.ConnectInput{
+		Org: org, Provider: id, Name: name, Actor: alice,
+	}, cbURL)
+	require.NoError(t, err)
+	state := stateOf(t, authURL)
+	conn, err := s.CompleteConnection(t.Context(), alice, state, url.Values{
+		"code": {"code"}, "state": {state},
 	})
 	require.NoError(t, err)
-	require.Equal(t, "Token sk-1", r.Header.Get("X-Custom"))
-	require.Empty(t, r.Header.Get("x-goog-api-key"))
+	return conn
 }
 
-func TestProviderSubmit(t *testing.T) {
-	fc, ok := google.New().(credentials.FormConnector)
-	require.True(t, ok)
-	ctx := context.Background()
-
-	_, _, err := fc.Submit(ctx, map[string]string{}, credentials.IntegrationConfig{})
-	require.Error(t, err)
-
-	cred, params, err := fc.Submit(
-		ctx,
-		map[string]string{"apiKey": "k"},
-		credentials.IntegrationConfig{},
-	)
+func stateOf(t *testing.T, authURL string) string {
+	t.Helper()
+	u, err := url.Parse(authURL)
 	require.NoError(t, err)
-	require.Equal(t, "k", string(cred.Data))
-	require.Empty(t, params)
-
-	_, _, err = fc.Submit(
-		ctx,
-		map[string]string{"apiKey": "k", "baseUrl": "https://p.example.com"},
-		credentials.IntegrationConfig{},
-	)
-	require.Error(t, err)
-}
-
-func TestProviderIDAndFields(t *testing.T) {
-	p := google.New()
-	require.Equal(t, credentials.ProviderID("google"), p.ID())
-	fc, ok := p.(credentials.FormConnector)
-	require.True(t, ok)
-	fields := map[string]credentials.Field{}
-	for _, f := range fc.Fields() {
-		fields[f.Name] = f
-	}
-	require.False(t, fields["apiKey"].Optional)
-	require.NotContains(t, fields, "baseUrl")
+	return u.Query().Get("state")
 }

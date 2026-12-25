@@ -7,6 +7,7 @@ import "encoding/json"
 // NetworkHabitatSpaceAppAccess represents a network.habitat.space.appAccess record
 type NetworkHabitatSpaceAppAccess struct {
 	LexiconTypeID string   `json:"$type"`
+	ClientId      string   `json:"clientId,omitempty"`
 	CreatedAt     string   `json:"createdAt,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	Scopes        []string `json:"scopes,omitempty"`

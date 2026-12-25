@@ -24,8 +24,11 @@ var (
 		"network.habitat.mcp.updateServer",
 		"network.habitat.mcp.removeServer",
 	}
-	// ConfigureMethods configure a group's LLM connections and search.
+	// ConfigureMethods configure a group's LLM connections, search and
+	// credential clients.
 	ConfigureMethods = []string{
+		"network.habitat.credential.listClients",
+		"network.habitat.credential.deleteClient",
 		"network.habitat.llm.addConnection",
 		"network.habitat.llm.updateConnection",
 		"network.habitat.llm.removeConnection",
@@ -33,9 +36,12 @@ var (
 		"network.habitat.search.addCollection",
 		"network.habitat.search.removeCollection",
 	}
-	// MemberMethods use what a group has configured: its MCP servers, LLM
-	// connections and search.
+	// MemberMethods use what a group has configured: its credential
+	// connections, MCP servers, LLM connections and search.
 	MemberMethods = []string{
+		"network.habitat.credential.disconnect",
+		"network.habitat.credential.listConnections",
+		"network.habitat.credential.listProviders",
 		"network.habitat.llm.listConnections",
 		"network.habitat.mcp.debug",
 		"network.habitat.mcp.disconnectServer",
@@ -71,7 +77,8 @@ func memberPermission() string {
 // GrantBuiltinMethods adds to group's admin and member roles the rpc:
 // permissions those roles are created with, where a role still exists and
 // lacks one. Groups made before a method was granted by role get it this
-// way; a group that has it already is left as it is.
+// way; a group that has it already is left as it is. It also gives the admin
+// role its credential policy, where the role has none.
 func (s *Store) GrantBuiltinMethods(ctx context.Context, group syntax.DID) error {
 	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
 		store := s.WithTx(tx)
@@ -93,6 +100,11 @@ func (s *Store) GrantBuiltinMethods(ctx context.Context, group syntax.DID) error
 			missing := slices.DeleteFunc(slices.Clone(permissions), func(permission string) bool {
 				return slices.Contains(role.Permissions, permission)
 			})
+			if id == AdminRole {
+				if err := store.grantAdminCredentialPolicy(ctx, group); err != nil {
+					return err
+				}
+			}
 			if len(missing) == 0 {
 				continue
 			}
@@ -109,6 +121,29 @@ func (s *Store) GrantBuiltinMethods(ctx context.Context, group syntax.DID) error
 		}
 		return nil
 	})
+}
+
+// grantAdminCredentialPolicy writes the admin role's credential policy unless
+// the role has one already, even an empty one a group chose.
+func (s *Store) grantAdminCredentialPolicy(ctx context.Context, group syntax.DID) error {
+	_, err := s.spaces.GetRecord(
+		ctx, MembersSpace(group), group, CredentialRolePolicyCollection, AdminRole)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, spaces.ErrRecordNotFound) {
+		return fmt.Errorf("get credential policy of %s: %w", group, err)
+	}
+	value, err := newCredentialRolePolicy([]string{AdminCredentialPolicy})
+	if err != nil {
+		return err
+	}
+	if _, _, err := s.spaces.PutRecord(
+		ctx, MembersSpace(group), group, CredentialRolePolicyCollection, AdminRole, value,
+	); err != nil {
+		return fmt.Errorf("grant credential policy to the admin role of %s: %w", group, err)
+	}
+	return nil
 }
 
 // RPCPermission is the rpc: permission granting methods at any audience.

@@ -64,11 +64,6 @@ func TestMoveLegacyKeysCopiesKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "llm:gpt", cred.Name)
 	require.Empty(t, cred.Member)
-	grants, err := s.creds.ListGrants(t.Context(), legacyOrg, cred.ID)
-	require.NoError(t, err)
-	require.Len(t, grants, 1)
-	require.Equal(t, credentials.ConsumerLLMGateway, grants[0].Consumer)
-	require.Equal(t, []credentials.Action{credentials.ActionProxy}, grants[0].Actions)
 
 	require.NoError(t, chat(t, s, legacyOrg, "gpt"))
 	require.Equal(t, "Bearer sk-legacy", up.lastAuth())

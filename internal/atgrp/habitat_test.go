@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 func TestStoreAllowsMethod(t *testing.T) {
@@ -81,6 +82,20 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 	require.True(t, allows(plain, "network.habitat.relationship.listRelations"))
 	require.False(t, allows(plain, "network.habitat.mcp.addServer"))
 	require.True(t, allows(creator, "network.habitat.mcp.addServer"))
+	for _, method := range []syntax.NSID{
+		"network.habitat.credential.listProviders",
+		"network.habitat.credential.listConnections",
+		"network.habitat.credential.disconnect",
+	} {
+		require.True(t, allows(plain, method), method)
+	}
+	for _, method := range []syntax.NSID{
+		"network.habitat.credential.listClients",
+		"network.habitat.credential.deleteClient",
+	} {
+		require.False(t, allows(plain, method), method)
+		require.True(t, allows(creator, method), method)
+	}
 
 	member, err := s.getRole(ctx, testGroup, MemberRole)
 	require.NoError(t, err)
@@ -93,4 +108,61 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 		t, []string{adminSpacePermissions, configurePermission(), memberPermission()},
 		admin.Permissions,
 	)
+}
+
+// A group made before role policies gets the admin role's policy, once: one
+// that was removed returns, and one a group emptied stays empty.
+func TestGrantBuiltinMethodsAddsAdminCredentialPolicy(t *testing.T) {
+	s, repo := testGroupStore(t)
+	ctx := t.Context()
+	require.NoError(t, repo.DeleteRecord(
+		ctx, MembersSpace(testGroup), testGroup, CredentialRolePolicyCollection, AdminRole))
+	_, ok := storedPolicy(t, repo, AdminRole)
+	require.False(t, ok)
+
+	for range 2 {
+		require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
+	}
+	got, ok := storedPolicy(t, repo, AdminRole)
+	require.True(t, ok)
+	require.Equal(t, []string{AdminCredentialPolicy}, got)
+
+	putTestPolicy(t, repo, AdminRole)
+	require.NoError(t, s.GrantBuiltinMethods(ctx, testGroup))
+	got, ok = storedPolicy(t, repo, AdminRole)
+	require.True(t, ok)
+	require.Empty(t, got)
+}
+
+// An admin role written while role policies had their own methods still
+// names them. They are served by nothing now: the role loads, can still be
+// edited, and the permission grants nothing else.
+func TestStoreRetiredMethodPermissionIsInert(t *testing.T) {
+	s, repo := canonicalMembers(t)
+	ctx := t.Context()
+	retired := RPCPermission(
+		"network.habitat.credential.putRolePolicy",
+		"network.habitat.credential.deleteRolePolicy",
+		"network.habitat.credential.listRolePolicies",
+	)
+	putTestRole(t, repo, AdminRole, atgrp_api.OrgAtgrpRole{
+		DisplayName: "Admin",
+		CanAssign:   []string{wildcard},
+		Permissions: append(adminPermissions(), retired),
+	})
+
+	access, err := s.LoadAccess(ctx, testGroup, creator)
+	require.NoError(t, err)
+	require.Contains(t, access.Roles, AdminRole)
+	allowed, err := s.AllowsMethod(ctx, testGroup, creator, "network.habitat.llm.addConnection")
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.True(t, allowsCredential(t, s, creator, "adp.com", "c1", scope.CredentialManage))
+
+	require.NoError(t, runGroupWrites(t, s, creator, []string{memberAdminScope},
+		roleWrite(t, AdminRole, atgrp_api.OrgAtgrpRole{
+			DisplayName: "Administrators",
+			CanAssign:   []string{wildcard},
+			Permissions: append(adminPermissions(), retired),
+		})))
 }

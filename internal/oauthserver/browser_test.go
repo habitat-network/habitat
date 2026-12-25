@@ -4,26 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"go.laravel.com/routing"
 	"go.laravel.com/vite"
+	"go.laravel.com/webtest"
 	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
 
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
@@ -44,14 +46,23 @@ type browserHandler struct {
 // sessions and a production build's manifest.
 func newBrowser(t *testing.T, o *OAuthServer) *browserHandler {
 	t.Helper()
+	return newBrowserWith(t, keyval_testutil.New(t), o.BrowserRoutes)
+}
+
+// newBrowserWith is newBrowser with the session store and routes given, for a
+// test that reads the store or registers a route of its own.
+func newBrowserWith(
+	t *testing.T, sessions keyval.Store, routes func(*routing.Router),
+) *browserHandler {
+	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", ".vite"), 0o755))
 	require.NoError(t, os.WriteFile(
 		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
 	))
 	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
-		Routes:    o.BrowserRoutes,
+		Sessions:  webui.KeyvalSessions(sessions),
+		Routes:    routes,
 		PublicDir: dir,
 	})
 	require.NoError(t, err)
@@ -80,8 +91,15 @@ func newOAuthTestServer(
 	t *testing.T, o *OAuthServer, extra map[string]http.HandlerFunc,
 ) *httptest.Server {
 	t.Helper()
+	return serveOAuth(t, o, newBrowser(t, o), extra)
+}
+
+// serveOAuth is newOAuthTestServer with the browser routes already built.
+func serveOAuth(
+	t *testing.T, o *OAuthServer, browser *browserHandler, extra map[string]http.HandlerFunc,
+) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
-	browser := newBrowser(t, o)
 	for _, path := range browser.ui.Paths() {
 		mux.Handle(path, browser)
 	}
@@ -102,31 +120,77 @@ func newOAuthTestServer(
 }
 
 // testBrowser is one browser, with its own cookies, driving sign-in pages the
-// way a person and pear-pages would.
+// way a person and pear-pages would. It sends pear's requests to pear's
+// handler in memory through webtest, which keeps cookies, sends
+// Sec-Fetch-Site and follows redirects within pear. Requests to any other
+// host (the fake PDS, the client app) go over the network through transport.
 type testBrowser struct {
 	t      *testing.T
 	base   string
-	client *http.Client
+	client *webtest.Client
 }
 
+// newTestBrowser returns a browser for the pages srv serves.
 func newTestBrowser(t *testing.T, srv *httptest.Server) *testBrowser {
 	t.Helper()
-	jar, err := cookiejar.New(nil)
+	return newTestBrowserAt(t, srv.URL, srv.Config.Handler, srv.Client().Transport)
+}
+
+// newTestBrowserAt returns a browser that reaches pear at base through
+// handler, and every other host through transport.
+func newTestBrowserAt(
+	t *testing.T, base string, handler http.Handler, transport http.RoundTripper,
+) *testBrowser {
+	t.Helper()
+	u, err := url.Parse(base)
 	require.NoError(t, err)
 	return &testBrowser{
 		t:      t,
-		base:   srv.URL,
-		client: &http.Client{Transport: srv.Client().Transport, Jar: jar},
+		base:   base,
+		client: webtest.New(t, &hosts{pear: u.Host, handler: handler, transport: transport}),
 	}
 }
 
-// landing is where a request ended up.
+// hosts serves requests for pear's host with pear's handler, and sends the
+// rest to their own servers.
+type hosts struct {
+	pear      string
+	handler   http.Handler
+	transport http.RoundTripper
+}
+
+func (h *hosts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Host == h.pear {
+		h.handler.ServeHTTP(w, r)
+		return
+	}
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	out.URL.Host = r.Host
+	out.URL.Scheme = "http"
+	if r.TLS != nil {
+		out.URL.Scheme = "https"
+	}
+	res, err := h.transport.RoundTrip(out)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = res.Body.Close() }()
+	maps.Copy(w.Header(), res.Header)
+	w.WriteHeader(res.StatusCode)
+	_, _ = io.Copy(w, res.Body)
+}
+
+// landing is where a request ended up. Its page assertions are res's, such as
+// res.AssertInertia and res.Prop.
 type landing struct {
 	status  int
 	url     *url.URL
 	header  http.Header
 	cookies []*http.Cookie
 	body    string
+	res     *webtest.Response
 }
 
 func (b *testBrowser) abs(u string) string {
@@ -136,23 +200,43 @@ func (b *testBrowser) abs(u string) string {
 	return u
 }
 
+// do sends req. With follow, it follows redirects, to other hosts too, as a
+// browser does.
 func (b *testBrowser) do(req *http.Request, follow bool) landing {
 	b.t.Helper()
 	client := b.client
 	if !follow {
-		c := *b.client
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &c
+		client = client.WithoutRedirects()
 	}
-	res, err := client.Do(req)
-	require.NoError(b.t, err)
-	defer func() { _ = res.Body.Close() }()
-	body, err := io.ReadAll(res.Body)
-	require.NoError(b.t, err)
+	at := req.URL
+	res := client.Do(req)
+	for _, r := range res.Redirects {
+		at = b.next(at, r)
+	}
+	for hops := 0; follow && res.Status >= 300 && res.Status < 400; hops++ {
+		require.Less(b.t, hops, 10, "too many redirects from %s", req.URL)
+		at = b.next(at, res)
+		res = client.Do(httptest.NewRequest(http.MethodGet, at.String(), http.NoBody))
+		for _, r := range res.Redirects {
+			at = b.next(at, r)
+		}
+	}
 	return landing{
-		status: res.StatusCode, url: res.Request.URL, header: res.Header,
-		cookies: res.Cookies(), body: string(body),
+		status:  res.Status,
+		url:     at,
+		header:  res.Header,
+		cookies: (&http.Response{Header: res.Header}).Cookies(),
+		body:    res.Body,
+		res:     res,
 	}
+}
+
+// next returns where redirect res, the answer to a request for at, leads.
+func (b *testBrowser) next(at *url.URL, res *webtest.Response) *url.URL {
+	b.t.Helper()
+	loc, err := at.Parse(res.Header.Get("Location"))
+	require.NoError(b.t, err)
+	return loc
 }
 
 func (b *testBrowser) newRequest(method, u string, form url.Values) *http.Request {
@@ -161,8 +245,7 @@ func (b *testBrowser) newRequest(method, u string, form url.Values) *http.Reques
 	if form != nil {
 		body = strings.NewReader(form.Encode())
 	}
-	req, err := http.NewRequest(method, b.abs(u), body)
-	require.NoError(b.t, err)
+	req := httptest.NewRequest(method, b.abs(u), body)
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -198,69 +281,23 @@ func (b *testBrowser) inertiaPost(path string, form url.Values) landing {
 
 // inertiaPostJSON submits fields as JSON, which is how Inertia's
 // useForm().post sends a form, without following the answer.
-func (b *testBrowser) inertiaPostJSON(path string, fields map[string]string) landing {
+func (b *testBrowser) inertiaPostJSON(path string, fields any) landing {
 	b.t.Helper()
 	body, err := json.Marshal(fields)
 	require.NoError(b.t, err)
-	req, err := http.NewRequest(http.MethodPost, b.abs(path), strings.NewReader(string(body)))
-	require.NoError(b.t, err)
+	req := httptest.NewRequest(http.MethodPost, b.abs(path), strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Inertia", "true")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	return b.do(req, false)
 }
 
-// inertiaPage is the part of an Inertia page object the tests read.
-type inertiaPage struct {
-	Component string                     `json:"component"`
-	Props     map[string]json.RawMessage `json:"props"`
-}
-
-func (p inertiaPage) prop(t *testing.T, name string, dst any) {
-	t.Helper()
-	raw, ok := p.Props[name]
-	require.True(t, ok, "page %s has no prop %q", p.Component, name)
-	require.NoError(t, json.Unmarshal(raw, dst))
-}
-
-func (p inertiaPage) str(t *testing.T, name string) string {
-	t.Helper()
-	var s string
-	p.prop(t, name, &s)
-	return s
-}
-
-func (p inertiaPage) errors(t *testing.T) map[string]string {
-	t.Helper()
-	var errs map[string]string
-	p.prop(t, "errors", &errs)
-	return errs
-}
-
-// pageOf returns the Inertia page object of a full page load.
-func pageOf(t *testing.T, l landing) inertiaPage {
-	t.Helper()
-	const open = `<script data-page="app" type="application/json">`
-	start := strings.Index(l.body, open)
-	require.GreaterOrEqual(t, start, 0, "no page in %q", l.body)
-	rest := l.body[start+len(open):]
-	end := strings.Index(rest, "</script>")
-	require.GreaterOrEqual(t, end, 0)
-	var p inertiaPage
-	require.NoError(t, json.Unmarshal([]byte(rest[:end]), &p))
-	return p
-}
-
-// visit loads a page as an Inertia visit and returns its page object.
-func (b *testBrowser) visit(u string) inertiaPage {
+// visit loads a page as an Inertia visit, as pear-pages does when it
+// navigates, and returns the answer to assert its page on.
+func (b *testBrowser) visit(u string) *webtest.Response {
 	b.t.Helper()
 	req := b.newRequest(http.MethodGet, u, nil)
 	req.Header.Set("X-Inertia", "true")
-	l := b.do(req, false)
-	require.Equal(b.t, http.StatusOK, l.status, "%s: %s", u, l.body)
-	var p inertiaPage
-	require.NoError(b.t, json.Unmarshal([]byte(l.body), &p))
-	return p
+	return b.do(req, false).res.AssertOK()
 }
 
 // testClientApp is an OAuth client: it serves its metadata and records the
@@ -305,7 +342,7 @@ type browserFixture struct {
 	app *testClientApp
 }
 
-func newBrowserFixture(t *testing.T) browserFixture {
+func newBrowserFixture(t *testing.T, opts ...Option) browserFixture {
 	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
 	o, err := NewOAuthServer(
@@ -321,6 +358,7 @@ func newBrowserFixture(t *testing.T) browserFixture {
 		nil,
 		nil,
 		"",
+		opts...,
 	)
 	require.NoError(t, err)
 	srv := newOAuthTestServer(t, o, nil)
@@ -436,10 +474,10 @@ func TestConsentRefusesRequestBoundToAnotherSession(t *testing.T) {
 	requestKey := requestOf(t, consent.url)
 
 	other := newTestBrowser(t, f.srv)
-	page := other.get(pagePath(consentPath, requestKey))
-	require.Equal(t, http.StatusBadRequest, page.status)
-	require.Contains(t, page.body, `"component":"Error"`)
-	require.Contains(t, page.body, "This sign-in request expired.")
+	other.get(pagePath(consentPath, requestKey)).res.
+		AssertBadRequest().
+		AssertInertia("Error").
+		AssertProp("error.message", msgRequestExpired)
 
 	approve := other.post("/oauth/consent", url.Values{"request": {requestKey}})
 	require.Equal(t, http.StatusBadRequest, approve.status)
@@ -458,47 +496,39 @@ func TestConsentPageProps(t *testing.T) {
 	consent := b.get(f.par(t, f.newFlow("client-state")))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
 
-	page := b.visit(consent.url.String())
-	require.Equal(t, "login/consent", page.Component)
-	require.Equal(t, requestOf(t, consent.url), page.str(t, "request"))
-	var scopes []string
-	page.prop(t, "scopes", &scopes)
-	require.Equal(t, []string{"atproto"}, scopes)
-	require.Equal(t, f.app.clientID(), page.str(t, "clientId"))
+	b.visit(consent.url.String()).
+		AssertInertia("login/consent").
+		AssertProp("request", requestOf(t, consent.url)).
+		AssertProp("scopes", []string{"atproto"}).
+		AssertProp("clientId", f.app.clientID())
 }
 
 func TestCallbackUnknownStateRendersErrorPage(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
 
-	html := b.newRequest(http.MethodGet, "/oauth-callback?state=nope", nil)
-	html.Header.Set("Accept", "text/html")
-	page := b.do(html, false)
-	require.Equal(t, http.StatusBadRequest, page.status)
-	require.Contains(t, page.header.Get("Content-Type"), "text/html")
-	require.Contains(t, page.body, `"component":"Error"`)
-	require.Contains(t, page.body, "unknown or expired login state")
+	b.client.WithHeader("Accept", "text/html").Get(f.srv.URL+"/oauth-callback?state=nope").
+		AssertBadRequest().
+		AssertHeaderContains("Content-Type", "text/html").
+		AssertInertia("Error").
+		AssertInertiaMatches(func(props *webtest.JSON) {
+			props.Where("error.message", func(m string) bool {
+				return strings.Contains(m, "unknown or expired login state")
+			})
+		})
 
-	js := b.newRequest(http.MethodGet, "/oauth-callback?state=nope", nil)
-	js.Header.Set("Accept", "application/json")
-	res := b.do(js, false)
-	require.Equal(t, http.StatusBadRequest, res.status)
-	require.Contains(t, res.header.Get("Content-Type"), "application/json")
-	var body map[string]any
-	require.NoError(t, json.Unmarshal([]byte(res.body), &body))
+	res := b.client.GetJSON(f.srv.URL+"/oauth-callback?state=nope").
+		AssertBadRequest().
+		AssertHeaderContains("Content-Type", "application/json")
+	_ = res.JSON[map[string]any]()
 }
 
 func TestStaleAuthSessionCookieDoesNotBreakAuthorize(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
-	base, err := url.Parse(f.srv.URL)
-	require.NoError(t, err)
 	// The gorilla/sessions cookie pear set before it moved to Laravel
 	// sessions may still be in browsers.
-	b.client.Jar.SetCookies(
-		base,
-		[]*http.Cookie{{Name: "auth-session", Value: "garbage", Path: "/"}},
-	)
+	b.client.SetCookie("auth-session", "garbage")
 
 	flow := f.newFlow("client-state")
 	consent := b.get(f.par(t, flow))
@@ -553,22 +583,18 @@ func TestLoginHintCookieSetOnCallback(t *testing.T) {
 	require.Equal(t, http.SameSiteLaxMode, hint.SameSite)
 }
 
-func TestBrowserCSRFSkipsOnlyAuthorize(t *testing.T) {
+func TestBrowserRefusesOtherSitesPosts(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
-	crossSite := func(path string) landing {
-		req := b.newRequest(http.MethodPost, path, url.Values{"request": {"anything"}})
-		req.Header.Set("Sec-Fetch-Site", "cross-site")
-		return b.do(req, false)
-	}
+	crossSite := b.client.WithHeader("Sec-Fetch-Site", "cross-site").WithoutRedirects()
+	form := url.Values{"request": {"anything"}}
 
-	// A client may POST its authorization request from its own site.
-	authorize := crossSite("/oauth/authorize")
-	require.NotEqual(t, http.StatusForbidden, authorize.status, authorize.body)
-	require.Equal(t, http.StatusBadRequest, authorize.status, authorize.body)
+	// A client redirects to its authorization request: a POST would arrive
+	// without the session cookie.
+	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertStatus(http.StatusMethodNotAllowed)
 
 	// Approving access is pear's own form, which no other site may post.
-	require.Equal(t, http.StatusForbidden, crossSite("/oauth/consent").status)
+	crossSite.Post(f.srv.URL+"/oauth/consent", form).AssertForbidden()
 }
 
 func TestInertiaFormsAcceptJSON(t *testing.T) {
@@ -630,11 +656,9 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		back, err := url.Parse(empty.header.Get("Location"))
 		require.NoError(t, err)
 		require.Equal(t, opensocialPath, back.Path)
-		require.Equal(
-			t,
-			map[string]string{"handle": "Enter your handle."},
-			b.visit(back.String()).errors(t),
-		)
+		b.visit(back.String()).
+			AssertInertia("login/opensocial").
+			AssertProp("errors", map[string]string{"handle": "Enter your handle."})
 
 		res := b.inertiaPostJSON("/oauth/opensocial", map[string]string{
 			"request": requestOf(t, landed.url),
@@ -693,8 +717,9 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 			"creator":     "alice.example.com",
 		})
 		require.Equal(t, http.StatusFound, res.status, res.body)
-		back := b.visit(res.header.Get("Location"))
-		require.Equal(t, map[string]string{"handle": errHandleInvalid}, back.errors(t))
+		b.visit(res.header.Get("Location")).
+			AssertInertia("login/create-group").
+			AssertProp("errors", map[string]string{"handle": errHandleInvalid})
 		require.Empty(t, creator.created)
 	})
 }
@@ -726,9 +751,8 @@ func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
 	require.NoError(t, err)
 	b := newTestBrowser(t, newOAuthTestServer(t, o, nil))
 
-	page := b.get("/oauth/authorize?request_uri=any&disambiguation=nobody.example.com")
-
-	require.Equal(t, http.StatusBadRequest, page.status)
-	require.Contains(t, page.body, `"component":"Error"`)
-	require.Contains(t, page.body, msgAccountNotFound)
+	b.get("/oauth/authorize?request_uri=any&disambiguation=nobody.example.com").res.
+		AssertBadRequest().
+		AssertInertia("Error").
+		AssertProp("error.message", msgAccountNotFound)
 }

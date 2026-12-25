@@ -31,7 +31,7 @@ func TestRefreshIdle(t *testing.T) {
 	reauth := e.conn(s, 2*time.Minute)
 	require.NoError(t, e.db.Table("credential_connections").Where("id = ?", reauth).
 		Update("status", string(credentials.StatusNeedsReauth)).Error)
-	failing, err := s.InsertConnection(t.Context(), orgA, "", "fake", "", "failing", nil,
+	failing, err := s.InsertConnection(t.Context(), orgA, "", "fake.example", "", "failing", nil,
 		credentials.Credential{Data: []byte("fails"), ExpiresAt: refreshNow.Add(time.Minute)})
 	require.NoError(t, err)
 
@@ -61,8 +61,8 @@ func TestReencrypt(t *testing.T) {
 	ctx := t.Context()
 	db := testutil.NewDB(t, credentials.Models())
 	flows := kvtestutil.NewEncrypted(t)
-	fake := credtest.NewFake("fake", "api.example.com")
-	reg, err := credentials.NewRegistry(fake)
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	reg, err := credentials.NewRegistry(fake.Provider())
 	require.NoError(t, err)
 
 	k, err := encrypt.GenerateKeyset()
@@ -73,14 +73,13 @@ func TestReencrypt(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, old.Close()) })
 
-	in, err := old.PutIntegration(ctx, orgA, credentials.NewIntegration{
-		Provider: "fake", Name: "app", ClientID: "cid",
-		Secret: credentials.IntegrationSecret("client-5ecret"),
+	in, err := old.PutClient(ctx, orgA, credentials.NewClient{
+		App: "fake", ClientID: "cid", Secrets: map[string]string{"client_secret": "client-5ecret"},
 	})
 	require.NoError(t, err)
 	var conns []credentials.ConnectionID
 	for _, name := range []string{"a", "b", "c"} {
-		id, err := old.InsertConnection(ctx, orgA, "", "fake", in.ID, name, nil,
+		id, err := old.InsertConnection(ctx, orgA, "", "fake.example", in.ID, name, nil,
 			credentials.Credential{Data: []byte("token-" + name)})
 		require.NoError(t, err)
 		conns = append(conns, id)
@@ -89,7 +88,7 @@ func TestReencrypt(t *testing.T) {
 	var donor string
 	require.NoError(t, db.Table("credential_connections").Where("id = ?", conns[0]).
 		Pluck("credential_enc", &donor).Error)
-	broken, err := old.InsertConnection(ctx, orgA, "", "fake", "", "broken", nil,
+	broken, err := old.InsertConnection(ctx, orgA, "", "fake.example", "", "broken", nil,
 		credentials.Credential{Data: []byte("x")})
 	require.NoError(t, err)
 	require.NoError(t, db.Table("credential_connections").Where("id = ?", broken).
@@ -105,12 +104,12 @@ func TestReencrypt(t *testing.T) {
 
 	rewritten, err := s.Reencrypt(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 4, rewritten, "three connections and one integration")
+	require.Equal(t, 4, rewritten, "three connections and one client")
 
 	var connEncs, secretEncs []string
 	require.NoError(t, db.Table("credential_connections").Where("id <> ?", broken).
 		Pluck("credential_enc", &connEncs).Error)
-	require.NoError(t, db.Table("credential_integrations").
+	require.NoError(t, db.Table("credential_clients").
 		Pluck("secret_enc", &secretEncs).Error)
 	for _, enc := range append(connEncs, secretEncs...) {
 		require.True(t, sealer.SealedWithPrimary(enc))
@@ -119,7 +118,7 @@ func TestReencrypt(t *testing.T) {
 		_, src, err := s.LoadSource(ctx, orgA, id)
 		require.NoError(t, err)
 		require.Equal(t, "token-"+[]string{"a", "b", "c"}[i], string(src.Credential.Data))
-		require.Equal(t, credentials.IntegrationSecret("client-5ecret"), src.Integration.Secret)
+		require.Equal(t, map[string]string{"client_secret": "client-5ecret"}, src.Client.Secrets)
 	}
 
 	rewritten, err = s.Reencrypt(ctx)

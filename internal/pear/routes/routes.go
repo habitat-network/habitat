@@ -13,6 +13,7 @@ import (
 	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/handlers/actor"
 	"github.com/habitat-network/habitat/internal/pear/handlers/atgrp"
+	"github.com/habitat-network/habitat/internal/pear/handlers/credential"
 	"github.com/habitat-network/habitat/internal/pear/handlers/llm"
 	"github.com/habitat-network/habitat/internal/pear/handlers/mcp"
 	"github.com/habitat-network/habitat/internal/pear/handlers/org"
@@ -136,6 +137,13 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.search.listCollections", search.ListCollections)
 	handle("/xrpc/network.habitat.search.addCollection", search.AddCollection)
 	handle("/xrpc/network.habitat.search.removeCollection", search.RemoveCollection)
+
+	// Credentials
+	handle("/xrpc/network.habitat.credential.listProviders", credential.ListProviders)
+	handle("/xrpc/network.habitat.credential.listConnections", credential.ListConnections)
+	handle("/xrpc/network.habitat.credential.disconnect", credential.Disconnect)
+	handle("/xrpc/network.habitat.credential.listClients", credential.ListClients)
+	handle("/xrpc/network.habitat.credential.deleteClient", credential.DeleteClient)
 
 	// MCP gateway
 	handle("/xrpc/network.habitat.mcp.addServer", mcp.AddServer)

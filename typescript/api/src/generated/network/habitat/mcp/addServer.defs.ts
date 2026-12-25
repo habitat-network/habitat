@@ -15,7 +15,7 @@ export const $params = /*#__PURE__*/ l.params();
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $input = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string({"format":"did"}),"name":/*#__PURE__*/ l.string({"maxLength":64}),"description":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000})),"preset":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"maxLength":64,"knownValues":["google-drive","google-cloud","google-calendar","gmail","slack","github"]}>({"maxLength":64})),"url":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"})),"authType":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"knownValues":["oauth","token","manual"]}>()),"clientId":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000})),"clientSecret":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000}))});
+export const $input = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string({"format":"did"}),"name":/*#__PURE__*/ l.string({"maxLength":64}),"description":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000})),"preset":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"maxLength":64,"knownValues":["slack.com","drive.google.com","calendar.google.com","mail.google.com","cloud.google.com","github.com"]}>({"maxLength":64})),"url":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"})),"authType":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string<{"knownValues":["oauth","token","manual"]}>()),"clientId":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000})),"clientSecret":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"maxLength":2000}))});
 
 export type $Input<B = l.BinaryData> = l.InferPayload<typeof $input, B>;
 export type $InputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $input, B>;
@@ -25,7 +25,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"server":/*#__PURE__*/ l.ref
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Add an MCP server to the org. Nobody signs in to it yet: for an oauth server pear discovers its authorization server and registers itself as a client, by dynamic client registration unless clientId is given, and each member then connects with startAuthorization; a manual server needs no auth, so every member is connected to it automatically. Either give preset, or give url and authType (and optionally clientId and clientSecret). Requires service-auth. Requires the mcp.configure action. */
+/** Add an MCP server to the org. Nobody signs in to it yet: for an oauth server pear discovers its authorization server and registers itself as a client, by dynamic client registration unless clientId is given, and each member then connects with startAuthorization; a manual server needs no auth, so every member is connected to it automatically. Either give preset (a credential provider's MCP server), or give url and authType (and optionally clientId and clientSecret). Requires service-auth. Requires the mcp.configure action. */
 const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output);
 
 export { main };

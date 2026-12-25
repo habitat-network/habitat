@@ -49,10 +49,12 @@ type requestRecord struct {
 	Scopes              string `json:"scopes"` // space-separated
 	CodeChallenge       string `json:"code_challenge"`
 	CodeChallengeMethod string `json:"code_challenge_method"`
-	RedirectURI         string `json:"redirect_uri"`
-	State               string `json:"state"` // the client's own OAuth state param
-	ResponseType        string `json:"response_type"`
-	ResponseMode        string `json:"response_mode"`
+	// RedirectURI is where a pending request's answer goes, as validated. It is
+	// not kept for a code.
+	RedirectURI  string `json:"redirect_uri"`
+	State        string `json:"state"` // the client's own OAuth state param
+	ResponseType string `json:"response_type"`
+	ResponseMode string `json:"response_mode"`
 	// Prompt is the client's OIDC prompt param; prompt=login/select_account
 	// stops a remembered login from skipping the account prompt.
 	Prompt string `json:"prompt,omitempty"`
@@ -61,8 +63,18 @@ type requestRecord struct {
 // toAuthorizeRequest rebuilds the fosite.AuthorizeRequest this row was stored
 // from. The redirect URI is parsed rather than left in the form because
 // WriteAuthorizeResponse reads the struct field, not the form.
-func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.AuthorizeRequest {
+//
+// A pushed request has been granted nothing yet: its stored scopes are the
+// ones requested, and finishAuthorize grants the narrowed set. An issued
+// authorization code stores the scopes granted, so granted is true for it.
+func (r *requestRecord) toAuthorizeRequest(
+	client fosite.Client, granted bool,
+) *fosite.AuthorizeRequest {
 	scopes := fosite.Arguments(strings.Fields(r.Scopes))
+	var grantedScopes, sessionScopes fosite.Arguments
+	if granted {
+		grantedScopes, sessionScopes = scopes, scopes
+	}
 	var redirectURI *url.URL
 	redirectURI, _ = url.Parse(r.RedirectURI)
 	return &fosite.AuthorizeRequest{
@@ -77,10 +89,10 @@ func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.Authori
 				Subject:    r.Subject,
 				Authorizer: r.Authorizer,
 				ClientID:   r.ClientID,
-				Scopes:     scopes,
+				Scopes:     sessionScopes,
 			},
 			RequestedScope: scopes,
-			GrantedScope:   scopes,
+			GrantedScope:   grantedScopes,
 			Form: url.Values{
 				"code_challenge":        {r.CodeChallenge},
 				"code_challenge_method": {r.CodeChallengeMethod},
@@ -93,13 +105,13 @@ func (r *requestRecord) toAuthorizeRequest(client fosite.Client) *fosite.Authori
 
 // requestRecordFrom populates a requestRecord from a fosite.Requester.
 //
-// An issued authorization code stores the scopes that were granted, which a
-// group session narrows below those requested. A pushed request has granted
-// none yet, so it stores those requested.
-func requestRecordFrom(requester fosite.Requester) requestRecord {
+// An issued authorization code (granted) stores only the scopes that were
+// granted, which may be fewer than those requested, or none. A pushed request
+// has granted none yet, so it stores those requested.
+func requestRecordFrom(requester fosite.Requester, granted bool) requestRecord {
 	form := requester.GetRequestForm()
 	scopes := requester.GetGrantedScopes()
-	if len(scopes) == 0 {
+	if !granted {
 		scopes = requester.GetRequestedScopes()
 	}
 	return requestRecord{
@@ -108,7 +120,6 @@ func requestRecordFrom(requester fosite.Requester) requestRecord {
 		Scopes:              strings.Join(scopes, " "),
 		CodeChallenge:       form.Get("code_challenge"),
 		CodeChallengeMethod: form.Get("code_challenge_method"),
-		RedirectURI:         form.Get("redirect_uri"),
 		State:               form.Get("state"),
 		ResponseType:        form.Get("response_type"),
 		ResponseMode:        form.Get("response_mode"),
@@ -155,9 +166,17 @@ type refreshRecord struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
-// refreshKey namespaces refresh token signatures among the other entries in the
-// OAuth server's keyval namespace, which are keyed by authorize code signature
-// and PAR request URI.
+// The keys below separate the kinds of entry in the OAuth server's keyval
+// namespace. Browsers and clients name entries of each kind, so none may be
+// reachable by the name of another.
+
+// requestEntryKey is the entry of the pending authorization request at requestURI.
+func requestEntryKey(requestURI string) string { return "request/" + requestURI }
+
+// codeKey is the entry of the authorization code with signature.
+func codeKey(signature string) string { return "code/" + signature }
+
+// refreshKey is the entry of the refresh token with signature.
 func refreshKey(signature string) string { return "refresh/" + signature }
 
 // RegisteredClient is an OAuth client registered through RFC 7591 dynamic
@@ -208,7 +227,12 @@ func (s *store) CreatePARSession(
 	requestURI string,
 	request fosite.AuthorizeRequester,
 ) error {
-	return s.kv.Put(ctx, requestURI, requestRecordFrom(request), parSessionTTL)
+	r := requestRecordFrom(request, false)
+	// The one that was validated, which the form's may not be.
+	if redirect := request.GetRedirectURI(); redirect != nil {
+		r.RedirectURI = redirect.String()
+	}
+	return s.kv.Put(ctx, requestEntryKey(requestURI), r, parSessionTTL)
 }
 
 // GetPARSession implements fosite.PARStorage.
@@ -216,14 +240,15 @@ func (s *store) GetPARSession(
 	ctx context.Context,
 	requestURI string,
 ) (fosite.AuthorizeRequester, error) {
-	return s.getAuthorizeRequest(ctx, requestURI)
+	return s.getAuthorizeRequest(ctx, requestEntryKey(requestURI), false)
 }
 
 // getAuthorizeRequest rebuilds the AuthorizeRequest stored under key, as a
-// PAR session or an authorization code.
+// PAR session or (granted) an authorization code.
 func (s *store) getAuthorizeRequest(
 	ctx context.Context,
 	key string,
+	granted bool,
 ) (*fosite.AuthorizeRequest, error) {
 	var r requestRecord
 	if err := s.kv.Get(ctx, key, &r); err != nil {
@@ -233,7 +258,7 @@ func (s *store) getAuthorizeRequest(
 	if err != nil {
 		return nil, errors.Join(fosite.ErrNotFound, err)
 	}
-	return r.toAuthorizeRequest(client), nil
+	return r.toAuthorizeRequest(client, granted), nil
 }
 
 // UpdatePARSessionSubject rewrites the subject on a stored PAR session. A
@@ -246,20 +271,20 @@ func (s *store) UpdatePARSessionSubject(
 	subject syntax.DID,
 ) error {
 	var r requestRecord
-	if err := s.kv.Get(ctx, requestURI, &r); err != nil {
+	if err := s.kv.Get(ctx, requestEntryKey(requestURI), &r); err != nil {
 		if errors.Is(err, keyval.ErrNotFound) {
 			return nil
 		}
 		return err
 	}
 	r.Subject = subject.String()
-	return s.kv.Put(ctx, requestURI, r, parSessionTTL)
+	return s.kv.Put(ctx, requestEntryKey(requestURI), r, parSessionTTL)
 }
 
 // DeletePARSession implements fosite.PARStorage. Deleting a session that is
 // already gone is not an error.
 func (s *store) DeletePARSession(ctx context.Context, requestURI string) error {
-	return ignoreNotFound(s.kv.Delete(ctx, requestURI))
+	return ignoreNotFound(s.kv.Delete(ctx, requestEntryKey(requestURI)))
 }
 
 // ignoreNotFound treats an absent entry as already deleted.
@@ -415,8 +440,8 @@ func (s *store) CreateAuthorizeCodeSession(
 	span.SetAttributes(attribute.String("auth_signature", signature))
 	return s.kv.Put(
 		ctx,
-		signature,
-		requestRecordFrom(requester),
+		codeKey(signature),
+		requestRecordFrom(requester, true),
 		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
 	)
 }
@@ -431,12 +456,12 @@ func (s *store) GetAuthorizeCodeSession(
 	defer span.End()
 	span.SetAttributes(attribute.String("auth_signature", signature))
 
-	return s.getAuthorizeRequest(ctx, signature)
+	return s.getAuthorizeRequest(ctx, codeKey(signature), true)
 }
 
 // InvalidateAuthorizeCodeSession implements oauth2.CoreStorage.
 func (s *store) InvalidateAuthorizeCodeSession(ctx context.Context, signature string) (err error) {
-	return ignoreNotFound(s.kv.Delete(ctx, signature))
+	return ignoreNotFound(s.kv.Delete(ctx, codeKey(signature)))
 }
 
 // CreatePKCERequestSession implements pkce.PKCERequestStorage. It writes the
@@ -448,7 +473,7 @@ func (s *store) CreatePKCERequestSession(
 	requester fosite.Requester,
 ) error {
 	var r requestRecord
-	if err := s.kv.Get(ctx, signature, &r); err != nil {
+	if err := s.kv.Get(ctx, codeKey(signature), &r); err != nil {
 		if errors.Is(err, keyval.ErrNotFound) {
 			return nil
 		}
@@ -461,7 +486,7 @@ func (s *store) CreatePKCERequestSession(
 	// extend it.
 	return s.kv.Put(
 		ctx,
-		signature,
+		codeKey(signature),
 		r,
 		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
 	)
@@ -482,7 +507,7 @@ func (s *store) GetPKCERequestSession(
 	_ fosite.Session,
 ) (fosite.Requester, error) {
 	var r requestRecord
-	if err := s.kv.Get(ctx, signature, &r); err != nil {
+	if err := s.kv.Get(ctx, codeKey(signature), &r); err != nil {
 		return nil, errors.Join(fosite.ErrNotFound, err)
 	}
 	client, err := s.GetClient(ctx, r.ClientID)

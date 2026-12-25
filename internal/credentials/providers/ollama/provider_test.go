@@ -11,7 +11,7 @@ import (
 )
 
 func TestProviderHosts(t *testing.T) {
-	_, err := ollama.New().Hosts(nil, nil)
+	_, err := ollama.New().Hosts(nil)
 	require.Error(t, err)
 
 	for baseURL, want := range map[string][]credentials.HostRule{
@@ -19,7 +19,7 @@ func TestProviderHosts(t *testing.T) {
 		"http://localhost:11434": {"localhost"},
 		"http://[::1]:11434":     {"::1", "[::1]"},
 	} {
-		got, err := ollama.New().Hosts(credentials.Params{"baseUrl": baseURL}, nil)
+		got, err := ollama.New().Hosts(credentials.Params{"baseUrl": baseURL})
 		require.NoError(t, err, baseURL)
 		require.Equal(t, want, got, baseURL)
 	}
@@ -32,7 +32,7 @@ func TestProviderHostsMatchRequestHosts(t *testing.T) {
 		"http://[::1]:11434":     {"[::1]:11434", "[::1]"},
 		"https://API.example.io": {"api.example.io", "api.example.io:443"},
 	} {
-		rs, err := ollama.New().Hosts(credentials.Params{"baseUrl": baseURL}, nil)
+		rs, err := ollama.New().Hosts(credentials.Params{"baseUrl": baseURL})
 		require.NoError(t, err)
 		for _, h := range reqHosts {
 			require.True(t, anyMatch(rs, h), "%s vs %s", baseURL, h)
@@ -52,7 +52,7 @@ func anyMatch(rs []credentials.HostRule, host string) bool {
 
 func TestProviderAuthorize(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "https://x.example.com", http.NoBody)
-	err := ollama.New().Authorize(
+	err := ollama.New().Authorizer.Authorize(
 		r,
 		credentials.Source{Credential: credentials.Credential{Data: []byte("sk-1")}},
 	)
@@ -62,17 +62,15 @@ func TestProviderAuthorize(t *testing.T) {
 
 func TestProviderAuthorizeWithoutKeySetsNothing(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "http://10.0.0.5", http.NoBody)
-	require.NoError(t, ollama.New().Authorize(r, credentials.Source{}))
+	require.NoError(t, ollama.New().Authorizer.Authorize(r, credentials.Source{}))
 	require.Empty(t, r.Header)
 }
 
 func TestProviderAuthorizeConfigOverride(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "http://10.0.0.5", http.NoBody)
-	err := ollama.New().Authorize(r, credentials.Source{
+	err := ollama.New().Authorizer.Authorize(r, credentials.Source{
 		Credential: credentials.Credential{Data: []byte("sk-1")},
-		Integration: credentials.IntegrationConfig{
-			Config: credentials.Params{"header": "X-Custom", "format": "Token %s"},
-		},
+		Params:     credentials.Params{"header": "X-Custom", "format": "Token %s"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Token sk-1", r.Header.Get("X-Custom"))
@@ -80,35 +78,36 @@ func TestProviderAuthorizeConfigOverride(t *testing.T) {
 }
 
 func TestProviderSubmit(t *testing.T) {
-	fc, ok := ollama.New().(credentials.FormConnector)
-	require.True(t, ok)
+	fc := ollama.New().Form
+	require.NotNil(t, fc)
 	ctx := context.Background()
 
 	cred, params, err := fc.Submit(
 		ctx,
 		map[string]string{"baseUrl": "http://localhost:11434"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.NoError(t, err)
 	require.Empty(t, cred.Data)
 	require.Equal(t, credentials.Params{"baseUrl": "http://localhost:11434"}, params)
 
-	_, _, err = fc.Submit(ctx, map[string]string{"apiKey": "k"}, credentials.IntegrationConfig{})
+	_, _, err = fc.Submit(ctx, map[string]string{"apiKey": "k"}, credentials.Client{})
 	require.Error(t, err)
 
 	_, _, err = fc.Submit(
 		ctx,
 		map[string]string{"baseUrl": "nope"},
-		credentials.IntegrationConfig{},
+		credentials.Client{},
 	)
 	require.Error(t, err)
 }
 
 func TestProviderIDAndFields(t *testing.T) {
 	p := ollama.New()
-	require.Equal(t, credentials.ProviderID("ollama"), p.ID())
-	fc, ok := p.(credentials.FormConnector)
-	require.True(t, ok)
+	require.Equal(t, credentials.ProviderID("ollama"), p.ID)
+	require.True(t, p.Private)
+	fc := p.Form
+	require.NotNil(t, fc)
 	fields := map[string]credentials.Field{}
 	for _, f := range fc.Fields() {
 		fields[f.Name] = f

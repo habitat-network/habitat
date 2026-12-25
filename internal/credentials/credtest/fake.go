@@ -12,7 +12,8 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 )
 
-// FakeProvider implements Provider and every optional interface.
+// FakeProvider implements every provider capability. Provider returns it as a
+// credentials.Provider.
 type FakeProvider struct {
 	PID credentials.ProviderID
 	// Host is the single host Hosts allows.
@@ -28,6 +29,8 @@ type FakeProvider struct {
 	AuthorizeFunc func(*http.Request, credentials.Source) error
 	// TLSConfigFunc scripts TLSConfig; nil returns no config.
 	TLSConfigFunc func(credentials.Source) (*tls.Config, error)
+	// BeginFunc, if set, sees each Begin's input.
+	BeginFunc func(credentials.BeginInput)
 }
 
 func NewFake(id credentials.ProviderID, host string) *FakeProvider {
@@ -41,14 +44,28 @@ type errNotExportable struct{}
 
 func (errNotExportable) Error() string { return "credtest: token export disabled" }
 
-// ID returns PID.
-func (f *FakeProvider) ID() credentials.ProviderID { return f.PID }
+// Provider returns PID with every capability field set to f. It signs in
+// through the app "fake".
+func (f *FakeProvider) Provider() credentials.Provider {
+	return credentials.Provider{
+		ID:           f.PID,
+		Name:         "Fake",
+		App:          "fake",
+		Hosts:        f.Hosts,
+		Authorizer:   f,
+		Redirect:     f,
+		Form:         f,
+		Refresher:    f,
+		Exporter:     f,
+		Verifier:     f,
+		TLS:          f,
+		AfterConnect: f,
+		Disconnecter: f,
+	}
+}
 
 // Hosts returns the single rule Host.
-func (f *FakeProvider) Hosts(
-	credentials.Params,
-	credentials.Params,
-) ([]credentials.HostRule, error) {
+func (f *FakeProvider) Hosts(credentials.Params) ([]credentials.HostRule, error) {
 	return []credentials.HostRule{credentials.HostRule(f.Host)}, nil
 }
 
@@ -63,6 +80,9 @@ func (f *FakeProvider) Authorize(req *http.Request, src credentials.Source) erro
 
 // Begin returns "https://<Host>/authorize?state=<State>" and the state as the flow.
 func (f *FakeProvider) Begin(_ context.Context, in credentials.BeginInput) (string, []byte, error) {
+	if f.BeginFunc != nil {
+		f.BeginFunc(in)
+	}
 	u := url.URL{
 		Scheme:   "https",
 		Host:     f.Host,
@@ -89,7 +109,7 @@ func (f *FakeProvider) Fields() []credentials.Field {
 func (f *FakeProvider) Submit(
 	_ context.Context,
 	values map[string]string,
-	_ credentials.IntegrationConfig,
+	_ credentials.Client,
 ) (credentials.Credential, credentials.Params, error) {
 	return credentials.Credential{Data: []byte(values["token"])}, nil, nil
 }
@@ -149,7 +169,7 @@ func (f *FakeProvider) BeforeDelete(context.Context, *http.Client, credentials.S
 }
 
 var (
-	_ credentials.Provider          = (*FakeProvider)(nil)
+	_ credentials.Authorizer        = (*FakeProvider)(nil)
 	_ credentials.RedirectConnector = (*FakeProvider)(nil)
 	_ credentials.FormConnector     = (*FakeProvider)(nil)
 	_ credentials.TLSConfigurer     = (*FakeProvider)(nil)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -90,4 +91,59 @@ func TestResolverResolveAtprotoKey(t *testing.T) {
 		)
 		require.ErrorIs(t, err, ErrKeyNotFound)
 	})
+}
+
+func TestResolverFetchMetadataClientID(t *testing.T) {
+	// The documents are served at /doc, and name claimed as their client_id.
+	// /moved redirects there.
+	var claimed string
+	var served int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/doc", func(w http.ResponseWriter, r *http.Request) {
+		served++
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(oauth.ClientMetadata{ClientID: claimed}))
+	})
+	mux.Handle("/moved", http.RedirectHandler("/doc", http.StatusFound))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name, asked, claimed string
+		wantErr              string
+	}{
+		{name: "matching", asked: "/doc", claimed: "/doc"},
+		{
+			name: "another client", asked: "/doc", claimed: "https://other.example/doc",
+			wantErr: "client_id",
+		},
+		{name: "missing", asked: "/doc", wantErr: "client_id"},
+		{name: "not the same string", asked: "/doc", claimed: "/doc/", wantErr: "client_id"},
+		{
+			name: "redirected, names URL asked for", asked: "/moved", claimed: "/moved",
+			wantErr: "status 302",
+		},
+		{
+			name: "redirected, names URL reached", asked: "/moved", claimed: "/doc",
+			wantErr: "status 302",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimed, served = tc.claimed, 0
+			if strings.HasPrefix(claimed, "/") {
+				claimed = server.URL + claimed
+			}
+			metadata, err := NewResolver().FetchMetadata(t.Context(), server.URL+tc.asked)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, metadata)
+				if tc.asked == "/moved" {
+					require.Zero(t, served, "the redirect target was requested")
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, server.URL+tc.asked, metadata.ClientID)
+		})
+	}
 }

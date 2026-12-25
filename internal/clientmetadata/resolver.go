@@ -41,7 +41,10 @@ func NewResolver(opts ...utils.Opt[Resolver]) *Resolver {
 }
 
 // FetchMetadata fetches and decodes the client metadata document published
-// at clientID (the client's client_id URL). Localhost development client_ids
+// at clientID (the client's client_id URL). As the spec requires, the response
+// must be a 200 from that URL itself: redirects are not followed. The
+// document's client_id must be exactly clientID, since it is the identity the
+// rest of pear knows the client by. Localhost development client_ids
 // are the exception: nothing is fetched, the metadata is derived from the
 // client_id itself. See
 // https://atproto.com/specs/oauth#localhost-client-development.
@@ -61,8 +64,13 @@ func (r *Resolver) FetchMetadata(
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request: %w", err)
 	}
+	// The copy keeps the transport and timeout of the resolver's client.
+	httpClient := *r.httpClient
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	// TODO: consider caching
-	resp, err := r.httpClient.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch client metadata: %w", err)
 	}
@@ -75,6 +83,12 @@ func (r *Resolver) FetchMetadata(
 	var metadata oauth.ClientMetadata
 	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
 		return nil, fmt.Errorf("failed to decode client metadata: %w", err)
+	}
+	if metadata.ClientID != clientID {
+		return nil, fmt.Errorf(
+			"client metadata client_id %q does not match its URL %q",
+			metadata.ClientID, clientID,
+		)
 	}
 	return &metadata, nil
 }

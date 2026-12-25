@@ -71,7 +71,7 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 	pds.RedirectURI = httpServer.URL + "/oauth-callback"
 
 	browser := newTestBrowser(t, httpServer)
-	client := *browser.client
+	client := *httpServer.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -121,13 +121,11 @@ func mcpAuthorizeQuery(origin, clientID string) url.Values {
 
 func (ts *mcpTestServer) startAuthorize(t *testing.T, clientID string) {
 	t.Helper()
-	resp, err := ts.client.Get(
-		ts.http.URL + MCPAuthorizePath + "?" + mcpAuthorizeQuery(mcpTestOrigin, clientID).Encode(),
+	res := ts.browser.step(
+		MCPAuthorizePath + "?" + mcpAuthorizeQuery(mcpTestOrigin, clientID).Encode(),
 	)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-	loc, err := resp.Location()
+	require.Equal(t, http.StatusSeeOther, res.status)
+	loc, err := url.Parse(res.header.Get("Location"))
 	require.NoError(t, err)
 	require.Equal(t, MCPAuthorizePagePath, loc.Path)
 	ts.request = requestOf(t, loc)
@@ -159,17 +157,11 @@ func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
 	ts.startAuthorize(t, clientID)
 	submitted := ts.submitHandle(t, mcpTestDID)
 	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
-	resp, err := ts.client.Get(submitted.header.Get("X-Inertia-Location"))
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-	loc, err := resp.Location()
-	require.NoError(t, err)
-	resp, err = ts.client.Get(loc.String())
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
-	loc, err = resp.Location()
+	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))
+	require.Equal(t, http.StatusSeeOther, toPDS.status)
+	toCallback := ts.browser.step(toPDS.header.Get("Location"))
+	require.Equal(t, http.StatusSeeOther, toCallback.status)
+	loc, err := url.Parse(toCallback.header.Get("Location"))
 	require.NoError(t, err)
 	return loc
 }
@@ -326,9 +318,26 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 		back, err := url.Parse(submitted.header.Get("Location"))
 		require.NoError(t, err)
 		require.Equal(t, MCPAuthorizePagePath, back.Path)
-		page := ts.browser.visit(back.String())
-		require.Equal(t, map[string]string{"handle": message}, page.errors(t))
+		ts.browser.visit(back.String()).
+			AssertInertia("login/mcp").
+			AssertProp("errors", map[string]string{"handle": message})
 	}
+}
+
+// The session remembers the last prompt loaded, which is the other tab's, and
+// this submit has no Referer to say otherwise.
+func TestMCPOAuthHandlePromptErrorStaysInItsTab(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+	ts.startAuthorize(t, clientID)
+	first := ts.request
+	ts.startAuthorize(t, clientID)
+	require.NotEqual(t, first, ts.request)
+
+	ts.request = first
+	submitted := ts.submitHandle(t, "")
+
+	require.Equal(t, pagePath(MCPAuthorizePagePath, first), submitted.header.Get("Location"))
 }
 
 func TestMCPOAuthRegisterValidation(t *testing.T) {

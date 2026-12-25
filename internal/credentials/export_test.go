@@ -14,7 +14,7 @@ func (s *Store) LoadSource(
 ) (Provider, Source, error) {
 	row, err := s.getRow(ctx, org, id)
 	if err != nil {
-		return nil, Source{}, err
+		return Provider{}, Source{}, err
 	}
 	return s.loadSource(ctx, row)
 }
@@ -24,12 +24,12 @@ func (s *Store) InsertConnection(
 	ctx context.Context,
 	org, member syntax.DID,
 	provider ProviderID,
-	integration IntegrationID,
+	client ClientID,
 	name string,
 	params Params,
 	c Credential,
 ) (ConnectionID, error) {
-	return s.insertConnection(ctx, org, member, provider, integration, name, params, c)
+	return s.insertConnection(ctx, org, member, provider, client, name, params, c)
 }
 
 // Authorize exposes authorize, returning the connection's ID.
@@ -50,7 +50,7 @@ func (s *Store) Fresh(
 ) (Provider, Source, error) {
 	row, err := s.getRow(ctx, org, id)
 	if err != nil {
-		return nil, Source{}, err
+		return Provider{}, Source{}, err
 	}
 	return s.fresh(ctx, row, force)
 }

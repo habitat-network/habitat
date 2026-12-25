@@ -66,11 +66,13 @@ func (s *Store) LoadAccess(ctx context.Context, group, actor syntax.DID) (Access
 
 func (s *Store) loadRoles(ctx context.Context, group syntax.DID, ids []string) (Access, error) {
 	access := Access{Member: true, group: group, assignable: make(map[string]bool)}
-	uris := make([]habitat_syntax.SpaceRecordURI, 0, len(ids))
+	var uris []habitat_syntax.SpaceRecordURI
 	for _, id := range ids {
-		uris = append(uris, habitat_syntax.ConstructSpaceRecordURI(
-			MembersSpace(group), group, RoleCollection, syntax.RecordKey(id),
-		))
+		for _, collection := range []syntax.NSID{RoleCollection, CredentialRolePolicyCollection} {
+			uris = append(uris, habitat_syntax.ConstructSpaceRecordURI(
+				MembersSpace(group), group, collection, syntax.RecordKey(id),
+			))
+		}
 	}
 	if len(uris) == 0 {
 		return access, nil
@@ -79,14 +81,26 @@ func (s *Store) loadRoles(ctx context.Context, group syntax.DID, ids []string) (
 	if err != nil {
 		return Access{}, fmt.Errorf("get roles: %w", err)
 	}
+	policies := make(map[string][]scope.Scope)
 	for _, record := range records {
+		if record.Collection == CredentialRolePolicyCollection {
+			policies[record.Rkey.String()] = credentialPolicyScopes(group, &record)
+		}
+	}
+	for _, record := range records {
+		if record.Collection != RoleCollection {
+			continue
+		}
 		role, err := readRole(&record)
 		if err != nil {
 			return Access{}, err
 		}
 		access.Roles = append(access.Roles, record.Rkey.String())
 		access.Permissions = access.Permissions.With(
-			groupPermissions(group, role.Permissions).Scopes()...)
+			withoutCredentials(groupPermissions(group, role.Permissions).Scopes())...)
+		// A policy counts only beside its role: one left behind by a deleted
+		// role is never fetched into this loop.
+		access.Permissions = access.Permissions.With(policies[record.Rkey.String()]...)
 		for _, assignable := range role.CanAssign {
 			if assignable == wildcard || ValidRoleID(assignable) {
 				access.assignable[assignable] = true

@@ -12,5 +12,6 @@ func mcpServerToAPI(s *mcpgateway.Server) habitat.NetworkHabitatMcpDefsServer {
 		Description: s.Description,
 		AuthType:    string(s.AuthType),
 		Url:         s.URL,
+		Provider:    string(s.Provider),
 	}
 }

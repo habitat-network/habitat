@@ -6,7 +6,7 @@
 // org and the connection's name, which is also the model ID clients request.
 // The provider API key is not on the row: it's an org connection of the
 // credential store (see [credentials.Store]), named by the row's CredentialID
-// and granted to the LLM gateway, and is never returned through the API.
+// and is never returned through the API.
 //
 // Providers are reached through github.com/tmc/langchaingo, so every provider
 // is called the same way (see [ModelFactory]). openai.go translates between
@@ -30,6 +30,10 @@ import (
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
+	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
+	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
+	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
 )
 
 // Provider is the API pear calls a connection's model through.
@@ -273,18 +277,27 @@ func NewStore(db *gorm.DB, creds *credentials.Store, newModel ModelFactory) (*St
 }
 
 // credentialProvider is the credential store provider holding a Provider's
-// connections' keys, which share its ID.
+// connections' keys. It is "" for an unknown Provider.
 func credentialProvider(p Provider) credentials.ProviderID {
-	return credentials.ProviderID(p)
+	switch p {
+	case ProviderOpenAI:
+		return openai.ID
+	case ProviderAnthropic:
+		return anthropic.ID
+	case ProviderGoogle:
+		return gemini.ID
+	case ProviderOllama:
+		return ollama.ID
+	}
+	return ""
 }
 
 // credentialName is the name of a connection's credential in its org.
 func credentialName(id ConnectionID) string { return "llm:" + string(id) }
 
 // connectCredential stores apiKey as an org connection for the connection
-// name of provider, at baseURL, and grants it to the LLM gateway. With
-// reconnect set it instead replaces that connection's key, which keeps its
-// grant. A connection that fails to be granted is deleted.
+// name of provider, at baseURL. With reconnect set it instead replaces that
+// connection's key.
 func (s *Store) connectCredential(
 	ctx context.Context,
 	org syntax.DID,
@@ -310,17 +323,6 @@ func (s *Store) connectCredential(
 		return "", ErrNameTaken
 	} else if err != nil {
 		return "", fmt.Errorf("store llm connection api key: %w", err)
-	}
-	if reconnect != "" {
-		return conn.ID, nil
-	}
-	err = s.creds.Grant(
-		ctx, org, conn.ID, credentials.ConsumerLLMGateway,
-		[]credentials.Action{credentials.ActionProxy}, actor,
-	)
-	if err != nil {
-		s.dropCredential(ctx, org, conn.ID, actor)
-		return "", fmt.Errorf("grant llm connection api key: %w", err)
 	}
 	return conn.ID, nil
 }
@@ -446,8 +448,8 @@ func validateAPIKey(provider Provider, apiKey string) error {
 // Update applies update to org's connection id. It returns
 // [ErrConnectionNotFound] if there's no such connection.
 //
-// A new API key for the same base URL replaces the credential's key, keeping
-// its grant. A new base URL moves the connection to another host, which the
+// A new API key for the same base URL replaces the credential's key. A new
+// base URL moves the connection to another host, which the
 // credential store refuses to do to an existing credential, so it deletes the
 // old one and creates another; if that fails midway the connection has no
 // working key until an admin sends the update again.

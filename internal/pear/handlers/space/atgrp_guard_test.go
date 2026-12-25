@@ -215,6 +215,53 @@ func TestServerAtgrpGroupSessionDeletesAreChecked(t *testing.T) {
 	require.ErrorIs(t, err, spaces.ErrRecordNotFound)
 }
 
+// A role's credential policy is a record the group writes like the role
+// itself: through a session whose authorizer may manage it.
+func TestServerAtgrpGroupSessionWritesRolePolicies(t *testing.T) {
+	g := newGroupWrites(t)
+	members := atgrp.MembersSpace(g.group)
+	putPolicy := func(permissions ...string) int {
+		t.Helper()
+		return g.post(g.ts.Handler(spacehandler.PutRecord), map[string]any{
+			"space": members.String(), "repo": g.group.String(),
+			"collection": atgrp.CredentialRolePolicyCollection, "rkey": atgrp.MemberRole,
+			"record": map[string]any{
+				"$type":       atgrp.CredentialRolePolicyCollection,
+				"permissions": permissions,
+			},
+		}).Code
+	}
+	allows := func() bool {
+		t.Helper()
+		allowed, err := g.groups.AllowsCredential(
+			t.Context(), g.group, g.plain, "openai.com", "c1", scope.CredentialProxy)
+		require.NoError(t, err)
+		return allowed
+	}
+	const proxy = "credential:openai.com?action=proxy"
+
+	// A plain member's roles let the group write nothing in the space.
+	g.asGroup(g.plain)
+	require.Equal(t, http.StatusBadRequest, putPolicy(proxy))
+	require.False(t, allows())
+
+	g.asGroup(owner)
+	require.Equal(t, http.StatusOK, putPolicy(proxy))
+	require.True(t, allows())
+	// Not a credential permission.
+	require.Equal(t, http.StatusBadRequest, putPolicy("rpc:app.example.method?aud=*"))
+	require.True(t, allows())
+
+	g.asGroup(g.plain)
+	require.Equal(t, http.StatusBadRequest,
+		g.delete(members, g.group, atgrp.CredentialRolePolicyCollection, atgrp.MemberRole))
+	require.True(t, allows())
+	g.asGroup(owner)
+	require.Equal(t, http.StatusOK,
+		g.delete(members, g.group, atgrp.CredentialRolePolicyCollection, atgrp.MemberRole))
+	require.False(t, allows())
+}
+
 // Clearing or importing the group's repo was a way around every rule its
 // records are written under: both passed on subject == repo alone.
 func TestServerGroupSessionCannotClearOrImportAroundTheWriteRules(t *testing.T) {

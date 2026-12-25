@@ -8,7 +8,7 @@ const group = "did:plc:group";
 const ADMIN = [
   "space:*?collection=*&manage=create&manage=update&manage=delete",
   "include:org.atgrp.authManageMembers",
-  "rpc?aud=%2A&lxm=network.habitat.llm.addConnection&lxm=network.habitat.llm.updateConnection&lxm=network.habitat.llm.removeConnection&lxm=network.habitat.search.listCollections&lxm=network.habitat.search.addCollection&lxm=network.habitat.search.removeCollection&lxm=network.habitat.mcp.addServer&lxm=network.habitat.mcp.updateServer&lxm=network.habitat.mcp.removeServer",
+  "rpc?aud=%2A&lxm=network.habitat.credential.listClients&lxm=network.habitat.credential.deleteClient&lxm=network.habitat.llm.addConnection&lxm=network.habitat.llm.updateConnection&lxm=network.habitat.llm.removeConnection&lxm=network.habitat.search.listCollections&lxm=network.habitat.search.addCollection&lxm=network.habitat.search.removeCollection&lxm=network.habitat.mcp.addServer&lxm=network.habitat.mcp.updateServer&lxm=network.habitat.mcp.removeServer",
 ];
 
 describe("describePermission", () => {
@@ -26,8 +26,16 @@ describe("describePermission", () => {
     expect(ADMIN.map((s) => describePermission(s).title)).toEqual([
       "All group spaces",
       "Group members",
-      "MCP servers, AI and search settings",
+      "MCP servers, AI and search settings, Connector clients",
     ]);
+  });
+
+  it("reads an admin role written before connector clients", () => {
+    expect(
+      describePermission(
+        "rpc?aud=%2A&lxm=network.habitat.llm.addConnection&lxm=network.habitat.llm.updateConnection&lxm=network.habitat.llm.removeConnection&lxm=network.habitat.search.listCollections&lxm=network.habitat.search.addCollection&lxm=network.habitat.search.removeCollection&lxm=network.habitat.mcp.addServer&lxm=network.habitat.mcp.updateServer&lxm=network.habitat.mcp.removeServer",
+      ).title,
+    ).toBe("MCP servers, AI and search settings");
   });
 
   it("describes other space and rpc scopes", () => {

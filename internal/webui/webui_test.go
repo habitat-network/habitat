@@ -1,21 +1,19 @@
 package webui
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/inertia"
 	"go.laravel.com/routing"
 	"go.laravel.com/vite"
 	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 )
@@ -58,7 +56,7 @@ func builtPublicDir(t *testing.T) string {
 func newTestUI(t *testing.T, opts Options) *UI {
 	t.Helper()
 	if opts.Sessions == nil {
-		opts.Sessions = KeyvalSessions(keyval_testutil.New(t), 30*time.Minute)
+		opts.Sessions = KeyvalSessions(keyval_testutil.New(t))
 	}
 	if opts.Routes == nil {
 		opts.Routes = testRoutes
@@ -73,115 +71,41 @@ func newBuiltUI(t *testing.T) *UI {
 	return newTestUI(t, Options{PublicDir: builtPublicDir(t)})
 }
 
-func serve(h http.Handler, r *http.Request) *http.Response {
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, r)
-	return rec.Result()
-}
-
-func body(t *testing.T, res *http.Response) string {
-	t.Helper()
-	b, err := io.ReadAll(res.Body)
-	require.NoError(t, err)
-	return string(b)
-}
-
-// page is the part of an Inertia page object these tests read.
-type page struct {
-	Component string `json:"component"`
-	Version   string `json:"version"`
-	Props     struct {
-		X     int `json:"x"`
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	} `json:"props"`
-}
-
-// pageJSON extracts and decodes the Inertia page object from a full HTML
-// response.
-func pageJSON(t *testing.T, html string) page {
-	t.Helper()
-	const open = `<script data-page="app" type="application/json">`
-	start := strings.Index(html, open)
-	require.GreaterOrEqual(t, start, 0, "no page JSON in %q", html)
-	rest := html[start+len(open):]
-	end := strings.Index(rest, "</script>")
-	require.GreaterOrEqual(t, end, 0)
-	var p page
-	require.NoError(t, json.Unmarshal([]byte(rest[:end]), &p))
-	return p
-}
-
-func cookieNamed(res *http.Response, name string) *http.Cookie {
-	for _, c := range res.Cookies() {
-		if c.Name == name {
-			return c
-		}
-	}
-	return nil
-}
+const base = "https://pear.test"
 
 func TestKernelRendersRootViewWithPageJSON(t *testing.T) {
-	u := newBuiltUI(t)
-
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Contains(t, res.Header.Get("Content-Type"), "text/html")
-	html := body(t, res)
-	require.Contains(t, html, `<script data-page="app" type="application/json">`)
-	require.Contains(t, html, `"component":"login/test"`)
+	webtest.New(t, newBuiltUI(t)).Get(base+"/ui/login/test").
+		AssertOK().
+		AssertHeaderContains("Content-Type", "text/html").
+		AssertSee(`<script data-page="app" type="application/json">`).
+		AssertInertia("login/test").
+		AssertProp("x", 1)
 }
 
 func TestKernelInertiaVisitReturnsJSON(t *testing.T) {
-	u := newBuiltUI(t)
-	first := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
-	)
-	defer func() { _ = first.Body.Close() }()
-	version := pageJSON(t, body(t, first)).Version
-
-	req := httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody)
-	req.Header.Set("X-Inertia", "true")
-	req.Header.Set("X-Inertia-Version", version)
-	res := serve(u, req)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Contains(t, res.Header.Get("Content-Type"), "application/json")
-	var p page
-	require.NoError(t, json.Unmarshal([]byte(body(t, res)), &p))
-	require.Equal(t, 1, p.Props.X)
+	webtest.New(t, newBuiltUI(t)).Get(base+"/ui/login/test").
+		Reload().
+		AssertOK().
+		AssertHeaderContains("Content-Type", "application/json").
+		AssertHeader("X-Inertia", "true").
+		AssertInertia("login/test").
+		AssertProp("x", 1)
 }
 
 func TestKernelVersionMismatchForcesReload(t *testing.T) {
-	u := newBuiltUI(t)
-
-	req := httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody)
-	req.Header.Set("X-Inertia", "true")
-	req.Header.Set("X-Inertia-Version", "stale")
-	res := serve(u, req)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusConflict, res.StatusCode)
-	require.NotEmpty(t, res.Header.Get("X-Inertia-Location"))
+	webtest.New(t, newBuiltUI(t)).
+		WithHeader("X-Inertia", "true").
+		WithHeader("X-Inertia-Version", "stale").
+		Get(base + "/ui/login/test").
+		AssertConflict().
+		AssertHeaderPresent("X-Inertia-Location")
 }
 
 func TestKernelSessionCookieIsServerSide(t *testing.T) {
-	u := newBuiltUI(t)
+	client := webtest.New(t, newBuiltUI(t))
 
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
-	sess := cookieNamed(res, "pear_session")
+	res := client.Get(base + "/ui/login/test").AssertOK()
+	sess := res.Cookie(SessionCookie)
 	require.NotNil(t, sess)
 	require.Len(t, sess.Value, 40)
 	require.True(t, sess.HttpOnly)
@@ -189,64 +113,61 @@ func TestKernelSessionCookieIsServerSide(t *testing.T) {
 	require.Equal(t, http.SameSiteLaxMode, sess.SameSite)
 	require.Equal(t, 1800, sess.MaxAge)
 
-	post := httptest.NewRequest(http.MethodPost, "https://pear.test/ui/login/test", http.NoBody)
-	post.Header.Set("Sec-Fetch-Site", "same-origin")
-	post.AddCookie(&http.Cookie{Name: sess.Name, Value: sess.Value})
-	res = serve(u, post)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Equal(t, "seen", body(t, res))
+	// The client sends the cookie back, and the value stays on the server.
+	client.Post(base+"/ui/login/test", nil).AssertOK().AssertSee("seen")
 }
 
 func TestKernelRejectsCrossSitePost(t *testing.T) {
-	u := newBuiltUI(t)
+	webtest.New(t, newBuiltUI(t)).
+		WithHeader("Sec-Fetch-Site", "cross-site").
+		Post(base+"/ui/login/test", nil).
+		AssertForbidden()
+}
 
-	post := httptest.NewRequest(http.MethodPost, "https://pear.test/ui/login/test", http.NoBody)
-	post.Header.Set("Sec-Fetch-Site", "cross-site")
-	res := serve(u, post)
-	defer func() { _ = res.Body.Close() }()
+// A browser leaves the session cookie out of another site's POST. Answering
+// with a new session would replace the visitor's own, signing them out.
+func TestKernelCrossSitePostKeepsSession(t *testing.T) {
+	for _, site := range []string{"cross-site", ""} {
+		res := webtest.New(t, newBuiltUI(t)).
+			WithHeader("Sec-Fetch-Site", site).
+			Post(base+"/ui/login/test", nil).
+			AssertForbidden().
+			AssertHeader("X-Csrf-Error", "token-mismatch")
+		require.Empty(t, res.Header.Values("Set-Cookie"))
+	}
+}
 
-	require.Equal(t, http.StatusForbidden, res.StatusCode)
+// Pear's own form still submits after its session has expired.
+func TestKernelSameOriginPostWithoutSessionStartsOne(t *testing.T) {
+	res := webtest.New(t, newBuiltUI(t)).
+		WithHeader("Sec-Fetch-Site", "same-origin").
+		Post(base+"/ui/login/test", nil).
+		AssertOK()
+	require.NotNil(t, res.Cookie(SessionCookie))
 }
 
 func TestKernelGarbageSessionCookieStartsFresh(t *testing.T) {
-	u := newBuiltUI(t)
-
 	for _, c := range []*http.Cookie{
-		{Name: "pear_session", Value: "not-a-real-id"},
+		{Name: SessionCookie, Value: "not-a-real-id"},
 		// The gorilla/sessions cookie pear set before it moved to Laravel
 		// sessions may still be in browsers.
 		{Name: "auth-session", Value: "MTcwMDAwMDAwMHxEdi1CQkFFQ180SUFBUkFCRUFBQV98"},
 	} {
 		t.Run(c.Name, func(t *testing.T) {
-			req := httptest.NewRequest(
-				http.MethodGet,
-				"https://pear.test/ui/login/test",
-				http.NoBody,
-			)
-			req.AddCookie(c)
-			res := serve(u, req)
-			defer func() { _ = res.Body.Close() }()
-			require.Equal(t, http.StatusOK, res.StatusCode)
+			webtest.New(t, newBuiltUI(t)).
+				WithCookie(c.Name, c.Value).
+				Get(base + "/ui/login/test").
+				AssertOK()
 		})
 	}
 }
 
 func TestKernelAbortRendersErrorPage(t *testing.T) {
-	u := newBuiltUI(t)
-
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/fail", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusBadRequest, res.StatusCode)
-	require.Contains(t, res.Header.Get("Content-Type"), "text/html")
-	p := pageJSON(t, body(t, res))
-	require.Equal(t, "Error", p.Component)
-	require.Equal(t, "This sign-in request expired.", p.Props.Error.Message)
+	webtest.New(t, newBuiltUI(t)).Get(base+"/ui/login/fail").
+		AssertBadRequest().
+		AssertHeaderContains("Content-Type", "text/html").
+		AssertInertia("Error").
+		AssertProp("error.message", "This sign-in request expired.")
 }
 
 func TestKernelServerErrorHidesMessage(t *testing.T) {
@@ -256,16 +177,11 @@ func TestKernelServerErrorHidesMessage(t *testing.T) {
 		})
 	}})
 
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/boom", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusInternalServerError, res.StatusCode)
-	p := pageJSON(t, body(t, res))
-	require.Equal(t, "Error", p.Component)
-	require.Equal(t, "Server Error", p.Props.Error.Message)
+	webtest.New(t, u).Get(base+"/ui/login/boom").
+		AssertInternalServerError().
+		AssertInertia("Error").
+		AssertProp("error.message", "Server Error").
+		AssertDontSee("hunter2")
 }
 
 func TestUIPathsListsRoutes(t *testing.T) {
@@ -283,14 +199,8 @@ func TestUIServesBuiltAssets(t *testing.T) {
 	)
 	u := newTestUI(t, Options{PublicDir: dir})
 
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/assets/x.js", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Equal(t, "console.log(1)", body(t, res))
+	res := webtest.New(t, u).Get(base + "/ui/assets/x.js").AssertOK()
+	require.Equal(t, "console.log(1)", res.Body)
 }
 
 func TestUIDoesNotListDirectories(t *testing.T) {
@@ -304,32 +214,20 @@ func TestUIDoesNotListDirectories(t *testing.T) {
 
 	for _, path := range []string{"/ui/", "/ui/assets/", "/ui/assets"} {
 		t.Run(path, func(t *testing.T) {
-			res := serve(
-				u,
-				httptest.NewRequest(http.MethodGet, "https://pear.test"+path, http.NoBody),
-			)
-			defer func() { _ = res.Body.Close() }()
-			require.Equal(t, http.StatusNotFound, res.StatusCode)
+			webtest.New(t, u).WithoutRedirects().Get(base + path).AssertNotFound()
 		})
 	}
 }
 
 func TestRootViewWritesManifestTags(t *testing.T) {
-	u := newBuiltUI(t)
-
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Contains(t, body(t, res), `<script type="module" src="/ui/assets/main.js">`)
+	webtest.New(t, newBuiltUI(t)).Get(base + "/ui/login/test").
+		AssertSee(`<script type="module" src="/ui/assets/main.js">`)
 }
 
 func TestNewFailsWithoutManifest(t *testing.T) {
 	_, err := New(Options{
 		PublicDir: t.TempDir(),
-		Sessions:  KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Sessions:  KeyvalSessions(keyval_testutil.New(t)),
 		Routes:    testRoutes,
 	})
 
@@ -339,18 +237,21 @@ func TestNewFailsWithoutManifest(t *testing.T) {
 func TestRootViewDevModeLoadsViteClient(t *testing.T) {
 	u := newTestUI(t, Options{DevServer: "http://localhost:5173", PublicDir: t.TempDir()})
 
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/login/test", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
+	res := webtest.New(t, u).Get(base + "/ui/login/test").
+		AssertOK().
+		AssertSee("/ui/@react-refresh").
+		AssertSee("/ui/@vite/client").
+		AssertSee("/ui/src/main.tsx").
+		AssertInertia("login/test")
 
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	html := body(t, res)
-	require.Contains(t, html, "/ui/@react-refresh")
-	require.Contains(t, html, `/ui/@vite/client`)
-	require.Contains(t, html, `/ui/src/main.tsx`)
-	require.Equal(t, "dev", pageJSON(t, html).Version)
+	// A dev-mode page reloads with the "dev" version, and a visit carrying it
+	// isn't sent back as a version mismatch.
+	res.Reload().AssertOK().AssertInertia("login/test")
+	webtest.New(t, u).
+		WithHeader("X-Inertia", "true").
+		WithHeader("X-Inertia-Version", "dev").
+		Get(base + "/ui/login/test").
+		AssertOK()
 }
 
 func TestDevModeProxiesUnroutedPaths(t *testing.T) {
@@ -361,20 +262,14 @@ func TestDevModeProxiesUnroutedPaths(t *testing.T) {
 	defer upstream.Close()
 	u := newTestUI(t, Options{DevServer: upstream.URL})
 
-	res := serve(
-		u,
-		httptest.NewRequest(http.MethodGet, "https://pear.test/ui/src/main.tsx", http.NoBody),
-	)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Equal(t, "from dev server", body(t, res))
+	res := webtest.New(t, u).Get(base + "/ui/src/main.tsx").AssertOK()
+	require.Equal(t, "from dev server", res.Body)
 }
 
 func TestNewRejectsInvalidDevServer(t *testing.T) {
 	_, err := New(Options{
 		DevServer: "://not a url",
-		Sessions:  KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Sessions:  KeyvalSessions(keyval_testutil.New(t)),
 		Routes:    testRoutes,
 	})
 
@@ -398,41 +293,109 @@ func TestKernelInvalidRedirectKeepsForwardedScheme(t *testing.T) {
 			})
 		}},
 	)
-	get := httptest.NewRequest(
-		http.MethodGet,
-		"http://pear.example/ui/login/form?request=k",
-		http.NoBody,
-	)
-	get.Header.Set("X-Forwarded-Proto", "https")
-	getRes := serve(u, get)
-	defer func() { _ = getRes.Body.Close() }()
-	c := cookieNamed(getRes, "pear_session")
-	require.NotNil(t, c)
+	client := webtest.New(t, u).
+		WithHeader("X-Forwarded-Proto", "https").
+		WithoutRedirects()
+	client.Get("http://pear.example/ui/login/form?request=k").
+		AssertOK().
+		AssertCookiePresent(SessionCookie)
 
-	post := httptest.NewRequest(
-		http.MethodPost,
-		"http://pear.example/ui/login/form",
-		strings.NewReader(`{"handle":""}`),
-	)
-	post.Header.Set("Content-Type", "application/json")
-	post.Header.Set("X-Inertia", "true")
-	post.Header.Set("X-Requested-With", "XMLHttpRequest")
-	post.Header.Set("Accept", "text/html, application/xhtml+xml")
-	post.Header.Set("Sec-Fetch-Site", "same-origin")
-	post.Header.Set("X-Forwarded-Proto", "https")
-	post.Header.Set("Referer", "https://pear.example/ui/login/form?request=k")
-	post.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
-	res := serve(u, post)
-	defer func() { _ = res.Body.Close() }()
-
-	require.Equal(t, http.StatusFound, res.StatusCode)
+	res := client.
+		WithHeader("X-Inertia", "true").
+		WithHeader("X-Requested-With", "XMLHttpRequest").
+		WithHeader("Accept", "text/html, application/xhtml+xml").
+		From("https://pear.example/ui/login/form?request=k").
+		PostBody("http://pear.example/ui/login/form", "application/json", []byte(`{"handle":""}`)).
+		AssertFound().
+		AssertInvalidMessage("handle", "Enter your handle.")
 	loc := res.Header.Get("Location")
 	require.NotEmpty(t, loc)
 	require.False(t, strings.HasPrefix(loc, "http://"), "redirect %q left https", loc)
+}
+
+// A form sent back with an error isn't kept: it may hold secrets.
+func TestKernelDoesNotStoreRefusedInput(t *testing.T) {
+	sessions := keyval_testutil.New(t)
+	u := newTestUI(t, Options{
+		PublicDir: builtPublicDir(t),
+		Sessions:  KeyvalSessions(sessions),
+		Routes: func(rt *routing.Router) {
+			rt.Post("/ui/login/form", func(*web.Request) *web.Response {
+				return web.Invalid("key", "That key didn't work.")
+			})
+			rt.Get("/ui/login/form", func(r *web.Request) *web.Response {
+				old, _ := r.Session().Value[map[string]any]("_old_input")
+				return web.JSON(old)
+			})
+		},
+	})
+	client := webtest.New(t, u).WithHeader("Sec-Fetch-Site", "same-origin")
+	client.PostBody(
+		base+"/ui/login/form",
+		"application/json",
+		[]byte(`{"key":"s3cret","more":{"token":"s3cret"}}`),
+	).AssertInvalidMessage("key", "That key didn't work.")
+
+	res := client.Get(base + "/ui/login/form").AssertOK()
+
+	require.NotContains(t, res.Body, "s3cret")
 }
 
 func TestNewRequiresSessions(t *testing.T) {
 	_, err := New(Options{PublicDir: builtPublicDir(t), Routes: testRoutes})
 
 	require.Error(t, err)
+}
+
+// Every response the Kernel writes for a routed path must refuse framing and
+// send no referrer to other sites, including those it builds outside the
+// route's middleware. Pear's own forms need theirs: a validation error
+// redirects back to it.
+func TestEveryPageSendsSecurityHeaders(t *testing.T) {
+	u := newTestUI(t, Options{PublicDir: builtPublicDir(t), Routes: func(rt *routing.Router) {
+		testRoutes(rt)
+		rt.Get("/ui/login/redirect", func(*web.Request) *web.Response {
+			return web.Redirect("/ui/login/test").WithStatus(http.StatusSeeOther)
+		})
+	}})
+
+	for _, c := range []struct {
+		name   string
+		method string
+		path   string
+		status int
+	}{
+		{"page", http.MethodGet, "/ui/login/test", http.StatusOK},
+		{"redirect", http.MethodGet, "/ui/login/redirect", http.StatusSeeOther},
+		{"abort", http.MethodGet, "/ui/login/fail", http.StatusBadRequest},
+		{"csrf mismatch", http.MethodPost, "/ui/login/test", http.StatusForbidden},
+		{"method not allowed", http.MethodPut, "/ui/login/test", http.StatusMethodNotAllowed},
+		{"options", http.MethodOptions, "/ui/login/test", http.StatusOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(c.method, base+c.path, http.NoBody)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			res := httptest.NewRecorder()
+
+			u.ServeHTTP(res, req)
+
+			require.Equal(t, c.status, res.Code)
+			require.Equal(t, "frame-ancestors 'none'", res.Header().Get("Content-Security-Policy"))
+			require.Equal(t, "same-origin", res.Header().Get("Referrer-Policy"))
+		})
+	}
+}
+
+// Browsers accept a __Host- cookie only if it is Secure, has Path=/ and names
+// no Domain, so a sibling subdomain can't plant one.
+func TestSessionCookieIsHostPrefixed(t *testing.T) {
+	sess := webtest.New(t, newBuiltUI(t)).Get(base + "/ui/login/test").
+		AssertOK().
+		Cookie("__Host-pear_session")
+
+	require.NotNil(t, sess)
+	require.Equal(t, "/", sess.Path)
+	require.True(t, sess.Secure)
+	require.True(t, sess.HttpOnly)
+	require.Empty(t, sess.Domain)
 }

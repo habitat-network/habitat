@@ -5,20 +5,21 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
 type ProviderID string
 
 // Params is non-secret data, stored as JSON.
 type Params map[string]string
-
-// IntegrationSecret is provider-defined and opaque to the store.
-type IntegrationSecret []byte
 
 type Credential struct {
 	Data            []byte    // provider-defined, opaque to the store
@@ -51,24 +52,50 @@ func stripPort(host string) string {
 	return host
 }
 
-// Source is what every provider call receives.
+// Source is what every provider call receives. Client is the zero Client
+// for a provider with no app.
 type Source struct {
-	Credential  Credential
-	Params      Params
-	Integration IntegrationConfig
+	Credential Credential
+	Params     Params
+	Client     Client
 }
 
-type IntegrationConfig struct {
-	ClientID string
-	Scopes   []string
-	Secret   IntegrationSecret
-	Config   Params // non-secret provider settings, e.g. header name
-}
+// AppID names the OAuth app a provider signs in through.
+type AppID string
 
-type Provider interface {
-	ID() ProviderID
-	Hosts(params Params, config Params) ([]HostRule, error)
+// Authorizer adds a connection's credential to an outgoing request.
+type Authorizer interface {
 	Authorize(req *http.Request, src Source) error
+}
+
+// Provider is one product at one vendor. What it can do is the set of its
+// capability fields that are not nil.
+type Provider struct {
+	ID   ProviderID
+	Name string // for people
+	App  AppID  // the OAuth app it signs in through; "" for none
+
+	// Private providers serve pear's own gateways. Apps cannot request them
+	// and role policies naming them grant nothing.
+	Private bool
+
+	// Hosts the connection's credential may be sent to.
+	Hosts func(Params) ([]HostRule, error)
+	// MCPURL is the vendor's MCP server that accepts this provider's
+	// credential, or "". Its host must be covered by Hosts(nil).
+	MCPURL string
+
+	Authorizer Authorizer // required
+	// How an account is connected. At least one is set.
+	Redirect RedirectConnector
+	Form     FormConnector
+
+	Refresher    Refresher
+	Exporter     TokenExporter
+	Verifier     WebhookVerifier
+	TLS          TLSConfigurer
+	AfterConnect ConnectHook
+	Disconnecter Disconnecter
 }
 
 type RedirectConnector interface {
@@ -78,8 +105,9 @@ type RedirectConnector interface {
 
 type BeginInput struct {
 	State, RedirectURI string
+	Member             syntax.DID // "" for an org connection
 	Params             Params
-	Integration        IntegrationConfig
+	Client             Client
 }
 
 type CompleteInput struct {
@@ -87,8 +115,9 @@ type CompleteInput struct {
 	RedirectURI string
 	Callback    url.Values
 	Params      Params
-	Integration IntegrationConfig
-	Client      *http.Client
+	Client      Client
+	// HTTPClient makes the provider's token requests.
+	HTTPClient *http.Client
 }
 
 type Field struct {
@@ -101,7 +130,7 @@ type FormConnector interface {
 	Submit(
 		ctx context.Context,
 		values map[string]string,
-		integration IntegrationConfig,
+		client Client,
 	) (Credential, Params, error)
 }
 
@@ -146,23 +175,71 @@ type Registry struct {
 	providers map[ProviderID]Provider
 }
 
-// NewRegistry fails on an empty or duplicate provider ID.
+// NewRegistry fails on a provider that breaks a rule of Provider: an empty or
+// duplicate ID, no Authorizer, no Hosts, no connector, a Redirect connector
+// with no App on a provider that is not Private, or an MCPURL whose host
+// Hosts(nil) does not cover.
 func NewRegistry(providers ...Provider) (*Registry, error) {
 	r := &Registry{providers: make(map[ProviderID]Provider, len(providers))}
 	for _, p := range providers {
-		id := p.ID()
-		if id == "" {
-			return nil, errors.New("credentials: provider with empty ID")
+		if err := validate(p); err != nil {
+			return nil, err
 		}
-		if _, dup := r.providers[id]; dup {
-			return nil, fmt.Errorf("credentials: duplicate provider ID %q", id)
+		if _, dup := r.providers[p.ID]; dup {
+			return nil, fmt.Errorf("credentials: duplicate provider ID %q", p.ID)
 		}
-		r.providers[id] = p
+		r.providers[p.ID] = p
 	}
 	return r, nil
+}
+
+func validate(p Provider) error {
+	switch {
+	case p.ID == "":
+		return errors.New("credentials: provider with empty ID")
+	case p.Authorizer == nil:
+		return fmt.Errorf("credentials: provider %q has no Authorizer", p.ID)
+	case p.Hosts == nil:
+		return fmt.Errorf("credentials: provider %q has no Hosts", p.ID)
+	case p.Redirect == nil && p.Form == nil:
+		return fmt.Errorf("credentials: provider %q has no connector", p.ID)
+	case p.Redirect != nil && p.App == "" && !p.Private:
+		return fmt.Errorf("credentials: provider %q connects by redirect with no App", p.ID)
+	}
+	if p.MCPURL == "" {
+		return nil
+	}
+	u, err := url.Parse(p.MCPURL)
+	if err != nil || u.Hostname() == "" {
+		return fmt.Errorf("credentials: provider %q has an invalid MCPURL", p.ID)
+	}
+	rules, err := p.Hosts(nil)
+	if err != nil {
+		return fmt.Errorf("credentials: provider %q hosts: %w", p.ID, err)
+	}
+	if !slices.ContainsFunc(rules, func(r HostRule) bool { return r.Matches(u.Host) }) {
+		return fmt.Errorf("credentials: provider %q MCPURL host is not in its Hosts", p.ID)
+	}
+	return nil
 }
 
 func (r *Registry) Get(id ProviderID) (Provider, bool) {
 	p, ok := r.providers[id]
 	return p, ok
+}
+
+// All returns the providers in ID order.
+func (r *Registry) All() []Provider {
+	out := slices.Collect(maps.Values(r.providers))
+	slices.SortFunc(out, func(a, b Provider) int {
+		return strings.Compare(string(a.ID), string(b.ID))
+	})
+	return out
+}
+
+// Requestable reports whether id is a registered provider that is not
+// Private: one an app may ask for credentials of, and a role policy may name.
+func (r *Registry) Requestable(id ProviderID) bool {
+	p, ok := r.providers[id]
+	return ok && !p.Private
 }
