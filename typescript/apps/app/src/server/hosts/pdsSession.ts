@@ -197,10 +197,26 @@ const forget = Effect.fn("PdsSession.forget")(function* (s: State, use: Use) {
   });
 });
 
+// The refusals of a refresh that end a session. Pear answers invalid_request
+// when its oauth_server_secret has changed, as it then can't verify the refresh
+// token. invalid_client isn't one: pear also answers it when it couldn't read
+// the client's metadata from the app.
+const FINAL_REFUSALS = ["invalid_grant", "invalid_scope", "invalid_request"];
+
+// movedAway says whether cause is the OAuth client finding that the account's
+// identity now names another authorization server than the session's. It looks
+// that up afresh, and fails otherwise when it can't. Only the message tells this
+// from other TypeErrors, such as a failed fetch's.
+function movedAway(cause: unknown): boolean {
+  for (let e = cause; e instanceof Error; e = e.cause) {
+    if (e instanceof TypeError && e.message === "Issuer mismatch") return true;
+  }
+  return false;
+}
+
 // isOver says whether a session that failed with cause is over: there is none,
-// it can't be opened, or its refresh was refused for good. Anything else may
-// pass: no answer, a server error, and invalid_client too, which pear also
-// answers when it couldn't read the client's metadata from the app.
+// it can't be opened, its refresh was refused for good, or its account moved to
+// another server. Anything else may pass, such as no answer or a server error.
 async function isOver(use: Use, cause: unknown): Promise<boolean> {
   const { OAuthResponseError, TokenRefreshError } =
     await import("@atproto/oauth-client");
@@ -208,8 +224,10 @@ async function isOver(use: Use, cause: unknown): Promise<boolean> {
     use.unreadable === true ||
     // No session, one that can't be refreshed, or an invalid_grant.
     cause instanceof TokenRefreshError ||
+    // The client makes no other request for a token here than a refresh.
     (cause instanceof OAuthResponseError &&
-      (cause.error === "invalid_grant" || cause.error === "invalid_scope"))
+      FINAL_REFUSALS.includes(cause.error ?? "")) ||
+    movedAway(cause)
   );
 }
 

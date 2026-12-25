@@ -105,9 +105,12 @@ sessions can read them too.
   makes its calls, as `GroupHost` does for the app, so its refresh tokens are
   used from one place.
 - **A session that is over** is forgotten: pear refused to refresh it for good
-  (`invalid_grant`, `invalid_scope`), or it cannot be opened. That does not
-  disconnect the group. The connector answers 401 `SessionUnavailable` to
-  itself, which changes no readers, and its state becomes "Not set up".
+  (`invalid_grant`, `invalid_scope`, or `invalid_request`, its answer once its
+  `oauth_server_secret` has changed), the account's identity now names another
+  authorization server, or it cannot be opened. A connector's does not disconnect
+  the group; the group's own does, so that an admin can connect it again. The
+  connector answers 401 `SessionUnavailable` to itself, which changes no readers,
+  and its state becomes "Not set up".
 - **A session that cannot be restored for now** is kept: pear does not answer,
   fails (5xx), or answers `invalid_client`, as it also does when it cannot read
   the client's metadata from the app. The connector's call fails as one that got

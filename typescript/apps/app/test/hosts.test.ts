@@ -40,6 +40,8 @@ let current: string;
 let issued: number;
 // When set, pear refuses every refresh with this answer.
 let refusal: { status: number; error: string } | undefined;
+// The server the DID document names for the account.
+let pds: string;
 // The Atproto-Proxy header of each call that reached an upstream.
 let proxies: (string | null)[];
 // The Authorization header of each of those calls.
@@ -102,7 +104,7 @@ const server = setupServer(
             {
               id: "#atproto_pds",
               type: "AtprotoPersonalDataServer",
-              serviceEndpoint: PEAR,
+              serviceEndpoint: pds,
             },
           ],
         },
@@ -275,6 +277,7 @@ beforeEach(async () => {
   refreshedBy = [];
   duringRefresh = async () => {};
   outage = undefined;
+  pds = PEAR;
   const db = getDb(env);
   await db.delete(oauthSessions);
   await db.delete(connectedOrgs);
@@ -435,26 +438,6 @@ describe("UserHost", () => {
       }).pipe(Effect.provide(LiveXrpc)),
   );
 
-  it.each(["invalid_grant", "invalid_scope"])(
-    "forgets a session whose refresh is refused with %s",
-    async (error) => {
-      await storeSession(DID, { expiresIn: EXPIRING });
-      refusal = { status: 400, error };
-      const status = await userHost().status();
-      assert.strictEqual(status._tag, "Unavailable");
-      assert.deepStrictEqual(await sessionRows(), []);
-    },
-  );
-
-  it("forgets a session pear refuses mid-call, and whose scopes the client may no longer have", async () => {
-    await storeSession(DID, { expiresIn: FRESH });
-    refusal = { status: 400, error: "invalid_scope" };
-    const res = await userHost().send(get("/xrpc/x.y.expired"));
-    assert.strictEqual(res.status, 401);
-    assert.deepStrictEqual(refreshes, ["refresh-0"]);
-    assert.deepStrictEqual(await sessionRows(), []);
-  });
-
   it("forgets a session that can't be opened", async () => {
     await storeSession(DID, { expiresIn: FRESH });
     await getDb(env)
@@ -462,6 +445,72 @@ describe("UserHost", () => {
       .set({ value: new Uint8Array(40) });
     const res = await userHost().send(get("/xrpc/x.y.z"));
     assert.strictEqual(res.status, 401);
+    assert.deepStrictEqual(await sessionRows(), []);
+  });
+});
+
+// Each way for pear, or the account's DID document, to end a session for good.
+const ENDINGS: [string, () => void][] = [
+  [
+    "a refresh refused with invalid_grant",
+    () => (refusal = { status: 400, error: "invalid_grant" }),
+  ],
+  [
+    "a refresh refused with invalid_scope",
+    () => (refusal = { status: 400, error: "invalid_scope" }),
+  ],
+  // What pear answers once its oauth_server_secret has changed.
+  [
+    "a refresh refused with invalid_request",
+    () => (refusal = { status: 400, error: "invalid_request" }),
+  ],
+  // The OAuth client says so only in the message of a TypeError.
+  ["its account's move to another server", () => (pds = ELSEWHERE)],
+];
+
+describe("a session that is over", () => {
+  describe.each([undefined, "slack"] as const)(
+    "(connector: %s)",
+    (connector) => {
+      const host = () => new PdsSession(env, DID, async () => {}, connector);
+
+      it.each(ENDINGS)("is forgotten after %s", async (_, end) => {
+        await storeSession(DID, { expiresIn: EXPIRING, connector });
+        end();
+        const res = await host().send(get("/xrpc/x.y.z"));
+        assert.strictEqual(res.status, 401);
+        assert.deepStrictEqual(await sessionRows(), []);
+      });
+
+      it.each(ENDINGS)(
+        "is forgotten when its token is refused mid-call, then %s",
+        async (_, end) => {
+          await storeSession(DID, { expiresIn: FRESH, connector });
+          end();
+          const res = await host().send(get("/xrpc/x.y.expired"));
+          assert.strictEqual(res.status, 401);
+          assert.deepStrictEqual(await sessionRows(), []);
+        },
+      );
+    },
+  );
+
+  // An admin can connect only a group that isn't connected.
+  it.each(ENDINGS)("disconnects its group after %s", async (_, end) => {
+    const db = getDb(env);
+    await upsertConnectedOrg(db, {
+      orgDid: DID,
+      name: "group",
+      connectedBy: "did:web:admin.test",
+    });
+    await storeSession(DID, { expiresIn: EXPIRING });
+    end();
+    // Inside the object: an RPC rejection would also be logged as uncaught.
+    await runInDurableObject(groupHost(), async (host) => {
+      const status = await host.status().catch((e: unknown) => String(e));
+      assert.deepInclude(status, { _tag: "Unavailable" });
+    });
+    assert.isFalse(await isConnectedOrg(db, DID));
     assert.deepStrictEqual(await sessionRows(), []);
   });
 });
@@ -575,6 +624,23 @@ describe("a session that can't be restored for now", () => {
       assert.strictEqual(res.status, 200);
     },
   );
+
+  // The same kind of error as an account that moved, but for its message.
+  it("is kept after a refresh whose fetch throws a TypeError", async () => {
+    await storeSession(DID, { expiresIn: EXPIRING });
+    const rows = await sessionRows();
+    outage = { at: "token" };
+    let error: unknown = await hostOf()
+      .send(get("/xrpc/x.y.z"))
+      .then(
+        () => assert.fail("it answered"),
+        (e: unknown) => e,
+      );
+    const causes: unknown[] = [];
+    for (; error instanceof Error; error = error.cause) causes.push(error);
+    assert.isTrue(causes.some((e) => e instanceof TypeError));
+    assert.deepStrictEqual(await sessionRows(), rows);
+  });
 
   it("is not the one used next, when another was stored meanwhile", async () => {
     await storeSession(DID, { expiresIn: EXPIRING });
