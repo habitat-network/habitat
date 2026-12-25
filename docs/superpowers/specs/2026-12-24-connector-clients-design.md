@@ -26,12 +26,12 @@ new checks in pear, moving existing groups over (no connector is live).
 
 On the Connectors page each connector is one entry with its state and a button:
 
-| State         | Meaning                                                      | Button          |
-| ------------- | ------------------------------------------------------------ | --------------- |
-| Not set up    | It has no session for the group that covers it               | Set up          |
-| No connection | It has a session, but no connection to its source it can use | Set up          |
-| Not started   | It has all it needs, but starting it failed                  | Set up          |
-| Running       | It syncs                                                     | Authorize again |
+| State         | Meaning                                                                  | Button          |
+| ------------- | ------------------------------------------------------------------------ | --------------- |
+| Not set up    | It has no session for the group that covers it                           | Set up          |
+| No connection | It has a session, but no connection to its source is chosen              | Set up          |
+| Not started   | It has its session, and its connection if it needs one, but does not run | Set up          |
+| Running       | It syncs                                                                 | Authorize again |
 
 The button goes to pear's group sign-in and consent, which names the client
 ("Habitat Salesforce connector") and lists only its permissions. The admin
@@ -50,11 +50,14 @@ Back on the page, a notice says what went wrong, if anything did:
   grants the credential without a connection.
 - **It already ran, and the new session does not cover it.** It keeps its
   previous session.
-- **It could not be started.** Its session is stored, and it is "Not started"
-  unless it already ran. Setting it up again tries again.
+- **It could not be started.** Its session is stored. If it already ran, it
+  still runs. Otherwise its state depends on what failed: "No connection" when
+  the connections could not be listed, as none is chosen yet, and "Not started"
+  when it had its connection or needs none (Notion and Salesforce read with
+  members' connections). Setting it up again tries again.
 
-Otherwise "No connection" is for a connector whose session covers it but can use
-none of the source's connections any more.
+A connector is also "No connection" when it is authorized again and the new
+session covers it but can use none of the source's connections.
 
 Disconnecting the group from the app ends every connector's session. After the
 group is connected again, each connector has to be set up again.

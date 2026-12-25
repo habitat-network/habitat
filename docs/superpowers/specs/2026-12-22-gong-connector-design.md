@@ -240,8 +240,9 @@ company's users have other ids.
   back to go, status, and unlinked Gong users to link by hand, as for Slack.
   The Worker's limit on subrequests is raised to 50,000 an invocation, which
   needs a paid Cloudflare plan.
-- **Lexicons:** the space types above, listed in the permission sets beside
-  Notion's.
+- **Lexicons:** the space types above, listed in the connector's own
+  permission set (`network.habitat.connector.gong.auth`), and in the member
+  set for reading.
 - **Pear:** answers `NotAuthorized` to a group session it refuses, where it
   said the space did not exist: the connector would have made the space again.
 

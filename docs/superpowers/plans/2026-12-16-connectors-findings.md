@@ -243,11 +243,12 @@ user to a member, and that member reads the channels the source lets them
 read in the records explorer; a private channel they are not in stays
 closed, and a message posted afterwards arrives by signed webhook. Passes.
 
-38. **Ruling: first-party connectors run in the app's Worker.** The app
-    already holds the group's OAuth session (`GroupHost`), so the connector
-    reuses it rather than keeping a second one (finding 25 no longer
-    applies to first-party connectors). Cost if wrong: moving a connector
-    to its own Worker means giving it its own OAuth client and grant.
+38. **Ruling: first-party connectors run in the app's Worker.** Each is an
+    OAuth client of its own, whose metadata the app serves, and has a
+    session of its own for each group. The connector's group object uses
+    it; it is stored sealed in the app's D1, so finding 25 does not apply to
+    first-party connectors. Cost if wrong: moving a connector to its own
+    Worker means moving its client's metadata and its sessions.
 39. **Ruling: the admin links source users to members in the app.** The
     Connectors page lists the source's users through pear's proxy and
     saves links as an `identities.set` message, which applies staged
@@ -421,7 +422,7 @@ Habitat, so they are out of scope.
     domain have no record.
 71. **Slack links users by email on its own.** Every sync, and Slack's
     `team_join`, runs `identities.match`. It reads the email records through
-    the group session, matches Slack profile emails (case-insensitive,
+    the connector's session, matches Slack profile emails (case-insensitive,
     unique on both sides, no bots or deactivated users) and adds the
     matches to the mapping. A Slack user the admin already linked keeps
     that link. Unlinking a matched user by hand does not hold: the next sync
@@ -509,7 +510,7 @@ the code; 82 onward come from building it.
     builds them fresh, so only a local test bed can hit this.
 90. **Not covered end to end:** the kept-session path (an admin whose role
     policy lacks a provider). Its decision is unit-tested
-    (`test/connectorCatalog.test.ts`); an e2e case needs a role policy edit
+    (`test/connectorSetup.test.ts`); an e2e case needs a role policy edit
     in the test.
 
 ### GitHub (2026-12-17)
@@ -565,24 +566,24 @@ the code; 82 onward come from building it.
     follows, so the record could be rewritten from the other repository.
     The connector should check `repository_url` (or refuse redirects in the
     client); not done yet.
-100. **The repository crawl re-reads the org per private repository** (base
-     permission, owners). Fine for small orgs; a per-sync cache would save
-     requests on large ones.
-101. **Each connector's space types go in two permission sets.** Its own
-     session creates and writes them
-     (`network.habitat.connector.<id>.auth`: action and manage), and
-     members read them (`authMember`: read). Pear embeds these sets
-     (`lexicons/atgrp.go`) to check sessions, so a new connector needs a pear
-     release as well as the published sets. The e2e run caught both: the
-     crawl was refused creating the space, then the explorer was refused
-     reading it.
-102. **Relation writes need manage on the space,** which the connector's
-     own set already grants (manage update); the relation records'
-     own collections need no scope.
-103. **The e2e bed's network numbered a container onto caddy's fixed
-     address** once the fake GitHub was added: Docker doesn't keep fixed
-     addresses from the containers it numbers itself. The networks now
-     number from the upper half of each subnet (`ip_range`).
+100.  **The repository crawl re-reads the org per private repository** (base
+      permission, owners). Fine for small orgs; a per-sync cache would save
+      requests on large ones.
+101.  **Each connector's space types go in two permission sets.** Its own
+      session creates and writes them
+      (`network.habitat.connector.<id>.auth`: action and manage), and
+      members read them (`authMember`: read). Pear embeds these sets
+      (`lexicons/atgrp.go`) to check sessions, so a new connector needs a pear
+      release as well as the published sets. The e2e run caught both: the
+      crawl was refused creating the space, then the explorer was refused
+      reading it.
+102.  **Relation writes need manage on the space,** which the connector's
+      own set already grants (manage update); the relation records'
+      own collections need no scope.
+103.  **The e2e bed's network numbered a container onto caddy's fixed
+      address** once the fake GitHub was added: Docker doesn't keep fixed
+      addresses from the containers it numbers itself. The networks now
+      number from the upper half of each subnet (`ip_range`).
 
 ## Google Drive (2026-12-17)
 
@@ -662,8 +663,9 @@ the code; 82 onward come from building it.
      two members claim maps neither. A user's email can change (renames in
      Workspace); the stable `permissionId` would be a better key, but
      permissions only carry it alongside the email for users who have one.
-116. **Each connector's permission entries grew the group's token until
-     requests failed.** Pear's access tokens are stateless JWTs that carry
+116. **Permission entries grew a group session's token until requests
+     failed.** The app's session held every connector's entries then; each
+     connector's own session holds them now. Pear's access tokens are stateless JWTs that carry
      the granted scopes. A group session's scopes were the authorizer's
      roles intersected with the request, written out one operation per
      scope, so `include:network.habitat.authGroup` alone became 138 scopes
@@ -677,13 +679,13 @@ the code; 82 onward come from building it.
        authorizer holds all of its space and credential operations in the
        group's own spaces and pear offers every part to sessions. Only a
        scope held in part is expanded. An admin's token is now as short as
-       the request, however many connectors there are.
-     This grants nothing more: every use of a group session's token
-     (writes, space create and delete, policies, RPCs, credential use)
-     intersects it with the authorizer's live roles. One change in
-     behavior: a kept `include:` expands from the lexicons pear bundles at
-     each request, so a set that gains a space type after a deploy covers
-     it in existing sessions too, still bounded by live roles.
+       the request, however much its permission sets name.
+       This grants nothing more: every use of a group session's token
+       (writes, space create and delete, policies, RPCs, credential use)
+       intersects it with the authorizer's live roles. One change in
+       behavior: a kept `include:` expands from the lexicons pear bundles at
+       each request, so a set that gains a space type after a deploy covers
+       it in existing sessions too, still bounded by live roles.
 117. **The metadata space existed only once a member's email was
      recorded.** Drive relates a domain-shared file's space to the
      metadata space ("every member reads"), so in a group whose members

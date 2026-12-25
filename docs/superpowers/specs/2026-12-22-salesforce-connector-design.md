@@ -320,8 +320,9 @@ that failed here still reached pear.
 - **App (done):** a Salesforce section on the connectors page: connect, pick
   the org, pick objects, status. "Connect a sandbox" sets `login_host`.
   Picking another org, or removing objects, asks first, as records go.
-- **Lexicons (done):** the `records` space type, listed in the permission sets
-  beside Notion's.
+- **Lexicons (done):** the `records` space type, listed in the connector's own
+  permission set (`network.habitat.connector.salesforce.auth`), and in the
+  member set for reading.
 
 What an operator must set is in the
 [findings](../plans/2026-12-16-connectors-findings.md#before-a-deploy-of-salesforce).

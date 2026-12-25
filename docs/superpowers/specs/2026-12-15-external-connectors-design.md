@@ -212,10 +212,9 @@ credential:slack.com?action=proxy&action=verify
   result is less than the connector needs to run, the connector does not
   start: it tells the member what is missing and that someone who can grant
   it has to authorize.
-- **A narrower session never replaces a working one.** If the group already
-  has a session that covers what its running connectors need, and a new
-  authorization grants less, the connector keeps the old session and shows
-  the same message.
+- **A narrower session never replaces a working one.** If the connector
+  already has a session for the group that covers what it needs, and a new
+  authorization grants less, it keeps the old session and says so.
 - **A scope without a named connection reaches every connection of the
   provider,** including ones added later, unless the member unticks some at
   consent. That is the accepted default for connectors.
@@ -326,7 +325,7 @@ metadata space, `network.habitat.metadata/self`. Pear creates that space on
 first use with an atgrp policy: admins and members read it, and only the
 group writes it. The record goes when the member leaves. Existing members
 get theirs at their next sign-in. A connector reads the space through its
-group session and, on every sync, links each source account whose email
+session for the group and, on every sync, links each source account whose email
 matches exactly one member; a link the admin made by hand is never
 replaced. For now:
 
