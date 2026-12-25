@@ -16,8 +16,7 @@ import { fieldError, useFieldErrors } from "@/components/errors";
 // the return prop.
 type Props = {
   return: string;
-  // Who to prefill: the page's login_hint, else whoever last signed in
-  // through pear. Empty for no one.
+  // Who to prefill: the page's login_hint. Empty for no one.
   loginHint: string;
 };
 

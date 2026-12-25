@@ -35,12 +35,9 @@ const (
 // signInStart is when the tests' first sign-in happens.
 var signInStart = time.Date(2026, time.December, 18, 9, 0, 0, 0, time.UTC)
 
-// What package signin keeps to itself but a browser sees, written out so that
-// a change there fails here.
-const (
-	signedInLifetime      = 12 * time.Hour
-	loginHintCookieMaxAge = 30 * 24 * time.Hour
-)
+// signedInLifetime is what package signin keeps to itself but a browser sees,
+// written out so that a change there fails here.
+const signedInLifetime = 12 * time.Hour
 
 // chooserAccount is one person in the account chooser's props.
 type chooserAccount struct {
@@ -158,7 +155,6 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 		fakeGroups{member: didA},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 	o.now = func() time.Time { return f.now }
@@ -359,16 +355,6 @@ func (f *sessionFixture) finishSignIn(
 	return b.step(toCallback.header.Get("Location"))
 }
 
-// hintCookie returns the login-hint cookie res set, or nil.
-func hintCookie(res landing) *http.Cookie {
-	for _, c := range res.cookies {
-		if c.Name == signin.LoginHintCookieName {
-			return c
-		}
-	}
-	return nil
-}
-
 func TestSessionSignInRoundTrip(t *testing.T) {
 	f := newSessionFixture(t)
 	b := newTestBrowser(t, f.srv)
@@ -383,7 +369,6 @@ func TestSessionSignInRoundTrip(t *testing.T) {
 	loc := redirectOf(t, callback)
 	require.Equal(t, probePath, loc.Path)
 	require.Equal(t, url.Values{"x": {"1"}, "login_hint": {didA.String()}}, loc.Query())
-	require.NotNil(t, hintCookie(callback))
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 }
 

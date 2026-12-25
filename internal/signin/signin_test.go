@@ -61,7 +61,7 @@ func newFixture(t *testing.T) *fixture {
 	directory.Insert(identity.Identity{DID: didA, Handle: handleA})
 	directory.Insert(identity.Identity{DID: didB, Handle: handleB})
 	s, err := New(
-		[]byte("secret"), testSessionBase, "", directory, nil, noop.Meter{},
+		directory, nil, noop.Meter{},
 		func() time.Time { return f.now },
 	)
 	require.NoError(t, err)
@@ -71,7 +71,7 @@ func newFixture(t *testing.T) *fixture {
 		rt.Get(signInPath, func(r *web.Request) *web.Response {
 			did := syntax.DID(r.URL.Query().Get("did"))
 			s.SignIn(r, did)
-			return web.Text("ok").WithCookie(s.Remember(r.Context(), did))
+			return web.Text("ok")
 		})
 		rt.Get(pickPath, func(r *web.Request) *web.Response {
 			did, stop := s.Require(r)
@@ -139,11 +139,6 @@ func cookieNamed(t *testing.T, res *webtest.Response, name string) string {
 	cookie := res.Cookie(name)
 	require.NotNil(t, cookie, "no cookie %s", name)
 	return cookie.Value
-}
-
-// hintCookie returns the login-hint cookie res set, or nil.
-func hintCookie(res *webtest.Response) *http.Cookie {
-	return res.Cookie(LoginHintCookieName)
 }
 
 // redirectOf requires res to be a 303 and returns where it leads.
@@ -393,12 +388,12 @@ func TestChoosePage(t *testing.T) {
 		})
 }
 
-func TestSessionSignInPrefillsFromHintCookie(t *testing.T) {
+func TestSessionSignInPrefillsFromHint(t *testing.T) {
 	f := newFixture(t)
 	b := f.newBrowser(t)
 	f.signInAs(t, b, didA)
 
-	b.visit(PageURL("/", "")).AssertProp("loginHint", handleA.String())
+	b.visit(PageURL("/", "")).AssertProp("loginHint", "")
 	b.visit(PageURL("/", handleB.String())).AssertProp("loginHint", handleB.String())
 }
 
@@ -409,9 +404,6 @@ func (f *fixture) requireSignedOut(
 ) {
 	t.Helper()
 	require.NotEqual(t, session, cookieNamed(t, res, webui.SessionCookie))
-	hint := hintCookie(res)
-	require.NotNil(t, hint)
-	require.Negative(t, hint.MaxAge)
 	require.Empty(t, f.probe(t, b))
 	require.NotEqual(t, browser, f.browser)
 	require.ErrorIs(t, f.sessions.Get(t.Context(), session, new([]byte)), keyval.ErrNotFound)
@@ -460,26 +452,22 @@ func TestSessionSignOutOne(t *testing.T) {
 		return f, b
 	}
 
-	t.Run("hint cookie names another", func(t *testing.T) {
+	t.Run("the oldest", func(t *testing.T) {
 		f, b := signInBoth(t, didA, didB)
 		browser := f.browser
 
 		res := signOut(b, probePath, didA)
 
 		require.Equal(t, probePath, redirectOf(t, res).String())
-		require.Nil(t, hintCookie(res))
 		require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 		require.Equal(t, browser, f.browser)
 	})
 
-	t.Run("hint cookie names them", func(t *testing.T) {
+	t.Run("the newest", func(t *testing.T) {
 		f, b := signInBoth(t, didB, didA)
 
-		res := signOut(b, "/", didA)
+		signOut(b, "/", didA)
 
-		hint := hintCookie(res)
-		require.NotNil(t, hint)
-		require.Negative(t, hint.MaxAge)
 		require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 	})
 
@@ -490,7 +478,6 @@ func TestSessionSignOutOne(t *testing.T) {
 		res := signOut(b, "/", didC)
 
 		require.Equal(t, "/", redirectOf(t, res).String())
-		require.Nil(t, hintCookie(res))
 		require.Equal(t, []syntax.DID{didB, didA}, f.probe(t, b))
 		require.Equal(t, browser, f.browser)
 	})

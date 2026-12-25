@@ -66,7 +66,6 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 

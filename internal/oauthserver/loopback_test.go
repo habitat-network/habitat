@@ -45,7 +45,6 @@ func TestNormalizeLoopbackRedirect(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 

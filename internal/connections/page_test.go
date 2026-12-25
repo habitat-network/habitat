@@ -136,8 +136,7 @@ func newPageFixture(t *testing.T) *pageFixture {
 	directory.Insert(identity.Identity{DID: didA, Handle: handleA})
 	directory.Insert(identity.Identity{DID: didB, Handle: handleB})
 	people, err := signin.New(
-		[]byte("secret"), testIssuer, "", directory, nil, noop.Meter{},
-		func() time.Time { return f.now },
+		directory, nil, noop.Meter{}, func() time.Time { return f.now },
 	)
 	require.NoError(t, err)
 	f.s = New(f.store, nil, f.roles, fakeApps{testApp: {appReturn}}, &fakeConsents{},

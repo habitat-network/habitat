@@ -27,7 +27,6 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
-	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
 
@@ -59,7 +58,6 @@ func serveOAuth(
 	}
 	mux.HandleFunc("/oauth/par", o.HandlePAR)
 	mux.HandleFunc("/oauth/token", o.HandleToken)
-	mux.HandleFunc("/oauth/forget-login", o.HandleForgetLogin)
 	mux.HandleFunc("/.well-known/oauth-authorization-server", o.HandleAuthServerMetadata)
 	mux.HandleFunc("/.well-known/oauth-protected-resource", o.HandleProtectedResourceMetadata)
 	mux.HandleFunc(MCPMetadataPath, o.HandleMCPMetadata)
@@ -324,7 +322,6 @@ func newBrowserFixtureOn(
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 		opts...,
 	)
 	require.NoError(t, err)
@@ -656,48 +653,20 @@ func TestStaleAuthSessionCookieDoesNotBreakAuthorize(t *testing.T) {
 	require.NotEmpty(t, f.exchange(t, flow, f.app.callbacks[0].Get("code")).AccessToken)
 }
 
-func TestLoginHintCookieSetOnCallback(t *testing.T) {
-	pds := login_testutil.NewPassthroughProvider(t)
-	o, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{Pds: pds},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://pear.habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-		"habitat.example",
-	)
-	require.NoError(t, err)
-	srv := newOAuthTestServer(t, o, nil)
-	pds.RedirectURI = srv.URL + "/oauth-callback"
-	f := browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
-	b := newTestBrowser(t, srv)
+// Pear doesn't guess who is signing in from who signed in before.
+func TestAuthorizeWithoutHintAsksWhoIsSigningIn(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	consent := b.get(f.par(t, f.newFlow("client-state")))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	noHint := url.Values{"login_hint": {""}}
 
-	toProvider := b.step(f.par(t, f.newFlow("client-state")))
-	require.Equal(t, http.StatusSeeOther, toProvider.status)
-	toCallback := b.step(toProvider.header.Get("Location"))
-	require.Equal(t, http.StatusSeeOther, toCallback.status)
-	callback := b.step(toCallback.header.Get("Location"))
-	require.Equal(t, http.StatusSeeOther, callback.status, callback.body)
+	page := b.get(unpushedURL(t, f.newFlow("client-state"), noHint))
+	require.Equal(t, disambiguationPath, page.url.Path, page.body)
 
-	var hint *http.Cookie
-	for _, c := range callback.cookies {
-		if c.Name == signin.LoginHintCookieName {
-			hint = c
-		}
-	}
-	require.NotNil(t, hint, "the callback remembers who signed in")
-	require.Equal(t, "habitat.example", hint.Domain)
-	require.Equal(t, "/", hint.Path)
-	require.Equal(t, int(loginHintCookieMaxAge.Seconds()), hint.MaxAge)
-	require.True(t, hint.Secure)
-	require.False(t, hint.HttpOnly, "apps must be able to read it from JS")
-	require.Equal(t, http.SameSiteLaxMode, hint.SameSite)
+	page = b.get(unpushedURL(t, f.atMCPDoor(f.registerApp(t)), noHint))
+	require.Equal(t, MCPAuthorizePagePath, page.url.Path, page.body)
+	b.visit(page.url.RequestURI()).AssertProp("loginHint", "")
 }
 
 func TestBrowserRefusesOtherSitesPosts(t *testing.T) {
@@ -751,7 +720,6 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 			groups,
 			nil,
 			nil,
-			"",
 		)
 		require.NoError(t, err)
 		srv := newOAuthTestServer(t, o, nil)
@@ -814,7 +782,6 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 			creator,
 			creator,
 			nil,
-			"",
 		)
 		require.NoError(t, err)
 		srv := newOAuthTestServer(t, o, nil)
@@ -865,7 +832,6 @@ func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
 		fakeGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 	b := newTestBrowser(t, newOAuthTestServer(t, o, nil))
