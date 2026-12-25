@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ory/fosite"
-	"go.laravel.com/inertia"
-	"go.laravel.com/validation"
 	"go.laravel.com/web"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
@@ -45,12 +44,7 @@ const (
 // asksToCreate reports whether the client asked to create a group: the
 // account the session is for doesn't exist yet.
 func asksToCreate(requester fosite.AuthorizeRequester) bool {
-	for p := range strings.FieldsSeq(requester.GetRequestForm().Get("prompt")) {
-		if p == "create" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(prompts(requester), "create")
 }
 
 // createGroup takes the create-group page's form, which prompt=create sends
@@ -60,7 +54,6 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 // the group, made through the creator.
 func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
 	form, err := r.Bind[groupForm]()
 	if err != nil {
 		return web.Fail(err)
@@ -78,12 +71,13 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 		DisplayName: strings.TrimSpace(form.DisplayName),
 		Description: strings.TrimSpace(form.Description),
 	}
-	hint := o.flows.hint(ctx, requestKey, browser)
+	page := pagePath(createGroupPath, requestKey)
+	hint := o.flows.hint(ctx, requestKey, browserOf(r))
 	if !validGroupHandle(group.Handle) {
-		return web.Invalid("handle", errHandleInvalid)
+		return formError(page, "handle", errHandleInvalid)
 	}
 	if group.DisplayName == "" {
-		return web.Invalid("displayName", "The group needs a name.")
+		return formError(page, "displayName", "The group needs a name.")
 	}
 	// Check the handle now so a taken one is caught before the creator goes
 	// off to sign in. Nothing is held: the group is only made once they have
@@ -91,19 +85,19 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	available, err := o.groupCreator.GroupHandleAvailable(ctx, group.Handle)
 	switch {
 	case errors.Is(err, identity.ErrInvalidHandle):
-		return web.Invalid("handle", errHandleInvalid)
+		return formError(page, "handle", errHandleInvalid)
 	case err != nil:
 		return web.Abortf(http.StatusInternalServerError, "failed to check handle: %w", err)
 	case !available:
-		return web.Invalid("handle", errHandleTaken)
+		return formError(page, "handle", errHandleTaken)
 	}
 	// The client named who is creating the group: that's who signs in.
 	creator := hint.DID
-	if !hint.Fixed {
+	if !hint.fixed() {
 		creator, err = o.resolveLoginHint(ctx, strings.TrimSpace(form.Creator))
 		if err != nil || creator == "" {
-			return web.Invalid(
-				"creator", "We couldn't find that account. Check your handle and try again.",
+			return formError(
+				page, "creator", "We couldn't find that account. Check your handle and try again.",
 			)
 		}
 	}
@@ -112,20 +106,9 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, creator); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
 	}
-	redirectURL, state, providerStateKey, err := o.loginRouter.Authorize(ctx, creator)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
-	}
-	if err := o.flows.saveHop(ctx, state, browser, loginHop{
-		RequestKey:       requestKey,
-		Subject:          creator,
-		GroupAuthorizer:  creator,
-		ProviderStateKey: providerStateKey,
-		Create:           &group,
-	}); err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
-	}
-	return inertia.Location(redirectURL)
+	return o.startLogin(r, loginHop{
+		RequestKey: requestKey, Subject: creator, GroupAuthorizer: creator, Create: &group,
+	})
 }
 
 // signInHint is who a sign-in page prefills as the person signing in: the
@@ -135,13 +118,14 @@ type signInHint struct {
 	// Display is what the page shows: a handle where one resolves, else a
 	// DID. Empty for no one.
 	Display string `json:"v,omitempty"`
-	// DID is set when Fixed.
+	// DID is set when the client named the person, not for a hint pear only
+	// remembered from an earlier sign-in.
 	DID syntax.DID `json:"d,omitempty"`
-	// Fixed is set when the client named the person: the page doesn't let
-	// them change it, and pear signs in that account whatever the form says.
-	// A hint pear only remembered from an earlier sign-in can be changed.
-	Fixed bool `json:"f,omitempty"`
 }
+
+// fixed reports whether the client named the person: the page doesn't let
+// them change it, and pear signs in that account whatever the form says.
+func (h signInHint) fixed() bool { return h.DID != "" }
 
 // signInHintFor works out the signInHint for requester. group is the group
 // being signed into, or empty for a prompt=create request.
@@ -169,22 +153,19 @@ func (o *OAuthServer) signInHintFor(
 			// Unresolved now, but a DID still names one account.
 			did, _ := atid.AsDID()
 			if did != group {
-				return signInHint{Display: did.String(), DID: did, Fixed: true}
+				return signInHint{Display: did.String(), DID: did}
 			}
 		case err != nil:
 		case id.DID == group:
 		case id.Handle.IsInvalidHandle():
-			return signInHint{Display: id.DID.String(), DID: id.DID, Fixed: true}
+			return signInHint{Display: id.DID.String(), DID: id.DID}
 		default:
-			return signInHint{Display: id.Handle.String(), DID: id.DID, Fixed: true}
+			return signInHint{Display: id.Handle.String(), DID: id.DID}
 		}
 	}
 	if remembered, ok := o.loginHint.read(r); ok && !asksForAccount(requester) &&
 		remembered.DID != group {
-		if remembered.Handle != "" {
-			return signInHint{Display: remembered.Handle}
-		}
-		return signInHint{Display: remembered.DID.String()}
+		return signInHint{Display: remembered.display()}
 	}
 	return signInHint{}
 }
@@ -210,10 +191,8 @@ func (o *OAuthServer) completeGroupCreate(
 ) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
 	creator := hop.GroupAuthorizer
-	err := o.loginRouter.Exchange(ctx, creator, r.URL.Query(), hop.ProviderStateKey)
-	if err != nil {
-		o.metrics.callbackErr(ctx, err, "complete_login")
-		return nil, web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
+	if stop := o.completeLogin(r, hop); stop != nil {
+		return nil, stop
 	}
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  hop.Create.Handle,
@@ -224,12 +203,9 @@ func (o *OAuthServer) completeGroupCreate(
 		},
 	})
 	// sendBack returns the creator to the create-group page with what to
-	// fix. web.Invalid would go back to the previous page, which for a
-	// callback is the PDS, so the errors are flashed here instead. The
-	// creator has signed in, so they are remembered either way.
+	// fix. The creator has signed in, so they are remembered either way.
 	sendBack := func(field, message string) *web.Response {
-		r.Session().FlashErrors("", validation.Errors{{Field: field, Messages: []string{message}}})
-		return seeOther(pagePath(createGroupPath, hop.RequestKey)).
+		return formError(pagePath(createGroupPath, hop.RequestKey), field, message).
 			WithCookie(o.loginHint.set(ctx, o.directory, creator))
 	}
 	switch {

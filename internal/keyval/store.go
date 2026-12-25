@@ -118,6 +118,29 @@ func (s *store) PutIfAbsent(
 	return nil
 }
 
+func (s *store) PutIfPresent(
+	ctx context.Context,
+	key string,
+	value any,
+	ttl time.Duration,
+) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("marshal keyval value: %w", err)
+	}
+	now := time.Now()
+	res := s.db.WithContext(ctx).Model(&entry{}).
+		Where("namespace = ? AND key = ? AND expires_at > ?", s.namespace, key, now).
+		Updates(map[string]any{"value": raw, "expires_at": expiresAt(now, ttl)})
+	if res.Error != nil {
+		return fmt.Errorf("put keyval entry if present: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *store) Get(ctx context.Context, key string, dst any) error {
 	if dst == nil {
 		return errNilDst

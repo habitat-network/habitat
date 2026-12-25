@@ -6,7 +6,6 @@ import (
 
 	"github.com/ory/fosite"
 	"go.laravel.com/inertia"
-	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -36,10 +35,9 @@ const (
 // protection and Inertia (see webui.New). Every handler that reads or writes
 // flow state is here, since only a Kernel route can reach the session.
 func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
-	// RFC 6749 lets a client POST its authorization request, so the flow's
-	// entry point takes POSTs from other sites.
-	rt.Match([]string{http.MethodGet, http.MethodPost}, "/oauth/authorize", o.authorize).
-		Without(middleware.ValidateCSRFToken{})
+	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
+	// and the browser would leave the session cookie out of it.
+	rt.Get("/oauth/authorize", o.authorize)
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
 	rt.Post("/oauth/consent/credential", o.connectCredential)
@@ -56,6 +54,11 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(createGroupPath, o.createGroupPage)
 	rt.Get(MCPAuthorizePagePath, o.mcpPage)
 	rt.Get(disambiguationPath, o.disambiguatePage)
+
+	rt.Get(sessionSignInPath, o.sessionSignInPage)
+	rt.Post(sessionSignInPath, o.sessionSignIn)
+	rt.Get(sessionChoosePath, o.sessionChoosePage)
+	rt.Post(sessionSignOutPath, o.sessionSignOut)
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey
@@ -71,7 +74,7 @@ func (o *OAuthServer) pageRequest(
 	r *web.Request, requestKey string,
 ) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
-	if requestKey == "" || !o.flows.owns(ctx, requestKey, r.Session().ID()) {
+	if requestKey == "" || !o.flows.owns(ctx, requestKey, browserOf(r)) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
@@ -89,6 +92,13 @@ func (o *OAuthServer) pageRequestOf(
 	requestKey := r.URL.Query().Get("request")
 	requester, stop := o.pageRequest(r, requestKey)
 	return requestKey, requester, stop
+}
+
+// formError sends the person back to the form at page with message on field.
+// web.Invalid would go to the Referer, which a browser may strip, or else to
+// the last page loaded, which may be another tab's.
+func formError(page, field, message string) *web.Response {
+	return web.Redirect(page).WithError(field, message)
 }
 
 // The forms below are read with Bind, which takes Laravel's parsed input:
@@ -137,11 +147,8 @@ func (noDisplay) policyURI() string   { return "" }
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
 func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequestOf(r)
-	if stop != nil {
-		return stop
-	}
-	proof, stop := o.consentProof(r, requestKey, requester)
+	requestKey := r.URL.Query().Get("request")
+	requester, proof, stop := o.consentRequest(r, requestKey)
 	if stop != nil {
 		return stop
 	}
@@ -185,12 +192,12 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	profile, err := o.groups.About(ctx, groupOf(requester))
+	profile, err := o.groups.About(ctx, subjectOf(requester))
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
 	c := display(requester)
-	hint := o.flows.hint(ctx, requestKey, r.Session().ID())
+	hint := o.flows.hint(ctx, requestKey, browserOf(r))
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
@@ -198,7 +205,7 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 		"clientUri":   c.displayURI(),
 		"logoUri":     c.logoURI(),
 		"member":      hint.Display,
-		"memberFixed": hint.Fixed,
+		"memberFixed": hint.fixed(),
 	})
 }
 
@@ -213,14 +220,14 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	c := display(requester)
-	hint := o.flows.hint(r.Context(), requestKey, r.Session().ID())
+	hint := o.flows.hint(r.Context(), requestKey, browserOf(r))
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.displayName(),
 		"clientUri":    c.displayURI(),
 		"logoUri":      c.logoURI(),
 		"creator":      hint.Display,
-		"creatorFixed": hint.Fixed,
+		"creatorFixed": hint.fixed(),
 	})
 }
 
@@ -234,7 +241,7 @@ func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
 	return inertia.Render("login/mcp", inertia.Props{
 		"request":    requestKey,
 		"clientName": display(requester).displayName(),
-		"loginHint":  o.flows.hint(r.Context(), requestKey, r.Session().ID()).Display,
+		"loginHint":  o.flows.hint(r.Context(), requestKey, browserOf(r)).Display,
 	})
 }
 

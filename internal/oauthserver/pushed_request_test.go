@@ -77,9 +77,13 @@ func TestPushedRequestIgnoresURLParameters(t *testing.T) {
 	})
 	t.Run("POST", func(t *testing.T) {
 		b := newTestBrowser(t, f.srv)
-		u, err := url.Parse(authorizeURL(t, f.par(t, flow), extra))
+		pushed := f.par(t, flow)
+		u, err := url.Parse(authorizeURL(t, pushed, extra))
 		require.NoError(t, err)
-		check(t, b, b.post("/oauth/authorize", u.Query()))
+		res := b.post("/oauth/authorize", u.Query())
+		require.Equal(t, http.StatusMethodNotAllowed, res.status, res.body)
+		// The refused POST changed nothing about the pushed request.
+		check(t, b, b.get(pushed))
 	})
 }
 

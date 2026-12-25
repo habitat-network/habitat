@@ -11,6 +11,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ory/fosite"
+	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
@@ -41,6 +42,9 @@ type credentialError struct {
 	Message  string `json:"message"`
 }
 
+// msgBadForm is shown for a form of secrets that can't be read.
+const msgBadForm = "We couldn't read that form."
+
 // connectForm is the form that connects a missing credential during consent.
 type connectForm struct {
 	Request  string `json:"request"`
@@ -56,14 +60,12 @@ type connectForm struct {
 func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	form, err := r.Bind[connectForm]()
 	if err != nil {
-		return web.Fail(err)
+		// Not web.Fail: its errors are named after the form's fields, which the
+		// consent page doesn't show.
+		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	ctx := r.Context()
-	requester, stop := o.pageRequest(r, form.Request)
-	if stop != nil {
-		return stop
-	}
-	proof, stop := o.consentProof(r, form.Request, requester)
+	requester, proof, stop := o.consentRequest(r, form.Request)
 	if stop != nil {
 		return stop
 	}
@@ -157,9 +159,7 @@ func (o *OAuthServer) freeNames(
 // startCredentialRedirect sends the member to the provider to connect. The
 // store picks the client: the org's for the provider's app, else Habitat's.
 func (o *OAuthServer) startCredentialRedirect(
-	r *web.Request,
-	form connectForm,
-	in credentials.ConnectInput,
+	r *web.Request, form connectForm, in credentials.ConnectInput,
 ) *web.Response {
 	ctx := r.Context()
 	names, err := o.freeNames(ctx, in.Org, form.Provider)
@@ -185,11 +185,11 @@ func (o *OAuthServer) startCredentialRedirect(
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
 	if err := o.flows.saveCredentialState(
-		ctx, r.Session().ID(), form.Request, state, form.Provider,
+		ctx, browserOf(r), form.Request, state, form.Provider,
 	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
-	return leave(r, authURL, seeOther(authURL))
+	return inertia.Location(authURL)
 }
 
 // credentialCallback finishes a connection the member started at a provider,
@@ -198,8 +198,7 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	ctx := r.Context()
 	query := r.URL.Query()
 	state := query.Get("state")
-	browser := r.Session().ID()
-	flow, ok := o.flows.credentialState(ctx, browser, state)
+	flow, ok := o.flows.credentialState(ctx, browserOf(r), state)
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
@@ -212,7 +211,8 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	if stop != nil {
 		// The request is gone but the member did connect: keep the
 		// connection, which they will find on their next sign-in.
-		if proof, ok := o.flows.proof(ctx, requestKey, browser); ok &&
+		if proof, ok := o.flows.proof(ctx, requestKey, browserOf(r)); ok &&
+			o.isSignedIn(r, proof.person()) &&
 			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil {
 			if _, err := o.credentials.CompleteConnection(
 				ctx, proof.Authorizer, state, query,

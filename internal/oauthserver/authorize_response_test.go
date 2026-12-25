@@ -184,9 +184,7 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 				ar := newRequest(mode, redirect, true)
 				got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
 					func(*web.Request) *web.Response {
-						loc, res := authorizeRedirect(ar, resp)
-						require.Equal(t, res.Header.Get("Location"), loc)
-						return res
+						return authorizeRedirect(ar, resp)
 					})
 				defer func() { _ = got.Body.Close() }()
 				requireSameAuthorizeResponse(t, rec.Result(), got)
@@ -208,13 +206,11 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 
 						got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
 							func(r *web.Request) *web.Response {
-								loc, res := o.authorizeError(
+								return o.authorizeError(
 									r.Context(),
 									newRequest(mode, redirect, valid),
 									authErr,
 								)
-								require.Equal(t, res.Header.Get("Location"), loc)
-								return res
 							})
 						defer func() { _ = got.Body.Close() }()
 						requireSameAuthorizeResponse(t, rec.Result(), got)
@@ -227,9 +223,7 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 	t.Run("no request", func(t *testing.T) {
 		got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
 			func(r *web.Request) *web.Response {
-				loc, res := o.authorizeError(r.Context(), nil, fosite.ErrInvalidRequest)
-				require.Empty(t, loc)
-				return res
+				return o.authorizeError(r.Context(), nil, fosite.ErrInvalidRequest)
 			})
 		defer func() { _ = got.Body.Close() }()
 		require.Equal(t, http.StatusBadRequest, got.StatusCode)
@@ -242,8 +236,8 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 
 func TestLeaveUsesInertiaLocation(t *testing.T) {
 	const loc = "https://client.example/cb?code=abc"
-	handler := func(r *web.Request) *web.Response {
-		return leave(r, loc, web.Redirect(loc).WithStatus(http.StatusSeeOther))
+	handler := func(*web.Request) *web.Response {
+		return leave(loc)
 	}
 
 	t.Run("inertia visit", func(t *testing.T) {
@@ -260,16 +254,5 @@ func TestLeaveUsesInertiaLocation(t *testing.T) {
 		defer func() { _ = res.Body.Close() }()
 		require.Equal(t, http.StatusSeeOther, res.StatusCode)
 		require.Equal(t, loc, res.Header.Get("Location"))
-	})
-
-	t.Run("no location", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
-		req.Header.Set("X-Inertia", "true")
-		res := serveWeb(t, req, func(r *web.Request) *web.Response {
-			return leave(r, "", web.JSON(map[string]string{"error": "invalid_request"}).
-				WithStatus(http.StatusBadRequest))
-		})
-		defer func() { _ = res.Body.Close() }()
-		require.Equal(t, http.StatusBadRequest, res.StatusCode)
 	})
 }

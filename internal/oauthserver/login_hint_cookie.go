@@ -1,6 +1,7 @@
 package oauthserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,6 +50,9 @@ type rememberedLogin struct {
 	Handle   string `json:"handle,omitempty"`
 	IssuedAt int64  `json:"iat"`
 }
+
+// display names the login on a page: its handle, else its DID.
+func (l rememberedLogin) display() string { return cmp.Or(l.Handle, l.DID.String()) }
 
 // loginHintCookie writes, reads and clears the signed login-hint cookie.
 //
@@ -170,12 +175,13 @@ func (c *loginHintCookie) clear() *http.Cookie {
 // or re-enter their account (OIDC prompt=login or prompt=select_account), in
 // which case a remembered login must not be used to skip that step.
 func asksForAccount(requester fosite.AuthorizeRequester) bool {
-	for p := range strings.FieldsSeq(requester.GetRequestForm().Get("prompt")) {
-		if p == "login" || p == "select_account" {
-			return true
-		}
-	}
-	return false
+	asked := prompts(requester)
+	return slices.Contains(asked, "login") || slices.Contains(asked, "select_account")
+}
+
+// prompts are the values of the authorize request's OIDC prompt parameter.
+func prompts(requester fosite.AuthorizeRequester) []string {
+	return strings.Fields(requester.GetRequestForm().Get("prompt"))
 }
 
 // HandleForgetLogin clears the login-hint cookie, for "sign out" / "not you?"
