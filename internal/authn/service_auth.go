@@ -9,6 +9,8 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-jose/go-jose/v3/jwt"
+
+	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
 // NewServiceAuthMethod accepts service auth addressed to this instance,
@@ -40,13 +42,19 @@ type AtprotoServiceAuthMethod struct {
 
 var _ Verifier = (*AtprotoServiceAuthMethod)(nil)
 
+// serviceAuthToken returns the bearer token r presents, and whether there is one.
+func serviceAuthToken(r *http.Request) (string, bool) {
+	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return strings.TrimLeft(token, " "), found // RFC 7235 allows more than one
+}
+
 // CanHandle implements [Verifier].
 func (p *AtprotoServiceAuthMethod) CanHandle(r *http.Request) bool {
-	tokenStr, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	tokenStr, found := serviceAuthToken(r)
 	if !found {
 		return false
 	}
-	token, err := jwt.ParseSigned(tokenStr)
+	token, err := signedtoken.Parse(tokenStr)
 	if err != nil {
 		return false
 	}
@@ -84,7 +92,7 @@ type serviceAuthClaims struct {
 // returns. A token that fails is a rejection named for why.
 func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	ctx := r.Context()
-	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	token, found := serviceAuthToken(r)
 	if !found || token == "" {
 		return "", rejectNamed(errAuthMissing, "no service auth token", nil)
 	}
@@ -93,7 +101,7 @@ func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	if err != nil {
 		return "", rejectNamed(errBadJwtLexiconMethod, "failed to parse nsid", err)
 	}
-	jwtToken, err := jwt.ParseSigned(token)
+	jwtToken, err := signedtoken.Parse(token)
 	if err != nil {
 		return "", rejectNamed(errBadJwt, "failed to parse token", err)
 	}

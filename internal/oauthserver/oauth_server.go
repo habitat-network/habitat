@@ -12,12 +12,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/connections"
@@ -25,6 +25,7 @@ import (
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signedtoken"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui"
 	"github.com/ory/fosite"
@@ -230,6 +231,11 @@ func NewOAuthServer(
 	for _, opt := range opts {
 		opt(o)
 	}
+	config.ClientAuthenticationStrategy = o.authenticateClient
+	if config.JWKSFetcherStrategy == nil {
+		// fosite's own would take keys of any size.
+		config.JWKSFetcherStrategy = newKeyFetcher(httpx.NewClient())
+	}
 	o.connections = connections.New(
 		o.credentials, o.credentialProviders, o.groups, consents{o}, kv, issuer,
 	)
@@ -334,7 +340,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
-		requester, err = o.provider.NewAuthorizeRequest(ctx, r.Request)
+		requester, err = o.newAuthorizeRequest(ctx, r.Form)
 		if err != nil {
 			return nil, "", o.authorizeError(ctx, requester, err)
 		}
@@ -392,6 +398,18 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	return requester, requestKey, nil
 }
 
+// newAuthorizeRequest is fosite's NewAuthorizeRequest for a form whose request
+// object, if any, is fit to be parsed. fosite gets only the form, since it would
+// go on reading the body of the request it came with.
+func (o *OAuthServer) newAuthorizeRequest(
+	ctx context.Context, form url.Values,
+) (fosite.AuthorizeRequester, error) {
+	if err := checkToken(form.Get("request"), fosite.ErrInvalidRequestObject); err != nil {
+		return nil, err
+	}
+	return o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: form})
+}
+
 // HandlePAR processes RFC 9126 Pushed Authorization Requests. The client POSTs
 // the authorization request parameters (form-encoded, or JSON — see
 // parRequestBody) and receives a
@@ -410,15 +428,23 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		// ParseMultipartForm call in there skip parsing the JSON body.
 		r.Form = body.formValues()
 	}
-	if err := r.ParseForm(); err == nil {
-		o.normalizeLoopbackRedirect(ctx, r.Form)
+	if err := parseForm(r); err != nil {
+		logError(ctx, err)
+		o.provider.WritePushedAuthorizeError(ctx, w, nil, err)
+		return
 	}
+	o.normalizeLoopbackRedirect(ctx, r.Form)
 	did, err := o.signin.Resolve(ctx, r.FormValue("login_hint"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 		return
 	}
 	sess.SetSubject(did.String())
+	if err := checkToken(r.FormValue("request"), fosite.ErrInvalidRequestObject); err != nil {
+		logError(ctx, err)
+		o.provider.WritePushedAuthorizeError(ctx, w, nil, err)
+		return
+	}
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
 		logError(ctx, err)
@@ -619,8 +645,18 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		// r.Form from it plus the URL query, rather than parsing the body.
 		r.PostForm = body.formValues()
 	}
-	if err := r.ParseForm(); err == nil {
-		o.normalizeLoopbackRedirect(ctx, r.PostForm)
+	if err := parseForm(r); err != nil {
+		logError(ctx, err)
+		o.provider.WriteAccessError(ctx, w, nil, err)
+		return
+	}
+	o.normalizeLoopbackRedirect(ctx, r.PostForm)
+	if isJWTBearer(r.PostForm) {
+		if err := checkToken(r.PostForm.Get("assertion"), fosite.ErrInvalidGrant); err != nil {
+			logError(ctx, err)
+			o.provider.WriteAccessError(ctx, w, nil, err)
+			return
+		}
 	}
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {
@@ -840,7 +876,9 @@ func (o *OAuthServer) narrowedScopes(
 }
 
 // logError logs why a token or authorize request was refused, with the debug
-// text that clients aren't sent. args are further slog attributes.
+// text that clients aren't sent. fosite may answer with an error of its own around
+// the one that says why, so the innermost is logged too. args are further slog
+// attributes.
 func logError(ctx context.Context, err error, args ...any) {
 	args = append(args, "err", err)
 	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok {
@@ -849,6 +887,20 @@ func logError(ctx context.Context, err error, args ...any) {
 			"hint", rfcErr.HintField,
 			"debug", rfcErr.DebugField,
 		)
+		cause := rfcErr
+		for {
+			next, ok := errors.AsType[*fosite.RFC6749Error](cause.Cause())
+			if !ok {
+				break
+			}
+			cause = next
+		}
+		if cause.HintField != "" && cause.HintField != rfcErr.HintField {
+			args = append(args, "cause_hint", cause.HintField)
+		}
+		if cause.DebugField != "" && cause.DebugField != rfcErr.DebugField {
+			args = append(args, "cause_debug", cause.DebugField)
+		}
 	}
 	slog.ErrorContext(ctx, "oauth request error", args...)
 }
@@ -856,7 +908,7 @@ func logError(ctx context.Context, err error, args ...any) {
 var _ authn.Verifier = (*OAuthServer)(nil)
 
 func (o *OAuthServer) CanHandle(r *http.Request) bool {
-	token, err := jwt.ParseSigned(tokenFromRequest(r))
+	token, err := signedtoken.Parse(tokenFromRequest(r))
 	if err == nil && token.Headers[0].ExtraHeaders["typ"] == "oauth+JWT" {
 		return true
 	}
@@ -924,7 +976,7 @@ func tokenFromRequest(r *http.Request) string {
 	tokenStr := r.Header.Get("Authorization")
 	tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
 	tokenStr = strings.TrimPrefix(tokenStr, "DPoP ")
-	return tokenStr
+	return strings.TrimLeft(tokenStr, " ") // RFC 7235 allows more than one
 }
 
 // ValidateRaw validates the given token and returns what it carries.
@@ -932,6 +984,10 @@ func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,
 ) (*authn.CredentialInfo, bool, error) {
+	// fosite parses it with go-jose.
+	if err := signedtoken.Check(token); err != nil {
+		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
+	}
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,

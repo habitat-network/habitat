@@ -158,7 +158,7 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 			"The 'request_uri' parameter is not supported.",
 		))
 	}
-	ar, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
+	ar, err := o.newAuthorizeRequest(ctx, r.Form)
 	if err != nil {
 		return o.authorizeError(ctx, ar, err)
 	}
