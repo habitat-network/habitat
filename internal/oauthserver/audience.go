@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -32,6 +33,9 @@ func (o *OAuthServer) canonicalResource(ctx context.Context, resource string) (s
 	if did == "" {
 		id, err := o.directory.Lookup(ctx, org)
 		if err != nil {
+			// Logged because the client is only told its resource is wrong, also
+			// when the directory is down.
+			slog.WarnContext(ctx, "mcp: resolving resource's org", "handle", raw, "err", err)
 			return "", false
 		}
 		did = id.DID
@@ -40,20 +44,19 @@ func (o *OAuthServer) canonicalResource(ctx context.Context, resource string) (s
 }
 
 // grantedAudience returns the audience of client's tokens. A client registered
-// with pear is an MCP client: it gets the MCP endpoints it requested, or base,
-// which covers them all, when it named none. Any other client gets base if
-// scopes, the ones granted, hold an MCP scope, and no audience if not.
+// with pear is an MCP client, and so is one whose granted scopes hold an MCP
+// scope: it gets the MCP endpoints it requested, or base, which covers them
+// all, when it named none. Any other client gets no audience, whatever it
+// requested.
 func grantedAudience(client fosite.Client, requested, scopes []string, base string) []string {
-	if _, ok := client.(*dynamicClient); ok {
-		if len(requested) > 0 {
-			return requested
-		}
-		return []string{base}
+	_, registered := client.(*dynamicClient)
+	if !registered && !scope.HasMCP(scopes) {
+		return nil
 	}
-	if scope.HasMCP(scopes) {
-		return []string{base}
+	if len(requested) > 0 {
+		return requested
 	}
-	return nil
+	return []string{base}
 }
 
 // audienceStrategy allows any client the MCP endpoint at base and those

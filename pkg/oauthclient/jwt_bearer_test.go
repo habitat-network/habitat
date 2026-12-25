@@ -2,10 +2,13 @@ package oauthclient
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	pear_testutil "github.com/habitat-network/habitat/cmd/pear/testutil"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
@@ -14,6 +17,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/golang-jwt/jwt/v5"
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -224,4 +228,44 @@ func TestClient_SendJWTTokenRequest(t *testing.T) {
 		_, err := c.SendJWTTokenRequest(t.Context(), subject.String())
 		require.Error(t, err)
 	})
+}
+
+// A service reaches the MCP server only by naming it in the assertion it signs.
+func TestJWTBearerTokenAudience(t *testing.T) {
+	client := newJWTBearerTestClient(t)
+	srv, server := setupJWTBearerTestServer(t, client.Config.ClientID)
+	const mcpResource = jwtBearerIssuer + oauthserver.MCPResourcePath
+
+	tokenAudience := func(t *testing.T, audience ...string) []string {
+		t.Helper()
+		assertion := jwt.NewWithClaims(jwt.GetSigningMethod("ES256"), jwt.MapClaims{
+			"iss": client.Config.ClientID,
+			"sub": "did:web:service-subject.example",
+			"aud": audience,
+			"iat": time.Now().Unix(),
+			"exp": time.Now().Add(time.Minute).Unix(),
+			"jti": "assertion-id",
+		})
+		assertion.Header["kid"] = *client.Config.KeyID
+		signed, err := assertion.SignedString(client.Config.PrivateKey)
+		require.NoError(t, err)
+
+		resp, err := server.Client().PostForm(server.URL+"/oauth/token", url.Values{
+			"grant_type": {jwtBearerGrantType}, "assertion": {signed},
+		})
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		var body struct {
+			AccessToken string `json:"access_token"`
+			Error       string `json:"error_description"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		require.Equal(t, http.StatusOK, resp.StatusCode, body.Error)
+		return srv.TokenAudience(body.AccessToken)
+	}
+
+	require.Contains(t, tokenAudience(t, jwtBearerIssuer, mcpResource), mcpResource)
+	for _, audience := range tokenAudience(t, jwtBearerIssuer) {
+		require.False(t, strings.HasPrefix(audience, mcpResource), audience)
+	}
 }

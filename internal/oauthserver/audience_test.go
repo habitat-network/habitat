@@ -45,6 +45,17 @@ func TestCanonicalResource(t *testing.T) {
 	}
 }
 
+// A directory outage must not look like a client naming an unknown org.
+func TestCanonicalResourceLogsFailedLookup(t *testing.T) {
+	o := &OAuthServer{issuer: mcpTestOrigin, directory: identity.NewMockDirectory()}
+	logs := captureLogs(t)
+	_, ok := o.canonicalResource(t.Context(), mcpTestBase+"/unknown.example.com")
+	require.False(t, ok)
+	require.Contains(t, logs.String(), "level=WARN")
+	require.Contains(t, logs.String(), "handle=unknown.example.com")
+	require.Contains(t, logs.String(), identity.ErrHandleNotFound.Error())
+}
+
 func TestGrantedAudience(t *testing.T) {
 	registered := &dynamicClient{RegisteredClient: &RegisteredClient{}}
 	metadata := &client{&oauth.ClientMetadata{}}
@@ -60,7 +71,7 @@ func TestGrantedAudience(t *testing.T) {
 		"registered, naming nothing": {registered, nil, nil, base},
 		"metadata with an MCP scope": {metadata, nil, []string{"atproto", "mcp"}, base},
 		"metadata with an MCP scope, naming an org": {
-			metadata, org, []string{"atproto", "mcp"}, base,
+			metadata, org, []string{"atproto", "mcp"}, org,
 		},
 		"metadata without":                {metadata, nil, []string{"atproto"}, nil},
 		"metadata without, naming an org": {metadata, org, []string{"atproto"}, nil},
@@ -114,22 +125,48 @@ func TestTokenAudienceMCP(t *testing.T) {
 				q[k] = v
 			}
 			loc := ts.authorizeWith(t, q)
-			status, tok := ts.token(t, url.Values{
-				"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")},
-				"client_id": {clientID}, "redirect_uri": {mcpTestRedirect},
-				"code_verifier": {mcpTestVerifier},
-			})
-			require.Equal(t, http.StatusOK, status, tok)
-			require.Equal(t, []string{tt.want}, ts.TokenAudience(tok["access_token"].(string)))
-
-			status, tok = ts.token(t, url.Values{
-				"grant_type": {"refresh_token"}, "client_id": {clientID},
-				"refresh_token": {tok["refresh_token"].(string)},
-			})
-			require.Equal(t, http.StatusOK, status, tok)
-			require.Equal(t, []string{tt.want}, ts.TokenAudience(tok["access_token"].(string)))
+			ts.requireTokenAudience(t, q, loc.Query().Get("code"), tt.want)
 		})
 	}
+}
+
+// requireTokenAudience exchanges the code that answered the request q, and
+// checks the audience of the first token and of the refreshed one.
+func (ts *mcpTestServer) requireTokenAudience(
+	t *testing.T, q url.Values, code, want string,
+) {
+	t.Helper()
+	status, tok := ts.token(t, url.Values{
+		"grant_type": {"authorization_code"}, "code": {code}, "client_id": q["client_id"],
+		"redirect_uri": q["redirect_uri"], "code_verifier": {mcpTestVerifier},
+	})
+	require.Equal(t, http.StatusOK, status, tok)
+	require.Equal(t, []string{want}, ts.TokenAudience(tok["access_token"].(string)))
+
+	status, tok = ts.token(t, url.Values{
+		"grant_type": {"refresh_token"}, "client_id": q["client_id"],
+		"refresh_token": {tok["refresh_token"].(string)},
+	})
+	require.Equal(t, http.StatusOK, status, tok)
+	require.Equal(t, []string{want}, ts.TokenAudience(tok["access_token"].(string)))
+}
+
+// A client with a metadata document can use the MCP door too, and its token
+// goes no further than the org it asked for.
+func TestTokenAudienceMetadataClientAtMCPDoor(t *testing.T) {
+	ts := setupMCPTest(t)
+	app := newTestClientApp(t, "atproto mcp")
+	org := mcpTestBase + "/did:web:example.did.com"
+	q := mcpAuthorizeQuery(mcpTestOrigin, app.clientID())
+	q.Set("redirect_uri", app.redirectURI())
+	q.Set("scope", "atproto mcp")
+	q.Set("resource", org)
+
+	consent := ts.authorizeWith(t, q)
+	require.Equal(t, consentPath, consent.Path)
+	loc := approveRequest(t, ts.browser, requestOf(t, consent))
+
+	ts.requireTokenAudience(t, q, loc.Query().Get("code"), org)
 }
 
 // At the atproto door the scope decides, and naming an audience changes
@@ -141,7 +178,12 @@ func TestTokenAudienceAtproto(t *testing.T) {
 		want   []string
 	}{
 		"with an MCP scope": {[]string{"atproto", "mcp"}, nil, []string{mcpTestBase}},
-		"without":           {[]string{"atproto"}, nil, nil},
+		"with an MCP scope, naming an org": {
+			[]string{"atproto", "mcp"},
+			url.Values{"audience": {mcpTestBase + "/did:plc:org"}},
+			[]string{mcpTestBase},
+		},
+		"without": {[]string{"atproto"}, nil, nil},
 		"without, naming one": {
 			[]string{"atproto"}, url.Values{"audience": {mcpTestBase}}, nil,
 		},

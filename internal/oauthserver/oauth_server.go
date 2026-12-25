@@ -472,8 +472,8 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Only the MCP door lets a client choose its audience, with resource. Here
-	// fosite's own audience parameter is ignored: a registered client would be
-	// granted what it named, unchecked.
+	// fosite's own audience parameter is ignored: an MCP client would be granted
+	// what it named, unchecked.
 	req.SetRequestedAudience(nil)
 	resp, err := o.provider.NewPushedAuthorizeResponse(ctx, req, sess)
 	if err != nil {
