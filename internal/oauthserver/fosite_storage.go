@@ -63,14 +63,12 @@ type codeRecord struct {
 // toRequest rebuilds the request the code was issued for, from client.
 func (r *codeRecord) toRequest(client fosite.Client) *fosite.Request {
 	scopes := fosite.Arguments(strings.Fields(r.Scopes))
+	sess := newSession()
+	sess.SetSubject(r.Subject)
+	sess.Authorizer = r.Authorizer
 	return &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:    r.Subject,
-			Authorizer: r.Authorizer,
-			ClientID:   r.ClientID,
-			Scopes:     scopes,
-		},
+		Client:            client,
+		Session:           sess,
 		RequestedScope:    scopes,
 		GrantedScope:      scopes,
 		RequestedAudience: r.Audience,
@@ -82,28 +80,16 @@ func (r *codeRecord) toRequest(client fosite.Client) *fosite.Request {
 
 func codeRecordFrom(requester fosite.Requester) codeRecord {
 	form := requester.GetRequestForm()
+	sess := requester.GetSession().(*session)
 	return codeRecord{
 		ClientID:            requester.GetClient().GetID(),
-		Authorizer:          authorizerOf(requester.GetSession()),
+		Authorizer:          sess.Authorizer,
 		Scopes:              strings.Join(requester.GetGrantedScopes(), " "),
 		CodeChallenge:       form.Get("code_challenge"),
 		CodeChallengeMethod: form.Get("code_challenge_method"),
-		Subject:             requester.GetSession().GetSubject(),
+		Subject:             sess.Subject,
 		Audience:            requester.GetGrantedAudience(),
 	}
-}
-
-// authorizerSession is a session that records who authorized it.
-type authorizerSession interface {
-	GetAuthorizer() string
-}
-
-// authorizerOf returns the account that authorized sess, or "" if none did.
-func authorizerOf(sess fosite.Session) string {
-	if a, ok := sess.(authorizerSession); ok {
-		return a.GetAuthorizer()
-	}
-	return ""
 }
 
 // pkceForm reconstructs the code_challenge/code_challenge_method form values
@@ -514,7 +500,7 @@ func (s *store) CreateRefreshTokenSession(
 		ClientID:   request.GetClient().GetID(),
 		Subject:    sess.Subject,
 		Authorizer: sess.Authorizer,
-		Scopes:     strings.Join(sess.Scopes, " "),
+		Scopes:     strings.Join(request.GetGrantedScopes(), " "),
 		Audience:   request.GetGrantedAudience(),
 		ExpiresAt:  sess.GetExpiresAt(fosite.RefreshToken),
 	}
@@ -570,15 +556,13 @@ func (s *store) GetRefreshTokenSession(
 		audience = grantedAudience(doorOf(client, ATProto), nil, scopes, s.mcpResource)
 	}
 
+	sess := newSession()
+	sess.SetSubject(oauthSession.Subject)
+	sess.Authorizer = oauthSession.Authorizer
+	sess.SetExpiresAt(fosite.RefreshToken, oauthSession.ExpiresAt)
 	return &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:               oauthSession.Subject,
-			Authorizer:            oauthSession.Authorizer,
-			ClientID:              oauthSession.ClientID,
-			Scopes:                scopes,
-			RefreshTokenExpiresAt: oauthSession.ExpiresAt,
-		},
+		Client:            client,
+		Session:           sess,
 		RequestedScope:    scopes,
 		GrantedScope:      scopes,
 		RequestedAudience: audience,

@@ -140,24 +140,22 @@ func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 	client, err := store.GetClient(ctx, clientID)
 	require.NoError(t, err)
 	expiresAt := time.Now().Add(time.Hour).Truncate(time.Second)
+	sess := newSession()
+	sess.SetSubject("did:plc:one")
+	sess.SetExpiresAt(fosite.RefreshToken, expiresAt)
 	req := &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:               "did:plc:one",
-			Scopes:                []string{"a", "b"},
-			RefreshTokenExpiresAt: expiresAt,
-		},
+		Client: client, Session: sess, GrantedScope: fosite.Arguments{"a", "b"},
 	}
 
 	require.NoError(t, store.CreateRefreshTokenSession(ctx, "rt-sig", "at-sig", req))
 
 	got, err := store.GetRefreshTokenSession(ctx, "rt-sig", nil)
 	require.NoError(t, err)
-	gotSession, ok := got.GetSession().(*session)
-	require.True(t, ok)
-	require.Equal(t, "did:plc:one", gotSession.Subject)
-	require.Equal(t, []string{"a", "b"}, gotSession.Scopes)
-	require.WithinDuration(t, expiresAt, gotSession.RefreshTokenExpiresAt, time.Second)
+	require.Equal(t, "did:plc:one", got.GetSession().GetSubject())
+	require.Equal(t, fosite.Arguments{"a", "b"}, got.GetGrantedScopes())
+	require.WithinDuration(
+		t, expiresAt, got.GetSession().GetExpiresAt(fosite.RefreshToken), time.Second,
+	)
 
 	require.NoError(t, store.RotateRefreshToken(ctx, "request-id", "rt-sig"))
 	_, err = store.GetRefreshTokenSession(ctx, "rt-sig", nil)
@@ -175,13 +173,10 @@ func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 	clientID := "http://localhost/?redirect_uri=" + url.QueryEscape("http://127.0.0.1/callback")
 	client, err := store.GetClient(ctx, clientID)
 	require.NoError(t, err)
-	req := &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:               "did:plc:one",
-			RefreshTokenExpiresAt: time.Now().Add(-time.Minute),
-		},
-	}
+	sess := newSession()
+	sess.SetSubject("did:plc:one")
+	sess.SetExpiresAt(fosite.RefreshToken, time.Now().Add(-time.Minute))
+	req := &fosite.Request{Client: client, Session: sess}
 	require.NoError(t, store.CreateRefreshTokenSession(ctx, "rt-sig", "at-sig", req))
 
 	_, err = store.GetRefreshTokenSession(ctx, "rt-sig", nil)
@@ -207,12 +202,6 @@ func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
 		ClientID: "https://client", Subject: "did:plc:group",
 		Authorizer: "did:plc:member", Scopes: "atproto rpc:a",
 	}
-	rebuilt := record.toRequest(nil)
-	require.Equal(t, "did:plc:member", authorizerOf(rebuilt.GetSession()))
-
-	claims := (&session{Authorizer: "did:plc:member"}).GetJWTClaims().ToMapClaims()
-	require.Equal(t, "did:plc:member", claims[authorizerClaim])
-
-	plain := (&session{Subject: "did:plc:person"}).GetJWTClaims().ToMapClaims()
-	require.NotContains(t, plain, authorizerClaim)
+	client := &fosite.DefaultClient{ID: record.ClientID}
+	require.Equal(t, record, codeRecordFrom(record.toRequest(client)))
 }

@@ -1,57 +1,54 @@
 package oauthserver
 
-import "github.com/ory/fosite"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 
-// The locations below copy fosite's WriteAuthorizeResponse and
-// WriteAuthorizeError (v0.49.0, authorize_write.go and authorize_error.go),
-// which write to an http.ResponseWriter, so package authorize can answer the
-// browser with them its own way. They cover only the default, query and
-// fragment response modes: pear's clients list no others (see
-// GetResponseModes), so fosite rejects form_post before a response is written,
-// and pear configures no response-mode extension.
-// TestAuthorizeResponsesMatchFosite catches drift when fosite is upgraded.
+	"github.com/ory/fosite"
+)
 
-// successLocation is where the browser goes with resp, back at the client.
-func successLocation(ar fosite.AuthorizeRequester, resp fosite.AuthorizeResponder) string {
-	// fosite changes the request's own URL in place; a copy leaves it alone.
-	redir := *ar.GetRedirectURI()
-	params := resp.GetParameters()
-	if ar.GetResponseMode() == fosite.ResponseModeFragment {
-		// The endpoint URI MUST NOT include a fragment component.
-		redir.Fragment = ""
-		loc := redir.String()
-		if len(params) > 0 {
-			loc += "#" + params.Encode()
-		}
-		return loc
+// redirectLocation is where a response of fosite's sends the browser. write is
+// the fosite method that writes it. Package authorize answers the browser its
+// own way, so the rest of the response isn't used.
+func redirectLocation(write func(http.ResponseWriter)) (string, error) {
+	rec := httptest.NewRecorder()
+	write(rec)
+	location := rec.Header().Get("Location")
+	if location == "" {
+		return "", fmt.Errorf("fosite answered with status %d and no location", rec.Code)
 	}
-	q := redir.Query()
-	for k := range params {
-		q.Set(k, params.Get(k))
-	}
-	redir.RawQuery = q.Encode()
-	return redir.String()
+	return location, nil
 }
 
-// errorLocation is where the browser goes with rfc, back at the client, whose
-// redirect URI must be valid.
-func errorLocation(ar fosite.AuthorizeRequester, rfc *fosite.RFC6749Error, issuer string) string {
-	redir := *ar.GetRedirectURI()
-	// The endpoint URI MUST NOT include a fragment component.
-	redir.Fragment = ""
-	v := rfc.ToValues()
-	v.Set("state", ar.GetState())
-	v.Set("iss", issuer) // RFC 9207, which fosite leaves out
-	if ar.GetResponseMode() == fosite.ResponseModeFragment {
-		return redir.String() + "#" + v.Encode()
+// redirectRequest is a request as fosite's authorize response writers get it.
+type redirectRequest struct{ fosite.AuthorizeRequester }
+
+// GetRedirectURI returns a copy, since the writers change the URL they get.
+func (r redirectRequest) GetRedirectURI() *url.URL {
+	redirect := *r.AuthorizeRequester.GetRedirectURI()
+	return &redirect
+}
+
+// GetResponseMode is never form_post, which fosite answers with a page rather
+// than a redirect. No client may use it, but the request that is refused for
+// asking still names it.
+func (r redirectRequest) GetResponseMode() fosite.ResponseModeType {
+	if mode := r.AuthorizeRequester.GetResponseMode(); mode != fosite.ResponseModeFormPost {
+		return mode
 	}
-	// fosite keeps both the error's values and the URI's own, even for a key
-	// they share.
-	for key, values := range redir.Query() {
-		for _, value := range values {
-			v.Add(key, value)
-		}
+	return fosite.ResponseModeDefault
+}
+
+// withIssuer adds RFC 9207's iss, which fosite leaves out of errors, to the
+// location of one. It goes first, before any iss the redirect URI has.
+func withIssuer(location, issuer string, mode fosite.ResponseModeType) string {
+	separator := "?"
+	if mode == fosite.ResponseModeFragment {
+		separator = "#"
 	}
-	redir.RawQuery = v.Encode()
-	return redir.String()
+	redirect, params, _ := strings.Cut(location, separator)
+	return redirect + separator + url.Values{"iss": {issuer}}.Encode() + "&" + params
 }

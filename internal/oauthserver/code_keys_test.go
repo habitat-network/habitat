@@ -25,8 +25,10 @@ func TestStoreKeepsCodesAndRequestsApart(t *testing.T) {
 	require.NoError(t, err)
 	const key = "same-key"
 
-	code := &fosite.Request{Client: client, Session: &session{Subject: "did:plc:code"}}
-	code.Session.SetExpiresAt(fosite.AuthorizeCode, time.Now().Add(time.Minute))
+	sess := newSession()
+	sess.SetSubject("did:plc:code")
+	code := &fosite.Request{Client: client, Session: sess}
+	sess.SetExpiresAt(fosite.AuthorizeCode, time.Now().Add(time.Minute))
 	require.NoError(t, store.CreateAuthorizeCodeSession(ctx, key, code))
 	_, err = store.GetPARSession(ctx, key)
 	require.ErrorIs(t, err, fosite.ErrNotFound)
