@@ -12,8 +12,8 @@ test.skip(
 // `fake-slack`) to the group in the Habitat app:
 //
 // - the Slack app is Habitat's own, which pear keeps (harness/pear.ts);
-// - authorizing the connectors signs the app in as the group again with
-//   the connectors' credential scopes; on pear's consent page "Connect"
+// - setting Slack up signs the connector in as the group, as an OAuth client
+//   of its own that asks for Slack alone; on pear's consent page "Connect"
 //   sends the browser to Slack's install page, which redirects back to
 //   pear, and the workspace's bot token stays there;
 // - the first crawl mirrors the channels the bot is in as group spaces and
@@ -24,8 +24,7 @@ test.skip(
 // - a message or reply posted afterwards arrives as a signed Events API
 //   request.
 //
-// The group is the test's own, created by olive: authorizing replaces the
-// group's session, which the shared org's other tests rely on.
+// The group is the test's own, created by olive.
 
 const SPACE_TYPE = "network.habitat.connector.slack.channel";
 const MESSAGE = "network.habitat.connector.slack.message";
@@ -116,7 +115,7 @@ test("an admin connects Slack and its channels show up in the org", async ({
 
   await test.step("Habitat's Slack app sends every workspace's events to one URL", async () => {
     await chalk.openGroup(org.did, "connectors");
-    await expect(section.getByTestId("slack-status")).toHaveText("Not running");
+    await expect(chalk.connector("Slack")).toContainText("Not set up");
     // Where an org's own Slack app would send the workspace's events.
     await expect(section.getByTestId("slack-request-url")).toHaveText(
       `${CHALK_ORIGIN}/connectors/slack/webhook/${org.did}`,
@@ -133,26 +132,24 @@ test("an admin connects Slack and its channels show up in the org", async ({
     );
   });
 
-  await test.step("authorize the connectors and install the app at consent", async () => {
-    await chalk.authorizeConnectors(olive, async ({ page, provider }) => {
+  await test.step("set Slack up and install the app at consent", async () => {
+    await chalk.setUpConnector("Slack", olive, async ({ page, source }) => {
       // Slack's install page approves at once and redirects back to pear's
       // consent page, where the workspace is now a connection.
-      await provider("Slack")
+      await source
         .getByRole("button", { name: "Connect", exact: true })
         .click();
       await expect(
         page.getByRole("heading", { name: "Connected accounts" }),
       ).toBeVisible({ timeout: 30_000 });
       await expect(
-        provider("Slack").getByRole("button", {
+        source.getByRole("button", {
           name: "Connect",
           exact: true,
         }),
       ).toHaveCount(0);
     });
-    await expect(section.getByTestId("slack-status")).toHaveText("Running", {
-      timeout: 15_000,
-    });
+    await expect(section.getByTestId("slack-next-step")).toHaveCount(0);
     await expect(section.getByTestId("slack-shared-app")).toContainText(
       "Habitat's Slack app delivers",
     );

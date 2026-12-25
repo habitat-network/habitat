@@ -143,16 +143,26 @@ test("an admin connects Gong and each member reads the calls they could open the
 
   await test.step("olive connects Gong at the consent page", async () => {
     await olive.app.openGroup(org.did, "connectors");
-    await expect(section.getByTestId("gong-status")).toHaveText("Not running");
+    await expect(olive.app.connector("Gong")).toContainText("Not set up");
     await expect(section.getByTestId("gong-next-step")).toContainText(
       "sign in to Gong as a tech admin",
     );
-    await olive.app.authorizeConnectors(
+    // Authorizing without connecting Gong: pear grants no credential.
+    await olive.app.openConnectorConsent("Gong", olive.account);
+    await olive.app.authorizeConnector();
+    await expect(
+      olive.page.getByTestId("connector-gong-problem"),
+    ).toContainText("it has no connection");
+    await expect(olive.page.getByTestId("connector-gong-status")).toHaveText(
+      "Not set up",
+    );
+    await olive.app.setUpConnector(
+      "Gong",
       olive.account,
-      async ({ page, provider }) => {
+      async ({ page, source }) => {
         // Gong's page approves at once and returns to pear's consent page,
         // where the company's token is now a connection.
-        const connect = provider("Gong").getByRole("button", {
+        const connect = source.getByRole("button", {
           name: "Connect",
           exact: true,
         });
@@ -163,9 +173,7 @@ test("an admin connects Gong and each member reads the calls they could open the
         await expect(connect).toHaveCount(0);
       },
     );
-    await expect(section.getByTestId("gong-status")).toHaveText("Running", {
-      timeout: 15_000,
-    });
+    await expect(section.getByTestId("gong-next-step")).toHaveCount(0);
   });
 
   await test.step("olive links the three Gong users to members", async () => {

@@ -1,7 +1,14 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { CHALK_ORIGIN, PDS_ORIGIN, PEAR_ORIGIN } from "../pear";
 import type { PdsAccount } from "../pds";
 import { PageErrors } from "../pageErrors";
+
+/** Pear's consent page for one connector. */
+export interface Consent {
+  page: Page;
+  /** The entry of the connector's source, the only one there is. */
+  source: Locator;
+}
 
 /**
  * The Habitat app (typescript/apps/app: docs, files and group management, the
@@ -124,43 +131,98 @@ export class ChalkApp {
   }
 
   /**
-   * Authorizes the group's connectors from its Connectors page as `admin`:
-   * the app signs in as the group again, asking for the connectors'
-   * credential scopes. The admin signs in at their PDS when asked (a browser
-   * signed in there goes straight on), then on pear's consent page
-   * `atConsent` connects or picks the sources (`consent.provider(id)` is one
-   * provider's row), and Authorize brings the browser back to the
-   * Connectors page.
+   * Sets up one connector, by the name the Connectors page gives it, as
+   * `admin` from that page: `atConsent` connects or picks its source at
+   * pear's consent page, Authorize brings the browser back, and the connector
+   * runs. For a connector that runs already this is "Authorize … again".
    */
-  async authorizeConnectors(
+  async setUpConnector(
+    name: string,
     admin: PdsAccount,
-    atConsent: (consent: {
-      page: Page;
-      /** A provider's entry at consent, by the name consent shows. */
-      provider: (name: string) => ReturnType<Page["locator"]>;
-    }) => Promise<void>,
+    atConsent: (consent: Consent) => Promise<void>,
   ) {
+    const consent = await this.openConnectorConsent(name, admin);
+    await atConsent(consent);
+    await this.authorizeConnector();
+    await expect(
+      this.connector(name).getByTestId(/^connector-\w+-status$/),
+    ).toHaveText("Running");
+    await expect(this.connectorButton(name)).toHaveText(
+      `Authorize ${name} again`,
+    );
+    await expect(this.page.getByTestId(/^connector-\w+-problem$/)).toHaveCount(
+      0,
+    );
+  }
+
+  /** The line of the Connectors page with a connector's state and button. */
+  connector(name: string) {
+    return this.page
+      .getByTestId(/^connector-\w+$/)
+      .filter({ has: this.connectorButton(name) });
+  }
+
+  /** The button that sets a connector up, or authorizes it again. */
+  connectorButton(name: string) {
+    return this.page
+      .getByRole("button", { name: `Set up ${name}`, exact: true })
+      .or(
+        this.page.getByRole("button", {
+          name: `Authorize ${name} again`,
+          exact: true,
+        }),
+      );
+  }
+
+  /**
+   * Starts setting up a connector, up to pear's consent page, and expects
+   * consent to name the connector's own client and to ask for one source.
+   */
+  async openConnectorConsent(
+    name: string,
+    admin: PdsAccount,
+  ): Promise<Consent> {
     const { page } = this;
-    await page.getByRole("button", { name: "Authorize connectors" }).click();
-    // Pear's group sign-in names the admin and sends them to their PDS.
+    await this.connectorButton(name).click();
+    await this.groupSignIn(admin);
+    await expect(
+      page.getByText(`Habitat ${name} connector is asking for permission to:`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+    const sources = page
+      .locator("section")
+      .filter({
+        has: page.getByRole("heading", { name: "Connected accounts" }),
+      })
+      .locator("> ul > li");
+    await expect(sources).toHaveCount(1);
+    return { page, source: sources };
+  }
+
+  /** Authorizes the connector at consent, which returns to the app's page. */
+  async authorizeConnector() {
+    const { page } = this;
+    await page.getByRole("button", { name: "Authorize", exact: true }).click();
+    await page.waitForURL(/\/connectors(\?.*)?$/, { timeout: 30_000 });
+    await this.landed();
+  }
+
+  /**
+   * Signs in to pear as the open group through `admin`, up to the consent
+   * page. Pear names the admin and sends them to their PDS, where a browser
+   * that is signed in goes straight on.
+   */
+  async groupSignIn(admin: PdsAccount) {
+    const { page } = this;
     await page.waitForURL(`${PEAR_ORIGIN}/**`);
     await expect(page.getByLabel("Handle")).toHaveValue(admin.handle);
     await page.getByRole("button", { name: "Continue" }).click();
     await this.pdsSignIn(admin);
     await page.waitForURL(`${PEAR_ORIGIN}/**`);
     await expect(
-      page.getByRole("heading", { name: "Connected accounts" }),
+      page.getByRole("heading", { name: "Authorize access" }),
     ).toBeVisible();
-    await atConsent({
-      page,
-      provider: (name) =>
-        page
-          .getByRole("listitem")
-          .filter({ has: page.getByText(name, { exact: true }) }),
-    });
-    await page.getByRole("button", { name: "Authorize", exact: true }).click();
-    await page.waitForURL(/\/connectors(\?.*)?$/, { timeout: 30_000 });
-    await this.landed();
   }
 
   /**

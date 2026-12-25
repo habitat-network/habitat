@@ -13,10 +13,10 @@ test.skip(
 //
 // - the Google OAuth client is Habitat's own, which pear keeps
 //   (harness/pear.ts);
-// - authorizing the connectors signs the app in as the group again with
-//   the connectors' credential scopes; on pear's consent page "Connect"
-//   sends the browser to Google's consent page, which returns to pear with
-//   a code, and pear keeps the Workspace admin's refreshable token;
+// - setting Google Drive up signs the connector in as the group, as an OAuth
+//   client of its own that asks for Drive alone; on pear's consent page
+//   "Connect" sends the browser to Google's consent page, which returns to
+//   pear with a code, and pear keeps the Workspace admin's refreshable token;
 // - the first crawl mirrors folders as relationspaces holding the file
 //   records that are shared as their folder is, and gives a file shared
 //   differently a space of its own; a Google group becomes a memberspace;
@@ -103,32 +103,34 @@ test("an admin connects Google Drive and its files show up in the org", async ({
 
   await test.step("open the connector", async () => {
     await chalk.openGroup(org.did, "connectors");
-    await expect(section.getByTestId("drive-status")).toHaveText("Not running");
+    await expect(chalk.connector("Google Drive")).toContainText("Not set up");
     await expect(section.getByTestId("drive-next-step")).toContainText(
       "sign in to Google",
     );
   });
 
-  await test.step("authorize the connectors and consent at Google", async () => {
-    await chalk.authorizeConnectors(olive, async ({ page, provider }) => {
-      // Google's consent page consents at once and returns to pear's
-      // consent page, where the admin's token is now a connection.
-      await provider("Google Drive")
-        .getByRole("button", { name: "Connect", exact: true })
-        .click();
-      await expect(
-        page.getByRole("heading", { name: "Connected accounts" }),
-      ).toBeVisible({ timeout: 30_000 });
-      await expect(
-        provider("Google Drive").getByRole("button", {
-          name: "Connect",
-          exact: true,
-        }),
-      ).toHaveCount(0);
-    });
-    await expect(section.getByTestId("drive-status")).toHaveText("Running", {
-      timeout: 15_000,
-    });
+  await test.step("set Google Drive up and consent at Google", async () => {
+    await chalk.setUpConnector(
+      "Google Drive",
+      olive,
+      async ({ page, source }) => {
+        // Google's consent page consents at once and returns to pear's
+        // consent page, where the admin's token is now a connection.
+        await source
+          .getByRole("button", { name: "Connect", exact: true })
+          .click();
+        await expect(
+          page.getByRole("heading", { name: "Connected accounts" }),
+        ).toBeVisible({ timeout: 30_000 });
+        await expect(
+          source.getByRole("button", {
+            name: "Connect",
+            exact: true,
+          }),
+        ).toHaveCount(0);
+      },
+    );
+    await expect(section.getByTestId("drive-next-step")).toHaveCount(0);
     // The app lists the domain's users through pear's proxy.
     await expect(async () => {
       await page.reload();

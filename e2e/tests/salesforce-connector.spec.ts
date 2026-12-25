@@ -277,17 +277,20 @@ test("members connect their own Salesforce and each reads the records and fields
     await dave.page.waitForURL(/\/g\/[^/]+\/?$/);
   });
 
-  await test.step("olive authorizes the connectors; Salesforce runs on members' accounts", async () => {
+  await test.step("olive sets Salesforce up; it runs on members' accounts", async () => {
     await olive.app.openGroup(org.did, "connectors");
-    await olive.app.authorizeConnectors(olive.account, async ({ provider }) => {
-      await expect(provider("Salesforce")).toContainText(
-        "Members' own accounts, as each member shares theirs",
-      );
-    });
-    await expect(section(olive).getByTestId("salesforce-status")).toHaveText(
-      "Running",
-      { timeout: 15_000 },
+    await olive.app.setUpConnector(
+      "Salesforce",
+      olive.account,
+      async ({ source }) => {
+        await expect(source).toContainText(
+          "Members' own accounts, as each member shares theirs",
+        );
+      },
     );
+    await expect(
+      section(olive).getByTestId("salesforce-next-step"),
+    ).toHaveCount(0);
   });
 
   await test.step("olive and dave connect their Salesforce at pear", async () => {
@@ -321,6 +324,9 @@ test("members connect their own Salesforce and each reads the records and fields
     await expectRecords(dave, "opportunity", [{ id: x, Name: "Deal X" }]);
     await expectRecords(dave, "account", [Acme]);
     await dave.app.openGroup(org.did, "connectors");
+    await expect(section(dave).getByTestId("salesforce-status")).toHaveText(
+      "Running",
+    );
     await expect(section(dave).getByTestId("salesforce-own")).toHaveAttribute(
       "data-state",
       "reading",

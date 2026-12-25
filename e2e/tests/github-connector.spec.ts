@@ -12,8 +12,8 @@ test.skip(
 // `fake-github`) to the group in the Habitat app:
 //
 // - the GitHub App is Habitat's own, which pear keeps (harness/pear.ts);
-// - authorizing the connectors signs the app in as the group again with
-//   the connectors' credential scopes; on pear's consent page "Connect"
+// - setting GitHub up signs the connector in as the group, as an OAuth client
+//   of its own that asks for GitHub alone; on pear's consent page "Connect"
 //   sends the browser to the App's install page, which returns to pear
 //   (the App's Setup URL), and pear mints installation tokens with the
 //   App's key from then on;
@@ -111,9 +111,7 @@ test("an admin connects GitHub and its repositories show up in the org", async (
 
   await test.step("Habitat's GitHub App sends every installation's webhooks to one URL", async () => {
     await chalk.openGroup(org.did, "connectors");
-    await expect(section.getByTestId("github-status")).toHaveText(
-      "Not running",
-    );
+    await expect(chalk.connector("GitHub")).toContainText("Not set up");
     // Where an org's own App would send the organization's webhooks.
     await expect(section.getByTestId("github-webhook-url")).toHaveText(
       `${CHALK_ORIGIN}/connectors/github/webhook/${org.did}`,
@@ -130,26 +128,24 @@ test("an admin connects GitHub and its repositories show up in the org", async (
     );
   });
 
-  await test.step("authorize the connectors and install the App at consent", async () => {
-    await chalk.authorizeConnectors(olive, async ({ page, provider }) => {
+  await test.step("set GitHub up and install the App at consent", async () => {
+    await chalk.setUpConnector("GitHub", olive, async ({ page, source }) => {
       // The install page installs at once and returns to pear's consent
       // page, where the installation is now a connection.
-      await provider("GitHub")
+      await source
         .getByRole("button", { name: "Connect", exact: true })
         .click();
       await expect(
         page.getByRole("heading", { name: "Connected accounts" }),
       ).toBeVisible({ timeout: 30_000 });
       await expect(
-        provider("GitHub").getByRole("button", {
+        source.getByRole("button", {
           name: "Connect",
           exact: true,
         }),
       ).toHaveCount(0);
     });
-    await expect(section.getByTestId("github-status")).toHaveText("Running", {
-      timeout: 15_000,
-    });
+    await expect(section.getByTestId("github-next-step")).toHaveCount(0);
     await expect(section.getByTestId("github-shared-app")).toContainText(
       "Habitat's GitHub App delivers",
     );

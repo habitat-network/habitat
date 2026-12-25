@@ -14,7 +14,7 @@ test.skip(
 // `fake-notion`) to the group in the Habitat app, and each reads the pages
 // their own Notion view reaches:
 //
-// - olive, the admin, authorizes the connectors: consent grants
+// - olive, the admin, sets Notion up: consent grants
 //   credential:notion.com for the members' shared accounts, with no org
 //   account;
 // - each member follows "Connect your Notion" to pear's connection page,
@@ -103,17 +103,19 @@ test("members connect their own Notion and each reads the pages they reach", asy
     await dave.page.waitForURL(/\/g\/[^/]+\/?$/);
   });
 
-  await test.step("olive authorizes the connectors; Notion runs on members' accounts", async () => {
+  await test.step("olive sets Notion up; it runs on members' accounts", async () => {
     await olive.app.openGroup(org.did, "connectors");
-    await olive.app.authorizeConnectors(olive.account, async ({ provider }) => {
-      await expect(provider("Notion")).toContainText(
-        "Members' own accounts, as each member shares theirs",
-      );
-    });
+    await olive.app.setUpConnector(
+      "Notion",
+      olive.account,
+      async ({ source }) => {
+        await expect(source).toContainText(
+          "Members' own accounts, as each member shares theirs",
+        );
+      },
+    );
     const section = olive.page.getByTestId("notion-connector");
-    await expect(section.getByTestId("notion-status")).toHaveText("Running", {
-      timeout: 15_000,
-    });
+    await expect(section.getByTestId("notion-next-step")).toHaveCount(0);
   });
 
   // connect follows "Connect your Notion" to pear's connection page and
