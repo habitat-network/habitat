@@ -5,11 +5,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/ory/fosite"
 	"go.laravel.com/inertia"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
+	"golang.org/x/net/idna"
 
 	"github.com/habitat-network/habitat/internal/scope"
 )
@@ -164,7 +168,7 @@ func (noDisplay) policyURI() string   { return "" }
 // redirectTarget is what a sign-in page names as where the answer goes, for a
 // client registered with pear: anyone can register one under any name. It is
 // the host of a web redirect, the scheme and host of a native app's, and empty
-// for a client with a metadata document.
+// only for a client with a metadata document.
 func redirectTarget(requester fosite.AuthorizeRequester) string {
 	if _, ok := requester.GetClient().(*dynamicClient); !ok {
 		return ""
@@ -172,12 +176,37 @@ func redirectTarget(requester fosite.AuthorizeRequester) string {
 	u := requester.GetRedirectURI()
 	switch {
 	case u.Scheme == "http" || u.Scheme == "https":
-		return u.Hostname()
+		if u.Hostname() == "" {
+			// A browser reads https:///evil.example as https://evil.example,
+			// so show all of a URI that names no host.
+			return asciiText(u.String())
+		}
+		return asciiHost(u.Hostname())
 	case u.Host == "":
 		return u.Scheme + ":"
 	default:
-		return u.Scheme + "://" + u.Host
+		return u.Scheme + "://" + strings.Replace(u.Host, u.Hostname(), asciiHost(u.Hostname()), 1)
 	}
+}
+
+// asciiHost is host as a browser would look it up, so that letters from
+// another script can't pass for a domain the person knows, and invisible ones
+// can't hide part of it.
+func asciiHost(host string) string {
+	if !strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return host
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil || ascii == "" {
+		return asciiText(host)
+	}
+	return ascii
+}
+
+// asciiText is s with everything but printable ASCII escaped.
+func asciiText(s string) string {
+	quoted := strconv.QuoteToASCII(s)
+	return quoted[1 : len(quoted)-1]
 }
 
 // consentPage shows the access the request asks for, to the account that

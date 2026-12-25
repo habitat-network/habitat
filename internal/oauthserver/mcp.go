@@ -132,6 +132,10 @@ func validateRedirectURI(raw string) error {
 	}
 	switch u.Scheme {
 	case "https":
+		// A browser takes the host of https:///evil.example from the path.
+		if u.Hostname() == "" {
+			return fmt.Errorf("https redirect uris must name a host: %q", raw)
+		}
 		return nil
 	case "http":
 		switch u.Hostname() {

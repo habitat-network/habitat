@@ -364,6 +364,7 @@ func TestMCPOAuthRegisterValidation(t *testing.T) {
 		"no redirect uris":       {},
 		"non-loopback http":      {"redirect_uris": []string{"http://evil.example/cb"}},
 		"javascript scheme":      {"redirect_uris": []string{"javascript:alert(1)"}},
+		"https without a host":   {"redirect_uris": []string{"https:///evil.example/cb"}},
 		"unsupported grant type": {"redirect_uris": []string{mcpTestRedirect}, "grant_types": []string{"password"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -411,6 +412,23 @@ func TestRedirectTarget(t *testing.T) {
 		"custom scheme":   {registered, "cursor://anysphere.mcp/cb", "cursor://anysphere.mcp"},
 		"scheme only":     {registered, "com.example.app:/cb", "com.example.app:"},
 		"metadata client": {&client{&oauth.ClientMetadata{}}, "https://app.example/cb", ""},
+		"userinfo":        {registered, "https://claude.ai@evil.example/cb", "evil.example"},
+		"port":            {registered, "https://claude.ai:8443/cb", "claude.ai"},
+		"IPv6":            {registered, "https://[::1]:9/cb", "::1"},
+		// Registration refuses this now, but a client may have it from before.
+		"no host": {registered, "https:///evil.example/cb", "https:///evil.example/cb"},
+		// The "а" is Cyrillic.
+		"lookalike host": {registered, "https://cl\u0430ude.ai/cb", "xn--clude-5ve.ai"},
+		"lookalike native": {
+			registered, "cursor://cl\u0430ude.ai:9/cb", "cursor://xn--clude-5ve.ai:9",
+		},
+		"bidi override": {
+			registered, "https://claude.ai%E2%80%AE.example/cb", `claude.ai\u202e.example`,
+		},
+		// A browser drops the space too, and does go to claude.ai.
+		"zero width space": {registered, "http://cla%E2%80%8Bude.ai/cb", "claude.ai"},
+		// An older mapping would name fass.de, which is another domain.
+		"sharp s": {registered, "https://fa%C3%9F.de/cb", "xn--fa-hia.de"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			redirect, err := url.Parse(tt.redirect)
