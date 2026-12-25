@@ -458,7 +458,7 @@ Found by reading the code against
 | The redirect URI isn't compared when a code is exchanged | [Storage](#storage) | 4 |
 | Client assertions can be replayed | Record `jti` with `PutIfAbsent` until it expires | 4 |
 | A confidential client's session isn't tied to its key | Store the key in the grant and require it on refresh | 4 |
-| Public clients' sessions have no overall limit | [Open question](#open-question) | 4 |
+| Public clients' sessions have no overall limit | Decided: not limited for now; only record when each began | 4 |
 | MCP clients aren't told they can use a metadata document, and the MCP door holds theirs to atproto's rules | Give them the check below; advertise it | 5 |
 | atproto requests are accepted without PAR | Log, then refuse in the atproto door. fosite's own setting would also refuse MCP requests and the replay at finish | 5 |
 | DPoP is advertised but never checked | [DPoP](#dpop) | 5 |
