@@ -226,7 +226,12 @@ func (s *store) CreatePARSession(
 	requestURI string,
 	request fosite.AuthorizeRequester,
 ) error {
-	return s.kv.Put(ctx, requestEntryKey(requestURI), requestRecordFrom(request, false), parSessionTTL)
+	return s.kv.Put(
+		ctx,
+		requestEntryKey(requestURI),
+		requestRecordFrom(request, false),
+		parSessionTTL,
+	)
 }
 
 // GetPARSession implements fosite.PARStorage.
