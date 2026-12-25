@@ -165,9 +165,17 @@ type refreshRecord struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
-// refreshKey namespaces refresh token signatures among the other entries in the
-// OAuth server's keyval namespace, which are keyed by authorize code signature
-// and PAR request URI.
+// The keys below separate the kinds of entry in the OAuth server's keyval
+// namespace. Browsers and clients name entries of each kind, so none may be
+// reachable by the name of another.
+
+// requestEntryKey is the entry of the pending authorization request at requestURI.
+func requestEntryKey(requestURI string) string { return "request/" + requestURI }
+
+// codeKey is the entry of the authorization code with signature.
+func codeKey(signature string) string { return "code/" + signature }
+
+// refreshKey is the entry of the refresh token with signature.
 func refreshKey(signature string) string { return "refresh/" + signature }
 
 // RegisteredClient is an OAuth client registered through RFC 7591 dynamic
@@ -218,7 +226,12 @@ func (s *store) CreatePARSession(
 	requestURI string,
 	request fosite.AuthorizeRequester,
 ) error {
-	return s.kv.Put(ctx, requestURI, requestRecordFrom(request, false), parSessionTTL)
+	return s.kv.Put(
+		ctx,
+		requestEntryKey(requestURI),
+		requestRecordFrom(request, false),
+		parSessionTTL,
+	)
 }
 
 // GetPARSession implements fosite.PARStorage.
@@ -226,7 +239,7 @@ func (s *store) GetPARSession(
 	ctx context.Context,
 	requestURI string,
 ) (fosite.AuthorizeRequester, error) {
-	return s.getAuthorizeRequest(ctx, requestURI, false)
+	return s.getAuthorizeRequest(ctx, requestEntryKey(requestURI), false)
 }
 
 // getAuthorizeRequest rebuilds the AuthorizeRequest stored under key, as a
@@ -257,20 +270,20 @@ func (s *store) UpdatePARSessionSubject(
 	subject syntax.DID,
 ) error {
 	var r requestRecord
-	if err := s.kv.Get(ctx, requestURI, &r); err != nil {
+	if err := s.kv.Get(ctx, requestEntryKey(requestURI), &r); err != nil {
 		if errors.Is(err, keyval.ErrNotFound) {
 			return nil
 		}
 		return err
 	}
 	r.Subject = subject.String()
-	return s.kv.Put(ctx, requestURI, r, parSessionTTL)
+	return s.kv.Put(ctx, requestEntryKey(requestURI), r, parSessionTTL)
 }
 
 // DeletePARSession implements fosite.PARStorage. Deleting a session that is
 // already gone is not an error.
 func (s *store) DeletePARSession(ctx context.Context, requestURI string) error {
-	return ignoreNotFound(s.kv.Delete(ctx, requestURI))
+	return ignoreNotFound(s.kv.Delete(ctx, requestEntryKey(requestURI)))
 }
 
 // ignoreNotFound treats an absent entry as already deleted.
@@ -426,7 +439,7 @@ func (s *store) CreateAuthorizeCodeSession(
 	span.SetAttributes(attribute.String("auth_signature", signature))
 	return s.kv.Put(
 		ctx,
-		signature,
+		codeKey(signature),
 		requestRecordFrom(requester, true),
 		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
 	)
@@ -442,12 +455,12 @@ func (s *store) GetAuthorizeCodeSession(
 	defer span.End()
 	span.SetAttributes(attribute.String("auth_signature", signature))
 
-	return s.getAuthorizeRequest(ctx, signature, true)
+	return s.getAuthorizeRequest(ctx, codeKey(signature), true)
 }
 
 // InvalidateAuthorizeCodeSession implements oauth2.CoreStorage.
 func (s *store) InvalidateAuthorizeCodeSession(ctx context.Context, signature string) (err error) {
-	return ignoreNotFound(s.kv.Delete(ctx, signature))
+	return ignoreNotFound(s.kv.Delete(ctx, codeKey(signature)))
 }
 
 // CreatePKCERequestSession implements pkce.PKCERequestStorage. It writes the
@@ -459,7 +472,7 @@ func (s *store) CreatePKCERequestSession(
 	requester fosite.Requester,
 ) error {
 	var r requestRecord
-	if err := s.kv.Get(ctx, signature, &r); err != nil {
+	if err := s.kv.Get(ctx, codeKey(signature), &r); err != nil {
 		if errors.Is(err, keyval.ErrNotFound) {
 			return nil
 		}
@@ -472,7 +485,7 @@ func (s *store) CreatePKCERequestSession(
 	// extend it.
 	return s.kv.Put(
 		ctx,
-		signature,
+		codeKey(signature),
 		r,
 		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
 	)
@@ -493,7 +506,7 @@ func (s *store) GetPKCERequestSession(
 	_ fosite.Session,
 ) (fosite.Requester, error) {
 	var r requestRecord
-	if err := s.kv.Get(ctx, signature, &r); err != nil {
+	if err := s.kv.Get(ctx, codeKey(signature), &r); err != nil {
 		return nil, errors.Join(fosite.ErrNotFound, err)
 	}
 	client, err := s.GetClient(ctx, r.ClientID)

@@ -309,9 +309,12 @@ func TestCredentialConnectRedirectUsesAtprotoCallbackForMCPClient(t *testing.T) 
 	}
 	require.NoError(t, json.NewDecoder(reg.Body).Decode(&client))
 	var rec requestRecord
-	require.NoError(t, c.f.o.storage.kv.Get(t.Context(), c.request, &rec))
+	require.NoError(t, c.f.o.storage.kv.Get(t.Context(), requestEntryKey(c.request), &rec))
 	rec.ClientID = client.ClientID
-	require.NoError(t, c.f.o.storage.kv.Put(t.Context(), c.request, rec, parSessionTTL))
+	require.NoError(
+		t,
+		c.f.o.storage.kv.Put(t.Context(), requestEntryKey(c.request), rec, parSessionTTL),
+	)
 	requester, err := c.f.o.storage.GetPARSession(t.Context(), c.request)
 	require.NoError(t, err)
 	require.NotEqual(t, c.f.o.issuer, c.f.o.issuerFor(requester.GetClient()), "an MCP client")
