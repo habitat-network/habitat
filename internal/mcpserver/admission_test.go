@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -126,14 +127,32 @@ func TestMCPAdmission(t *testing.T) {
 	})
 }
 
+// logBuffer can be read while a server is still logging to it.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // captureLogs returns what is logged during the test.
-func captureLogs(t *testing.T) *bytes.Buffer {
+func captureLogs(t *testing.T) *logBuffer {
 	t.Helper()
-	var logs bytes.Buffer
+	logs := &logBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &logs
+	return logs
 }
 
 // refusals returns mcp.admission.refused by its reason attribute.
@@ -209,7 +228,10 @@ func TestMCPAdmissionReport(t *testing.T) {
 			tokens: panickingTokens{},
 			org:    testOrgHandle.AtIdentifier(),
 			counts: map[string]int64{},
-			log:    []string{`msg="mcp: token couldn't be checked"`, "bad token"},
+			log: []string{
+				`msg="mcp: token couldn't be checked"`, "bad token",
+				"panickingTokens.TokenAudience", // from the stack
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -272,13 +294,64 @@ func TestMCPAdmissionReport(t *testing.T) {
 		})
 		require.Equal(t, map[string]int64{"other_org": 1}, refusals(t, reader))
 	})
+
+	t.Run("only so many lookups run at once", func(t *testing.T) {
+		const limit = 8
+		logs := captureLogs(t)
+		reader := sdkmetric.NewManualReader()
+		meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			defer free()
+			dir := &countingDirectory{
+				Directory: slowDirectory{Directory: newTestDirectory(), release: release},
+			}
+			a := newAdmission("https://habitat.example", dir, meter)
+			present := func(audience []string, org syntax.AtIdentifier) {
+				t.Helper()
+				verify := verifyToken(audienceTokens{audience: audience}, a, org)
+				_, err := verify(t.Context(), caller, nil)
+				require.NoError(t, err)
+				synctest.Wait()
+			}
+
+			for range limit {
+				present(otherOrg, testOrgHandle.AtIdentifier())
+			}
+			require.EqualValues(t, limit, dir.lookups.Load())
+			require.Empty(t, logs.String())
+
+			// One more isn't checked, and isn't counted as refused.
+			present(otherOrg, testOrgHandle.AtIdentifier())
+			require.EqualValues(t, limit, dir.lookups.Load())
+			require.Contains(t, logs.String(), `msg="mcp: token couldn't be checked"`)
+			require.Empty(t, refusals(t, reader))
+
+			// Checks that need no lookup still run.
+			present(nil, testOrgHandle.AtIdentifier())
+			present(otherOrg, testOrg.AtIdentifier())
+			require.Equal(
+				t, map[string]int64{"no_scope": 1, "other_org": 1}, refusals(t, reader),
+			)
+
+			// Lookups that end make room for others.
+			free()
+			synctest.Wait()
+			present(otherOrg, testOrgHandle.AtIdentifier())
+			require.EqualValues(t, limit+1, dir.lookups.Load())
+			require.Equal(
+				t, map[string]int64{"no_scope": 1, "other_org": 1 + limit + 1}, refusals(t, reader),
+			)
+		})
+	})
 }
 
-// A token that wasn't issued for the MCP server is counted, and still gets
-// through.
+// A token that wasn't issued for the MCP server is logged and counted, and
+// still gets through.
 func TestMCPServerLogsButAdmits(t *testing.T) {
 	ctx := t.Context()
-	captureLogs(t)
+	logs := captureLogs(t)
 	reader := sdkmetric.NewManualReader()
 	srv := New(
 		audienceTokens{}, nil, nil, nil, nil,
@@ -298,4 +371,7 @@ func TestMCPServerLogsButAdmits(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return refusals(t, reader)["no_scope"] > 0
 	}, 5*time.Second, 10*time.Millisecond)
+	// Logged before it is counted.
+	require.Contains(t, logs.String(),
+		`level=WARN msg="mcp: token would be refused" reason=no_scope org=did:plc:org`)
 }
