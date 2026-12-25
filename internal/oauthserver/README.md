@@ -58,7 +58,7 @@ Tokens for MCP also carry an audience, `<origin>/mcp` or `<origin>/mcp/<org DID>
 
 The browser half of these flows (`/oauth/authorize`, `/oauth-callback`, and the `/ui/login/*` pages for consent, handle entry, disambiguation and group creation) and the session pages below are served by a standalone Laravel for Go `web.Kernel` built in `internal/webui`, with Inertia rendering the pear-pages React app. The Kernel is mounted on pear's router ahead of the `/mcp/` prefix, and the handlers are `web.Handler`s registered in `browser.go`, which also registers those of two other packages:
 
-- `internal/signin` keeps who is signed in to a browser, and serves the sign-in, chooser and sign-out pages and the login-hint cookie.
+- `internal/signin` keeps who is signed in to a browser, and serves the sign-in, chooser and sign-out pages.
 - `internal/connections` offers, narrows and connects the credentials an app asks for, including the provider's redirect back to `/oauth/credential-callback`.
 
 For now `oauthserver` imports both, since the authorization flow, the sign-in page's POST and `/oauth-callback` are still here.
@@ -72,14 +72,3 @@ For now `oauthserver` imports both, since the authorization flow, the sign-in pa
 
 - **Signed-in people**: the browser's session holds who is signed in (`internal/signin/accounts.go`): up to 5 people, each for 12 hours from when they last proved who they are. Completing any sign-in adds the person, and every change to the list regenerates the session ID, so an old ID never gains or keeps a sign-in. No one is "current". A page picks who it acts as with `Require` (`internal/signin/signin.go`): a `login_hint` picks that person, or sends the browser to sign in if they aren't signed in. With no hint it is the only person signed in; if several are, the chooser, and if none, sign-in. No page calls it yet.
 - **Session pages**: `/ui/session/sign-in` signs a person in outside an app's authorization request, `/ui/session/choose` picks who a page acts as, and `POST /ui/session/sign-out` signs one person or everyone out of this browser. The sign-in page's form posts to `oauthserver` (`session.go`), which starts the sign-in with the login provider. Tokens already issued to apps are untouched.
-
-## Remembered login (login-hint cookie)
-
-Once the PDS OAuth Flow completes in `/oauth-callback`, Habitat sets a `habitat_login_hint` cookie naming the user who just signed in (their DID, plus their handle for display).
-It is a hint of who to sign in as, never a credential: it holds no tokens, and every use of it still sends the user through their real login.
-
-- **Scope**: `--login_hint_cookie_domain` (env `HABITAT_LOGIN_HINT_COOKIE_DOMAIN`) sets its `Domain`, e.g. `habitat.network` so every `*.habitat.network` app sees it. It must cover Habitat's own host. Unset, the cookie is host-only.
-- **Attributes**: `Secure`, `SameSite=Lax`, 30-day `Max-Age` refreshed on every sign-in, and deliberately not `HttpOnly` so sibling apps can read it from JavaScript (`readRememberedLogin` in `typescript/internal`). Any script on the cookie's domain can therefore see who last signed in.
-- **Signing**: the value is `base64url(JSON).base64url(HMAC-SHA256)`, keyed off the OAuth server secret. JavaScript readers ignore the signature; Habitat only acts on a cookie it signed, so a sibling subdomain can't plant one that steers the next sign-in.
-- **Use in Habitat** (the cookie is `internal/signin/cookie.go`): an `/authorize` request with no login hint signs in as the remembered DID instead of redirecting to the handle prompt, unless it carries `prompt=login` or `prompt=select_account`. If that DID can no longer sign in, the cookie is cleared and the prompt is shown. The MCP sign-in page (`/ui/login/mcp`) is prefilled with it.
-- **Forgetting**: `POST /oauth/forget-login` clears it, and so can any app on its domain from JavaScript (`forgetRememberedLogin`, which `AuthManager.logout` calls).

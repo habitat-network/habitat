@@ -49,14 +49,5 @@ func (o *OAuthServer) completeSignIn(r *web.Request, hop loginHop) *web.Response
 		return stop
 	}
 	o.metrics.callbackSuccess()
-	return webui.SeeOther(signin.WithLoginHint(hop.Return, hop.Subject)).
-		WithCookie(o.signin.Remember(r.Context(), hop.Subject))
-}
-
-// HandleForgetLogin clears the login-hint cookie, for "sign out" / "not you?"
-// flows that go through pear. Apps on the cookie's domain can also clear it
-// themselves from JavaScript, since it isn't HttpOnly.
-func (o *OAuthServer) HandleForgetLogin(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, o.signin.Forget())
-	w.WriteHeader(http.StatusNoContent)
+	return webui.SeeOther(signin.WithLoginHint(hop.Return, hop.Subject))
 }

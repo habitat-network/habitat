@@ -43,10 +43,12 @@ const (
 	errHandleInvalid = "Use up to 32 letters and digits only."
 )
 
-// asksToCreate reports whether the client asked to create a group: the
-// account the session is for doesn't exist yet.
+// asksToCreate reports whether the client asked to create a group, with OIDC's
+// prompt parameter: the account the session is for doesn't exist yet.
 func asksToCreate(requester fosite.AuthorizeRequester) bool {
-	return slices.Contains(prompts(requester), "create")
+	return slices.Contains(
+		strings.Fields(requester.GetRequestForm().Get("prompt")), "create",
+	)
 }
 
 // createGroup takes the create-group page's form, which prompt=create sends
@@ -120,8 +122,7 @@ type signInHint struct {
 	// Display is what the page shows: a handle where one resolves, else a
 	// DID. Empty for no one.
 	Display string `json:"v,omitempty"`
-	// DID is set when the client named the person, not for a hint pear only
-	// remembered from an earlier sign-in.
+	// DID is set when the client named the person by an account pear resolved.
 	DID syntax.DID `json:"d,omitempty"`
 }
 
@@ -136,9 +137,8 @@ func (h signInHint) fixed() bool { return h.DID != "" }
 // group create that's the only place it can (the account doesn't exist yet,
 // so it can't push one), though one it pushed counts too. For a group
 // sign-in the pushed hint is the group itself, so only a login_hint on the
-// URL that names someone else is the member's. Without one, it is whoever
-// last signed in through pear, which they can change. Only a handle or DID
-// is taken, never a work email, which would provision an identity. It is a
+// URL that names someone else is the member's. Only a handle or DID is
+// taken, never a work email, which would provision an identity. It is a
 // prefill and nothing more: the person still signs in as themselves.
 func (o *OAuthServer) signInHintFor(
 	r *http.Request, requester fosite.AuthorizeRequester, group syntax.DID,
@@ -164,10 +164,6 @@ func (o *OAuthServer) signInHintFor(
 		default:
 			return signInHint{Display: id.Handle.String(), DID: id.DID}
 		}
-	}
-	if remembered, ok := o.signin.Remembered(r); ok && !asksForAccount(requester) &&
-		remembered.DID != group {
-		return signInHint{Display: remembered.Display()}
 	}
 	return signInHint{}
 }
@@ -204,11 +200,9 @@ func (o *OAuthServer) completeGroupCreate(
 			Description: hop.Create.Description,
 		},
 	})
-	// sendBack returns the creator to the create-group page with what to
-	// fix. The creator has signed in, so they are remembered either way.
+	// sendBack returns the creator to the create-group page with what to fix.
 	sendBack := func(field, message string) *web.Response {
-		return webui.FormError(pagePath(createGroupPath, hop.RequestKey), field, message).
-			WithCookie(o.signin.Remember(ctx, creator))
+		return webui.FormError(pagePath(createGroupPath, hop.RequestKey), field, message)
 	}
 	switch {
 	case errors.Is(err, hive.ErrNotCreated):

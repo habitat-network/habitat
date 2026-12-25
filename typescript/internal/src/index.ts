@@ -53,12 +53,6 @@ export { Input } from "./components/ui/input";
 // (e.g. chalk's worker) that import this entry point. Construct one via the
 // "internal/auth" entry point instead.
 export type { AuthManager } from "./authManager";
-export {
-  LOGIN_HINT_COOKIE_NAME,
-  readRememberedLogin,
-  forgetRememberedLogin,
-} from "./rememberedLogin";
-export type { RememberedLogin } from "./rememberedLogin";
 
 // Utilities
 export {

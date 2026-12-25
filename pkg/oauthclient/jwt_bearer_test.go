@@ -150,7 +150,6 @@ func setupJWTBearerTestServer(
 		noGroups{},
 		nil,
 		nil,
-		"",
 	)
 	require.NoError(t, err)
 
