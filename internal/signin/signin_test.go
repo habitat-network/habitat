@@ -58,6 +58,10 @@ type fixture struct {
 	// storedAccounts is what storePath puts in the session as who is signed in.
 	storedAccounts json.RawMessage
 	provider       *testProvider
+	// organization, when set, is an organization's account.
+	organization syntax.DID
+	// organizationErr, when set, is how asking whose account it is fails.
+	organizationErr error
 	// attempts is the store sign-ins in progress are kept in.
 	attempts *failingPuts
 
@@ -85,7 +89,9 @@ func newFixture(t *testing.T) *fixture {
 	directory.Insert(identity.Identity{DID: didB, Handle: handleB})
 	s, err := New(
 		&login.Router{Pds: f.provider}, directory, nil,
-		func(context.Context, syntax.DID) (bool, error) { return false, nil },
+		func(_ context.Context, did syntax.DID) (bool, error) {
+			return did == f.organization, f.organizationErr
+		},
 		f.attempts, noop.Meter{},
 		func() time.Time { return f.now },
 	)
@@ -137,6 +143,8 @@ func newFixture(t *testing.T) *fixture {
 // testProvider stands in for a PDS. It sends the browser straight back to the
 // callback and signs in whoever was asked for.
 type testProvider struct {
+	// asked is how many sign-ins it was asked to start.
+	asked int
 	// instead, when set, is who comes back from every sign-in.
 	instead      syntax.DID
 	noState      bool
@@ -149,6 +157,7 @@ type testProvider struct {
 func (p *testProvider) Authorize(
 	_ context.Context, loginHint string,
 ) (string, string, string, error) {
+	p.asked++
 	if p.authorizeErr != nil {
 		return "", "", "", p.authorizeErr
 	}
@@ -534,7 +543,7 @@ func TestSessionSignInProviderCannotStart(t *testing.T) {
 		AssertInertia("session/sign-in").
 		AssertProp("return", returnPath).
 		AssertProp("loginHint", handleA.String()).
-		AssertProp("errors", map[string]string{"handle": MsgCannotStart})
+		AssertProp("errors", map[string]string{"handle": msgCannotStart})
 }
 
 // requireSignedOut checks res ended every sign-in of the browser that was

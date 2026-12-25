@@ -231,6 +231,10 @@ func TestStartFails(t *testing.T) {
 		fail func(f *fixture)
 	}{
 		{
+			name: "whose account unknown",
+			fail: func(f *fixture) { f.organizationErr = errors.New("database is down") },
+		},
+		{
 			name: "authorize fails",
 			fail: func(f *fixture) { f.provider.authorizeErr = errors.New("unreachable") },
 		},
@@ -248,8 +252,25 @@ func TestStartFails(t *testing.T) {
 			require.Error(t, f.startErr)
 			require.Nil(t, f.startRes)
 			require.Empty(t, f.attempt)
+			require.Equal(t, msgCannotStart, StartMessage(f.startErr))
 		})
 	}
+}
+
+// A provider would sign an organization's account in like any other, so Start
+// refuses it before asking one.
+func TestStartRefusesOrganizations(t *testing.T) {
+	f := newFixture(t)
+	b := f.newBrowser(t)
+	f.organization = didA
+
+	b.step(startURL(didA, "/")).AssertOK()
+
+	require.ErrorIs(t, f.startErr, ErrOrganization)
+	require.Equal(t, "Sign in as a person, not an organization.", StartMessage(f.startErr))
+	require.Nil(t, f.startRes)
+	require.Zero(t, f.provider.asked)
+	require.Empty(t, f.probe(t, b))
 }
 
 func TestParallelAttempts(t *testing.T) {

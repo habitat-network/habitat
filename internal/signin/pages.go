@@ -1,8 +1,8 @@
 package signin
 
 import (
+	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"sync"
 
@@ -56,20 +56,13 @@ func (s *Service) sessionSignIn(r *web.Request) *web.Response {
 	if message != "" {
 		return webui.FormError(page, "handle", message)
 	}
-	isOrganization, err := s.isOrganization(ctx, did)
-	if err != nil {
-		return web.Abortf(
-			http.StatusInternalServerError, "failed to check whose account it is: %w", err,
-		)
-	}
-	if isOrganization {
-		return webui.FormError(page, "handle", "Sign in as a person, not an organization.")
-	}
 	_, res, err := s.Start(r, did, WithLoginHint(returnPath, did))
 	if err != nil {
-		// Logged since it may be the store's rather than about the handle.
-		slog.WarnContext(ctx, "start sign-in", "error", err)
-		return webui.FormError(page, "handle", MsgCannotStart)
+		if !errors.Is(err, ErrOrganization) {
+			// Logged since it may be the store's rather than about the handle.
+			slog.WarnContext(ctx, "start sign-in", "error", err)
+		}
+		return webui.FormError(page, "handle", StartMessage(err))
 	}
 	return res
 }

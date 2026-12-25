@@ -292,7 +292,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		o.normalizeLoopbackRedirect(ctx, r.Form)
 		did, err := o.signin.Resolve(ctx, loginHint)
 		if err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
+			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
 		}
 		requester, err = o.provider.NewAuthorizeRequest(ctx, r.Request)
 		if err != nil {
@@ -322,7 +322,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	if r.FormValue("disambiguation") != "" {
 		did, err := o.signin.Resolve(ctx, r.FormValue("disambiguation"))
 		if err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
+			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
 		}
 		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
 			return nil, "", web.Abortf(
@@ -573,9 +573,7 @@ func (o *OAuthServer) consentProof(
 		)
 	}
 	if requester.GetSession().GetSubject() != proof.Subject.String() {
-		return loginProof{}, web.Abortf(
-			http.StatusBadRequest, "login no longer matches the authorization request",
-		)
+		return loginProof{}, web.Abortf(http.StatusBadRequest, msgLoginMismatch)
 	}
 	if proof.Authorizer != "" {
 		if stop := o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer); stop != nil {
@@ -829,6 +827,7 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
+	page := pagePath(opensocialPath, requestKey)
 	orgDID := subjectOf(requester)
 	// The client named the member signing in: that's who signs in.
 	memberID := o.flows.hint(ctx, requestKey, signin.Browser(r)).DID
@@ -839,7 +838,7 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 		var message string
 		memberID, message = o.signin.ReadHandle(ctx, form.Handle)
 		if message != "" {
-			return webui.FormError(pagePath(opensocialPath, requestKey), "handle", message)
+			return webui.FormError(page, "handle", message)
 		}
 	}
 	if stop := o.requireGroupAuthorizer(ctx, orgDID, memberID); stop != nil {
@@ -847,7 +846,7 @@ func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
 	}
 	res, err := o.startSignIn(r, requestKey, signInStep{Subject: orgDID, Authorizer: memberID})
 	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
+		return signInNotStarted(ctx, page, "handle", err)
 	}
 	return res
 }

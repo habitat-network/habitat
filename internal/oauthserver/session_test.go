@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -62,11 +63,16 @@ type anyoneProvider struct {
 	instead *syntax.DID
 	// refusal, when set, is how every sign-in ends.
 	refusal *error
+	// cannotStart, when set, is how sending someone to sign in fails.
+	cannotStart *error
 }
 
 func (p anyoneProvider) Authorize(
 	ctx context.Context, loginHint string,
 ) (string, string, string, error) {
+	if *p.cannotStart != nil {
+		return "", "", "", *p.cannotStart
+	}
 	redirect, state, _, err := p.PassthroughProvider.Authorize(ctx, loginHint)
 	return redirect, state, loginHint, err
 }
@@ -134,6 +140,8 @@ type sessionFixture struct {
 	providerSignsIn syntax.DID
 	// providerErr, when set, is how the provider turns every sign-in down.
 	providerErr error
+	// startErr, when set, is how the provider fails to start every sign-in.
+	startErr error
 
 	// What the probe route last saw.
 	signedIn   []syntax.DID
@@ -152,7 +160,9 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	f := &sessionFixture{now: signInStart}
 	o, err := NewOAuthServer(
 		encrypt.TestKey,
-		&login.Router{Pds: anyoneProvider{pds, &f.providerSignsIn, &f.providerErr}},
+		&login.Router{Pds: anyoneProvider{
+			pds, &f.providerSignsIn, &f.providerErr, &f.startErr,
+		}},
 		namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url")},
 		dbtestutil.NewDB(t, Models()),
 		keyval_testutil.New(t),
@@ -338,6 +348,27 @@ func TestGroupSignInRecordsTheAuthorizer(t *testing.T) {
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 }
 
+// msgCannotStart is what a handle form shows when the provider can't start.
+const msgCannotStart = "Couldn't sign in with that handle. Check it and try again."
+
+func TestGroupSignInProviderCannotStart(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	landed := b.get(f.authorizeURL(f.newFlow("client-state"), testGroup))
+	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
+	f.startErr = errors.New("provider is down")
+
+	res := b.inertiaPost("/oauth/opensocial", url.Values{
+		"request": {requestOf(t, landed.url)},
+		"handle":  {didA.String()},
+	})
+
+	require.Equal(t, http.StatusFound, res.status, res.body)
+	b.visit(res.header.Get("Location")).
+		AssertInertia("login/opensocial").
+		AssertProp("errors", map[string]string{"handle": msgCannotStart})
+}
+
 // redirectOf requires res to be a 303 and returns where it leads.
 func redirectOf(t *testing.T, res landing) *url.URL {
 	t.Helper()
@@ -478,7 +509,7 @@ func requireSignInRefused(b *testBrowser, res landing, returnPath, handle string
 		AssertInertia("session/sign-in").
 		AssertProp("return", returnPath).
 		AssertProp("loginHint", handle).
-		AssertProp("errors", map[string]string{"handle": msgAccountNotFound})
+		AssertProp("errors", map[string]string{"handle": signin.MsgAccountNotFound})
 }
 
 const unknownHandle = "nobody.example.com"

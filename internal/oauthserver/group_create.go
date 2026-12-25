@@ -113,7 +113,7 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 		Subject: creator, Authorizer: creator, Create: &group,
 	})
 	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
+		return signInNotStarted(ctx, page, "creator", err)
 	}
 	return res
 }

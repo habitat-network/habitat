@@ -51,6 +51,24 @@ func TestFlowStoreTakeStepOnce(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestFlowStorePutBackStep(t *testing.T) {
+	f := newTestFlows(t)
+	ctx := t.Context()
+	taken := signInStep{Attempt: "a", Subject: "did:plc:abc"}
+
+	require.NoError(t, f.putBackStep(ctx, "r", "A", taken))
+	got, ok := f.step(ctx, "r", "A")
+	require.True(t, ok)
+	require.Equal(t, taken, got)
+
+	newer := signInStep{Attempt: "b", Subject: "did:plc:abc"}
+	require.NoError(t, f.saveStep(ctx, "r", "A", newer))
+	require.NoError(t, f.putBackStep(ctx, "r", "A", taken))
+	got, ok = f.step(ctx, "r", "A")
+	require.True(t, ok)
+	require.Equal(t, newer, got)
+}
+
 func TestFlowStoreTakeStepRefusesOtherBrowser(t *testing.T) {
 	f := newTestFlows(t)
 	ctx := t.Context()

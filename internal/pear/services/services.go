@@ -60,6 +60,7 @@ import (
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -372,7 +373,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		pdsoauth.Config{
 			ClientID:    cfg.ClientURI + "/client-metadata.json",
 			ClientURI:   cfg.ClientURI,
-			CallbackURL: cfg.Origin() + "/oauth-callback",
+			CallbackURL: cfg.Origin() + signin.CallbackPath,
 			Secret:      cfg.OAuthClientSecret,
 		},
 		pdsoauth.NewStore(
@@ -403,7 +404,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		EmailStore: s.EmailDomainStore,
 		// Handles ending in .test sign in without authentication. The TLD is
 		// reserved and never resolves publicly, so this only affects dev/test.
-		Passthrough: login.NewPassthroughProvider(cfg.Origin() + "/oauth-callback"),
+		Passthrough: login.NewPassthroughProvider(cfg.Origin() + signin.CallbackPath),
 		Directory:   s.HiveDir,
 		Groups:      s.Groups,
 	}
@@ -411,7 +412,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		logins.Google, err = login.NewGoogleProvider(
 			cfg.Google.ClientID,
 			cfg.Google.Secret,
-			cfg.Origin()+"/oauth-callback",
+			cfg.Origin()+signin.CallbackPath,
 			secretKV.Namespace("google_credentials"),
 			kv.Namespace("login"),
 		)

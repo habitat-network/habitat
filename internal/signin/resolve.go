@@ -2,6 +2,7 @@ package signin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -19,12 +20,23 @@ type EmailIdentityResolver interface {
 
 // The messages a handle form shows beside its field.
 const (
-	// MsgCannotStart is what a handle form shows when Start fails.
-	MsgCannotStart = "Couldn't sign in with that handle. Check it and try again."
+	// MsgAccountNotFound is for a handle, DID or email that names no account.
+	// The authorization endpoint shows it too, for a login hint.
+	MsgAccountNotFound = "We couldn't find that account. Check the handle and try again."
 
-	msgNothingTyped    = "Enter your handle."
-	msgAccountNotFound = "We couldn't find that account. Check the handle and try again."
+	msgNothingTyped = "Enter your handle."
+	msgOrganization = "Sign in as a person, not an organization."
+	msgCannotStart  = "Couldn't sign in with that handle. Check it and try again."
 )
+
+// StartMessage is what a handle form shows beside its field when Start fails
+// with err.
+func StartMessage(err error) string {
+	if errors.Is(err, ErrOrganization) {
+		return msgOrganization
+	}
+	return msgCannotStart
+}
 
 // ReadHandle resolves what someone typed in a handle form: a handle, with or
 // without its @, a DID or a work email. If it names no account, message is what
@@ -38,7 +50,7 @@ func (s *Service) ReadHandle(
 	}
 	did, err := s.Resolve(ctx, name)
 	if err != nil || did == "" {
-		return "", msgAccountNotFound
+		return "", MsgAccountNotFound
 	}
 	return did, ""
 }

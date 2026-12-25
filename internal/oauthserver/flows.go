@@ -118,6 +118,19 @@ func (f *flowStore) takeStep(
 	return rec.Value, rec.Browser == browser
 }
 
+// putBackStep undoes takeStep, unless requestKey has another step by now.
+func (f *flowStore) putBackStep(
+	ctx context.Context, requestKey string, browser signin.BrowserID, s signInStep,
+) error {
+	err := f.kv.PutIfAbsent(
+		ctx, stepKey(requestKey), flowRecord[signInStep]{Browser: browser, Value: s}, flowTTL,
+	)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		return nil
+	}
+	return err
+}
+
 // saveProof is keyed by p.RequestKey.
 func (f *flowStore) saveProof(ctx context.Context, browser signin.BrowserID, p loginProof) error {
 	return putFlow(ctx, f.kv, proofKey(p.RequestKey), browser, p)

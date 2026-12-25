@@ -27,6 +27,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
 
@@ -755,7 +756,7 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		require.Equal(t, http.StatusFound, bad.status, bad.body)
 		b.visit(bad.header.Get("Location")).
 			AssertInertia("login/opensocial").
-			AssertProp("errors", map[string]string{"handle": msgAccountNotFound})
+			AssertProp("errors", map[string]string{"handle": signin.MsgAccountNotFound})
 
 		res := b.inertiaPostJSON("/oauth/opensocial", map[string]string{
 			"request": requestOf(t, landed.url),
@@ -849,5 +850,5 @@ func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
 	b.get("/oauth/authorize?request_uri=any&disambiguation=nobody.example.com").res.
 		AssertBadRequest().
 		AssertInertia("Error").
-		AssertProp("error.message", msgAccountNotFound)
+		AssertProp("error.message", signin.MsgAccountNotFound)
 }

@@ -28,15 +28,15 @@ const msgRequestExpired = "This sign-in request expired. Go back to the app you 
 // These reach people through the Error page or a form field, so they say what
 // went wrong in their terms rather than the server's.
 const (
-	// msgAccountNotFound is shown when an authorize request's login hint
-	// doesn't resolve to an account.
-	msgAccountNotFound = "We couldn't find that account. Check the handle and try again."
 	// msgClientMismatch is shown when an authorize request names a different
 	// app than the one that started it.
 	msgClientMismatch = "This sign-in request belongs to a different app. Go back to the app you came from and try again."
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
+	// msgLoginMismatch is shown when the request is no longer for who signed in
+	// for it, or their sign-in isn't the one it waits for.
+	msgLoginMismatch = "login no longer matches the authorization request"
 )
 
 // BrowserRoutes registers the browser half of pear's OAuth flows and package

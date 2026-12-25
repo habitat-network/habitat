@@ -2,7 +2,10 @@ package oauthserver
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -51,6 +54,16 @@ func (o *OAuthServer) startSignIn(
 	return res, nil
 }
 
+// signInNotStarted shows the form at page again, with why startSignIn failed
+// beside field.
+func signInNotStarted(ctx context.Context, page, field string, err error) *web.Response {
+	if !errors.Is(err, signin.ErrOrganization) {
+		// Logged since it may be the store's rather than about the handle.
+		slog.WarnContext(ctx, "start sign-in", "error", err)
+	}
+	return webui.FormError(page, field, signin.StartMessage(err))
+}
+
 // resume continues an authorization request once the person it sent to sign in
 // is back, creating the group first if it asked for one. People can load this
 // page again, so a request that is already past it goes on to consent.
@@ -68,9 +81,7 @@ func (o *OAuthServer) resume(r *web.Request) *web.Response {
 	}
 	if !o.signin.Completed(r, step.Attempt, step.person()) ||
 		subjectOf(requester) != step.Subject {
-		return web.Abortf(
-			http.StatusBadRequest, "login no longer matches the authorization request",
-		)
+		return web.Abortf(http.StatusBadRequest, msgLoginMismatch)
 	}
 	if step.Create == nil {
 		isGroupAccount, err := o.isGroupAccount(ctx, step.Subject)
@@ -91,18 +102,30 @@ func (o *OAuthServer) resume(r *web.Request) *web.Response {
 			}
 		}
 	}
+	// Finished even if the browser gives up on this load, as it does when
+	// someone reloads the page: no other load gets the step, so the request
+	// would be stuck, or a group created that no request points at.
+	ctx = context.WithoutCancel(ctx)
 	// Taken only now, so that a load that failed above can be tried again. Of
-	// two loads at once, one gets it, so a group is created once. What it does
-	// is the step checked above, not what is taken.
-	if _, ok := o.flows.takeStep(ctx, requestKey, signin.Browser(r)); !ok {
+	// two loads at once, one gets it, so a group is created once.
+	taken, ok := o.flows.takeStep(ctx, requestKey, signin.Browser(r))
+	if !ok {
 		return toConsent
+	}
+	if taken.Attempt != step.Attempt {
+		// A newer sign-in replaced the one checked above. It is still to be
+		// resumed.
+		if err := o.flows.putBackStep(ctx, requestKey, signin.Browser(r), taken); err != nil {
+			slog.WarnContext(ctx, "put back sign-in step", "error", err)
+		}
+		return web.Abortf(http.StatusBadRequest, msgLoginMismatch)
 	}
 	if step.Create != nil {
 		if requester, stop = o.completeGroupCreate(ctx, requestKey, step); stop != nil {
 			return stop
 		}
 	}
-	return o.continueToConsent(r, requestKey, requester, step.Authorizer)
+	return o.continueToConsent(ctx, signin.Browser(r), requestKey, requester, step.Authorizer)
 }
 
 // continueToConsent sends the user on to approve or deny requester, the request
@@ -111,12 +134,12 @@ func (o *OAuthServer) resume(r *web.Request) *web.Response {
 // any name, and send someone a link that signs them in to it, so they must see
 // who is asking before it gets a code.
 func (o *OAuthServer) continueToConsent(
-	r *web.Request, requestKey string, requester fosite.AuthorizeRequester, authorizer syntax.DID,
+	ctx context.Context, browser signin.BrowserID,
+	requestKey string, requester fosite.AuthorizeRequester, authorizer syntax.DID,
 ) *web.Response {
-	ctx := r.Context()
 	// Consent must use this request and the account just authenticated, not an
 	// account provided in the consent URL or a later parallel sign-in.
-	if err := o.flows.saveProof(ctx, signin.Browser(r), loginProof{
+	if err := o.flows.saveProof(ctx, browser, loginProof{
 		RequestKey: requestKey,
 		// For a group just created, the group rather than its creator.
 		Subject:    subjectOf(requester),

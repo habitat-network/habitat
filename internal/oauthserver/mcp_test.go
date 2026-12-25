@@ -18,6 +18,7 @@ import (
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -41,6 +42,7 @@ type mcpTestServer struct {
 	http    *httptest.Server
 	client  *http.Client
 	browser *testBrowser
+	pds     *login_testutil.PassthroughProvider
 	// request is the request key of the handle prompt startAuthorize
 	// reached.
 	request string
@@ -82,6 +84,7 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		http:        httpServer,
 		client:      &client,
 		browser:     browser,
+		pds:         pds,
 	}
 }
 
@@ -334,7 +337,7 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 	ts.startAuthorize(t, ts.register(t))
 
 	for handle, message := range map[string]string{
-		"not a valid handle or did": msgAccountNotFound,
+		"not a valid handle or did": signin.MsgAccountNotFound,
 		"":                          "Enter your handle.",
 	} {
 		submitted := ts.submitHandle(t, handle)
@@ -346,6 +349,27 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 			AssertInertia("login/mcp").
 			AssertProp("errors", map[string]string{"handle": message})
 	}
+}
+
+// A group signs in through its members, so its own handle gets no further than
+// the prompt.
+func TestMCPOAuthHandlePromptRefusesAGroup(t *testing.T) {
+	ts := setupMCPTest(t)
+	ts.startAuthorize(t, ts.register(t))
+
+	submitted := ts.submitHandle(t, testGroup.String())
+
+	require.Equal(t, http.StatusFound, submitted.status, submitted.body)
+	require.Empty(t, submitted.header.Get("X-Inertia-Location"))
+	require.Empty(t, ts.pds.LoginID, "the provider was asked to sign it in")
+	ts.browser.visit(submitted.header.Get("Location")).
+		AssertInertia("login/mcp").
+		AssertProp("errors", map[string]string{
+			"handle": "Sign in as a person, not an organization.",
+		})
+	// The chooser asks for a sign-in when no one is signed in.
+	chooser := redirectOf(t, ts.browser.step(signin.ChoosePath))
+	require.Equal(t, signin.PagePath, chooser.Path)
 }
 
 // The session remembers the last prompt loaded, which is the other tab's, and

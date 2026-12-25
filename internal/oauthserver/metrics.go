@@ -13,7 +13,8 @@ type metrics struct {
 	authorizeErrCtr     metric.Int64Counter
 	authorizeSuccessCtr metric.Int64Counter
 
-	// callback
+	// What follows a sign-in, in resume and finishAuthorize. Package signin adds
+	// to the same counters in its callback.
 	callbackErrCtr     metric.Int64Counter
 	callbackSuccessCtr metric.Int64Counter
 

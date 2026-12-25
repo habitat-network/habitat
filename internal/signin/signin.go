@@ -95,13 +95,26 @@ func Browser(r *web.Request) BrowserID {
 	return id
 }
 
+// ErrOrganization is what Start fails with for an organization's account.
+var ErrOrganization = errors.New("an organization can't sign in as a person")
+
 // Start sends person to their login provider. They come back to returnPath, a
 // path on pear. The attempt it returns is how the caller asks about it. On an
-// error nothing was started, so the caller can ask again.
+// error nothing was started, so the caller can ask again; StartMessage says
+// what to show.
 func (s *Service) Start(
 	r *web.Request, person syntax.DID, returnPath string,
 ) (AttemptID, *web.Response, error) {
 	ctx := r.Context()
+	// Checked before the provider signs them in, which it would do for an
+	// organization's account too.
+	isOrganization, err := s.isOrganization(ctx, person)
+	if err != nil {
+		return "", nil, fmt.Errorf("check whose account it is: %w", err)
+	}
+	if isOrganization {
+		return "", nil, ErrOrganization
+	}
 	redirect, state, providerKey, err := s.logins.Authorize(ctx, person)
 	if err != nil {
 		return "", nil, fmt.Errorf("begin login: %w", err)

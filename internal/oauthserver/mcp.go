@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -235,9 +234,7 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 
 	res, err := o.startSignIn(r, requestKey, signInStep{Subject: did})
 	if err != nil {
-		// Logged since it may be the store's rather than about the handle.
-		slog.WarnContext(ctx, "start sign-in for MCP client", "error", err)
-		return webui.FormError(page, "handle", signin.MsgCannotStart)
+		return signInNotStarted(ctx, page, "handle", err)
 	}
 	return res
 }

@@ -11,10 +11,11 @@
 //
 // Sessions are server-side: the browser holds only the __Host-pear_session
 // cookie (30 minutes idle) and the payload lives in the keyval namespace
-// ui_sessions (see KeyvalSessions). Flow state is not kept in the session: the
-// oauthserver and connections packages both keep records in the keyval
-// namespace oauth_flows (10 minutes), so concurrent sign-ins in one browser
-// don't overwrite each other.
+// ui_sessions (see KeyvalSessions). Flow state is not kept in the session, so
+// that concurrent sign-ins in one browser don't overwrite each other. Its
+// records last 10 minutes: the signin package keeps them in the keyval
+// namespace signin, and the oauthserver and connections packages in
+// oauth_flows.
 //
 // The production build is produced by the pear-pages app into
 // PublicDir/ui and served from disk; it is not embedded in the binary. During
