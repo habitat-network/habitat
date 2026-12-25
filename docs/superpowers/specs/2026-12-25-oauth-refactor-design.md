@@ -453,7 +453,7 @@ Found by reading the code against
 | Metadata is fetched on every use | Cache for 5 minutes **(call)** | 0 |
 | MCP consent doesn't show where the answer goes | Show the redirect URI's host | 0 |
 | fosite's debug messages reach clients | Turn off `SendDebugMessagesToClients` | 0 |
-| Error redirects lack `iss` | Added where responses are written | 4 |
+| Error redirects lack `iss` | Set where they are written | 0 |
 | Reusing a code or refresh token revokes nothing | [Storage](#storage) | 4 |
 | The redirect URI isn't compared when a code is exchanged | [Storage](#storage) | 4 |
 | Client assertions can be replayed | Record `jti` with `PutIfAbsent` until it expires | 4 |
