@@ -220,7 +220,7 @@ func NewOAuthServer(
 		now:          time.Now,
 	}
 	o.signin, err = signin.New(
-		directory, emailResolver, meter,
+		loginRouter, directory, emailResolver, o.isGroupAccount, kv, meter,
 		// Not o.now itself, so that tests can set it later.
 		func() time.Time { return o.now() },
 	)

@@ -392,7 +392,7 @@ func TestAsksToCreate(t *testing.T) {
 func TestSignInHintForGroupSignIn(t *testing.T) {
 	dir := pdsoauth.NewDummyDirectory("http://pds.url")
 	signins, err := signin.New(
-		dir, nil, noop.Meter{}, time.Now,
+		nil, dir, nil, nil, keyval_testutil.New(t), noop.Meter{}, time.Now,
 	)
 	require.NoError(t, err)
 	o := &OAuthServer{directory: dir, signin: signins}

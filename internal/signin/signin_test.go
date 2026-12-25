@@ -1,10 +1,13 @@
 package signin
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +21,8 @@ import (
 
 	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
+	"github.com/habitat-network/habitat/internal/login"
+	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/habitat-network/habitat/internal/webui"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
@@ -36,6 +41,10 @@ const (
 	probePath  = "/ui/probe"
 	// pickPath answers with who Require says a page at it acts as.
 	pickPath = "/ui/pick"
+	// startPath starts a sign-in for did that comes back to return.
+	startPath = "/ui/start"
+	// completedPath notes whether attempt ended with did signed in.
+	completedPath = "/ui/completed"
 	// storePath stores the fixture's storedAccounts in the session.
 	storePath = "/ui/store"
 )
@@ -48,6 +57,15 @@ type fixture struct {
 	now      time.Time
 	// storedAccounts is what storePath puts in the session as who is signed in.
 	storedAccounts json.RawMessage
+	provider       *testProvider
+	// attempts is the store sign-ins in progress are kept in.
+	attempts *failingPuts
+
+	// What the start and completed routes last saw.
+	attempt   AttemptID
+	startRes  *web.Response
+	startErr  error
+	completed bool
 
 	// What the probe route last saw.
 	browser  BrowserID
@@ -56,17 +74,43 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{sessions: keyval_testutil.New(t), now: signInStart}
+	f := &fixture{
+		sessions: keyval_testutil.New(t),
+		now:      signInStart,
+		provider: &testProvider{},
+		attempts: &failingPuts{Store: keyval_testutil.New(t), prefix: new(string)},
+	}
 	directory := identity.NewMockDirectory()
 	directory.Insert(identity.Identity{DID: didA, Handle: handleA})
 	directory.Insert(identity.Identity{DID: didB, Handle: handleB})
 	s, err := New(
-		directory, nil, noop.Meter{},
+		&login.Router{Pds: f.provider}, directory, nil,
+		func(context.Context, syntax.DID) (bool, error) { return false, nil },
+		f.attempts, noop.Meter{},
 		func() time.Time { return f.now },
 	)
 	require.NoError(t, err)
 	f.handler = webuitest.New(t, f.sessions, func(rt *routing.Router) {
 		s.Routes(rt)
+		// Routes leaves this out while pear routes it to the OAuth server.
+		rt.Get(CallbackPath, s.callback)
+		rt.Get(startPath, func(r *web.Request) *web.Response {
+			query := r.URL.Query()
+			f.attempt, f.startRes, f.startErr = s.Start(
+				r, syntax.DID(query.Get("did")), query.Get("return"),
+			)
+			if f.startErr != nil {
+				return web.Text("not started")
+			}
+			return f.startRes
+		})
+		rt.Get(completedPath, func(r *web.Request) *web.Response {
+			query := r.URL.Query()
+			f.completed = s.Completed(
+				r, AttemptID(query.Get("attempt")), syntax.DID(query.Get("did")),
+			)
+			return web.Text("ok")
+		})
 		// What the OAuth server does once a login provider says who someone is.
 		rt.Get(signInPath, func(r *web.Request) *web.Response {
 			did := syntax.DID(r.URL.Query().Get("did"))
@@ -90,6 +134,66 @@ func newFixture(t *testing.T) *fixture {
 		})
 	})
 	return f
+}
+
+// testProvider stands in for a PDS. It sends the browser straight back to the
+// callback and signs in whoever was asked for.
+type testProvider struct {
+	// instead, when set, is who comes back from every sign-in.
+	instead      syntax.DID
+	noState      bool
+	authorizeErr error
+	exchangeErr  error
+	// onExchange, when set, runs while the sign-in is being exchanged.
+	onExchange func()
+}
+
+func (p *testProvider) Authorize(
+	_ context.Context, loginHint string,
+) (string, string, string, error) {
+	if p.authorizeErr != nil {
+		return "", "", "", p.authorizeErr
+	}
+	state := utils.RandomNonce(16)
+	if p.noState {
+		state = ""
+	}
+	return testSessionBase + CallbackPath + "?state=" + state, state, loginHint, nil
+}
+
+func (p *testProvider) Exchange(
+	_ context.Context, _ url.Values, providerStateKey string,
+) (string, login.Profile, error) {
+	if p.onExchange != nil {
+		p.onExchange()
+	}
+	if p.exchangeErr != nil {
+		return "", login.Profile{}, p.exchangeErr
+	}
+	if p.instead != "" {
+		return p.instead.String(), login.Profile{}, nil
+	}
+	return providerStateKey, login.Profile{}, nil
+}
+
+// failingPuts is a keyval.Store that fails to write keys starting with prefix,
+// when there is one.
+type failingPuts struct {
+	keyval.Store
+	prefix *string
+}
+
+func (s *failingPuts) Put(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) error {
+	if *s.prefix != "" && strings.HasPrefix(key, *s.prefix) {
+		return errors.New("store is down")
+	}
+	return s.Store.Put(ctx, key, value, ttl)
+}
+
+func (s *failingPuts) Namespace(ns string) keyval.Store {
+	return &failingPuts{Store: s.Store.Namespace(ns), prefix: s.prefix}
 }
 
 // testBrowser is one browser, with its own cookies. It doesn't follow
