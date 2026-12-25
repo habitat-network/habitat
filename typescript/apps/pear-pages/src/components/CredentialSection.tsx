@@ -212,7 +212,7 @@ function ConnectForm({
   form.transform(() => ({ request, provider: entry.provider, values }));
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    form.post("/oauth/consent/credential");
+    form.post("/ui/authorize/consent/credential");
   };
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-2">

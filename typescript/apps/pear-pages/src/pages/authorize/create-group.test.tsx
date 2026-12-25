@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { useForm } from "@inertiajs/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockInertia } from "@/test/inertia";
 import CreateGroup from "./create-group";
@@ -11,6 +12,7 @@ vi.mock("@inertiajs/react", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.mocked(useForm).mockReset();
 });
 
 const props = {
@@ -20,7 +22,7 @@ const props = {
   logoUri: "",
 };
 
-describe("login/create-group", () => {
+describe("authorize/create-group", () => {
   it("shows field errors under their fields", () => {
     const message = "That handle is taken. Try another one.";
     mockInertia({ handle: message });
@@ -43,5 +45,15 @@ describe("login/create-group", () => {
     const creator = screen.getByLabelText<HTMLInputElement>("Your handle");
     expect(creator.readOnly).toBe(true);
     expect(creator.value).toBe("alice.example.com");
+  });
+
+  it("posts to its own URL", () => {
+    mockInertia();
+    render(<CreateGroup {...props} creator="" creatorFixed={false} />);
+
+    const button = screen.getByRole("button", { name: "Create group" });
+    fireEvent.submit(button.closest("form")!);
+    const form = vi.mocked(useForm).mock.results[0]?.value;
+    expect(form.post).toHaveBeenCalledWith("/ui/authorize/create-group");
   });
 });

@@ -1,7 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { useForm } from "@inertiajs/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockInertia } from "@/test/inertia";
-import OpensocialLogin from "./opensocial";
+import Member from "./member";
 
 vi.mock("@inertiajs/react", () => ({
   Head: () => null,
@@ -11,14 +12,15 @@ vi.mock("@inertiajs/react", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.mocked(useForm).mockReset();
 });
 
-describe("login/opensocial", () => {
+describe("authorize/member", () => {
   it("leaves an empty handle to the server's message", () => {
     const message = "Enter your handle.";
     mockInertia({ handle: message });
     render(
-      <OpensocialLogin
+      <Member
         request="req-1"
         orgProfile={{ displayName: "Acme" }}
         clientName="Example"
@@ -32,5 +34,8 @@ describe("login/opensocial", () => {
     expect(screen.getByLabelText("Handle").hasAttribute("required")).toBe(
       false,
     );
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const form = vi.mocked(useForm).mock.results[0]?.value;
+    expect(form.post).toHaveBeenCalledWith("/ui/authorize/member");
   });
 });

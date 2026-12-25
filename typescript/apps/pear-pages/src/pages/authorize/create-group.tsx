@@ -26,10 +26,10 @@ type Props = {
 
 // Create-group page. pear's authorization endpoint redirects here when an
 // app asks to create a group (prompt=create). The person names the group
-// and gives their own handle (prefilled when the app or pear knows it). The
-// same endpoint checks the handle is free and sends them to sign in; only
-// once they have does it create the group with them as its admin and hand
-// the app a session for it. A taken or invalid handle, before or after
+// and gives their own handle (prefilled when the app knows it). pear then
+// checks the handle is free and sends them to sign in; only once they have
+// does it create the group with them as its admin and hand the app a session
+// for it. A taken or invalid handle, before or after
 // signing in, brings them back here with the problem shown on its field
 // (or, under "form", for the form as a whole).
 export default function CreateGroupPage({
@@ -53,7 +53,7 @@ export default function CreateGroupPage({
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    form.post("/oauth/create-group");
+    form.post("/ui/authorize/create-group");
   };
 
   return (

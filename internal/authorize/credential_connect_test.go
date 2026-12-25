@@ -17,10 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 )
 
-const (
-	connectScope = "credential:openai.com?action=proxy"
-	connectPath  = "/oauth/consent/credential"
-)
+const connectScope = "credential:openai.com?action=proxy"
 
 // The connections package's own values, which these tests see from outside.
 const (
@@ -313,11 +310,11 @@ func TestCredentialConnectRedirectUsesAtprotoCallbackAtTheMCPDoor(t *testing.T) 
 	started := newConnectConsent(t, true, st, redirectOption)
 	f, flow, b := started.f, started.flow, newTestBrowser(t, started.f.srv)
 	account := b.get(unpushedURL(t, f.atMCPDoor(flow), nil))
-	require.Equal(t, mcpPagePath, account.url.Path, account.body)
-	c := consentOfMember(t, f, b, flow, b.get("/oauth/authorize?"+url.Values{
-		"request_uri":    {requestOf(t, account.url)},
-		"disambiguation": {testGroup.String()},
-	}.Encode()))
+	require.Equal(t, accountPath, account.url.Path, account.body)
+	member := b.post(accountPath, url.Values{
+		"request": {requestOf(t, account.url)}, "handle": {testGroup.String()},
+	})
+	c := consentOfMember(t, f, b, flow, member)
 
 	res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 	require.Equal(t, http.StatusConflict, res.status, res.body)
@@ -429,7 +426,7 @@ func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
 		c := newConnectConsent(t, true, &testutil.ConnectState{}, apiKeyOption)
 		c.expireSignIns()
 
-		done := c.b.post("/oauth/consent", url.Values{"request": {c.request}})
+		done := c.b.post(consentPath, url.Values{"request": {c.request}})
 
 		require.Equal(t, http.StatusUnauthorized, done.status, done.body)
 		require.Empty(t, c.f.app.callbacks)

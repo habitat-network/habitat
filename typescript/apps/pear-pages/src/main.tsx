@@ -6,7 +6,7 @@ import "./styles.css";
 
 // Every page module under ./pages, by path, loaded when a visit needs it.
 // pear names the page component with its path under pages/ (e.g.
-// "login/consent"; see internal/authorize/browser.go).
+// "authorize/consent"; see internal/authorize/browser.go).
 const pages = import.meta.glob<{ default: ComponentType }>([
   "./pages/**/*.tsx",
   "!./pages/**/*.test.tsx",

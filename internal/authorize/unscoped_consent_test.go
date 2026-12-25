@@ -49,9 +49,9 @@ func (f browserFixture) signInAtMCPDoor(
 ) (request, provider string) {
 	t.Helper()
 	page := b.get(unpushedURL(t, f.atMCPDoor(flow), nil))
-	require.Equal(t, mcpPagePath, page.url.Path, page.body)
+	require.Equal(t, accountPath, page.url.Path, page.body)
 	request = requestOf(t, page.url)
-	res := b.inertiaPost(mcpSubmitPath, url.Values{
+	res := b.inertiaPost(accountPath, url.Values{
 		"request": {request}, "handle": {testPerson},
 	})
 	require.Equal(t, http.StatusConflict, res.status, res.body)
@@ -90,8 +90,8 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 		},
 		"group": func(t *testing.T, f browserFixture, b *testBrowser, flow pkceFlow) landing {
 			page := b.get(unpushedURL(t, flow, url.Values{"login_hint": {testGroup.String()}}))
-			require.Equal(t, opensocialPath, page.url.Path, page.body)
-			res := b.inertiaPost("/oauth/opensocial", url.Values{
+			require.Equal(t, memberPath, page.url.Path, page.body)
+			res := b.inertiaPost(memberPath, url.Values{
 				"request": {requestOf(t, page.url)}, "handle": {"admin.example.com"},
 			})
 			require.Equal(t, http.StatusConflict, res.status, res.body)
@@ -114,7 +114,7 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 			t.Run("approve", func(t *testing.T) {
 				f, b, flow, consent := setup(t)
 				b.visit(consent.url.String()).
-					AssertInertia("login/consent").
+					AssertInertia("authorize/consent").
 					AssertProp("clientName", "Claude").
 					AssertProp("redirectTarget", "127.0.0.1").
 					AssertProp("scopes", []string{})
@@ -130,7 +130,7 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 			t.Run("deny", func(t *testing.T) {
 				f, b, flow, consent := setup(t)
 				request := requestOf(t, consent.url)
-				res := b.inertiaPostJSON("/oauth/consent/deny", map[string]any{"request": request})
+				res := b.inertiaPostJSON(denyPath, map[string]any{"request": request})
 				require.Equal(t, http.StatusConflict, res.status, res.body)
 				loc, err := url.Parse(res.header.Get("X-Inertia-Location"))
 				require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 				require.Equal(t, flow.state, loc.Query().Get("state"))
 				require.Empty(t, loc.Query().Get("code"))
 
-				after := b.inertiaPostJSON("/oauth/consent", map[string]any{"request": request})
+				after := b.inertiaPostJSON(consentPath, map[string]any{"request": request})
 				require.Equal(t, http.StatusBadRequest, after.status, "a denied request is over")
 			})
 		})
@@ -156,7 +156,7 @@ func TestErrorRedirectsNameTheIssuer(t *testing.T) {
 		b := newTestBrowser(t, f.srv)
 		consent := b.get(f.par(t, document))
 		require.Equal(t, consentPath, consent.url.Path, consent.body)
-		b.post("/oauth/consent/deny", url.Values{"request": {requestOf(t, consent.url)}})
+		b.post(denyPath, url.Values{"request": {requestOf(t, consent.url)}})
 		require.Len(t, f.app.callbacks, 1)
 		require.Equal(t, "access_denied", f.app.callbacks[0].Get("error"))
 		require.Equal(t, []string{f.o.issuer}, f.app.callbacks[0]["iss"])
@@ -188,7 +188,7 @@ func TestDenyRefusesRequestBoundToAnotherSession(t *testing.T) {
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
 	request := requestOf(t, consent.url)
 
-	other := newTestBrowser(t, f.srv).post("/oauth/consent/deny", url.Values{"request": {request}})
+	other := newTestBrowser(t, f.srv).post(denyPath, url.Values{"request": {request}})
 	require.Equal(t, http.StatusBadRequest, other.status)
 	require.Empty(t, f.app.callbacks)
 

@@ -13,10 +13,10 @@ An app identified by a client metadata document has it checked against the atpro
 
 ### 2. Habitat begins PDS OAuth Flow
 
-Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group.
+Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group. An MCP client's request always gets the page that asks for the account, starting with its `login_hint`. Each page posts to its own URL.
 If the request is valid, Habitat will initiate the PDS OAuth Flow (or the flow of whichever other login provider the user's org uses).
 `internal/signin` does this: its `Start` calls `Authorize` on the login router (`internal/login`), which returns a url where the User can enter their credentials.
-The response to `/oauth/authorize`, or to the form of the page Habitat showed first, redirects the User to this url.
+The response to `/oauth/authorize`, or to the form of the last page Habitat showed, redirects the User to this url.
 The app's request is saved as a pushed request, the flow state (see below) records which browser owns it and which sign-in it waits for, `internal/signin` records which provider `state` belongs to that sign-in, and the login provider keeps what its own flow needs. None of this goes in a cookie.
 
 ### 3. User authenticates with PDS
@@ -33,13 +33,13 @@ Habitat then continues the Habitat OAuth Flow and redirects to the App with an a
 
 ## Browser sessions and flow state
 
-The browser half of these flows (`/oauth/authorize`, `/oauth-callback`, `/ui/authorize`, and the `/ui/login/*` pages for consent, handle entry, disambiguation and group creation) and the session pages below are served by a standalone Laravel for Go `web.Kernel` built in `internal/webui`, with Inertia rendering the pear-pages React app. The Kernel is mounted on pear's router ahead of the `/mcp/` prefix, and the handlers are `web.Handler`s registered by `Service.Routes` in `browser.go`, which also registers those of two other packages:
+The browser half of these flows (`/oauth/authorize`, `/oauth-callback`, `/ui/authorize`, and the pages under it: `account` and `member` ask who is signing in, `create-group` names a new group, and `consent` approves the request) and the session pages below are served by a standalone Laravel for Go `web.Kernel` built in `internal/webui`, with Inertia rendering the pear-pages React app. The Kernel is mounted on pear's router ahead of the `/mcp/` prefix, and the handlers are `web.Handler`s registered by `Service.Routes` in `browser.go`, which also registers those of two other packages:
 
 - `internal/signin` signs people in and keeps who is signed in to a browser. It serves the sign-in, chooser and sign-out pages and `/oauth-callback`.
 - `internal/connections` offers, narrows and connects the credentials an app asks for. It serves the provider's redirect back to `/oauth/credential-callback`, and then returns to the path the connection was started with.
 
 - **Session**: the Kernel's session middleware keeps a server-side session in the `__Host-pear_session` cookie (`Path=/`, no `Domain`, `HttpOnly`, `Secure`, `SameSite=Lax` so the PDS and Google callbacks, which are top-level GET navigations from another site, carry it). Payloads live in the keyval namespace `ui_sessions` (`internal/webui/sessions.go`) and expire after 30 minutes idle. Every page sends `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: same-origin` (other sites get no referrer; pear's own forms keep theirs, which a validation error redirects back to). CSRF protection applies to every route. Another site's POST arrives without the session cookie, so it is refused before a session starts; answering it with a new session would sign the visitor out. `/oauth/authorize` is therefore GET only.
-- **Flow state**: a session is saved whole at the end of each request, so two sign-ins in one browser (two tabs, or opensocial's nested PDS login) would overwrite each other if their state lived there. In-progress state is therefore stored in two keyval namespaces, with a 10 minute TTL:
+- **Flow state**: a session is saved whole at the end of each request, so two sign-ins in one browser (two tabs, or a member's own PDS login, nested in a group's) would overwrite each other if their state lived there. In-progress state is therefore stored in two keyval namespaces, with a 10 minute TTL:
   - `oauth_flows`, per authorization request (`flows.go`) and per credential connection (`internal/connections/flow.go`), which records who connects what and the path to go back to.
   - `signin`, per sign-in, by `internal/signin/attempts.go`: who is signing in, the path to go back to and whether they finished, plus a single-use record that leads from the provider's `state` to the sign-in.
 

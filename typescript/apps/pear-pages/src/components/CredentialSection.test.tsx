@@ -211,7 +211,7 @@ describe("CredentialSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
+        url: "/ui/authorize/consent/credential",
         data: {
           request: "req-1",
           provider: "openai.com",
@@ -235,7 +235,7 @@ describe("CredentialSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect another" }));
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
+        url: "/ui/authorize/consent/credential",
         data: { request: "req-1", provider: "github.com", values: {} },
       },
     ]);
@@ -272,7 +272,7 @@ describe("CredentialSection", () => {
 
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
+        url: "/ui/authorize/consent/credential",
         data: {
           request: "req-1",
           provider: "openai.com",
@@ -297,7 +297,7 @@ describe("CredentialSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
+        url: "/ui/authorize/consent/credential",
         data: { request: "req-1", provider: "github.com", values: {} },
       },
     ]);

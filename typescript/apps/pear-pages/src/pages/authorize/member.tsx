@@ -33,12 +33,11 @@ type Props = {
   memberFixed?: boolean;
 };
 
-// Opensocial org sign-in page. pear's authorization endpoint redirects here
-// when the identity being signed into is an opensocial org, rather than
-// starting a login provider directly. The admin enters their handle;
-// /oauth/opensocial verifies their admin membership and, on success, sends
-// them on to their PDS to complete the login.
-export default function OpensocialLoginPage({
+// Asks who signs in for a group. pear redirects here, rather than to a login
+// provider, when the account an app's request is for is a group. The member
+// enters their handle; pear checks they are one and sends them on to their own
+// login provider.
+export default function MemberPage({
   request,
   orgProfile,
   clientName,
@@ -55,7 +54,7 @@ export default function OpensocialLoginPage({
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    form.post("/oauth/opensocial");
+    form.post("/ui/authorize/member");
   };
 
   return (

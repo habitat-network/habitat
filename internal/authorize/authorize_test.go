@@ -467,7 +467,7 @@ func approveConsent(
 	require.NoError(t, err, "failed to make authorize request")
 	require.NoError(t, page.Body.Close())
 	require.Equal(t, consentPath, page.Request.URL.Path)
-	res, err := server.Client().PostForm(server.URL+"/oauth/consent", url.Values{
+	res, err := server.Client().PostForm(server.URL+consentPath, url.Values{
 		"request": {requestOf(t, page.Request.URL)},
 	})
 	require.NoError(t, err, "failed to approve")
@@ -725,7 +725,7 @@ func TestIndigoClientApp(t *testing.T) {
 // flow. config builds the client configuration from the URL the client app's
 // test server ends up listening on.
 func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth.ClientConfig) {
-	// The disambiguation page returns a handle, which the OAuth server resolves
+	// The person gives a handle, which the OAuth server resolves
 	// (via hive) to the member's hive-served DID; it then signs that DID in
 	// through the atproto (passthrough) provider, which stands in for the PDS
 	// OAuth dance and reports the member's external atproto login DID on
@@ -797,8 +797,8 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 	require.NoError(t, err)
 
 	// indigo pushes the handle as the login hint, so the flow goes straight
-	// to sign-in and never needs the disambiguation page (see
-	// TestHandleAuthorizeDisambiguation for that).
+	// to sign-in and never needs the account page (see
+	// TestHandleAuthorizeAsksForTheAccount for that).
 	b := newTestBrowserAt(t, "https://habitat.example", server.Config.Handler, client.Transport)
 	landed := b.get(redirect)
 
@@ -809,13 +809,13 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 	// The browser serves habitat.example from the test server's handler, so
 	// it stays on habitat.example, where its cookies are.
 	consentPage := b.visit(landed.url.RequestURI()).
-		AssertInertia("login/consent").
+		AssertInertia("authorize/consent").
 		AssertProp("scopes", []string{"atproto"})
 
 	// Submitting consent (POST) grants the requested scopes and completes the
 	// authorization, redirecting to the client's callback with a code.
 	consentResp := b.post(
-		"/oauth/consent",
+		consentPath,
 		url.Values{"request": {consentPage.Prop[string]("request")}},
 	)
 	var respJson map[string]string
@@ -861,11 +861,10 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// TestHandleAuthorizeDisambiguation exercises the disambiguation redirect: when
-// an authorize request arrives without a handle, the server redirects to the
-// disambiguation page; the page (simulated here) re-issues the request with
-// a handle, and the flow completes normally.
-func TestHandleAuthorizeDisambiguation(t *testing.T) {
+// TestHandleAuthorizeAsksForTheAccount drives a request that doesn't say who is
+// signing in: the server redirects to the account page, the page (simulated
+// here) posts a handle, and the flow completes normally.
+func TestHandleAuthorizeAsksForTheAccount(t *testing.T) {
 	pds := login_testutil.NewPassthroughProvider(t)
 	oauthServer := newPear(t, pearSetup{
 		logins: &login.Router{Pds: pds},
@@ -919,30 +918,32 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 	config.RedirectURL = clientApp.URL + "/oauth-callback"
 
 	// Make an authorize request WITHOUT a handle — the server should redirect
-	// to the disambiguation page, whose form re-issues the request with a
-	// handle, and the full OAuth flow completes.
+	// to the account page, whose form posts one, and the full OAuth flow
+	// completes.
 	b := newTestBrowser(t, server)
 	landed := b.get(config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)))
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
-	require.Equal(t, disambiguationPath, landed.url.Path,
-		"disambiguation page should have been visited")
-	page := b.visit(landed.url.String()).AssertInertia("login/disambiguate")
-	result := b.get("/oauth/authorize?" + url.Values{
-		"request_uri":    {page.Prop[string]("request")},
-		"disambiguation": {"did:web:example.did.com"},
-	}.Encode())
+	require.Equal(t, accountPath, landed.url.Path,
+		"account page should have been visited")
+	page := b.visit(landed.url.String()).AssertInertia("authorize/account")
+	toProvider := b.inertiaPost(accountPath, url.Values{
+		"request": {page.Prop[string]("request")},
+		"handle":  {"did:web:example.did.com"},
+	})
+	require.Equal(t, http.StatusConflict, toProvider.status, toProvider.body)
+	result := b.get(toProvider.header.Get("X-Inertia-Location"))
 	require.Equal(t, consentPath, result.url.Path, result.body)
 	require.Empty(t, capturedToken, "no token before consent")
-	result = b.post("/oauth/consent", url.Values{"request": {requestOf(t, result.url)}})
+	result = b.post(consentPath, url.Values{"request": {requestOf(t, result.url)}})
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
-	require.NotEmpty(t, capturedToken, "OAuth flow should complete after disambiguation")
+	require.NotEmpty(t, capturedToken, "OAuth flow should complete after the account page")
 }
 
 // TestHandleOpensocialSignInE2E drives the full authorization code flow for a
-// group identity: the authorize request redirects to the group login page
-// (still served at /ui/login/opensocial) instead of straight to a login
-// provider, a member submits their handle, the flow completes via PDS login,
-// and the client's app-access grant is recorded once the token is issued.
+// group identity: the authorize request redirects to the member page instead of
+// straight to a login provider, a member submits their handle, the flow
+// completes via PDS login, and the client's app-access grant is recorded once
+// the token is issued.
 func TestHandleOpensocialSignInE2E(t *testing.T) {
 	t.Run("admin consents", func(t *testing.T) {
 		runOpensocialSignIn(t, false, false)
@@ -1032,12 +1033,12 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	landed := b.get(config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) +
 		"&handle=" + url.QueryEscape(orgDID.String()))
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
-	require.Equal(t, opensocialPath, landed.url.Path)
+	require.Equal(t, memberPath, landed.url.Path)
 	page := b.visit(landed.url.String()).
-		AssertInertia("login/opensocial").
-		// The opensocial login page has the org profile.
+		AssertInertia("authorize/member").
+		// The member page has the org profile.
 		AssertProp("orgProfile.displayName", "Acme")
-	toPDS := b.inertiaPost("/oauth/opensocial", url.Values{
+	toPDS := b.inertiaPost(memberPath, url.Values{
 		"request": {page.Prop[string]("request")},
 		"handle":  {"admin.example.com"},
 	})
@@ -1053,7 +1054,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	landed = b.get(pdsLocation)
 	require.Equal(t, http.StatusOK, landed.status, landed.body)
 	require.Equal(t, consentPath, landed.url.Path, "legacy group sign-in should reach consent")
-	consentPage := b.visit(landed.url.String()).AssertInertia("login/consent")
+	consentPage := b.visit(landed.url.String()).AssertInertia("authorize/consent")
 	if removeAdmin {
 		// Another admin first, since a group keeps at least one.
 		_, err := groups.CreateMembership(
@@ -1063,7 +1064,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		require.NoError(t, err)
 		require.NoError(t, groups.DeleteMembership(t.Context(), orgDID, adminDID))
 	}
-	result := b.post("/oauth/consent", url.Values{"request": {consentPage.Prop[string]("request")}})
+	result := b.post(consentPath, url.Values{"request": {consentPage.Prop[string]("request")}})
 	if removeAdmin {
 		require.Equal(t, http.StatusUnauthorized, result.status, "%s", result.body)
 		require.Empty(t, capturedToken)
@@ -1094,7 +1095,7 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	require.NoError(t, err, "the app's approval is recorded after token issuance")
 }
 
-// TestHandleOpensocialRejectsNonAdmin verifies that the opensocial form refuses
+// TestHandleOpensocialRejectsNonAdmin verifies that the member page's form refuses
 // to start a PDS login when the submitted handle doesn't resolve to an admin
 // of the org, and never invokes the login provider.
 func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
@@ -1143,11 +1144,11 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, resp.status)
 	pageURL, err := url.Parse(resp.header.Get("Location"))
 	require.NoError(t, err)
-	require.Equal(t, opensocialPath, pageURL.Path)
+	require.Equal(t, memberPath, pageURL.Path)
 
-	// Post, as the opensocial page does, a handle that resolves (via
+	// Post, as the member page does, a handle that resolves (via
 	// the directory) to a DID with no role in the org.
-	postResp := b.inertiaPost("/oauth/opensocial", url.Values{
+	postResp := b.inertiaPost(memberPath, url.Values{
 		"request": {requestOf(t, pageURL)},
 		"handle":  {"stranger.example.com"},
 	})
@@ -1279,9 +1280,9 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	b := newTestBrowser(t, server)
 	landed := b.get(config.AuthCodeURL("test-state", oauth2.S256ChallengeOption(verifier)) +
 		"&handle=" + url.QueryEscape(orgDID.String()))
-	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
+	require.Equal(t, memberPath, landed.url.Path, landed.body)
 	outerRequest = requestOf(t, landed.url)
-	toProvider := b.inertiaPost("/oauth/opensocial", url.Values{
+	toProvider := b.inertiaPost(memberPath, url.Values{
 		"request": {outerRequest},
 		"handle":  {"admin.example.com"},
 	})
@@ -1289,7 +1290,7 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 
 	result := b.get(toProvider.header.Get("X-Inertia-Location"))
 	require.Equal(t, consentPath, result.url.Path, result.body)
-	result = b.post("/oauth/consent", url.Values{"request": {outerRequest}})
+	result = b.post(consentPath, url.Values{"request": {outerRequest}})
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "outer flow should resume after the nested flow")
 }

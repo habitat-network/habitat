@@ -98,7 +98,7 @@ export default function ConsentPage({
   }));
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    form.post("/oauth/consent");
+    form.post("/ui/authorize/consent");
   };
   const denial = useForm({ request });
 
@@ -238,7 +238,7 @@ export default function ConsentPage({
           <Button
             type="button"
             variant="outline"
-            onClick={() => denial.post("/oauth/consent/deny")}
+            onClick={() => denial.post("/ui/authorize/consent/deny")}
           >
             {denial.processing ? "Denying..." : "Deny"}
           </Button>

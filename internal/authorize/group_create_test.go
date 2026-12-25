@@ -210,18 +210,18 @@ func runCreateGroup(
 	b := newTestBrowser(t, server)
 	landed := b.get(authURL)
 	require.Equal(t, createGroupPath, landed.url.Path, landed.body)
-	page := b.visit(landed.url.String()).AssertInertia("login/create-group")
+	page := b.visit(landed.url.String()).AssertInertia("authorize/create-group")
 	run.prefilled = page.Prop[string]("creator")
 	run.prefillFixed = page.Prop[bool]("creatorFixed")
 	form.Set("request", page.Prop[string]("request"))
-	submitted := b.inertiaPost("/oauth/create-group", form)
+	submitted := b.inertiaPost(createGroupPath, form)
 	switch submitted.status {
 	case http.StatusFound:
 		landed = b.get(submitted.header.Get("Location"))
 	case http.StatusConflict:
 		landed = b.get(submitted.header.Get("X-Inertia-Location"))
 		if landed.url.Path == consentPath {
-			landed = b.post("/oauth/consent", url.Values{"request": {requestOf(t, landed.url)}})
+			landed = b.post(consentPath, url.Values{"request": {requestOf(t, landed.url)}})
 		}
 	default:
 		t.Fatalf("create-group form got %d: %s", submitted.status, submitted.body)

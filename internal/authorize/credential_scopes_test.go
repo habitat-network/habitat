@@ -133,7 +133,7 @@ func TestMCPAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
 
 	require.Equal(
 		t,
-		mcpPagePath,
+		accountPath,
 		authorize("atproto").Path,
 		"the same client otherwise proceeds",
 	)

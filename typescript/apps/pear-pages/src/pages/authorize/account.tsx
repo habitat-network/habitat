@@ -2,22 +2,22 @@ import { Head } from "@inertiajs/react";
 import { HandleForm } from "@/components/HandleForm";
 import { RedirectNote } from "@/components/RedirectNote";
 
-// MCP OAuth handle prompt. pear's MCP authorization endpoint
-// (internal/authorize, Service.mcpAuthorize) redirects here once it
-// has validated the client's request, which the page names in its request
-// prop. Submitting posts the handle back to /mcp/oauth/authorize/submit,
-// which signs the user in the same way the regular Habitat login flow does
-// and sends the browser on to sign in, or back here with the handle's error.
+// Asks for the account to sign in to an app with. pear (internal/authorize,
+// Service.accountPage) sends a person here from either authorization endpoint
+// when the app didn't say who they are, or only suggested it. The request prop
+// names the app's request. Submitting sends them on to sign in, or to the
+// member page for a group's handle, or back here with what is wrong with it.
 type Props = {
   request: string;
   clientName: string;
-  // Who to prefill: the request's login_hint. Empty for no one.
+  // Who to prefill: the app's login_hint. Empty for no one.
   loginHint: string;
-  // Where the answer goes; see RedirectNote.
+  // Where the answer goes; see RedirectNote. Empty for an app that came
+  // through the atproto endpoint, whose host the consent page shows.
   redirectTarget?: string;
 };
 
-export default function McpLoginPage({
+export default function AccountPage({
   request,
   clientName,
   loginHint,
@@ -39,7 +39,7 @@ export default function McpLoginPage({
         Enter your handle to sign in.
       </p>
       <HandleForm
-        action="/mcp/oauth/authorize/submit"
+        action="/ui/authorize/account"
         fields={{ request }}
         defaultHandle={loginHint}
       >

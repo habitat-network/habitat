@@ -35,7 +35,7 @@ func authorizeURL(t *testing.T, pushed string, extra url.Values) string {
 // approveRequest approves the request and returns where the client is sent.
 func approveRequest(t *testing.T, b *testBrowser, request string) *url.URL {
 	t.Helper()
-	res := b.inertiaPostJSON("/oauth/consent", map[string]any{"request": request})
+	res := b.inertiaPostJSON(consentPath, map[string]any{"request": request})
 	loc, err := url.Parse(res.header.Get("X-Inertia-Location"))
 	require.NoError(t, err)
 	require.NotEmpty(t, loc.Host, res.body)
@@ -131,7 +131,7 @@ func TestAuthorizationCodeIsNotARequest(t *testing.T) {
 	flow := f.newFlow("state-aaaa")
 	page := b.get(f.par(t, flow))
 	approved := b.inertiaPostJSON(
-		"/oauth/consent", map[string]any{"request": requestOf(t, page.url)},
+		consentPath, map[string]any{"request": requestOf(t, page.url)},
 	)
 	loc, err := url.Parse(approved.header.Get("X-Inertia-Location"))
 	require.NoError(t, err)
@@ -140,12 +140,16 @@ func TestAuthorizationCodeIsNotARequest(t *testing.T) {
 	signature := code[strings.LastIndex(code, ".")+1:]
 
 	for _, uri := range []string{signature, "code/" + signature} {
-		res := b.step("/oauth/authorize?" + url.Values{
-			"request_uri": {uri}, "disambiguation": {"did:web:another.example.com"},
-		}.Encode())
-		// Not fatal, so that a failure also shows whose token comes out.
-		if res.status != 400 {
-			t.Errorf("request_uri %q: status %d, want 400", uri, res.status)
+		for name, res := range map[string]landing{
+			"authorize": b.step("/oauth/authorize?" + url.Values{"request_uri": {uri}}.Encode()),
+			"account page": b.inertiaPost(accountPath, url.Values{
+				"request": {uri}, "handle": {testAnother},
+			}),
+		} {
+			// Not fatal, so that a failure also shows whose token comes out.
+			if res.status != http.StatusBadRequest {
+				t.Errorf("%s of request %q: status %d, want 400", name, uri, res.status)
+			}
 		}
 	}
 

@@ -15,7 +15,7 @@ afterEach(() => {
   vi.mocked(useForm).mockReset();
 });
 
-describe("login/consent", () => {
+describe("authorize/consent", () => {
   it("posts the request when the user authorizes", () => {
     mockInertia();
     render(
@@ -37,7 +37,7 @@ describe("login/consent", () => {
     const form = vi.mocked(useForm).mock.results[0]?.value as {
       post: ReturnType<typeof vi.fn>;
     };
-    expect(form.post).toHaveBeenCalledWith("/oauth/consent");
+    expect(form.post).toHaveBeenCalledWith("/ui/authorize/consent");
   });
 
   const credentials = [
@@ -204,10 +204,10 @@ describe("login/consent", () => {
         );
 
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
-    expect(posts()).toEqual([["/oauth/consent/deny"]]);
+    expect(posts()).toEqual([["/ui/authorize/consent/deny"]]);
 
     fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
-    expect(posts()).toContainEqual(["/oauth/consent"]);
+    expect(posts()).toContainEqual(["/ui/authorize/consent"]);
     expect(vi.mocked(useForm)).toHaveBeenLastCalledWith({ request: "req-1" });
   });
 });

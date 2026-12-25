@@ -421,7 +421,7 @@ func TestParallelAuthorizeFlowsBothComplete(t *testing.T) {
 
 	// Consent to A, then to B.
 	for i, flow := range flows {
-		done := b.post("/oauth/consent", url.Values{"request": {requests[i]}})
+		done := b.post(consentPath, url.Values{"request": {requests[i]}})
 		require.Equal(t, http.StatusOK, done.status, done.body)
 		require.Len(t, f.app.callbacks, i+1)
 		got := f.app.callbacks[i]
@@ -444,12 +444,12 @@ func TestConsentRefusesRequestBoundToAnotherSession(t *testing.T) {
 		AssertInertia("Error").
 		AssertProp("error.message", msgRequestExpired)
 
-	approve := other.post("/oauth/consent", url.Values{"request": {requestKey}})
+	approve := other.post(consentPath, url.Values{"request": {requestKey}})
 	require.Equal(t, http.StatusBadRequest, approve.status)
 	require.Empty(t, f.app.callbacks, "no code for the other browser")
 
 	// The owner can still finish.
-	done := owner.post("/oauth/consent", url.Values{"request": {requestKey}})
+	done := owner.post(consentPath, url.Values{"request": {requestKey}})
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))
@@ -596,7 +596,7 @@ func TestConsentPageProps(t *testing.T) {
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
 
 	b.visit(consent.url.String()).
-		AssertInertia("login/consent").
+		AssertInertia("authorize/consent").
 		AssertProp("request", requestOf(t, consent.url)).
 		AssertProp("scopes", []string{"atproto"}).
 		AssertProp("clientId", f.app.clientID())
@@ -632,7 +632,7 @@ func TestStaleAuthSessionCookieDoesNotBreakAuthorize(t *testing.T) {
 	flow := f.newFlow("client-state")
 	consent := b.get(f.par(t, flow))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.exchange(t, flow, f.app.callbacks[0].Get("code")).AccessToken)
@@ -644,13 +644,12 @@ func TestAuthorizeWithoutHintAsksWhoIsSigningIn(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	consent := b.get(f.par(t, f.newFlow("client-state")))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	noHint := url.Values{"login_hint": {""}}
 
 	page := b.get(unpushedURL(t, f.newFlow("client-state"), noHint))
-	require.Equal(t, disambiguationPath, page.url.Path, page.body)
+	require.Equal(t, accountPath, page.url.Path, page.body)
 
 	page = b.get(unpushedURL(t, f.atMCPDoor(f.registerApp(t)), noHint))
-	require.Equal(t, mcpPagePath, page.url.Path, page.body)
+	require.Equal(t, accountPath, page.url.Path, page.body)
 	b.visit(page.url.RequestURI()).AssertProp("loginHint", "")
 }
 
@@ -664,10 +663,11 @@ func TestBrowserRefusesOtherSitesPosts(t *testing.T) {
 	// without the session cookie.
 	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertStatus(http.StatusMethodNotAllowed)
 
-	// Approving and denying access are pear's own forms, which no other site may
-	// post.
-	crossSite.Post(f.srv.URL+"/oauth/consent", form).AssertForbidden()
-	crossSite.Post(f.srv.URL+"/oauth/consent/deny", form).AssertForbidden()
+	// Choosing the account and approving and denying access are pear's own forms,
+	// which no other site may post.
+	crossSite.Post(f.srv.URL+accountPath, form).AssertForbidden()
+	crossSite.Post(f.srv.URL+consentPath, form).AssertForbidden()
+	crossSite.Post(f.srv.URL+denyPath, form).AssertForbidden()
 }
 
 func TestInertiaFormsAcceptJSON(t *testing.T) {
@@ -679,7 +679,7 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 
 		// Approving leaves for the app as a full page visit, which an XHR
 		// can't make by following a redirect across origins.
-		res := b.inertiaPostJSON("/oauth/consent", map[string]string{
+		res := b.inertiaPostJSON(consentPath, map[string]string{
 			"request": requestOf(t, consent.url),
 		})
 		require.Equal(t, http.StatusConflict, res.status, res.body)
@@ -690,7 +690,7 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		require.Empty(t, f.app.callbacks, "the browser, not the XHR, visits the app")
 	})
 
-	t.Run("opensocial", func(t *testing.T) {
+	t.Run("member", func(t *testing.T) {
 		groups, _, orgDID := newTestGroup(t, "did:web:example.did.com")
 		f := newBrowserFixtureWith(t, pearSetup{groups: groups})
 		b := newTestBrowser(t, f.srv)
@@ -700,32 +700,32 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 			flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
 				"&handle=" + url.QueryEscape(orgDID.String()),
 		)
-		require.Equal(t, opensocialPath, landed.url.Path, landed.body)
+		require.Equal(t, memberPath, landed.url.Path, landed.body)
 
 		// An empty handle is sent back to the field, not to the Error page.
 		empty := b.inertiaPost(
-			"/oauth/opensocial",
+			memberPath,
 			url.Values{"request": {requestOf(t, landed.url)}},
 		)
 		require.Equal(t, http.StatusFound, empty.status, empty.body)
 		back, err := url.Parse(empty.header.Get("Location"))
 		require.NoError(t, err)
-		require.Equal(t, opensocialPath, back.Path)
+		require.Equal(t, memberPath, back.Path)
 		b.visit(back.String()).
-			AssertInertia("login/opensocial").
+			AssertInertia("authorize/member").
 			AssertProp("errors", map[string]string{"handle": "Enter your handle."})
 
 		// So is one that isn't a handle.
 		bad := b.inertiaPost(
-			"/oauth/opensocial",
+			memberPath,
 			url.Values{"request": {requestOf(t, landed.url)}, "handle": {"???"}},
 		)
 		require.Equal(t, http.StatusFound, bad.status, bad.body)
 		b.visit(bad.header.Get("Location")).
-			AssertInertia("login/opensocial").
+			AssertInertia("authorize/member").
 			AssertProp("errors", map[string]string{"handle": signin.MsgAccountNotFound})
 
-		res := b.inertiaPostJSON("/oauth/opensocial", map[string]string{
+		res := b.inertiaPostJSON(memberPath, map[string]string{
 			"request": requestOf(t, landed.url),
 			"handle":  "admin.example.com",
 		})
@@ -737,7 +737,7 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		ts := setupMCPTest(t)
 		ts.startAuthorize(t, ts.register(t))
 
-		res := ts.browser.inertiaPostJSON(mcpSubmitPath, map[string]string{
+		res := ts.browser.inertiaPostJSON(accountPath, map[string]string{
 			"request": ts.request,
 			"handle":  mcpTestDID,
 		})
@@ -757,7 +757,7 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		)
 		require.Equal(t, createGroupPath, landed.url.Path, landed.body)
 
-		res := b.inertiaPostJSON("/oauth/create-group", map[string]string{
+		res := b.inertiaPostJSON(createGroupPath, map[string]string{
 			"request":     requestOf(t, landed.url),
 			"handle":      "a.b",
 			"displayName": "Gardeners",
@@ -765,7 +765,7 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 		})
 		require.Equal(t, http.StatusFound, res.status, res.body)
 		b.visit(res.header.Get("Location")).
-			AssertInertia("login/create-group").
+			AssertInertia("authorize/create-group").
 			AssertProp("errors", map[string]string{"handle": errHandleInvalid})
 		require.Empty(t, creator.created)
 	})
@@ -787,7 +787,7 @@ func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
 	})
 	b := newTestBrowser(t, newOAuthTestServer(t, o, nil))
 
-	b.get("/oauth/authorize?request_uri=any&disambiguation=nobody.example.com").res.
+	b.get("/oauth/authorize?response_type=code&login_hint=nobody.example.com").res.
 		AssertBadRequest().
 		AssertInertia("Error").
 		AssertProp("error.message", signin.MsgAccountNotFound)

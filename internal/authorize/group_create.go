@@ -121,7 +121,7 @@ func (s *Service) createGroup(r *web.Request) *web.Response {
 
 // signInHint is who a sign-in page prefills as the person signing in: the
 // creator on the create-group page, or the member who signs in for a group
-// on the group sign-in page.
+// on the member page.
 type signInHint struct {
 	// Display is what the page shows: a handle where one resolves, else a
 	// DID. Empty for no one.

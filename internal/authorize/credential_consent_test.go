@@ -81,9 +81,9 @@ func consentOfMember(
 	t *testing.T, f browserFixture, b *testBrowser, flow pkceFlow, landed landing,
 ) credentialConsent {
 	t.Helper()
-	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
+	require.Equal(t, memberPath, landed.url.Path, landed.body)
 	request := requestOf(t, landed.url)
-	toProvider := b.inertiaPost("/oauth/opensocial", url.Values{
+	toProvider := b.inertiaPost(memberPath, url.Values{
 		"request": {request}, "handle": {"admin.example.com"},
 	})
 	require.Equal(t, http.StatusConflict, toProvider.status, toProvider.body)
@@ -97,7 +97,7 @@ func consentOfMember(
 func (c credentialConsent) approve(t *testing.T, chosen map[string][]string) landing {
 	t.Helper()
 	return c.b.inertiaPostJSON(
-		"/oauth/consent",
+		consentPath,
 		map[string]any{"request": c.request, "credentials": chosen},
 	)
 }
@@ -308,7 +308,7 @@ func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {
 			"&handle=" + url.QueryEscape("did:web:example.did.com"),
 	)
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 

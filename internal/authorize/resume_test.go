@@ -74,7 +74,7 @@ func startGroupCreate(
 	)
 	require.Equal(t, createGroupPath, form.url.Path, form.body)
 	requestKey = requestOf(t, form.url)
-	toProvider := b.inertiaPost("/oauth/create-group", url.Values{
+	toProvider := b.inertiaPost(createGroupPath, url.Values{
 		"request":     {requestKey},
 		"creator":     {"alice.example.com"},
 		"handle":      {"gardeners"},
@@ -136,10 +136,10 @@ func TestResumeNeedsTheSignIn(t *testing.T) {
 			meanwhile: func(_ *sessionFixture, b *testBrowser, requestKey string) {
 				// A group's page asks who signs in for it, so no new sign-in
 				// replaces Alice's.
-				page := b.get("/oauth/authorize?" + url.Values{
-					"request_uri": {requestKey}, "disambiguation": {testGroup.String()},
-				}.Encode())
-				require.Equal(b.t, opensocialPath, page.url.Path, page.body)
+				res := b.inertiaPost(accountPath, url.Values{
+					"request": {requestKey}, "handle": {testGroup.String()},
+				})
+				require.Equal(b.t, memberPath, redirectOf(b.t, res).Path)
 			},
 			callback: http.StatusSeeOther,
 		},

@@ -27,10 +27,12 @@ import (
 )
 
 const (
-	disambiguationPath = "/ui/login/disambiguate"
-	consentPath        = "/ui/login/consent"
-	opensocialPath     = "/ui/login/opensocial"
-	createGroupPath    = "/ui/login/create-group"
+	accountPath     = "/ui/authorize/account"
+	memberPath      = "/ui/authorize/member"
+	createGroupPath = "/ui/authorize/create-group"
+	consentPath     = "/ui/authorize/consent"
+	denyPath        = consentPath + "/deny"
+	connectPath     = consentPath + "/credential"
 )
 
 // Service takes people through authorization requests.
@@ -116,28 +118,19 @@ func (s *Service) authorize(r *web.Request) *web.Response {
 	}
 	did := syntax.DID(requester.GetSession().GetSubject())
 	if did == "" {
-		return webui.SeeOther(pagePath(disambiguationPath, requestKey))
+		return s.askAccount(r, requestKey, urlHint(r))
 	}
-	isGroupAccount, err := s.isGroupAccount(ctx, did)
+	res, err := s.continueAs(r, requestKey, requester, did)
 	if err != nil {
-		s.metrics.authorizeErr(ctx, err, "check_group_account")
-		return web.Abortf(http.StatusInternalServerError, "failed to check group account: %w", err)
-	}
-	if isGroupAccount {
-		hint := s.signInHintFor(r.Request, requester, did)
-		if err := s.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
-			s.metrics.authorizeErr(ctx, err, "save_hint")
-			return web.Abortf(http.StatusInternalServerError, "failed to save hint: %w", err)
-		}
-		return webui.SeeOther(pagePath(opensocialPath, requestKey))
-	}
-	res, err := s.startSignIn(r, requestKey, signInStep{Subject: did})
-	if err != nil {
-		s.metrics.authorizeErr(ctx, err, "begin_login")
 		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
 	}
-	s.metrics.authorizeSuccess(ctx)
 	return res
+}
+
+// urlHint is who the URL of an authorization request says is signing in.
+func urlHint(r *web.Request) string {
+	q := r.URL.Query()
+	return cmp.Or(q.Get("login_hint"), q.Get("handle"))
 }
 
 // retrieveAuthorizeRequest finds the authorization request r continues, and
@@ -154,15 +147,10 @@ func (s *Service) retrieveAuthorizeRequest(
 	requestKey := r.FormValue("request_uri")
 	// A pushed request was validated when it was pushed. It is used as it is
 	// stored, and never given to fosite with the URL's parameters, which would
-	// mix the two. The URL may still name who is asked to sign in
-	// (disambiguation).
+	// mix the two. The URL may still say who is signing in (see signInHintFor).
 	if requestKey == "" && r.FormValue("response_type") == "code" {
 		// non-par authorize requests start with /oauth/authorize with a "code" response_type
-		loginHint := r.URL.Query().Get("login_hint")
-		if loginHint == "" {
-			loginHint = r.URL.Query().Get("handle")
-		}
-		did, err := s.signin.Resolve(ctx, loginHint)
+		did, err := s.signin.Resolve(ctx, urlHint(r))
 		if err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
 		}
@@ -181,18 +169,6 @@ func (s *Service) retrieveAuthorizeRequest(
 	}
 	if requestKey == "" {
 		return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
-	}
-	if r.FormValue("disambiguation") != "" {
-		did, err := s.signin.Resolve(ctx, r.FormValue("disambiguation"))
-		if err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
-		}
-		if err := s.server.SetRequestSubject(ctx, requestKey, did); err != nil {
-			return nil, "", web.Abortf(
-				http.StatusInternalServerError, "failed to update PAR subject: %w", err,
-			)
-		}
-		requester = nil
 	}
 	if requester == nil {
 		var err error
@@ -371,9 +347,9 @@ func subjectOf(requester fosite.AuthorizeRequester) syntax.DID {
 	return syntax.DID(requester.GetSession().GetSubject())
 }
 
-// opensocial takes the member signing in for a group from the opensocial
-// page, and sends them to sign in with their login provider.
-func (s *Service) opensocial(r *web.Request) *web.Response {
+// member takes the member signing in for a group from the member page, and sends
+// them to sign in with their login provider.
+func (s *Service) member(r *web.Request) *web.Response {
 	ctx := r.Context()
 	form, err := r.Bind[handleForm]()
 	if err != nil {
@@ -384,7 +360,7 @@ func (s *Service) opensocial(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	page := pagePath(opensocialPath, requestKey)
+	page := pagePath(memberPath, requestKey)
 	orgDID := subjectOf(requester)
 	// The client named the member signing in: that's who signs in.
 	memberID := s.flows.hint(ctx, requestKey, signin.Browser(r)).DID

@@ -24,7 +24,7 @@ const (
 	mcpTestRedirect = "http://127.0.0.1:9/callback"
 	mcpTestVerifier = "test-verifier-test-verifier-test-verifier-1234567"
 	// mcpTestDID is the DID the dummy PDS always issues tokens for (see
-	// pdsoauth.DummyOAuthClient.ExchangeCode); the handle prompt is given
+	// pdsoauth.DummyOAuthClient.ExchangeCode); the account page is given
 	// this DID directly as the "handle" to sign in with.
 	mcpTestDID = "did:web:example.did.com"
 )
@@ -38,7 +38,7 @@ type mcpTestServer struct {
 	client  *http.Client
 	browser *testBrowser
 	pds     *login_testutil.PassthroughProvider
-	// request is the request key of the handle prompt startAuthorize
+	// request is the request key of the account page startAuthorize
 	// reached.
 	request string
 }
@@ -115,7 +115,7 @@ func (ts *mcpTestServer) startAuthorizeWith(t *testing.T, q url.Values) {
 	require.Equal(t, http.StatusSeeOther, res.status)
 	loc, err := url.Parse(res.header.Get("Location"))
 	require.NoError(t, err)
-	require.Equal(t, mcpPagePath, loc.Path)
+	require.Equal(t, accountPath, loc.Path)
 	ts.request = requestOf(t, loc)
 	// The browser loads the prompt, which is where a rejected handle is sent
 	// back to.
@@ -123,19 +123,19 @@ func (ts *mcpTestServer) startAuthorizeWith(t *testing.T, q url.Values) {
 	require.Equal(t, http.StatusOK, page.status, page.body)
 }
 
-// submitHandle posts the handle prompt's form as pear-pages does.
+// submitHandle posts the account page's form as pear-pages does.
 func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) landing {
 	t.Helper()
-	return ts.browser.inertiaPost(mcpSubmitPath, url.Values{
+	return ts.browser.inertiaPost(accountPath, url.Values{
 		"request": {ts.request},
 		"handle":  {handle},
 	})
 }
 
 // authorize drives the flow from the client's initial authorize request
-// through the handle prompt, the (fake) PDS login and consent, and returns the
+// through the account page, the (fake) PDS login and consent, and returns the
 // location that leads back to the MCP client with an authorization code.
-// The location mcpAuthorizeSubmit returns points at the passthrough
+// The location the account page's form returns points at the passthrough
 // login provider's own test server, which immediately redirects again to
 // this server's /oauth-callback — hence the two hops.
 func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
@@ -265,7 +265,7 @@ func (ts *mcpTestServer) authorizeOutcome(
 	}
 	loc, err := resp.Location()
 	require.NoError(t, err)
-	if loc.Path == mcpPagePath {
+	if loc.Path == accountPath {
 		return true, ""
 	}
 	return false, loc.Query().Get("error")
@@ -323,29 +323,28 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 		require.Equal(t, http.StatusFound, submitted.status, "%q is sent back", handle)
 		back, err := url.Parse(submitted.header.Get("Location"))
 		require.NoError(t, err)
-		require.Equal(t, mcpPagePath, back.Path)
+		require.Equal(t, accountPath, back.Path)
 		ts.browser.visit(back.String()).
-			AssertInertia("login/mcp").
+			AssertInertia("authorize/account").
 			AssertProp("errors", map[string]string{"handle": message})
 	}
 }
 
-// A group signs in through its members, so its own handle gets no further than
-// the prompt.
-func TestMCPOAuthHandlePromptRefusesAGroup(t *testing.T) {
+// A group signs in through its members, so its own handle leads to the page that
+// asks for one.
+func TestMCPOAuthHandlePromptAsksForAGroupsMember(t *testing.T) {
 	ts := setupMCPTest(t)
 	ts.startAuthorize(t, ts.register(t))
 
 	submitted := ts.submitHandle(t, testGroup.String())
 
-	require.Equal(t, http.StatusFound, submitted.status, submitted.body)
+	member := redirectOf(t, submitted)
+	require.Equal(t, pagePath(memberPath, ts.request), member.String())
 	require.Empty(t, submitted.header.Get("X-Inertia-Location"))
 	require.Empty(t, ts.pds.LoginID, "the provider was asked to sign it in")
-	ts.browser.visit(submitted.header.Get("Location")).
-		AssertInertia("login/mcp").
-		AssertProp("errors", map[string]string{
-			"handle": "Sign in as a person, not an organization.",
-		})
+	ts.browser.visit(member.String()).
+		AssertInertia("authorize/member").
+		AssertProp("orgProfile.displayName", "Gardeners")
 	// The chooser asks for a sign-in when no one is signed in.
 	chooser := redirectOf(t, ts.browser.step(signin.ChoosePath))
 	require.Equal(t, signin.PagePath, chooser.Path)
@@ -364,7 +363,7 @@ func TestMCPOAuthHandlePromptErrorStaysInItsTab(t *testing.T) {
 	ts.request = first
 	submitted := ts.submitHandle(t, "")
 
-	require.Equal(t, pagePath(mcpPagePath, first), submitted.header.Get("Location"))
+	require.Equal(t, pagePath(accountPath, first), submitted.header.Get("Location"))
 }
 
 func TestRedirectTarget(t *testing.T) {
@@ -413,8 +412,8 @@ func TestMCPPageNamesADocumentClientsRedirect(t *testing.T) {
 	q.Set("redirect_uri", app.redirectURI())
 	ts.startAuthorizeWith(t, q)
 
-	ts.browser.visit(pagePath(mcpPagePath, ts.request)).
-		AssertInertia("login/mcp").
+	ts.browser.visit(pagePath(accountPath, ts.request)).
+		AssertInertia("authorize/account").
 		AssertProp("redirectTarget", "127.0.0.1")
 }
 
@@ -428,7 +427,7 @@ func TestMCPPagesNameTheRedirect(t *testing.T) {
 	require.NoError(t, err)
 	ts.request = requestOf(t, page)
 	ts.browser.visit(page.String()).
-		AssertInertia("login/mcp").
+		AssertInertia("authorize/account").
 		AssertProp("redirectTarget", "127.0.0.1")
 
 	submitted := ts.submitHandle(t, mcpTestDID)
@@ -438,6 +437,6 @@ func TestMCPPagesNameTheRedirect(t *testing.T) {
 	consent := ts.browser.get(toPDS.header.Get("Location"))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
 	ts.browser.visit(consent.url.String()).
-		AssertInertia("login/consent").
+		AssertInertia("authorize/consent").
 		AssertProp("redirectTarget", "127.0.0.1")
 }

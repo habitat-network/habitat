@@ -24,7 +24,7 @@ func TestReloadingAuthorizeCarriesOn(t *testing.T) {
 	consent := b.get(redirectOf(t, b.step(start)).String())
 	require.Equal(t, http.StatusOK, consent.status, consent.body)
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
 
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
@@ -50,11 +50,11 @@ func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
 	require.Equal(t, consentPath, consentA.url.Path, consentA.body)
 
 	requireError(b, pagePath(consentPath, requestB), http.StatusUnauthorized, msgNotSignedIn)
-	refused := b.post("/oauth/consent", url.Values{"request": {requestB}})
+	refused := b.post(consentPath, url.Values{"request": {requestB}})
 	require.Equal(t, http.StatusUnauthorized, refused.status, refused.body)
 	require.Empty(t, second.app.callbacks)
 
-	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consentA.url)}})
+	done := b.post(consentPath, url.Values{"request": {requestOf(t, consentA.url)}})
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, first.app.callbacks, 1)
 	require.Empty(t, second.app.callbacks)
@@ -62,7 +62,7 @@ func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
 	// The second request is still waiting for its own sign-in.
 	consentB := b.get(toProviderB.String())
 	require.Equal(t, consentPath, consentB.url.Path, consentB.body)
-	done = b.post("/oauth/consent", url.Values{"request": {requestOf(t, consentB.url)}})
+	done = b.post(consentPath, url.Values{"request": {requestOf(t, consentB.url)}})
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, second.app.callbacks, 1)
 	require.NotEmpty(t, second.exchange(t, flowB, second.app.callbacks[0].Get("code")).AccessToken)
@@ -74,12 +74,12 @@ func TestDoubleSubmitOfConsent(t *testing.T) {
 	consent := b.get(f.par(t, f.newFlow("client-state")))
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
 	form := url.Values{"request": {requestOf(t, consent.url)}}
-	done := b.post("/oauth/consent", form)
+	done := b.post(consentPath, form)
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))
 
-	again := b.post("/oauth/consent", form)
+	again := b.post(consentPath, form)
 
 	require.Equal(t, http.StatusBadRequest, again.status, again.body)
 	require.Empty(t, again.url.Query().Get("code"))
@@ -89,7 +89,7 @@ func TestDoubleSubmitOfConsent(t *testing.T) {
 func TestDoubleSubmitOfCreateGroup(t *testing.T) {
 	creator := &fakeCreator{}
 	b, request, firstProvider := startGroupCreate(t, creator)
-	again := b.inertiaPost("/oauth/create-group", url.Values{
+	again := b.inertiaPost(createGroupPath, url.Values{
 		"request":     {request},
 		"creator":     {"alice.example.com"},
 		"handle":      {"gardeners"},

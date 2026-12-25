@@ -49,22 +49,21 @@ func (s *Service) Routes(rt *routing.Router) {
 	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
 	// and the browser would leave the session cookie out of it.
 	rt.Get("/oauth/authorize", s.authorize)
-	rt.Post("/oauth/consent", s.consent)
-	rt.Post("/oauth/consent/deny", s.denyConsent)
-	rt.Post("/oauth/consent/credential", s.connectCredential)
-	rt.Post("/oauth/opensocial", s.opensocial)
-	if s.groupCreator != nil {
-		rt.Post("/oauth/create-group", s.createGroup)
-	}
 	rt.Get(oauthserver.MCPAuthorizePath, s.mcpAuthorize)
-	rt.Post(mcpSubmitPath, s.mcpAuthorizeSubmit)
-
 	rt.Get(resumePath, s.resume)
-	rt.Get(consentPath, s.consentPage)
-	rt.Get(opensocialPath, s.opensocialPage)
+
+	rt.Get(accountPath, s.accountPage)
+	rt.Post(accountPath, s.account)
+	rt.Get(memberPath, s.memberPage)
+	rt.Post(memberPath, s.member)
 	rt.Get(createGroupPath, s.createGroupPage)
-	rt.Get(mcpPagePath, s.mcpPage)
-	rt.Get(disambiguationPath, s.disambiguatePage)
+	if s.groupCreator != nil {
+		rt.Post(createGroupPath, s.createGroup)
+	}
+	rt.Get(consentPath, s.consentPage)
+	rt.Post(consentPath, s.consent)
+	rt.Post(denyPath, s.denyConsent)
+	rt.Post(connectPath, s.connectCredential)
 
 	s.connections.Routes(rt)
 	s.signin.Routes(rt)
@@ -85,8 +84,8 @@ func (s *Service) refuseUnopened(
 	return respond(s.server.Refuse(ctx, req, err))
 }
 
-// pagePath is the URL of the sign-in page at path for the request requestKey
-// names, such as /ui/login/consent?request=<key>.
+// pagePath is the URL of the page at path for the request requestKey names, such
+// as /ui/authorize/consent?request=<key>.
 func pagePath(path, requestKey string) string {
 	return path + "?" + url.Values{"request": {requestKey}}.Encode()
 }
@@ -129,7 +128,7 @@ type requestForm struct {
 	Credentials map[string][]string `json:"credentials"`
 }
 
-// handleForm is the opensocial and MCP handle prompts' form.
+// handleForm is the account and member pages' form.
 type handleForm struct {
 	Request string `json:"request"`
 	Handle  string `json:"handle"`
@@ -236,12 +235,11 @@ func (s *Service) consentPage(r *web.Request) *web.Response {
 	if failed, ok := connections.TakeFailure(r); ok {
 		props["credentialError"] = failed
 	}
-	return inertia.Render("login/consent", props)
+	return inertia.Render("authorize/consent", props)
 }
 
-// opensocialPage asks which member signs in for the group the request is
-// for.
-func (s *Service) opensocialPage(r *web.Request) *web.Response {
+// memberPage asks which member signs in for the group the request is for.
+func (s *Service) memberPage(r *web.Request) *web.Response {
 	ctx := r.Context()
 	requestKey, requester, stop := s.pageRequestOf(r)
 	if stop != nil {
@@ -253,7 +251,7 @@ func (s *Service) opensocialPage(r *web.Request) *web.Response {
 	}
 	c := requester.Client()
 	hint := s.flows.hint(ctx, requestKey, signin.Browser(r))
-	return inertia.Render("login/opensocial", inertia.Props{
+	return inertia.Render("authorize/member", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
 		"clientName":  c.Name,
@@ -276,7 +274,7 @@ func (s *Service) createGroupPage(r *web.Request) *web.Response {
 	}
 	c := requester.Client()
 	hint := s.flows.hint(r.Context(), requestKey, signin.Browser(r))
-	return inertia.Render("login/create-group", inertia.Props{
+	return inertia.Render("authorize/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.Name,
 		"clientUri":    c.URI,
@@ -284,29 +282,4 @@ func (s *Service) createGroupPage(r *web.Request) *web.Response {
 		"creator":      hint.Display,
 		"creatorFixed": hint.fixed(),
 	})
-}
-
-// mcpPage asks an MCP client's user for their handle, prefilled with the
-// hint mcpAuthorize saved.
-func (s *Service) mcpPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := s.pageRequestOf(r)
-	if stop != nil {
-		return stop
-	}
-	return inertia.Render("login/mcp", inertia.Props{
-		"request":        requestKey,
-		"clientName":     requester.Client().Name,
-		"loginHint":      s.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
-		"redirectTarget": redirectTarget(requester),
-	})
-}
-
-// disambiguatePage asks who is signing in, for a request that didn't say. It
-// sends the answer back to /oauth/authorize as a GET form.
-func (s *Service) disambiguatePage(r *web.Request) *web.Response {
-	requestKey, _, stop := s.pageRequestOf(r)
-	if stop != nil {
-		return stop
-	}
-	return inertia.Render("login/disambiguate", inertia.Props{"request": requestKey})
 }

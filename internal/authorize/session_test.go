@@ -96,9 +96,13 @@ const (
 	didC    = syntax.DID("did:plc:carol")
 	handleA = syntax.Handle("alice.example.com")
 	handleB = syntax.Handle("bob.example.com")
+	// handleGroup is testGroup's.
+	handleGroup = syntax.Handle("gardeners.example.com")
 )
 
-var testHandles = map[syntax.DID]syntax.Handle{didA: handleA, didB: handleB}
+var testHandles = map[syntax.DID]syntax.Handle{
+	didA: handleA, didB: handleB, testGroup: handleGroup,
+}
 
 func (d namedDirectory) LookupDID(
 	ctx context.Context, did syntax.DID,
@@ -281,7 +285,7 @@ func TestFlowSurvivesSignInSameTab(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	consent := f.signInAs(t, b, didA)
 
-	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))
@@ -300,7 +304,7 @@ func TestFlowSurvivesSignInInSecondTab(t *testing.T) {
 	f.signInAs(t, b, didB)
 
 	approve := func(token string) landing {
-		req := b.newRequest(http.MethodPost, "/oauth/consent", url.Values{
+		req := b.newRequest(http.MethodPost, consentPath, url.Values{
 			"request": {requestA}, "_token": {token},
 		})
 		req.Header.Set("Sec-Fetch-Site", "none")
@@ -324,8 +328,8 @@ func TestGroupSignInRecordsTheAuthorizer(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 
 	landed := b.get(f.authorizeURL(f.newFlow("client-state"), testGroup))
-	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
-	toPDS := b.inertiaPost("/oauth/opensocial", url.Values{
+	require.Equal(t, memberPath, landed.url.Path, landed.body)
+	toPDS := b.inertiaPost(memberPath, url.Values{
 		"request": {requestOf(t, landed.url)},
 		"handle":  {didA.String()},
 	})
@@ -343,17 +347,17 @@ func TestGroupSignInProviderCannotStart(t *testing.T) {
 	f := newSessionFixture(t)
 	b := newTestBrowser(t, f.srv)
 	landed := b.get(f.authorizeURL(f.newFlow("client-state"), testGroup))
-	require.Equal(t, opensocialPath, landed.url.Path, landed.body)
+	require.Equal(t, memberPath, landed.url.Path, landed.body)
 	f.startErr = errors.New("provider is down")
 
-	res := b.inertiaPost("/oauth/opensocial", url.Values{
+	res := b.inertiaPost(memberPath, url.Values{
 		"request": {requestOf(t, landed.url)},
 		"handle":  {didA.String()},
 	})
 
 	require.Equal(t, http.StatusFound, res.status, res.body)
 	b.visit(res.header.Get("Location")).
-		AssertInertia("login/opensocial").
+		AssertInertia("authorize/member").
 		AssertProp("errors", map[string]string{"handle": msgCannotStart})
 }
 
@@ -610,7 +614,7 @@ const msgNotSignedIn = "complete sign-in before approving access"
 func (f *sessionFixture) requireConsentRefused(t *testing.T, b *testBrowser, consent landing) {
 	t.Helper()
 	requireError(b, consent.url.RequestURI(), http.StatusUnauthorized, msgNotSignedIn)
-	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
 	require.Equal(t, http.StatusUnauthorized, done.status, done.body)
 	require.Empty(t, f.app.callbacks)
 }
@@ -642,7 +646,7 @@ func TestConsentSurvivesAnothersSignOut(t *testing.T) {
 	require.Equal(t, probePath, redirectOf(t, res).String())
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
-	done := b.post("/oauth/consent", url.Values{"request": {requestOf(t, consent.url)}})
+	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))

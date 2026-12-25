@@ -1,7 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { useForm } from "@inertiajs/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockInertia } from "@/test/inertia";
-import McpLogin from "./mcp";
+import Account from "./account";
 
 vi.mock("@inertiajs/react", () => ({
   Head: () => null,
@@ -11,14 +12,49 @@ vi.mock("@inertiajs/react", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.mocked(useForm).mockReset();
 });
 
-describe("login/mcp", () => {
+describe("authorize/account", () => {
+  it("prefills the handle and submits it with the request", () => {
+    mockInertia();
+    render(
+      <Account
+        request="req-1"
+        clientName="Claude"
+        loginHint="alice.example.com"
+      />,
+    );
+
+    expect(screen.getByLabelText<HTMLInputElement>("Handle").value).toBe(
+      "alice.example.com",
+    );
+    expect(useForm).toHaveBeenCalledWith({
+      request: "req-1",
+      handle: "alice.example.com",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const form = vi.mocked(useForm).mock.results[0]?.value;
+    expect(form.post).toHaveBeenCalledWith("/ui/authorize/account");
+  });
+
+  it.each([
+    ["Claude", "Claude wants to connect to your Habitat data."],
+    ["", "An application wants to connect to your Habitat data."],
+  ])("names the app %j", (clientName, line) => {
+    mockInertia();
+    render(<Account request="req-1" clientName={clientName} loginHint="" />);
+
+    expect(document.body.textContent).toContain(
+      `${line} Enter your handle to sign in.`,
+    );
+  });
+
   it("shows the server's handle error", () => {
     const message =
       "Couldn't sign in with that handle. Check it and try again.";
     mockInertia({ handle: message });
-    render(<McpLogin request="req-1" clientName="Claude" loginHint="" />);
+    render(<Account request="req-1" clientName="Claude" loginHint="" />);
 
     expect(screen.getByText(message)).toBeTruthy();
     // Not required in the browser: an empty submit must reach pear, whose
@@ -42,7 +78,7 @@ describe("login/mcp", () => {
   ])("says where redirectTarget %j goes", (redirectTarget, line) => {
     mockInertia();
     render(
-      <McpLogin
+      <Account
         request="req-1"
         clientName="Claude"
         loginHint=""
