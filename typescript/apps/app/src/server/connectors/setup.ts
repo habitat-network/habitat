@@ -36,7 +36,9 @@ import { HOSTED, type Hosted } from "./host";
 const connectorsOf = (env: Env) =>
   enabledConnectors(String(env.APP_CONNECTORS));
 
-const reach = <A>(what: string, call: () => Promise<A>) =>
+// reach makes a call to a connector's objects, or through them to pear or the
+// source. What says what it was for, in the error the page shows.
+export const reach = <A>(what: string, call: () => Promise<A>) =>
   Effect.tryPromise({
     try: call,
     catch: (cause) =>

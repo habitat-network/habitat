@@ -49,7 +49,6 @@ import { BadRequest } from "@/server/effect/errors";
 import { AppEnv, messageOf } from "@/server/effect/services";
 import {
   myConnections,
-  reach,
   requireRunning,
   setMemberShared,
   type MemberConnectionView,
@@ -62,7 +61,7 @@ import {
 } from "@/server/group/access";
 import { enabledConnectors } from "./catalog";
 import { hostConnector, withConnectorSession } from "./host";
-import { connectorStatus } from "./setup";
+import { connectorStatus, reach } from "./setup";
 import { memberConnectUrl } from "./memberConnect";
 
 // The Salesforce connector (typescript/connectors/salesforce), hosted in

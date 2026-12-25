@@ -30,10 +30,10 @@ import { AppEnv } from "@/server/effect/services";
 import {
   connectorView,
   linkIdentities,
-  reach,
   requireRunning,
   type SourceConnectorView,
 } from "@/server/fns/connectorShared";
+import { reach } from "@/server/connectors/setup";
 import type { SourceUserView } from "@/server/fns/connectors";
 import { orgCanConnect } from "@/server/fns/orgClient";
 import { requireCan } from "@/server/group/access";

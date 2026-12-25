@@ -10,7 +10,7 @@ import {
 } from "@/server/group/access";
 import { memberCanConnect } from "@/server/fns/orgClient";
 import { enabledConnectors } from "@/server/connectors/catalog";
-import { connectorStatus } from "@/server/connectors/setup";
+import { connectorStatus, reach } from "@/server/connectors/setup";
 import { memberConnectUrl } from "@/server/connectors/memberConnect";
 import {
   myConnections,
@@ -66,13 +66,6 @@ const notionModule = () =>
       () => import("@/server/connectors/notion"),
     );
     return { env, mod };
-  });
-
-const reach = <A>(what: string, call: () => Promise<A>) =>
-  Effect.tryPromise({
-    try: call,
-    catch: (cause) =>
-      new BadRequest({ message: `${what}: ${messageOf(cause)}` }),
   });
 
 export const getNotionConnector = createServerFn({ method: "GET" })

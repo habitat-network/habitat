@@ -6,11 +6,8 @@ import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv } from "@/server/effect/services";
 import { requireCan } from "@/server/group/access";
 import { orgCanConnect } from "@/server/fns/orgClient";
-import {
-  connectorView,
-  linkIdentities,
-  reach,
-} from "@/server/fns/connectorShared";
+import { connectorView, linkIdentities } from "@/server/fns/connectorShared";
+import { reach } from "@/server/connectors/setup";
 
 // The Google Drive connector's setup (src/server/connectors/drive.ts): an
 // admin sets it up (./connectors.ts), and at pear's consent page signs in to

@@ -5,7 +5,11 @@ import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv } from "@/server/effect/services";
 import { requireCan } from "@/server/group/access";
-import { connectorStates, connectorStatus } from "@/server/connectors/setup";
+import {
+  connectorStates,
+  connectorStatus,
+  reach,
+} from "@/server/connectors/setup";
 
 // Connectors the app hosts, which mirror an outside source into the group's
 // spaces: Slack (./slackConnector.ts) and the reference connector over the
@@ -58,15 +62,6 @@ const connectorObjects = () =>
       () => import("@/server/connectors/reference"),
     );
     return { env, mod };
-  });
-
-const reach = <A>(what: string, call: () => Promise<A>) =>
-  Effect.tryPromise({
-    try: call,
-    catch: (cause) =>
-      new BadRequest({
-        message: `${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
-      }),
   });
 
 export const getReferenceConnector = createServerFn({ method: "GET" })

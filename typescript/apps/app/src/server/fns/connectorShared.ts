@@ -2,7 +2,7 @@ import type { DidString } from "@atproto/syntax";
 import { network } from "api";
 import { Effect } from "effect";
 import type { Hosted, Work } from "@/server/connectors/host";
-import { connectorStatus } from "@/server/connectors/setup";
+import { connectorStatus, reach } from "@/server/connectors/setup";
 import { BadRequest } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
 import type { SourceUserView } from "@/server/fns/connectors";
@@ -11,15 +11,6 @@ import { Xrpc } from "@/server/xrpc/client";
 // The bodies the connectors' server functions share (./slackConnector.ts
 // and its siblings keep their own createServerFn calls, which TanStack
 // Start extracts at module top level).
-
-export const reach = <A>(what: string, call: () => Promise<A>) =>
-  Effect.tryPromise({
-    try: call,
-    catch: (cause) =>
-      new BadRequest({
-        message: `${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
-      }),
-  });
 
 // SourceConnectorView is what a source connector's page reads.
 export interface SourceConnectorView {
