@@ -1,4 +1,4 @@
-package oauthserver
+package connections
 
 import (
 	"context"
@@ -26,7 +26,7 @@ const (
 // validReturn is returnTo, re-serialized, if clientID is an app org already
 // uses and returnTo shares an origin with one of that client's redirect URIs;
 // else "".
-func (o *OAuthServer) validReturn(
+func (s *Service) validReturn(
 	ctx context.Context, org syntax.DID, clientID, returnTo string,
 ) string {
 	u, ok := parseReturnTo(returnTo)
@@ -39,22 +39,12 @@ func (o *OAuthServer) validReturn(
 	if !ok {
 		return ""
 	}
-	// This comes before resolving the client, which may fetch whatever URL the
-	// link named.
-	used, err := o.groups.HasAppAccess(ctx, org, clientID)
+	redirects, err := s.apps.RedirectURIs(ctx, org, clientID)
 	if err != nil {
-		slog.WarnContext(ctx, "check app access for return_to", "client_id", clientID, "err", err)
+		slog.WarnContext(ctx, "get redirect uris for return_to", "client_id", clientID, "err", err)
 		return ""
 	}
-	if !used {
-		return ""
-	}
-	client, err := o.storage.GetClient(ctx, clientID)
-	if err != nil {
-		slog.WarnContext(ctx, "get client for return_to", "client_id", clientID, "err", err)
-		return ""
-	}
-	if !slices.ContainsFunc(client.GetRedirectURIs(), func(raw string) bool {
+	if !slices.ContainsFunc(redirects, func(raw string) bool {
 		redirect, err := url.Parse(raw)
 		return err == nil && redirect.Scheme == sent.Scheme &&
 			strings.EqualFold(redirect.Host, sent.Host)
@@ -116,4 +106,13 @@ func finishURL(
 	}
 	u.RawQuery = query.Encode()
 	return u.String()
+}
+
+// isLoopbackHost reports whether host, without a port, names this machine.
+func isLoopbackHost(host string) bool {
+	switch host {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }

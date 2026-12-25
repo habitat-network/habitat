@@ -1,15 +1,24 @@
 package oauthserver
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/ory/fosite"
 	"go.laravel.com/inertia"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
+	"golang.org/x/net/idna"
 
+	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
 )
 
 // msgRequestExpired is what a sign-in step shows when its request is gone,
@@ -25,6 +34,9 @@ const (
 	// msgClientMismatch is shown when an authorize request names a different
 	// app than the one that started it.
 	msgClientMismatch = "This sign-in request belongs to a different app. Go back to the app you came from and try again."
+	// msgClientInvalid is shown when the app's client metadata breaks the
+	// rules for atproto clients.
+	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
 	// msgHandleNotFound is the opensocial handle field's error for a handle
 	// that doesn't resolve.
 	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
@@ -40,8 +52,7 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get("/oauth/authorize", o.authorize)
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
-	rt.Post("/oauth/consent/credential", o.connectCredential)
-	rt.Get(credentialCallbackPath, o.credentialCallback)
+	rt.Post("/oauth/consent/deny", o.denyConsent)
 	rt.Post("/oauth/opensocial", o.opensocial)
 	if o.groupCreator != nil {
 		rt.Post("/oauth/create-group", o.createGroup)
@@ -55,15 +66,21 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(MCPAuthorizePagePath, o.mcpPage)
 	rt.Get(disambiguationPath, o.disambiguatePage)
 
-	rt.Get(sessionSignInPath, o.sessionSignInPage)
-	rt.Post(sessionSignInPath, o.sessionSignIn)
-	rt.Get(sessionChoosePath, o.sessionChoosePage)
-	rt.Post(sessionSignOutPath, o.sessionSignOut)
+	o.connections.Routes(rt)
+	o.signin.Routes(rt)
+	rt.Post(signin.PagePath, o.sessionSignIn)
+}
 
-	rt.Get(connectPagePath, o.connectPage)
-	rt.Post(connectPagePath, o.connectPageSubmit)
-	rt.Get(clientPagePath, o.clientPage)
-	rt.Post(clientPagePath, o.clientPageSubmit)
+// refuseInvalidClient is checkClientMetadata for an authorize request made in
+// the browser. A non-nil response means stop: it is the Error page, since a
+// client whose document is wrong isn't one to redirect to.
+func refuseInvalidClient(ctx context.Context, c fosite.Client) *web.Response {
+	if err := checkClientMetadata(c); err != nil {
+		slog.WarnContext(ctx, "refuse client with invalid metadata",
+			"client_id", c.GetID(), "err", err)
+		return web.Abortf(http.StatusBadRequest, msgClientInvalid)
+	}
+	return nil
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey
@@ -79,7 +96,7 @@ func (o *OAuthServer) pageRequest(
 	r *web.Request, requestKey string,
 ) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
-	if requestKey == "" || !o.flows.owns(ctx, requestKey, browserOf(r)) {
+	if requestKey == "" || !o.flows.owns(ctx, requestKey, signin.Browser(r)) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
@@ -97,13 +114,6 @@ func (o *OAuthServer) pageRequestOf(
 	requestKey := r.URL.Query().Get("request")
 	requester, stop := o.pageRequest(r, requestKey)
 	return requestKey, requester, stop
-}
-
-// formError sends the person back to the form at page with message on field.
-// web.Invalid would go to the Referer, which a browser may strip, or else to
-// the last page loaded, which may be another tab's.
-func formError(page, field, message string) *web.Response {
-	return web.Redirect(page).WithError(field, message)
 }
 
 // The forms below are read with Bind, which takes Laravel's parsed input:
@@ -149,6 +159,46 @@ func (noDisplay) logoURI() string     { return "" }
 func (noDisplay) tosURI() string      { return "" }
 func (noDisplay) policyURI() string   { return "" }
 
+// redirectTarget is what a sign-in page names as where the answer goes, since
+// a client chooses its own name. It is the host of a web redirect, and the
+// scheme and host of a native app's.
+func redirectTarget(requester fosite.AuthorizeRequester) string {
+	u := requester.GetRedirectURI()
+	switch {
+	case u.Scheme == "http" || u.Scheme == "https":
+		if u.Hostname() == "" {
+			// A browser reads https:///evil.example as https://evil.example,
+			// so show all of a URI that names no host.
+			return asciiText(u.String())
+		}
+		return asciiHost(u.Hostname())
+	case u.Host == "":
+		return u.Scheme + ":"
+	default:
+		return u.Scheme + "://" + strings.Replace(u.Host, u.Hostname(), asciiHost(u.Hostname()), 1)
+	}
+}
+
+// asciiHost is host as a browser would look it up, so that letters from
+// another script can't pass for a domain the person knows, and invisible ones
+// can't hide part of it.
+func asciiHost(host string) string {
+	if !strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return host
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil || ascii == "" {
+		return asciiText(host)
+	}
+	return ascii
+}
+
+// asciiText is s with everything but printable ASCII escaped.
+func asciiText(s string) string {
+	quoted := strconv.QuoteToASCII(s)
+	return quoted[1 : len(quoted)-1]
+}
+
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
 func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
@@ -163,27 +213,43 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	entries, err := o.credentialEntries(r.Context(), proof.Subject, proof.Authorizer, grantable)
+	entries, err := o.connections.Entries(r.Context(), proof.Subject, proof.Authorizer, grantable)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
 	}
-	scopes := grantable.Granted
-	c := display(requester)
-	described, spaceTypes := scope.Describe(scopes)
+	// Not nil, which the page would get as null.
+	scopes := append([]string{}, grantable.Granted...)
+	client, c := requester.GetClient(), display(requester)
+	shown := scopes
+	audience := grantedAudience(client, requester.GetRequestedAudience(), scopes, o.mcpResource())
+	if len(audience) > 0 && !scope.HasMCP(scopes) {
+		// A registered client's token works at /mcp without an MCP scope, so
+		// describe that access too.
+		shown = append(slices.Clone(scopes), scope.MCP)
+	}
+	described, spaceTypes := scope.Describe(shown)
+	target := ""
+	if _, registered := client.(*dynamicClient); registered {
+		// Any other client is known by the host of its client ID, which the page
+		// shows.
+		target = redirectTarget(requester)
+	}
 	props := inertia.Props{
 		"request":     requestKey,
 		"scopes":      scopes,
 		"described":   described,
 		"spaceTypes":  spaceTypes,
 		"credentials": entries,
-		"clientId":    requester.GetClient().GetID(),
+		"clientId":    client.GetID(),
 		"clientName":  c.displayName(),
 		"clientUri":   c.displayURI(),
 		"logoUri":     c.logoURI(),
 		"tosUri":      c.tosURI(),
 		"policyUri":   c.policyURI(),
+
+		"redirectTarget": target,
 	}
-	if failed, ok := r.Session().Value[credentialError](credentialErrorKey); ok {
+	if failed, ok := connections.TakeFailure(r); ok {
 		props["credentialError"] = failed
 	}
 	return inertia.Render("login/consent", props)
@@ -202,7 +268,7 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
 	c := display(requester)
-	hint := o.flows.hint(ctx, requestKey, browserOf(r))
+	hint := o.flows.hint(ctx, requestKey, signin.Browser(r))
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
@@ -225,7 +291,7 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	c := display(requester)
-	hint := o.flows.hint(r.Context(), requestKey, browserOf(r))
+	hint := o.flows.hint(r.Context(), requestKey, signin.Browser(r))
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.displayName(),
@@ -244,9 +310,10 @@ func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
 		return stop
 	}
 	return inertia.Render("login/mcp", inertia.Props{
-		"request":    requestKey,
-		"clientName": display(requester).displayName(),
-		"loginHint":  o.flows.hint(r.Context(), requestKey, browserOf(r)).Display,
+		"request":        requestKey,
+		"clientName":     display(requester).displayName(),
+		"loginHint":      o.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
+		"redirectTarget": redirectTarget(requester),
 	})
 }
 

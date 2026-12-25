@@ -1,4 +1,4 @@
-package oauthserver
+package connections
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui"
 )
 
 // connectPagePath is the page an app links to so that a member connects an
@@ -85,36 +87,36 @@ func (t connectTarget) member() syntax.DID {
 // checkLink runs checks 1 to 4 and 7 of the spec on the link's parameters: a
 // person signed in, the provider, their membership of the org, and where to
 // send them back. A non-nil response means stop and send it.
-func (o *OAuthServer) checkLink(r *web.Request, q url.Values) (linkTarget, *web.Response) {
+func (s *Service) checkLink(r *web.Request, q url.Values) (linkTarget, *web.Response) {
 	ctx := r.Context()
 	// Nothing about the link is judged, or shown, until a person is chosen.
-	person, stop := o.pickAccount(r)
+	person, stop := s.signin.Require(r)
 	if stop != nil {
 		return linkTarget{}, stop
 	}
 	unavailable := web.Abortf(http.StatusNotFound, msgConnectorUnavailable)
-	if o.credentials == nil {
+	if s.store == nil {
 		return linkTarget{}, unavailable
 	}
-	provider, ok := o.credentials.Provider(credentials.ProviderID(q.Get("provider")))
+	provider, ok := s.store.Provider(credentials.ProviderID(q.Get("provider")))
 	if !ok || provider.Private {
 		return linkTarget{}, unavailable
 	}
-	org, stop := o.memberOrg(ctx, q.Get("org"), person)
+	org, stop := s.memberOrg(ctx, q.Get("org"), person)
 	if stop != nil {
 		return linkTarget{}, stop
 	}
 	return linkTarget{
 		Person: person, Org: org, Provider: provider,
-		ReturnTo: o.validReturn(ctx, org, q.Get("client_id"), q.Get("return_to")),
+		ReturnTo: s.validReturn(ctx, org, q.Get("client_id"), q.Get("return_to")),
 	}, nil
 }
 
 // checkConnect runs checks 1 to 8 of the spec on the link's parameters. A
 // non-nil response means stop and send it.
-func (o *OAuthServer) checkConnect(r *web.Request, q url.Values) (connectTarget, *web.Response) {
+func (s *Service) checkConnect(r *web.Request, q url.Values) (connectTarget, *web.Response) {
 	ctx := r.Context()
-	link, stop := o.checkLink(r, q)
+	link, stop := s.checkLink(r, q)
 	if stop != nil {
 		return connectTarget{}, stop
 	}
@@ -123,16 +125,16 @@ func (o *OAuthServer) checkConnect(r *web.Request, q url.Values) (connectTarget,
 		Owner:      connectionOwner(q.Get("owner")),
 		Reconnect:  credentials.ConnectionID(q.Get("reconnect")),
 	}
-	if stop := o.requireOwner(ctx, target); stop != nil {
+	if stop := s.requireOwner(ctx, target); stop != nil {
 		return connectTarget{}, stop
 	}
-	if stop := o.requireReconnectable(ctx, target); stop != nil {
+	if stop := s.requireReconnectable(ctx, target); stop != nil {
 		return connectTarget{}, stop
 	}
-	option, err := o.credentials.ConnectOptionFor(ctx, link.Org, link.Provider.ID)
+	option, err := s.store.ConnectOptionFor(ctx, link.Org, link.Provider.ID)
 	switch {
 	case errors.Is(err, credentials.ErrNoClient):
-		return connectTarget{}, o.notSetUp(ctx, q, link)
+		return connectTarget{}, s.notSetUp(ctx, q, link)
 	case err != nil:
 		return connectTarget{}, web.Abortf(
 			http.StatusInternalServerError, "failed to get connect option: %w", err)
@@ -143,12 +145,12 @@ func (o *OAuthServer) checkConnect(r *web.Request, q url.Values) (connectTarget,
 
 // notSetUp refuses a link to connect a provider the org has no client for,
 // with a link to the client page for whoever may use it.
-func (o *OAuthServer) notSetUp(ctx context.Context, q url.Values, t linkTarget) *web.Response {
+func (s *Service) notSetUp(ctx context.Context, q url.Values, t linkTarget) *web.Response {
 	refuse := web.Abortf(http.StatusConflict, msgNoClient)
 	if t.Provider.ClientForm == nil {
 		return refuse
 	}
-	manage, err := o.mayManageClient(ctx, t.Org, t.Person, t.Provider.App)
+	manage, err := s.mayManageClient(ctx, t.Org, t.Person, t.Provider.App)
 	if err != nil {
 		slog.WarnContext(ctx, "check manage for client page link", "org", t.Org, "err", err)
 	}
@@ -163,12 +165,12 @@ func (o *OAuthServer) notSetUp(ctx context.Context, q url.Values, t linkTarget) 
 	// web.Abortf's error page has no room for a link.
 	return inertia.Render("Error", inertia.Props{
 		"error":      map[string]any{"status": http.StatusConflict, "message": msgNoClient},
-		"clientPage": withLoginHint(clientPagePath+"?"+query.Encode(), t.Person),
+		"clientPage": signin.WithLoginHint(clientPagePath+"?"+query.Encode(), t.Person),
 	}).WithStatus(http.StatusConflict)
 }
 
 // memberOrg is raw as an org that person is a member of.
-func (o *OAuthServer) memberOrg(
+func (s *Service) memberOrg(
 	ctx context.Context, raw string, person syntax.DID,
 ) (syntax.DID, *web.Response) {
 	refuse := web.Abortf(http.StatusNotFound, msgNoSuchOrg)
@@ -176,7 +178,7 @@ func (o *OAuthServer) memberOrg(
 	if err != nil {
 		return "", refuse
 	}
-	member, err := o.groups.IsMember(ctx, org, person)
+	member, err := s.roles.IsMember(ctx, org, person)
 	if err != nil {
 		// An org pear has never heard of fails here, and must look like any
 		// other org the person isn't in.
@@ -191,21 +193,21 @@ func (o *OAuthServer) memberOrg(
 
 // mayManage reports whether person may manage org's own connections of
 // provider.
-func (o *OAuthServer) mayManage(
+func (s *Service) mayManage(
 	ctx context.Context, org, person syntax.DID, provider credentials.ProviderID,
 ) (bool, error) {
-	return o.groups.AllowsCredential(
+	return s.roles.AllowsCredential(
 		ctx, org, person, string(provider), "", scope.CredentialManage)
 }
 
 // requireOwner refuses unless the person may connect for the owner the link
 // names. Any member may connect their own account.
-func (o *OAuthServer) requireOwner(ctx context.Context, t connectTarget) *web.Response {
+func (s *Service) requireOwner(ctx context.Context, t connectTarget) *web.Response {
 	switch t.Owner {
 	case ownerMember:
 		return nil
 	case ownerOrg:
-		manage, err := o.mayManage(ctx, t.Org, t.Person, t.Provider.ID)
+		manage, err := s.mayManage(ctx, t.Org, t.Person, t.Provider.ID)
 		if err != nil {
 			return web.Abortf(http.StatusInternalServerError, "failed to check manage: %w", err)
 		}
@@ -219,12 +221,12 @@ func (o *OAuthServer) requireOwner(ctx context.Context, t connectTarget) *web.Re
 
 // requireReconnectable refuses a reconnect of anything but a connection of
 // the link's provider and owner.
-func (o *OAuthServer) requireReconnectable(ctx context.Context, t connectTarget) *web.Response {
+func (s *Service) requireReconnectable(ctx context.Context, t connectTarget) *web.Response {
 	if t.Reconnect == "" {
 		return nil
 	}
 	refuse := web.Abortf(http.StatusNotFound, msgNoSuchConnection)
-	c, err := o.credentials.GetConnection(ctx, t.Org, t.Reconnect)
+	c, err := s.store.GetConnection(ctx, t.Org, t.Reconnect)
 	switch {
 	case errors.Is(err, credentials.ErrNotFound):
 		return refuse
@@ -277,17 +279,17 @@ type connectPageForm struct {
 
 // connectPage shows what a link asks to connect, and as whom. It changes
 // nothing.
-func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
+func (s *Service) connectPage(r *web.Request) *web.Response {
 	ctx := r.Context()
 	q := r.URL.Query()
-	t, stop := o.checkConnect(r, q)
+	t, stop := s.checkConnect(r, q)
 	if stop != nil {
 		return stop
 	}
 
 	using := "habitat"
 	if t.Provider.App != "" {
-		_, own, err := o.credentials.OrgClientFor(ctx, t.Org, t.Provider.App)
+		_, own, err := s.store.OrgClientFor(ctx, t.Org, t.Provider.App)
 		if err != nil {
 			return web.Abortf(http.StatusInternalServerError, "failed to get client: %w", err)
 		}
@@ -297,7 +299,7 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 	}
 	name := ""
 	if t.Reconnect == "" {
-		names, err := o.freeNames(ctx, t.Org, t.member(), string(t.Provider.ID))
+		names, err := s.freeNames(ctx, t.Org, t.member(), string(t.Provider.ID))
 		if err != nil {
 			return web.Abortf(
 				http.StatusInternalServerError, "failed to list connections: %w", err)
@@ -312,13 +314,13 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 	if showFailure && t.Reconnect == "" && failed.Name != "" {
 		name = failed.Name
 	}
-	props := o.linkProps(ctx, connectPagePath, q, t.linkTarget)
+	props := s.linkProps(ctx, connectPagePath, q, t.linkTarget)
 	props["owner"] = t.Owner
 	props["using"] = using
 	props["reconnect"] = t.Reconnect != ""
 	props["name"] = name
 	props["kind"] = t.Option.Kind
-	props["fields"] = credentialFields(t.Option.Fields)
+	props["fields"] = entryFields(t.Option.Fields)
 	if showFailure {
 		props["error"] = failed.Message
 		props["values"] = failed.Values
@@ -328,14 +330,14 @@ func (o *OAuthServer) connectPage(r *web.Request) *web.Response {
 
 // linkProps are the props of every page an app links to: who is acting, for
 // which org and provider, and where they go next. It pins q to that person.
-func (o *OAuthServer) linkProps(
+func (s *Service) linkProps(
 	ctx context.Context, path string, q url.Values, t linkTarget,
 ) inertia.Props {
 	// The form posts back this query, so the submit acts as the person shown.
 	q.Set("login_hint", t.Person.String())
 	query := q.Encode()
 	// Without the hint, or signing out would ask for whoever just left.
-	self := withLoginHint(path+"?"+query, "")
+	self := signin.WithLoginHint(path+"?"+query, "")
 	providerName := t.Provider.Name
 	if providerName == "" {
 		providerName = string(t.Provider.ID)
@@ -345,23 +347,23 @@ func (o *OAuthServer) linkProps(
 		returnHost = u.Host
 	}
 	return inertia.Props{
-		"person":     connectPerson{DID: t.Person, Handle: o.handleOf(ctx, t.Person)},
-		"org":        connectOrg{DID: t.Org, Name: o.orgName(ctx, t.Org)},
+		"person":     connectPerson{DID: t.Person, Handle: s.signin.HandleOf(ctx, t.Person)},
+		"org":        connectOrg{DID: t.Org, Name: s.orgName(ctx, t.Org)},
 		"provider":   connectProvider{ID: t.Provider.ID, Name: providerName},
 		"returnHost": returnHost,
 		"query":      query,
 		"self":       self,
-		"switchAccount": sessionChoosePath + "?" + url.Values{
+		"switchAccount": signin.ChoosePath + "?" + url.Values{
 			"return": {self},
 		}.Encode(),
 	}
 }
 
-// credentialFields is fields as a page's props.
-func credentialFields(fields []credentials.Field) []credentialField {
-	out := []credentialField{}
+// entryFields is fields as a page's props.
+func entryFields(fields []credentials.Field) []EntryField {
+	out := []EntryField{}
 	for _, f := range fields {
-		out = append(out, credentialField{
+		out = append(out, EntryField{
 			Name: f.Name, Label: f.Label, Secret: f.Secret, Optional: f.Optional,
 		})
 	}
@@ -382,9 +384,9 @@ func publicValues(fields []credentials.Field, values map[string]string) map[stri
 
 // connectPageSubmit connects what a link asks for, or cancels. It acts as the
 // person in the URL, and runs every check of the page again.
-func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
+func (s *Service) connectPageSubmit(r *web.Request) *web.Response {
 	q := r.URL.Query()
-	t, stop := o.checkConnect(r, q)
+	t, stop := s.checkConnect(r, q)
 	if stop != nil {
 		return stop
 	}
@@ -395,7 +397,7 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	if form.Cancel {
-		return o.finish(t.ReturnTo, credentials.Connection{}, returnCancelled)
+		return s.finish(t.ReturnTo, credentials.Connection{}, returnCancelled)
 	}
 	// Where a failed submit goes: the page again, for the same person.
 	q.Set("login_hint", t.Person.String())
@@ -415,35 +417,35 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 			// The store refuses an empty name only once the vendor returns, and
 			// takes a blank one.
 			if strings.TrimSpace(in.Name) == "" {
-				return o.connectPageFailed(r, t, page, form, errNameRequired)
+				return s.connectPageFailed(r, t, page, form, errNameRequired)
 			}
-			taken, err := o.nameTaken(r.Context(), t.Org, t.member(), in.Name)
+			taken, err := s.nameTaken(r.Context(), t.Org, t.member(), in.Name)
 			if err != nil {
 				return web.Abortf(
 					http.StatusInternalServerError, "failed to list connections: %w", err)
 			}
 			if taken {
-				return o.connectPageFailed(r, t, page, form, credentials.ErrNameTaken)
+				return s.connectPageFailed(r, t, page, form, credentials.ErrNameTaken)
 			}
 		}
-		return o.startPageRedirect(r, t, in, form.Values)
+		return s.startPageRedirect(r, t, in, form.Values)
 	case credentials.ConnectForm:
 	default:
-		return o.connectPageFailed(r, t, page, form, credentials.ErrNotSupported)
+		return s.connectPageFailed(r, t, page, form, credentials.ErrNotSupported)
 	}
-	conn, err := o.credentials.ConnectWithForm(r.Context(), in, form.Values)
+	conn, err := s.store.ConnectWithForm(r.Context(), in, form.Values)
 	if err != nil {
-		return o.connectPageFailed(r, t, page, form, err)
+		return s.connectPageFailed(r, t, page, form, err)
 	}
-	return o.finish(t.ReturnTo, conn, "")
+	return s.finish(t.ReturnTo, conn, "")
 }
 
 // nameTaken reports whether one of member's connections in org is called
 // name; member "" means the org's own.
-func (o *OAuthServer) nameTaken(
+func (s *Service) nameTaken(
 	ctx context.Context, org, member syntax.DID, name string,
 ) (bool, error) {
-	conns, err := o.credentials.ListConnections(ctx, org, member)
+	conns, err := s.store.ListConnections(ctx, org, member)
 	if err != nil {
 		return false, err
 	}
@@ -455,20 +457,20 @@ func (o *OAuthServer) nameTaken(
 // startPageRedirect sends the member to the provider to connect what t asks
 // for, remembering where they go afterwards. values are what they submitted,
 // which the log may not repeat.
-func (o *OAuthServer) startPageRedirect(
+func (s *Service) startPageRedirect(
 	r *web.Request,
 	t connectTarget,
 	in credentials.ConnectInput,
 	values map[string]string,
 ) *web.Response {
 	ctx := r.Context()
-	authURL, err := o.credentials.StartConnection(ctx, in, o.issuer+credentialCallbackPath)
+	authURL, err := s.store.StartConnection(ctx, in, s.issuer+credentialCallbackPath)
 	if err != nil {
 		slog.WarnContext(ctx, "start connection from connection page",
 			"provider", t.Provider.ID, "error", redact(err.Error(), values))
-		return o.finish(t.ReturnTo, credentials.Connection{}, returnFailed)
+		return s.finish(t.ReturnTo, credentials.Connection{}, returnFailed)
 	}
-	if err := o.flows.saveCredentialFlow(ctx, browserOf(r), stateOf(authURL), credentialFlow{
+	if err := s.saveCredentialState(ctx, signin.Browser(r), stateOf(authURL), credentialFlow{
 		Provider: string(t.Provider.ID),
 		Page: &pageFlow{
 			Person: t.Person, Org: t.Org, Owner: t.Owner, ReturnTo: t.ReturnTo,
@@ -481,7 +483,7 @@ func (o *OAuthServer) startPageRedirect(
 
 // connectPageCallback finishes a connection started from the connection page,
 // as the person who started it, whoever else is signed in.
-func (o *OAuthServer) connectPageCallback(
+func (s *Service) connectPageCallback(
 	r *web.Request, state string, flow credentialFlow,
 ) *web.Response {
 	page := flow.Page
@@ -492,29 +494,29 @@ func (o *OAuthServer) connectPageCallback(
 			// The first visit hasn't ended, so there is nothing to report yet.
 			return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 		}
-		return o.finish(page.ReturnTo, credentials.Connection{
+		return s.finish(page.ReturnTo, credentials.Connection{
 			ID: page.Outcome.Connection, Provider: page.Outcome.Provider,
 		}, page.Outcome.Code)
 	}
-	conn, code := o.completePageConnection(r, credentials.ProviderID(flow.Provider), *page, state)
-	if err := o.flows.setCredentialResult(r.Context(), browserOf(r), state, pageOutcome{
+	conn, code := s.completePageConnection(r, credentials.ProviderID(flow.Provider), *page, state)
+	if err := s.setCredentialResult(r.Context(), signin.Browser(r), state, pageOutcome{
 		Code: code, Connection: conn.ID, Provider: conn.Provider,
 	}); err != nil {
 		// Only a reload is the worse for it.
 		slog.WarnContext(r.Context(), "keep connect result", "error", err)
 	}
-	return o.finish(page.ReturnTo, conn, code)
+	return s.finish(page.ReturnTo, conn, code)
 }
 
 // completePageConnection completes the connection of provider that the
 // provider's redirect r is for, as the person who started page. A non-empty
 // code says why there is none.
-func (o *OAuthServer) completePageConnection(
+func (s *Service) completePageConnection(
 	r *web.Request, provider credentials.ProviderID, page pageFlow, state string,
 ) (credentials.Connection, returnCode) {
 	ctx := r.Context()
 	person := page.Person
-	if !o.isSignedIn(r, person) {
+	if !s.signin.IsSignedIn(r, person) {
 		return credentials.Connection{}, returnExpired
 	}
 	query := r.URL.Query()
@@ -526,10 +528,10 @@ func (o *OAuthServer) completePageConnection(
 		return credentials.Connection{}, returnFailed
 	}
 	// The person may have lost the right since they left for the provider.
-	if code := o.stillMayConnect(ctx, provider, page); code != "" {
+	if code := s.stillMayConnect(ctx, provider, page); code != "" {
 		return credentials.Connection{}, code
 	}
-	conn, err := o.credentials.CompleteConnection(ctx, person, state, query)
+	conn, err := s.store.CompleteConnection(ctx, person, state, query)
 	if err != nil {
 		// The error may quote the callback, whose code is a secret.
 		slog.WarnContext(ctx, "complete connection from connection page",
@@ -541,12 +543,12 @@ func (o *OAuthServer) completePageConnection(
 
 // stillMayConnect runs the page's membership and role checks again for a
 // connection of provider started as page says. A non-empty code refuses.
-func (o *OAuthServer) stillMayConnect(
+func (s *Service) stillMayConnect(
 	ctx context.Context, provider credentials.ProviderID, page pageFlow,
 ) returnCode {
-	allowed, err := o.groups.IsMember(ctx, page.Org, page.Person)
+	allowed, err := s.roles.IsMember(ctx, page.Org, page.Person)
 	if err == nil && allowed && page.Owner == ownerOrg {
-		allowed, err = o.mayManage(ctx, page.Org, page.Person, provider)
+		allowed, err = s.mayManage(ctx, page.Org, page.Person, provider)
 	}
 	switch {
 	case err != nil:
@@ -561,7 +563,7 @@ func (o *OAuthServer) stillMayConnect(
 
 // connectPageFailed sends the member back to page with what went wrong and
 // what they typed that isn't secret.
-func (o *OAuthServer) connectPageFailed(
+func (s *Service) connectPageFailed(
 	r *web.Request,
 	t connectTarget,
 	page string,
@@ -576,11 +578,11 @@ func (o *OAuthServer) connectPageFailed(
 		Message: connectFailure(err, values), Name: form.Name,
 		Values: publicValues(t.Option.Fields, values),
 	})
-	return seeOther(page)
+	return webui.SeeOther(page)
 }
 
 // finish ends a connection-page visit: at returnTo if set, else on pear.
-func (o *OAuthServer) finish(
+func (s *Service) finish(
 	returnTo string, conn credentials.Connection, code returnCode,
 ) *web.Response {
 	if returnTo != "" {
@@ -609,13 +611,13 @@ func donePage(heading, message string) *web.Response {
 }
 
 // orgName is how a page names org: its display name, else its handle.
-func (o *OAuthServer) orgName(ctx context.Context, org syntax.DID) string {
-	about, err := o.groups.About(ctx, org)
+func (s *Service) orgName(ctx context.Context, org syntax.DID) string {
+	about, err := s.roles.About(ctx, org)
 	if err != nil {
 		slog.WarnContext(ctx, "get org profile for connection page", "org", org, "err", err)
 	}
 	if err != nil || about.DisplayName == "" {
-		return o.handleOf(ctx, org)
+		return s.signin.HandleOf(ctx, org)
 	}
 	return about.DisplayName
 }

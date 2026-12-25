@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,11 +15,10 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
-	"go.laravel.com/routing"
-	"go.laravel.com/vite"
 	"go.laravel.com/webtest"
 	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
+	"gorm.io/gorm"
 
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -30,58 +27,15 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
-	"github.com/habitat-network/habitat/internal/webui"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
-
-const testUIManifest = `{"src/main.tsx":{"file":"assets/main.js"}}`
-
-// browserHandler serves o's browser routes through a webui Kernel, as pear
-// mounts them.
-type browserHandler struct {
-	ui      *webui.UI
-	version string
-}
 
 // newBrowser returns o's browser routes served by a webui Kernel with keyval
 // sessions and a production build's manifest.
-func newBrowser(t *testing.T, o *OAuthServer) *browserHandler {
+func newBrowser(t *testing.T, o *OAuthServer) *webuitest.Handler {
 	t.Helper()
-	return newBrowserWith(t, keyval_testutil.New(t), o.BrowserRoutes)
-}
-
-// newBrowserWith is newBrowser with the session store and routes given, for a
-// test that reads the store or registers a route of its own.
-func newBrowserWith(
-	t *testing.T, sessions keyval.Store, routes func(*routing.Router),
-) *browserHandler {
-	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", ".vite"), 0o755))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
-	))
-	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(sessions),
-		Routes:    routes,
-		PublicDir: dir,
-	})
-	require.NoError(t, err)
-	version, err := (&vite.Vite{PublicDir: dir, BuildDir: "ui"}).ManifestHash()
-	require.NoError(t, err)
-	return &browserHandler{ui: ui, version: version}
-}
-
-// ServeHTTP adds what a browser and Inertia's client send that Go's HTTP
-// client doesn't: Sec-Fetch-Site on same-origin requests, which the CSRF
-// check reads, and the asset version on Inertia visits.
-func (b *browserHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Sec-Fetch-Site") == "" {
-		r.Header.Set("Sec-Fetch-Site", "same-origin")
-	}
-	if r.Header.Get("X-Inertia") != "" && r.Header.Get("X-Inertia-Version") == "" {
-		r.Header.Set("X-Inertia-Version", b.version)
-	}
-	b.ui.ServeHTTP(w, r)
+	return webuitest.New(t, keyval_testutil.New(t), o.BrowserRoutes)
 }
 
 // newOAuthTestServer serves o as cmd/pear mounts it: the browser routes
@@ -96,11 +50,11 @@ func newOAuthTestServer(
 
 // serveOAuth is newOAuthTestServer with the browser routes already built.
 func serveOAuth(
-	t *testing.T, o *OAuthServer, browser *browserHandler, extra map[string]http.HandlerFunc,
+	t *testing.T, o *OAuthServer, browser *webuitest.Handler, extra map[string]http.HandlerFunc,
 ) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	for _, path := range browser.ui.Paths() {
+	for _, path := range browser.Paths() {
 		mux.Handle(path, browser)
 	}
 	mux.HandleFunc("/oauth/par", o.HandlePAR)
@@ -305,6 +259,8 @@ func (b *testBrowser) visit(u string) *webtest.Response {
 type testClientApp struct {
 	*httptest.Server
 	callbacks []url.Values
+	// invalid makes its metadata break a rule every atproto client must follow.
+	invalid bool
 }
 
 func (c *testClientApp) clientID() string    { return c.URL + "/client-metadata.json" }
@@ -318,11 +274,13 @@ func newTestClientApp(t *testing.T, scope string) *testClientApp {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         scope,
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   scope,
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   !app.invalid,
 			}))
 		case "/oauth-callback":
 			app.callbacks = append(app.callbacks, r.URL.Query())
@@ -344,13 +302,22 @@ type browserFixture struct {
 
 func newBrowserFixture(t *testing.T, opts ...Option) browserFixture {
 	t.Helper()
+	return newBrowserFixtureOn(t, dbtestutil.NewDB(t, Models()), keyval_testutil.New(t), opts...)
+}
+
+// newBrowserFixtureOn is newBrowserFixture with the server's stores given, for
+// a test that starts a second server on them.
+func newBrowserFixtureOn(
+	t *testing.T, db *gorm.DB, kv keyval.Store, opts ...Option,
+) browserFixture {
+	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
 	o, err := NewOAuthServer(
 		encrypt.TestKey,
 		&login.Router{Pds: pds},
 		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
+		db,
+		kv,
 		noop.Meter{},
 		"https://habitat.example",
 		NewJWTBearerStore(),
@@ -392,6 +359,12 @@ func (f browserFixture) newFlow(state string) pkceFlow {
 // starts it in a browser.
 func (f browserFixture) par(t *testing.T, flow pkceFlow) string {
 	t.Helper()
+	return f.parWith(t, flow, nil)
+}
+
+// parWith is par with the parameters in extra replacing its own.
+func (f browserFixture) parWith(t *testing.T, flow pkceFlow, extra url.Values) string {
+	t.Helper()
 	form := url.Values{
 		"client_id":             {f.app.clientID()},
 		"redirect_uri":          {f.app.redirectURI()},
@@ -402,6 +375,7 @@ func (f browserFixture) par(t *testing.T, flow pkceFlow) string {
 		"code_challenge_method": {"S256"},
 		"login_hint":            {"did:web:example.did.com"},
 	}
+	maps.Copy(form, extra)
 	res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", form)
 	require.NoError(t, err)
 	defer func() { _ = res.Body.Close() }()
@@ -412,7 +386,7 @@ func (f browserFixture) par(t *testing.T, flow pkceFlow) string {
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
 	require.Equal(t, http.StatusCreated, res.StatusCode, out.Error)
 	return "/oauth/authorize?" + url.Values{
-		"client_id": {f.app.clientID()}, "request_uri": {out.RequestURI},
+		"client_id": {form.Get("client_id")}, "request_uri": {out.RequestURI},
 	}.Encode()
 }
 
@@ -421,6 +395,15 @@ func (f browserFixture) exchange(t *testing.T, flow pkceFlow, code string) *oaut
 	t.Helper()
 	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, f.srv.Client())
 	tok, err := flow.config.Exchange(ctx, code, oauth2.VerifierOption(flow.verifier))
+	require.NoError(t, err)
+	return tok
+}
+
+// refresh trades refreshToken for a new token as the flow's client.
+func (f browserFixture) refresh(t *testing.T, flow pkceFlow, refreshToken string) *oauth2.Token {
+	t.Helper()
+	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, f.srv.Client())
+	tok, err := flow.config.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	require.NoError(t, err)
 	return tok
 }
@@ -488,6 +471,140 @@ func TestConsentRefusesRequestBoundToAnotherSession(t *testing.T) {
 	require.Equal(t, http.StatusOK, done.status, done.body)
 	require.Len(t, f.app.callbacks, 1)
 	require.NotEmpty(t, f.app.callbacks[0].Get("code"))
+}
+
+// Only new sign-ins need valid metadata: a session its app already has must not
+// end because the app's document has a fault.
+func TestInvalidClientMetadataRefused(t *testing.T) {
+	db, kv := dbtestutil.NewDB(t, Models()), keyval_testutil.New(t)
+	before := newBrowserFixtureOn(t, db, kv)
+	flow := before.newFlow("client-state")
+	b := newTestBrowser(t, before.srv)
+	consent := b.get(before.par(t, flow))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	code := approveRequest(t, b, requestOf(t, consent.url)).Query().Get("code")
+	refreshToken := before.exchange(t, flow, code).RefreshToken
+	require.NotEmpty(t, refreshToken)
+
+	// A new server has no copy of the document from when it was valid.
+	before.app.invalid = true
+	f := newBrowserFixtureOn(t, db, kv)
+	f.app = before.app
+	flow = f.newFlow("client-state")
+
+	t.Run("pushed request", func(t *testing.T) {
+		res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", url.Values{
+			"client_id":             {f.app.clientID()},
+			"redirect_uri":          {f.app.redirectURI()},
+			"response_type":         {"code"},
+			"scope":                 {"atproto"},
+			"state":                 {flow.state},
+			"code_challenge":        {oauth2.S256ChallengeFromVerifier(flow.verifier)},
+			"code_challenge_method": {"S256"},
+		})
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+		var out struct {
+			Error       string `json:"error"`
+			Description string `json:"error_description"`
+		}
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
+		require.Equal(t, http.StatusUnauthorized, res.StatusCode)
+		require.Equal(t, "invalid_client", out.Error)
+		require.Contains(t, out.Description, "dpop_bound_access_tokens")
+	})
+
+	for name, path := range map[string]string{
+		"authorize":     "/oauth/authorize",
+		"MCP authorize": MCPAuthorizePath,
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			config := *flow.config
+			config.Endpoint.AuthURL = f.srv.URL + path
+			page := newTestBrowser(t, f.srv).get(config.AuthCodeURL(
+				flow.state,
+				oauth2.S256ChallengeOption(flow.verifier),
+				oauth2.SetAuthURLParam("login_hint", testPerson),
+			))
+			page.res.
+				AssertBadRequest().
+				AssertInertia("Error").
+				AssertProp("error.message", msgClientInvalid)
+			require.Equal(t, path, page.url.Path)
+			require.Empty(t, f.app.callbacks, "the client hears nothing")
+			require.Equal(t, 1, strings.Count(logs.String(), "dpop_bound_access_tokens"))
+			require.Contains(t, logs.String(), "client_id="+f.app.clientID())
+		})
+	}
+
+	t.Run("refresh", func(t *testing.T) {
+		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, f.srv.Client())
+		tok, err := flow.config.TokenSource(
+			ctx, &oauth2.Token{RefreshToken: refreshToken},
+		).Token()
+		require.NoError(t, err)
+		require.NotEmpty(t, tok.AccessToken)
+	})
+}
+
+func TestPushedRequestRefusalsAreLogged(t *testing.T) {
+	f := newBrowserFixture(t)
+	invalid := newTestClientApp(t, "atproto")
+	invalid.invalid = true
+	unrequestable := newTestClientApp(t, "atproto credential:nosuch.example")
+
+	for name, tt := range map[string]struct {
+		clientID, redirectURI, scope string
+		want                         []string
+		// private is debug text, which is logged but not sent to the client.
+		private string
+	}{
+		"client not found": {
+			clientID:    f.app.URL + "/missing.json",
+			redirectURI: f.app.redirectURI(),
+			scope:       "atproto",
+			private:     "failed to fetch client metadata: status 404",
+		},
+		"invalid metadata": {
+			clientID:    invalid.clientID(),
+			redirectURI: invalid.redirectURI(),
+			scope:       "atproto",
+			want:        []string{"dpop_bound_access_tokens", "client_id=" + invalid.clientID()},
+		},
+		"unrequestable credential": {
+			clientID:    unrequestable.clientID(),
+			redirectURI: unrequestable.redirectURI(),
+			scope:       "atproto credential:nosuch.example",
+			want:        []string{"invalid_scope"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", url.Values{
+				"client_id":             {tt.clientID},
+				"redirect_uri":          {tt.redirectURI},
+				"response_type":         {"code"},
+				"scope":                 {tt.scope},
+				"state":                 {"client-state"},
+				"code_challenge":        {oauth2.S256ChallengeFromVerifier("verifier")},
+				"code_challenge_method": {"S256"},
+			})
+			require.NoError(t, err)
+			defer func() { _ = res.Body.Close() }()
+			body, err := io.ReadAll(res.Body)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, res.StatusCode, http.StatusBadRequest)
+			if tt.private != "" {
+				require.NotContains(t, string(body), tt.private)
+				require.Contains(t, logs.String(), tt.private)
+			}
+			for _, want := range tt.want {
+				require.Contains(t, logs.String(), want)
+			}
+			require.Equal(t, 1, strings.Count(logs.String(), "oauth request error"))
+		})
+	}
 }
 
 func TestConsentPageProps(t *testing.T) {
@@ -570,7 +687,7 @@ func TestLoginHintCookieSetOnCallback(t *testing.T) {
 
 	var hint *http.Cookie
 	for _, c := range callback.cookies {
-		if c.Name == LoginHintCookieName {
+		if c.Name == signin.LoginHintCookieName {
 			hint = c
 		}
 	}
@@ -593,8 +710,10 @@ func TestBrowserRefusesOtherSitesPosts(t *testing.T) {
 	// without the session cookie.
 	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertStatus(http.StatusMethodNotAllowed)
 
-	// Approving access is pear's own form, which no other site may post.
+	// Approving and denying access are pear's own forms, which no other site may
+	// post.
 	crossSite.Post(f.srv.URL+"/oauth/consent", form).AssertForbidden()
+	crossSite.Post(f.srv.URL+"/oauth/consent/deny", form).AssertForbidden()
 }
 
 func TestInertiaFormsAcceptJSON(t *testing.T) {

@@ -31,6 +31,8 @@ type fakeGroups struct {
 	manage   bool
 	// apps is the client IDs the group has app access records for.
 	apps []string
+	// memberErr is what checking membership fails with.
+	memberErr error
 }
 
 func (f fakeGroups) memberDID() syntax.DID {
@@ -45,7 +47,7 @@ func (fakeGroups) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
 }
 
 func (f fakeGroups) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
-	return actor == f.memberDID(), nil
+	return f.memberErr == nil && actor == f.memberDID(), f.memberErr
 }
 
 func (f fakeGroups) AllowsCredential(

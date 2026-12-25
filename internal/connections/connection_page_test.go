@@ -1,11 +1,8 @@
-package oauthserver
+package connections
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"testing"
@@ -15,88 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 
-	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
+	"github.com/habitat-network/habitat/internal/connections/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
-	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
-
-const (
-	slackID  = credentials.ProviderID("slack.com")
-	openaiID = credentials.ProviderID("openai.com")
-)
-
-// pageGroups is testGroup with the members given, each holding manage or not.
-// Any other org is one pear has never heard of.
-type pageGroups struct {
-	fakeGroups
-	members   map[syntax.DID]bool
-	aboutErr  error
-	manageErr error
-	// unmanaged are providers nobody may manage.
-	unmanaged map[string]bool
-}
-
-func (g pageGroups) IsMember(_ context.Context, org, actor syntax.DID) (bool, error) {
-	if org != testGroup {
-		return false, errors.New("unknown org")
-	}
-	_, ok := g.members[actor]
-	return ok, nil
-}
-
-func (g pageGroups) AllowsCredential(
-	_ context.Context, org, actor syntax.DID, provider, _ string, action scope.CredentialAction,
-) (bool, error) {
-	manage, ok := g.members[actor]
-	manage = manage && !g.unmanaged[provider]
-	return org == testGroup && ok && (manage || action != scope.CredentialManage), g.manageErr
-}
-
-func (g pageGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
-	return atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"}, g.aboutErr
-}
-
-// connectFixture is a sessionFixture whose testGroup has alice, who manages,
-// and bob, who doesn't, with a redirect provider, a form provider and a
-// private one.
-type connectFixture struct {
-	*sessionFixture
-	creds  fakeCredentials
-	groups pageGroups
-}
-
-func newConnectFixture(t *testing.T) *connectFixture {
-	t.Helper()
-	f := &connectFixture{sessionFixture: newSessionFixture(t)}
-	f.creds = fakeCredentials{
-		providers: map[credentials.ProviderID]credentials.Provider{
-			slackID:  {ID: slackID, Name: "Slack", App: "slack"},
-			openaiID: {ID: openaiID},
-			"mcp":    {ID: "mcp", Private: true},
-		},
-		options: map[credentials.ProviderID]credentials.ConnectOption{
-			slackID: {Kind: credentials.ConnectRedirect},
-			openaiID: {Kind: credentials.ConnectForm, Fields: []credentials.Field{
-				{Name: "apiKey", Label: "API key", Secret: true},
-			}},
-		},
-		st: &fakeConnectState{},
-	}
-	f.groups = pageGroups{
-		fakeGroups: fakeGroups{member: didA, apps: []string{f.app.clientID()}},
-		members:    map[syntax.DID]bool{didA: true, didB: false},
-	}
-	f.use()
-	return f
-}
-
-// use makes the server see the fixture's creds and groups as they are now.
-func (f *connectFixture) use() {
-	f.o.credentials = f.creds
-	f.o.groups = f.groups
-}
 
 // link is a connection-page link for the org's own Slack connection, with
 // overrides applied; an empty value removes a parameter.
@@ -114,33 +37,6 @@ func link(overrides ...string) string {
 	return connectPagePath + "?" + q.Encode()
 }
 
-// signedIn is a new browser with dids signed in, in that order.
-func (f *connectFixture) signedIn(t *testing.T, dids ...syntax.DID) *testBrowser {
-	t.Helper()
-	b := newTestBrowser(t, f.srv)
-	for _, did := range dids {
-		f.signInAs(t, b, did)
-		f.now = f.now.Add(time.Minute)
-	}
-	return b
-}
-
-// inertiaGet is an Inertia visit to u, without following its answer.
-func inertiaGet(b *testBrowser, u string) landing {
-	b.t.Helper()
-	req := b.newRequest(http.MethodGet, u, nil)
-	req.Header.Set("X-Inertia", "true")
-	return b.do(req, false)
-}
-
-// requireError requires u to show the error page with status and message.
-func requireError(b *testBrowser, u string, status int, message string) {
-	b.t.Helper()
-	inertiaGet(b, u).res.AssertStatus(status).
-		AssertInertia("Error").
-		AssertProp("error.message", message)
-}
-
 // linkQuery is u's query with login_hint set to did.
 func linkQuery(t *testing.T, u string, did syntax.DID) string {
 	t.Helper()
@@ -151,31 +47,13 @@ func linkQuery(t *testing.T, u string, did syntax.DID) string {
 	return q.Encode()
 }
 
-func TestConnectPageAnonymousGoesToSignInAndBack(t *testing.T) {
-	f := newConnectFixture(t)
-	b := newTestBrowser(t, f.srv)
-	page := link("login_hint", didA.String())
-
-	signIn := redirectOf(t, b.step(page))
-	require.Equal(t, sessionSignInPath, signIn.Path)
-	require.Equal(t, page, signIn.Query().Get("return"))
-	require.Equal(t, didA.String(), signIn.Query().Get("login_hint"))
-
-	callback := f.finishSignIn(t, b, signIn.Query().Get("return"), didA.String())
-	back := redirectOf(t, callback)
-	require.Equal(t, connectPagePath, back.Path)
-	b.visit(back.String()).
-		AssertInertia("connections/connect").
-		AssertProp("person.did", didA.String())
-}
-
 func TestConnectPageProps(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	page := link("provider", string(openaiID), "extra", "x y")
 	query := linkQuery(t, page, didA)
 	// Signing out must not ask for the person who just left.
-	self := withLoginHint(connectPagePath+"?"+query, "")
+	self := signin.WithLoginHint(connectPagePath+"?"+query, "")
 
 	b.visit(page).
 		AssertInertia("connections/connect").
@@ -187,39 +65,39 @@ func TestConnectPageProps(t *testing.T) {
 		AssertProp("reconnect", false).
 		AssertProp("name", string(openaiID)).
 		AssertProp("kind", "form").
-		AssertProp("fields", []credentialField{{Name: "apiKey", Label: "API key", Secret: true}}).
+		AssertProp("fields", []EntryField{{Name: "apiKey", Label: "API key", Secret: true}}).
 		AssertProp("returnHost", "").
 		AssertProp("query", query).
 		AssertProp("self", self).
 		AssertProp("switchAccount",
-			sessionChoosePath+"?"+url.Values{"return": {self}}.Encode())
+			signin.ChoosePath+"?"+url.Values{"return": {self}}.Encode())
 }
 
 func TestConnectPageOrgName(t *testing.T) {
-	f := newConnectFixture(t)
-	f.groups.aboutErr = errors.New("no about record")
+	f := newPageFixture(t)
+	f.roles.aboutErr = errors.New("no about record")
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
-	b.visit(link()).AssertProp("org.name", f.o.handleOf(t.Context(), testGroup))
+	b.visit(link()).AssertProp("org.name", testGroup.String())
 }
 
 func TestConnectPageUsingOrgClient(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.orgClients = map[credentials.AppID]credentials.OrgClient{"slack": {}}
+	f := newPageFixture(t)
+	f.store.OrgClients = map[credentials.AppID]credentials.OrgClient{"slack": {}}
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	b.visit(link()).
 		AssertProp("using", "org").
 		AssertProp("kind", "redirect").
-		AssertProp("fields", []credentialField{}).
+		AssertProp("fields", []EntryField{}).
 		AssertProp("provider.name", "Slack")
 }
 
 func TestConnectPageActsAsHintedPerson(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA, didB)
 
 	b.visit(link("login_hint", didA.String())).AssertProp("person.did", didA.String())
 	requireError(b, link("login_hint", didB.String()),
@@ -227,34 +105,34 @@ func TestConnectPageActsAsHintedPerson(t *testing.T) {
 }
 
 func TestConnectPageTwoPeopleNoHint(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA, didB)
 
-	choose := redirectOf(t, b.step(link()))
-	require.Equal(t, sessionChoosePath, choose.Path)
+	choose := requireRedirect(t, b.step(link()))
+	require.Equal(t, signin.ChoosePath, choose.Path)
 	require.Equal(t, link(), choose.Query().Get("return"))
 
-	chosen := withLoginHint(choose.Query().Get("return"), didA)
+	chosen := signin.WithLoginHint(choose.Query().Get("return"), didA)
 	b.visit(chosen).AssertProp("person.did", didA.String())
 }
 
 func TestConnectPageHintNotSignedIn(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	// A link that fails every check still shows nothing about itself.
 	page := link("provider", "nope", "login_hint", didC.String())
 
-	signIn := redirectOf(t, b.step(page))
+	signIn := requireRedirect(t, b.step(page))
 
-	require.Equal(t, sessionSignInPath, signIn.Path)
+	require.Equal(t, signin.PagePath, signIn.Path)
 	require.Equal(t, page, signIn.Query().Get("return"))
 	require.Equal(t, didC.String(), signIn.Query().Get("login_hint"))
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 }
 
 func TestConnectPageQueryPinsPerson(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	for _, page := range []string{link(), link("login_hint", handleA.String())} {
 		b.visit(page).AssertProp("query", linkQuery(t, page, didA))
@@ -262,8 +140,8 @@ func TestConnectPageQueryPinsPerson(t *testing.T) {
 }
 
 func TestConnectPagePrivateOrUnknownProvider(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	for _, provider := range []string{"mcp", "nope", ""} {
 		requireError(b, link("provider", provider),
@@ -272,10 +150,10 @@ func TestConnectPagePrivateOrUnknownProvider(t *testing.T) {
 }
 
 func TestConnectPageNonMemberAndUnknownOrgLookTheSame(t *testing.T) {
-	f := newConnectFixture(t)
-	f.groups.members = map[syntax.DID]bool{didA: true}
+	f := newPageFixture(t)
+	f.roles.members = map[syntax.DID]bool{didA: true}
 	f.use()
-	member, outsider := f.signedIn(t, didA), f.signedIn(t, didB)
+	member, outsider := f.signedInAs(t, didA), f.signedInAs(t, didB)
 
 	requireError(outsider, link(), http.StatusNotFound, msgNoSuchOrg)
 	requireError(outsider, link("owner", "member"), http.StatusNotFound, msgNoSuchOrg)
@@ -285,26 +163,26 @@ func TestConnectPageNonMemberAndUnknownOrgLookTheSame(t *testing.T) {
 }
 
 func TestConnectPageOrgOwnerNeedsManage(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didB)
 
 	requireError(b, link(), http.StatusForbidden, msgAdminMustConnect)
 	for _, owner := range []string{"", "everyone"} {
-		inertiaGet(b, link("owner", owner)).res.AssertStatus(http.StatusBadRequest)
+		inertiaGet(b, link("owner", owner)).AssertStatus(http.StatusBadRequest)
 	}
 }
 
 func TestConnectPageManageCheckedBeforeReconnect(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didB)
 
 	// Someone who may not manage learns nothing of the org's connections.
 	requireError(b, link("reconnect", "missing"), http.StatusForbidden, msgAdminMustConnect)
 }
 
 func TestConnectPageMemberOwnerNeedsNoRole(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didB)
 
 	b.visit(link("owner", "member")).
 		AssertInertia("connections/connect").
@@ -312,19 +190,19 @@ func TestConnectPageMemberOwnerNeedsNoRole(t *testing.T) {
 }
 
 func TestConnectPageReconnectMustMatch(t *testing.T) {
-	f := newConnectFixture(t)
-	mine := conn(testGroup, "mine", string(slackID))
+	f := newPageFixture(t)
+	mine := testutil.Conn(testGroup, "mine", string(slackID))
 	mine.Member = didA
-	bobs := conn(testGroup, "bobs", string(slackID))
+	bobs := testutil.Conn(testGroup, "bobs", string(slackID))
 	bobs.Member = didB
-	f.creds.conns = []credentials.Connection{
-		conn(testGroup, "orgs", string(slackID)),
-		conn(testGroup, "other", string(openaiID)),
-		conn("did:plc:otherorg", "elsewhere", string(slackID)),
+	f.store.Conns = []credentials.Connection{
+		testutil.Conn(testGroup, "orgs", string(slackID)),
+		testutil.Conn(testGroup, "other", string(openaiID)),
+		testutil.Conn("did:plc:otherorg", "elsewhere", string(slackID)),
 		mine, bobs,
 	}
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	for owner, id := range map[string]string{"org": "orgs", "member": "mine"} {
 		b.visit(link("owner", owner, "reconnect", id)).
@@ -345,26 +223,23 @@ func TestConnectPageReconnectMustMatch(t *testing.T) {
 }
 
 func TestConnectPageReturn(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
-	returnTo, err := url.Parse(f.app.redirectURI())
-	require.NoError(t, err)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
-	b.visit(link("client_id", f.app.clientID(), "return_to", f.app.redirectURI())).
-		AssertProp("returnHost", returnTo.Host)
+	b.visit(link("client_id", testApp, "return_to", appReturn)).
+		AssertProp("returnHost", "app.example")
 }
 
 func TestConnectPageDropsBadReturn(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
-	stranger := newTestClientApp(t, "atproto")
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	for name, page := range map[string]string{
 		"other origin": link(
-			"client_id", f.app.clientID(), "return_to", "https://evil.example/back"),
-		"unknown client": link("return_to", f.app.redirectURI()),
+			"client_id", testApp, "return_to", "https://evil.example/back"),
+		"unknown client": link("return_to", appReturn),
 		"no app access": link(
-			"client_id", stranger.clientID(), "return_to", stranger.redirectURI()),
+			"client_id", "https://stranger.example/client", "return_to", appReturn),
 	} {
 		t.Run(name, func(t *testing.T) {
 			b.t = t
@@ -376,23 +251,23 @@ func TestConnectPageDropsBadReturn(t *testing.T) {
 }
 
 func TestConnectPageNoClient(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.optionErrs = map[credentials.ProviderID]error{slackID: credentials.ErrNoClient}
+	f := newPageFixture(t)
+	f.store.OptionErrs = map[credentials.ProviderID]error{slackID: credentials.ErrNoClient}
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	requireError(b, link(), http.StatusConflict, msgNoClient)
 }
 
 func TestConnectPageDefaultName(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	b.visit(link()).AssertProp("name", "slack.com")
 
-	taken := conn(testGroup, "c1", string(slackID))
+	taken := testutil.Conn(testGroup, "c1", string(slackID))
 	taken.Name = "slack.com"
-	f.creds.conns = []credentials.Connection{taken}
+	f.store.Conns = []credentials.Connection{taken}
 	f.use()
 	b.visit(link()).AssertProp("name", "slack.com-2")
 	// The org's names don't take up a member's own.
@@ -400,14 +275,14 @@ func TestConnectPageDefaultName(t *testing.T) {
 }
 
 func TestConnectPageGetChangesNothing(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	signedIn := f.probe(t, b)
 
 	b.visit(link())
 	b.visit(link("provider", string(openaiID)))
 
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 	require.Equal(t, signedIn, f.probe(t, b))
 }
 
@@ -417,9 +292,9 @@ func formLink(overrides ...string) string {
 }
 
 // returning is formLink with a return_to that pear accepts.
-func (f *connectFixture) returning(overrides ...string) string {
+func (f *pageFixture) returning(overrides ...string) string {
 	return formLink(append([]string{
-		"client_id", f.app.clientID(), "return_to", f.app.redirectURI(),
+		"client_id", testApp, "return_to", appReturn,
 	}, overrides...)...)
 }
 
@@ -429,23 +304,16 @@ func keyForm() connectPageForm {
 }
 
 // requireReturned requires res to send the browser back to the app with query.
-func (f *connectFixture) requireReturned(t *testing.T, res landing, query url.Values) {
+func (f *pageFixture) requireReturned(t *testing.T, res *webtest.Response, query url.Values) {
 	t.Helper()
-	require.Equal(t, http.StatusConflict, res.status, res.body)
+	require.Equal(t, http.StatusConflict, res.Status, res.Body)
 	require.Equal(t,
-		f.app.redirectURI()+"?"+query.Encode(), res.header.Get("X-Inertia-Location"))
-}
-
-// requireRedirect requires res to be pear's 303 to a path, and returns it.
-func requireRedirect(t *testing.T, res landing) *url.URL {
-	t.Helper()
-	require.Equal(t, http.StatusSeeOther, res.status, res.body)
-	return redirectOf(t, res)
+		appReturn+"?"+query.Encode(), res.Header.Get("X-Inertia-Location"))
 }
 
 func TestConnectPageFormConnects(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	res := b.inertiaPostJSON(f.returning(), keyForm())
 
@@ -454,47 +322,47 @@ func TestConnectPageFormConnects(t *testing.T) {
 	})
 	require.Equal(t, []credentials.ConnectInput{
 		{Org: testGroup, Provider: openaiID, Name: "work", Actor: didA},
-	}, f.creds.st.forms)
-	require.Equal(t, []map[string]string{{"apiKey": "sk-123"}}, f.creds.st.formValues)
+	}, f.store.State.Forms)
+	require.Equal(t, []map[string]string{{"apiKey": "sk-123"}}, f.store.State.FormValues)
 }
 
 func TestConnectPageFormMemberOwner(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didB)
 
 	b.inertiaPostJSON(formLink("owner", "member"), keyForm())
 
 	require.Equal(t, []credentials.ConnectInput{
 		{Org: testGroup, Member: didB, Provider: openaiID, Name: "work", Actor: didB},
-	}, f.creds.st.forms)
+	}, f.store.State.Forms)
 }
 
 func TestConnectPageFormWithoutReturnShowsDone(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	res := b.inertiaPostJSON(formLink(), keyForm())
 
-	res.res.AssertOK().
+	res.AssertOK().
 		AssertInertia("connections/done").
 		AssertProp("message", "Done. You can close this tab.")
-	require.Len(t, f.creds.st.added, 1)
+	require.Len(t, f.store.State.Added, 1)
 }
 
 func TestConnectPageFormErrorKeepsNonSecretValues(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.options[openaiID] = credentials.ConnectOption{
+	f := newPageFixture(t)
+	f.store.Options[openaiID] = credentials.ConnectOption{
 		Kind: credentials.ConnectForm,
 		Fields: []credentials.Field{
 			{Name: "label", Label: "Label"},
 			{Name: "apiKey", Label: "API key", Secret: true},
 		},
 	}
-	f.creds.st.formErrs = []error{
+	f.store.State.FormErrs = []error{
 		fmt.Errorf("%s%w", submitFormPrefix, errors.New("api key sk-123 is invalid")),
 	}
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 	page := formLink()
 
 	posted := b.inertiaPostJSON(page, connectPageForm{
@@ -506,157 +374,157 @@ func TestConnectPageFormErrorKeepsNonSecretValues(t *testing.T) {
 	})
 	back := requireRedirect(t, posted)
 	require.Equal(t, connectPagePath+"?"+linkQuery(t, page, didA), back.RequestURI())
-	require.NotContains(t, posted.body+back.String(), "sk-123")
+	require.NotContains(t, posted.Body+back.String(), "sk-123")
 
 	shown := inertiaGet(b, back.RequestURI())
-	shown.res.AssertOK().
+	shown.AssertOK().
 		AssertInertia("connections/connect").
 		AssertProp("error", "api key … is invalid").
 		AssertProp("values", map[string]string{"label": "sk"})
-	require.NotContains(t, shown.body, "sk-123")
+	require.NotContains(t, shown.Body, "sk-123")
 
 	// The failure is shown once.
 	again := inertiaGet(b, back.RequestURI())
-	require.NotContains(t, again.body, "is invalid")
+	require.NotContains(t, again.Body, "is invalid")
 }
 
 func TestConnectPageFormOtherErrorIsGeneric(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.st.formErrs = []error{errors.New("database is down: sk-123")}
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	f.store.State.FormErrs = []error{errors.New("database is down: sk-123")}
+	b := f.signedInAs(t, didA)
 
 	back := requireRedirect(t, b.inertiaPostJSON(f.returning(), keyForm()))
 
 	shown := inertiaGet(b, back.RequestURI())
-	shown.res.AssertOK().AssertProp("error", msgCredentialConnect)
-	require.NotContains(t, shown.body, "sk-123")
+	shown.AssertOK().AssertProp("error", msgCredentialConnect)
+	require.NotContains(t, shown.Body, "sk-123")
 }
 
 func TestConnectPageFormNameTaken(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.st.formErrs = []error{nil, credentials.ErrNameTaken}
-	b := f.signedIn(t, didA)
-	b.inertiaPostJSON(formLink(), keyForm()).res.AssertOK()
+	f := newPageFixture(t)
+	f.store.State.FormErrs = []error{nil, credentials.ErrNameTaken}
+	b := f.signedInAs(t, didA)
+	b.inertiaPostJSON(formLink(), keyForm()).AssertOK()
 
 	back := requireRedirect(t, b.inertiaPostJSON(formLink(), keyForm()))
 
-	inertiaGet(b, back.RequestURI()).res.AssertOK().
+	inertiaGet(b, back.RequestURI()).AssertOK().
 		AssertInertia("connections/connect").
 		AssertProp("error", "A connection with this name already exists.")
 }
 
 func TestConnectPageSubmitRechecksManage(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didB)
 
 	res := b.inertiaPostJSON(formLink(), keyForm())
 
-	res.res.AssertStatus(http.StatusForbidden).AssertProp("error.message", msgAdminMustConnect)
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	res.AssertStatus(http.StatusForbidden).AssertProp("error.message", msgAdminMustConnect)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestConnectPageSubmitNeedsCSRF(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	req := b.newRequest(http.MethodPost, formLink(), url.Values{"name": {"work"}})
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	res := b.do(req, false)
+	res := b.client.Do(req)
 
-	require.Equal(t, http.StatusForbidden, res.status, res.body)
-	require.Equal(t, "token-mismatch", res.header.Get("X-Csrf-Error"))
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, http.StatusForbidden, res.Status, res.Body)
+	require.Equal(t, "token-mismatch", res.Header.Get("X-Csrf-Error"))
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestConnectPageSubmitAnonymous(t *testing.T) {
-	f := newConnectFixture(t)
-	b := newTestBrowser(t, f.srv)
+	f := newPageFixture(t)
+	b := f.newBrowser(t)
 
 	signIn := requireRedirect(t, b.inertiaPostJSON(formLink(), keyForm()))
 
-	require.Equal(t, sessionSignInPath, signIn.Path)
+	require.Equal(t, signin.PagePath, signIn.Path)
 	require.Equal(t, formLink(), signIn.Query().Get("return"))
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestConnectPageSubmitActsAsPagePerson(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA, didB)
 	page := formLink("login_hint", didA.String())
 	b.visit(page).AssertProp("person.did", didA.String())
 	f.signInAs(t, b, didB)
 
 	b.inertiaPostJSON(page, keyForm())
 
-	require.Len(t, f.creds.st.forms, 1)
-	require.Equal(t, didA, f.creds.st.forms[0].Actor)
+	require.Len(t, f.store.State.Forms, 1)
+	require.Equal(t, didA, f.store.State.Forms[0].Actor)
 }
 
 func TestConnectPageSubmitAfterPersonSignedOut(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA, didB)
 	page := formLink("login_hint", didA.String())
 	b.visit(page).AssertProp("person.did", didA.String())
-	b.post(sessionSignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
+	b.post(signin.SignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
 	signIn := requireRedirect(t, b.inertiaPostJSON(page, keyForm()))
 
-	require.Equal(t, sessionSignInPath, signIn.Path)
+	require.Equal(t, signin.PagePath, signIn.Path)
 	require.Equal(t, didA.String(), signIn.Query().Get("login_hint"))
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestConnectPageSubmitUnreadableForm(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	res := b.inertiaPostJSON(formLink(), map[string]any{
 		"name": "work", "values": map[string]any{"apiKey": 123456},
 	})
 
 	// Not sent back with its input flashed, which would store the secret.
-	res.res.AssertStatus(http.StatusBadRequest).AssertProp("error.message", msgBadForm)
-	require.NotContains(t, res.body, "123456")
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	res.AssertStatus(http.StatusBadRequest).AssertProp("error.message", msgBadForm)
+	require.NotContains(t, res.Body, "123456")
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestConnectPageCancel(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	cancel := connectPageForm{Cancel: true}
 
 	f.requireReturned(t, b.inertiaPostJSON(f.returning(), cancel),
 		url.Values{"error": {"cancelled"}})
-	b.inertiaPostJSON(formLink(), cancel).res.AssertOK().
+	b.inertiaPostJSON(formLink(), cancel).AssertOK().
 		AssertInertia("connections/done").
 		AssertProp("heading", "Cancelled").
 		AssertProp("message", "Cancelled. You can close this tab.")
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestConnectPageReconnect(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.conns = []credentials.Connection{conn(testGroup, "orgs", string(openaiID))}
+	f := newPageFixture(t)
+	f.store.Conns = []credentials.Connection{testutil.Conn(testGroup, "orgs", string(openaiID))}
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
-	b.inertiaPostJSON(formLink("reconnect", "orgs"), keyForm()).res.AssertOK()
+	b.inertiaPostJSON(formLink("reconnect", "orgs"), keyForm()).AssertOK()
 
 	require.Equal(t, []credentials.ConnectInput{
 		{Org: testGroup, Provider: openaiID, Reconnect: "orgs", Actor: didA},
-	}, f.creds.st.forms)
+	}, f.store.State.Forms)
 }
 
 func TestFinishWithoutReturnShowsFailure(t *testing.T) {
-	f := newConnectFixture(t)
-	browser := newBrowserWith(t, keyval_testutil.New(t), func(rt *routing.Router) {
+	f := newPageFixture(t)
+	f.handler = webuitest.New(t, keyval_testutil.New(t), func(rt *routing.Router) {
 		rt.Get("/finish", func(r *web.Request) *web.Response {
 			code := returnCode(r.URL.Query().Get("code"))
-			return f.o.finish("", credentials.Connection{}, code)
+			return f.s.finish("", credentials.Connection{}, code)
 		})
 	})
-	b := newTestBrowser(t, serveOAuth(t, f.o, browser, nil))
+	b := f.newBrowser(t)
 
 	for code, message := range map[returnCode]string{
 		returnDenied:  "The connection was refused.",
@@ -673,25 +541,25 @@ const slackAuthURL = "https://slack.example/authorize?client_id=x&state=s1"
 const vendorCallback = credentialCallbackPath + "?state=s1&code=abc"
 
 // startRedirect posts b's connect form on page, for a redirect provider.
-func (f *connectFixture) startRedirect(t *testing.T, b *testBrowser, page string) {
+func (f *pageFixture) startRedirect(t *testing.T, b *testBrowser, page string) {
 	t.Helper()
-	f.creds.st.startURL = slackAuthURL
+	f.store.State.StartURL = slackAuthURL
 	res := b.inertiaPostJSON(page, connectPageForm{Name: "work"})
-	require.Equal(t, http.StatusConflict, res.status, res.body)
-	require.Equal(t, slackAuthURL, res.header.Get("X-Inertia-Location"))
+	require.Equal(t, http.StatusConflict, res.Status, res.Body)
+	require.Equal(t, slackAuthURL, res.Header.Get("X-Inertia-Location"))
 }
 
 // slackReturning is link with a return_to that pear accepts.
-func (f *connectFixture) slackReturning() string {
-	return link("client_id", f.app.clientID(), "return_to", f.app.redirectURI())
+func (f *pageFixture) slackReturning() string {
+	return link("client_id", testApp, "return_to", appReturn)
 }
 
 // requireSentBack requires res, the answer to a plain request, to send the
 // browser to the app with query.
-func (f *connectFixture) requireSentBack(t *testing.T, res landing, query url.Values) {
+func (f *pageFixture) requireSentBack(t *testing.T, res *webtest.Response, query url.Values) {
 	t.Helper()
-	require.Equal(t, http.StatusFound, res.status, res.body)
-	require.Equal(t, f.app.redirectURI()+"?"+query.Encode(), res.header.Get("Location"))
+	require.Equal(t, http.StatusFound, res.Status, res.Body)
+	require.Equal(t, appReturn+"?"+query.Encode(), res.Header.Get("Location"))
 }
 
 func connected() url.Values {
@@ -703,81 +571,81 @@ func errorCode(code returnCode) url.Values {
 }
 
 func TestConnectPageRedirectRoundTrip(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	f.startRedirect(t, b, f.slackReturning())
 
 	require.Equal(t, []credentials.ConnectInput{
 		{Org: testGroup, Provider: slackID, Name: "work", Actor: didA},
-	}, f.creds.st.starts)
+	}, f.store.State.Starts)
 	require.Equal(t,
-		[]string{"https://habitat.example/oauth/credential-callback"}, f.creds.st.redirects)
+		[]string{testIssuer + "/oauth/credential-callback"}, f.store.State.Redirects)
 
 	f.requireSentBack(t, b.step(vendorCallback), connected())
-	require.Len(t, f.creds.st.completes, 1)
-	require.Equal(t, didA, f.creds.st.completes[0].caller)
-	require.Equal(t, "s1", f.creds.st.completes[0].state)
-	require.Equal(t, "abc", f.creds.st.completes[0].query.Get("code"))
+	require.Len(t, f.store.State.Completes, 1)
+	require.Equal(t, didA, f.store.State.Completes[0].Caller)
+	require.Equal(t, "s1", f.store.State.Completes[0].State)
+	require.Equal(t, "abc", f.store.State.Completes[0].Query.Get("code"))
 }
 
 func TestConnectPageRedirectReconnect(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.conns = []credentials.Connection{conn(testGroup, "orgs", string(slackID))}
+	f := newPageFixture(t)
+	f.store.Conns = []credentials.Connection{testutil.Conn(testGroup, "orgs", string(slackID))}
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	f.startRedirect(t, b, link("reconnect", "orgs"))
 
 	require.Equal(t, []credentials.ConnectInput{
 		{Org: testGroup, Provider: slackID, Reconnect: "orgs", Actor: didA},
-	}, f.creds.st.starts)
+	}, f.store.State.Starts)
 }
 
 func TestConnectPageRedirectStartFails(t *testing.T) {
-	f := newConnectFixture(t)
-	f.creds.st.startURL = slackAuthURL
-	f.creds.st.startErr = errors.New("vendor is down")
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	f.store.State.StartURL = slackAuthURL
+	f.store.State.StartErr = errors.New("vendor is down")
+	b := f.signedInAs(t, didA)
 
 	f.requireReturned(t,
 		b.inertiaPostJSON(f.slackReturning(), connectPageForm{Name: "work"}),
 		errorCode(returnFailed))
-	b.inertiaPostJSON(link(), connectPageForm{Name: "work"}).res.
+	b.inertiaPostJSON(link(), connectPageForm{Name: "work"}).
 		AssertStatus(http.StatusBadRequest).
 		AssertProp("error.message", msgCredentialConnect)
 }
 
 func TestConnectPageCallbackAnonymousIsExpired(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, f.slackReturning())
 	f.now = f.now.Add(12*time.Hour + time.Second)
 
 	f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
-	require.Empty(t, f.creds.st.completes)
+	require.Empty(t, f.store.State.Completes)
 }
 
 func TestConnectPageCallbackCompletesAsStarter(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, f.slackReturning())
 	f.signInAs(t, b, didB)
 
 	f.requireSentBack(t, b.step(vendorCallback), connected())
-	require.Len(t, f.creds.st.completes, 1)
-	require.Equal(t, didA, f.creds.st.completes[0].caller)
+	require.Len(t, f.store.State.Completes, 1)
+	require.Equal(t, didA, f.store.State.Completes[0].Caller)
 }
 
 func TestConnectPageCallbackStarterSignedOut(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA, didB)
 	f.startRedirect(t, b, f.slackReturning()+"&login_hint="+url.QueryEscape(didA.String()))
-	b.post(sessionSignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
+	b.post(signin.SignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
 	f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
-	require.Empty(t, f.creds.st.completes)
+	require.Empty(t, f.store.State.Completes)
 }
 
 // Signing out everyone drops the browser ID, and with it what the browser had
@@ -785,14 +653,14 @@ func TestConnectPageCallbackStarterSignedOut(t *testing.T) {
 func TestConnectPageCallbackSoleStarterSignedOut(t *testing.T) {
 	for name, did := range map[string]string{"one": didA.String(), "everyone": ""} {
 		t.Run(name, func(t *testing.T) {
-			f := newConnectFixture(t)
-			b := f.signedIn(t, didA)
+			f := newPageFixture(t)
+			b := f.signedInAs(t, didA)
 			f.startRedirect(t, b, f.slackReturning())
-			b.post(sessionSignOutPath, url.Values{"did": {did}, "return": {"/"}})
+			b.post(signin.SignOutPath, url.Values{"did": {did}, "return": {"/"}})
 			require.Empty(t, f.probe(t, b))
 
 			requireError(b, vendorCallback, http.StatusBadRequest, msgRequestExpired)
-			require.Empty(t, f.creds.st.completes)
+			require.Empty(t, f.store.State.Completes)
 		})
 	}
 }
@@ -800,52 +668,52 @@ func TestConnectPageCallbackSoleStarterSignedOut(t *testing.T) {
 func TestConnectPageCallbackRechecksPermission(t *testing.T) {
 	for name, tc := range map[string]struct {
 		owner  string
-		change func(*connectFixture)
+		change func(*pageFixture)
 		code   returnCode
 	}{
-		"lost manage": {"org", func(f *connectFixture) { f.groups.members[didA] = false }, returnDenied},
-		"left org":    {"org", func(f *connectFixture) { delete(f.groups.members, didA) }, returnDenied},
+		"lost manage": {"org", func(f *pageFixture) { f.roles.members[didA] = false }, returnDenied},
+		"left org":    {"org", func(f *pageFixture) { delete(f.roles.members, didA) }, returnDenied},
 		"left org, own connection": {
-			"member", func(f *connectFixture) { delete(f.groups.members, didA) }, returnDenied,
+			"member", func(f *pageFixture) { delete(f.roles.members, didA) }, returnDenied,
 		},
 		"manage unknown": {
 			"org",
-			func(f *connectFixture) { f.groups.manageErr = errors.New("policy store is down") },
+			func(f *pageFixture) { f.roles.manageErr = errors.New("policy store is down") },
 			returnFailed,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newConnectFixture(t)
-			b := f.signedIn(t, didA)
+			f := newPageFixture(t)
+			b := f.signedInAs(t, didA)
 			f.startRedirect(t, b, f.slackReturning()+"&owner="+tc.owner)
 			tc.change(f)
 			f.use()
 
 			f.requireSentBack(t, b.step(vendorCallback), errorCode(tc.code))
-			require.Empty(t, f.creds.st.completes)
+			require.Empty(t, f.store.State.Completes)
 		})
 	}
 }
 
 func TestConnectPageCallbackDeniedWithoutReturn(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, link())
-	f.groups.members[didA] = false
+	f.roles.members[didA] = false
 	f.use()
 
 	requireError(b, vendorCallback, http.StatusBadRequest, msgConnectDenied)
-	require.Empty(t, f.creds.st.completes)
+	require.Empty(t, f.store.State.Completes)
 }
 
 func TestConnectPageRedirectNameTaken(t *testing.T) {
-	f := newConnectFixture(t)
-	taken := conn(testGroup, "c1", string(openaiID))
+	f := newPageFixture(t)
+	taken := testutil.Conn(testGroup, "c1", string(openaiID))
 	taken.Name = "work"
-	f.creds.conns = []credentials.Connection{taken}
-	f.creds.st.startURL = slackAuthURL
+	f.store.Conns = []credentials.Connection{taken}
+	f.store.State.StartURL = slackAuthURL
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	posted := b.inertiaPostJSON(f.slackReturning(), connectPageForm{Name: "work"})
 
@@ -856,22 +724,22 @@ func TestConnectPageRedirectNameTaken(t *testing.T) {
 		AssertInertia("connections/connect").
 		AssertProp("error", msgNameTaken).
 		AssertProp("name", "work")
-	require.Empty(t, f.creds.st.starts)
+	require.Empty(t, f.store.State.Starts)
 
 	// Names are the owner's: the org's don't take up a member's own.
 	f.startRedirect(t, b, link("owner", "member"))
 }
 
 func TestConnectPageCallbackReload(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, f.slackReturning())
 
 	first := b.step(vendorCallback)
 	f.requireSentBack(t, first, connected())
 
 	f.requireSentBack(t, b.step(vendorCallback), connected())
-	require.Len(t, f.creds.st.completes, 1)
+	require.Len(t, f.store.State.Completes, 1)
 }
 
 func TestConnectPageCallbackReloadAfterFailure(t *testing.T) {
@@ -884,8 +752,8 @@ func TestConnectPageCallbackReloadAfterFailure(t *testing.T) {
 		"failed": {"&error=server_error", msgCredentialConnect, returnFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newConnectFixture(t)
-			b := f.signedIn(t, didA)
+			f := newPageFixture(t)
+			b := f.signedInAs(t, didA)
 
 			f.startRedirect(t, b, link())
 			for range 2 {
@@ -896,41 +764,41 @@ func TestConnectPageCallbackReloadAfterFailure(t *testing.T) {
 			for range 2 {
 				f.requireSentBack(t, b.step(vendorCallback+tc.query), errorCode(tc.code))
 			}
-			require.Empty(t, f.creds.st.completes)
+			require.Empty(t, f.store.State.Completes)
 		})
 	}
 }
 
 func TestConnectPageCallbackReloadAfterExpired(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, link())
-	f.now = f.now.Add(signedInLifetime + time.Second)
+	f.now = f.now.Add(12*time.Hour + time.Second)
 
 	for range 2 {
 		requireError(b, vendorCallback, http.StatusBadRequest, msgSignInExpired)
 	}
-	require.Empty(t, f.creds.st.completes)
+	require.Empty(t, f.store.State.Completes)
 }
 
 // A second hit while the first is still completing knows no outcome to give.
 func TestConnectPageCallbackStillCompleting(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, f.slackReturning())
 	f.probe(t, b)
-	_, ok := f.o.flows.credentialState(t.Context(), f.browser, "s1")
+	_, ok := f.s.credentialState(t.Context(), f.browser, "s1")
 	require.True(t, ok)
 
 	requireError(b, vendorCallback, http.StatusBadRequest, msgRequestExpired)
-	require.Empty(t, f.creds.st.completes)
+	require.Empty(t, f.store.State.Completes)
 }
 
 func TestConnectPageRedirectNeedsName(t *testing.T) {
 	for _, name := range []string{"", "  \t"} {
-		f := newConnectFixture(t)
-		f.creds.st.startURL = slackAuthURL
-		b := f.signedIn(t, didA)
+		f := newPageFixture(t)
+		f.store.State.StartURL = slackAuthURL
+		b := f.signedInAs(t, didA)
 
 		back := requireRedirect(t,
 			b.inertiaPostJSON(f.slackReturning(), connectPageForm{Name: name}))
@@ -938,31 +806,31 @@ func TestConnectPageRedirectNeedsName(t *testing.T) {
 		b.visit(back.String()).
 			AssertInertia("connections/connect").
 			AssertProp("error", msgCredentialConnect)
-		require.Empty(t, f.creds.st.starts)
+		require.Empty(t, f.store.State.Starts)
 	}
 }
 
 func TestConnectPageCallbackWithoutReturn(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, link())
 
 	for range 2 {
-		inertiaGet(b, vendorCallback).res.AssertOK().
+		inertiaGet(b, vendorCallback).AssertOK().
 			AssertInertia("connections/done").
 			AssertProp("message", "Done. You can close this tab.")
 	}
-	require.Len(t, f.creds.st.completes, 1)
+	require.Len(t, f.store.State.Completes, 1)
 }
 
 func TestConnectPageCallbackFromOtherSession(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, f.slackReturning())
-	other := f.signedIn(t, didA)
+	other := f.signedInAs(t, didA)
 
 	requireError(other, vendorCallback, http.StatusBadRequest, msgRequestExpired)
-	require.Empty(t, f.creds.st.completes)
+	require.Empty(t, f.store.State.Completes)
 
 	f.requireSentBack(t, b.step(vendorCallback), connected())
 }
@@ -973,14 +841,14 @@ func TestConnectPageCallbackVendorDenied(t *testing.T) {
 		"server_error":  returnFailed,
 	} {
 		t.Run(vendorError, func(t *testing.T) {
-			f := newConnectFixture(t)
-			b := f.signedIn(t, didA)
+			f := newPageFixture(t)
+			b := f.signedInAs(t, didA)
 			f.startRedirect(t, b, f.slackReturning())
 
 			res := b.step(credentialCallbackPath + "?state=s1&error=" + vendorError)
 
 			f.requireSentBack(t, res, errorCode(code))
-			require.Empty(t, f.creds.st.completes)
+			require.Empty(t, f.store.State.Completes)
 		})
 	}
 }
@@ -990,9 +858,9 @@ func TestConnectPageCallbackFails(t *testing.T) {
 		credentials.ErrDenied, credentials.ErrFlowCaller,
 		errors.New("exchange of code abc failed"),
 	} {
-		f := newConnectFixture(t)
-		f.creds.st.completeErr = cause
-		b := f.signedIn(t, didA)
+		f := newPageFixture(t)
+		f.store.State.CompleteErr = cause
+		b := f.signedInAs(t, didA)
 		f.startRedirect(t, b, f.slackReturning())
 		logs := captureLogs(t)
 
@@ -1002,38 +870,26 @@ func TestConnectPageCallbackFails(t *testing.T) {
 }
 
 func TestConnectPageCallbackAfterFlowExpired(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, f.slackReturning())
-	require.NoError(t, f.o.flows.kv.Delete(t.Context(), credentialStateKey("s1")))
+	require.NoError(t, f.s.flows.Delete(t.Context(), credentialStateKey("s1")))
 
 	requireError(b, vendorCallback, http.StatusBadRequest, msgRequestExpired)
-	require.Empty(t, f.creds.st.completes)
-}
-
-func TestConsentCallbackUnchanged(t *testing.T) {
-	st := &fakeConnectState{startURL: slackAuthURL}
-	c := newConnectConsent(t, true, st, redirectOption)
-	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-
-	back := c.b.step(vendorCallback)
-
-	require.Equal(t, http.StatusSeeOther, back.status, back.body)
-	require.Equal(t, pagePath(consentPath, c.request), back.header.Get("Location"))
-	require.Len(t, st.completes, 1)
+	require.Empty(t, f.store.State.Completes)
 }
 
 // failedSubmit fails a submit of page's form, leaving its flash for the next
 // page b loads, which it returns.
-func (f *connectFixture) failedSubmit(t *testing.T, b *testBrowser, page string) string {
+func (f *pageFixture) failedSubmit(t *testing.T, b *testBrowser, page string) string {
 	t.Helper()
-	f.creds.st.formErrs = append(f.creds.st.formErrs, credentials.ErrNameTaken)
+	f.store.State.FormErrs = append(f.store.State.FormErrs, credentials.ErrNameTaken)
 	return requireRedirect(t, b.inertiaPostJSON(page, keyForm())).RequestURI()
 }
 
 func TestConnectPageFormErrorKeepsTypedName(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
 
 	back := f.failedSubmit(t, b, formLink())
 
@@ -1042,8 +898,8 @@ func TestConnectPageFormErrorKeepsTypedName(t *testing.T) {
 }
 
 func TestConnectPageFlashBelongsToItsLink(t *testing.T) {
-	f := newConnectFixture(t)
-	b := f.signedIn(t, didA, didB)
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA, didB)
 	page := formLink("owner", "member", "login_hint", didA.String())
 
 	for name, other := range map[string]string{
@@ -1057,19 +913,9 @@ func TestConnectPageFlashBelongsToItsLink(t *testing.T) {
 
 			shown := inertiaGet(b, other)
 
-			shown.res.AssertOK().AssertInertia("connections/connect")
-			require.NotContains(t, shown.body, "already exists")
-			require.NotContains(t, shown.body, `"work"`)
+			shown.AssertOK().AssertInertia("connections/connect")
+			require.NotContains(t, shown.Body, "already exists")
+			require.NotContains(t, shown.Body, `"work"`)
 		})
 	}
-}
-
-// captureLogs collects what is logged for the rest of the test.
-func captureLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &logs
 }

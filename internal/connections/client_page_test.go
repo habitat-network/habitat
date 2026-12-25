@@ -1,4 +1,4 @@
-package oauthserver
+package connections
 
 import (
 	"errors"
@@ -8,14 +8,17 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"go.laravel.com/webtest"
 	"gorm.io/gorm"
 
+	"github.com/habitat-network/habitat/internal/connections/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
+	"github.com/habitat-network/habitat/internal/signin"
 )
 
 const driveID = credentials.ProviderID("drive.google.com")
@@ -27,19 +30,19 @@ var googleProducts = []credentials.ProviderID{
 
 const signingSecretField = "signing_secret"
 
-// newClientFixture is a connectFixture whose Slack takes an org's own client,
+// newClientFixture is a pageFixture whose Slack takes an org's own client,
 // as do the four Google products, which share an app. openai.com takes none.
-func newClientFixture(t *testing.T) *connectFixture {
+func newClientFixture(t *testing.T) *pageFixture {
 	t.Helper()
-	f := newConnectFixture(t)
-	f.creds.providers[slackID] = credentials.Provider{
+	f := newPageFixture(t)
+	f.store.ProviderInfo[slackID] = credentials.Provider{
 		ID: slackID, Name: "Slack", App: "slack",
 		ClientForm: helpers.OAuth2ClientForm{Extra: []credentials.Field{{
 			Name: signingSecretField, Label: "Signing secret", Secret: true, Optional: true,
 		}}},
 	}
 	for _, id := range googleProducts {
-		f.creds.providers[id] = credentials.Provider{
+		f.store.ProviderInfo[id] = credentials.Provider{
 			ID: id, App: "google", ClientForm: helpers.OAuth2ClientForm{},
 		}
 	}
@@ -48,11 +51,11 @@ func newClientFixture(t *testing.T) *connectFixture {
 }
 
 // withClient gives testGroup its own Slack client, with a client secret.
-func (f *connectFixture) withClient() {
-	f.creds.orgClients = map[credentials.AppID]credentials.OrgClient{
+func (f *pageFixture) withClient() {
+	f.store.OrgClients = map[credentials.AppID]credentials.OrgClient{
 		"slack": {ID: "row1", ClientID: "C123", HasSecret: true},
 	}
-	f.creds.secretNames = map[credentials.ClientID][]string{
+	f.store.SecretNames = map[credentials.ClientID][]string{
 		"row1": {helpers.ClientSecretKey},
 	}
 	f.use()
@@ -73,8 +76,8 @@ func clientLink(overrides ...string) string {
 }
 
 // returningClientLink is clientLink with a return_to that pear accepts.
-func (f *connectFixture) returningClientLink() string {
-	return clientLink("client_id", f.app.clientID(), "return_to", f.app.redirectURI())
+func (f *pageFixture) returningClientLink() string {
+	return clientLink("client_id", testApp, "return_to", appReturn)
 }
 
 func filledClient() clientPageForm {
@@ -85,9 +88,9 @@ func filledClient() clientPageForm {
 
 func TestClientPageProps(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 	query := linkQuery(t, clientLink(), didA)
-	self := withLoginHint(clientPagePath+"?"+query, "")
+	self := signin.WithLoginHint(clientPagePath+"?"+query, "")
 
 	b.visit(clientLink()).
 		AssertInertia("connections/client").
@@ -96,49 +99,49 @@ func TestClientPageProps(t *testing.T) {
 		AssertProp("provider", connectProvider{ID: slackID, Name: "Slack"}).
 		AssertProp("app", "slack").
 		AssertProp("redirectUris", []string{
-			"https://habitat.example/oauth/credential-callback",
-			"https://habitat.example/mcp-oauth/callback",
+			testIssuer + "/oauth/credential-callback",
+			testIssuer + "/mcp-oauth/callback",
 		}).
 		AssertProp("fields", []clientField{
-			{credentialField: credentialField{Name: "client_id", Label: "Client ID"}},
-			{credentialField: credentialField{
+			{EntryField: EntryField{Name: "client_id", Label: "Client ID"}},
+			{EntryField: EntryField{
 				Name: "client_secret", Label: "Client secret", Secret: true, Optional: true,
 			}},
-			{credentialField: credentialField{
+			{EntryField: EntryField{
 				Name: signingSecretField, Label: "Signing secret", Secret: true, Optional: true,
 			}},
 		}).
 		AssertProp("returnHost", "").
 		AssertProp("query", query).
 		AssertProp("self", self)
-	require.NotContains(t, inertiaGet(b, clientLink()).body, `"current"`)
+	require.NotContains(t, inertiaGet(b, clientLink()).Body, `"current"`)
 }
 
 func TestClientPageNeedsManageOnEveryProviderOfTheApp(t *testing.T) {
 	f := newClientFixture(t)
 	page := clientLink("provider", string(driveID))
 	for _, id := range googleProducts[1:] {
-		f.groups.unmanaged = map[string]bool{string(id): true}
+		f.roles.unmanaged = map[string]bool{string(id): true}
 		f.use()
-		b := f.signedIn(t, didA)
+		b := f.signedInAs(t, didA)
 
 		requireError(b, page, http.StatusForbidden, msgAdminMustSetUp)
 	}
 
-	f.groups.unmanaged = nil
+	f.roles.unmanaged = nil
 	f.use()
-	f.signedIn(t, didA).visit(page).AssertInertia("connections/client")
-	requireError(f.signedIn(t, didB), page, http.StatusForbidden, msgAdminMustSetUp)
+	f.signedInAs(t, didA).visit(page).AssertInertia("connections/client")
+	requireError(f.signedInAs(t, didB), page, http.StatusForbidden, msgAdminMustSetUp)
 }
 
 func TestClientPageChecksTheLink(t *testing.T) {
 	f := newClientFixture(t)
-	anonymous := newTestBrowser(t, f.srv)
-	signIn := redirectOf(t, anonymous.step(clientLink()))
-	require.Equal(t, sessionSignInPath, signIn.Path)
+	anonymous := f.newBrowser(t)
+	signIn := requireRedirect(t, anonymous.step(clientLink()))
+	require.Equal(t, signin.PagePath, signIn.Path)
 	require.Equal(t, clientLink(), signIn.Query().Get("return"))
 
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 	for _, provider := range []string{"mcp", "nope", ""} {
 		requireError(b, clientLink("provider", provider),
 			http.StatusNotFound, msgConnectorUnavailable)
@@ -148,23 +151,23 @@ func TestClientPageChecksTheLink(t *testing.T) {
 
 func TestClientPageNoClientForm(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	requireError(b, clientLink("provider", string(openaiID)),
 		http.StatusNotFound, msgNoClientForm)
 	res := b.inertiaPostJSON(clientLink("provider", string(openaiID)), filledClient())
-	res.res.AssertStatus(http.StatusNotFound)
-	require.Empty(t, f.creds.st.puts)
+	res.AssertStatus(http.StatusNotFound)
+	require.Empty(t, f.store.State.Puts)
 }
 
 func TestClientPageShowsClientIDNotSecret(t *testing.T) {
 	f := newClientFixture(t)
 	f.withClient()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	shown := inertiaGet(b, clientLink())
 
-	shown.res.AssertOK().
+	shown.AssertOK().
 		AssertProp("current", currentClient{ClientID: "C123"}).
 		// Which secrets are stored, never what they are.
 		AssertProp("fields.1.set", true).
@@ -174,27 +177,27 @@ func TestClientPageShowsClientIDNotSecret(t *testing.T) {
 
 func TestClientPageSave(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	res := b.inertiaPostJSON(f.returningClientLink(), filledClient())
 
-	require.Equal(t, http.StatusConflict, res.status, res.body)
+	require.Equal(t, http.StatusConflict, res.Status, res.Body)
 	// The provider and no connection, so the app can tell a save from a visit.
-	require.Equal(t, f.app.redirectURI()+"?provider=slack.com",
-		res.header.Get("X-Inertia-Location"))
-	require.Equal(t, []putCall{{testGroup, credentials.NewClient{
+	require.Equal(t, appReturn+"?provider=slack.com",
+		res.Header.Get("X-Inertia-Location"))
+	require.Equal(t, []testutil.PutCall{{Org: testGroup, In: credentials.NewClient{
 		App: "slack", ClientID: "C123", Actor: didA,
 		Secrets: map[string]string{
 			"client_secret": "cs-5ecret", signingSecretField: "sign-5ecret",
 		},
-	}}}, f.creds.st.puts)
+	}}}, f.store.State.Puts)
 }
 
 func TestClientPageSaveWithoutReturnShowsDone(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
-	b.inertiaPostJSON(clientLink(), filledClient()).res.AssertOK().
+	b.inertiaPostJSON(clientLink(), filledClient()).AssertOK().
 		AssertInertia("connections/done").
 		AssertProp("message", msgConnected)
 }
@@ -202,37 +205,37 @@ func TestClientPageSaveWithoutReturnShowsDone(t *testing.T) {
 // The body names nothing but the client's own fields.
 func TestClientPageIgnoresOtherBodyFields(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	b.inertiaPostJSON(clientLink(), map[string]any{
 		"app": "google", "org": "did:plc:otherorg", "name": "mine",
 		"values": map[string]string{
 			"client_id": "C123", "client_secret": "cs", "app": "google", "other": "x",
 		},
-	}).res.AssertOK()
+	}).AssertOK()
 
-	require.Equal(t, []putCall{{testGroup, credentials.NewClient{
+	require.Equal(t, []testutil.PutCall{{Org: testGroup, In: credentials.NewClient{
 		App: "slack", ClientID: "C123", Actor: didA,
 		Secrets: map[string]string{"client_secret": "cs"},
-	}}}, f.creds.st.puts)
+	}}}, f.store.State.Puts)
 }
 
 func TestClientPageEmptySecretKeepsStored(t *testing.T) {
 	f := newClientFixture(t)
 	f.withClient()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	b.inertiaPostJSON(clientLink(), clientPageForm{Values: map[string]string{
 		"client_id": "C123", "client_secret": "", signingSecretField: "  ",
-	}}).res.AssertOK()
+	}}).AssertOK()
 
-	require.Len(t, f.creds.st.puts, 1)
-	require.Empty(t, f.creds.st.puts[0].in.Secrets)
+	require.Len(t, f.store.State.Puts, 1)
+	require.Empty(t, f.store.State.Puts[0].In.Secrets)
 }
 
 func TestClientPageNewClientNeedsASecret(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	back := requireRedirect(t, b.inertiaPostJSON(clientLink(), clientPageForm{
 		Values: map[string]string{"client_id": "C123"},
@@ -242,25 +245,25 @@ func TestClientPageNewClientNeedsASecret(t *testing.T) {
 		AssertInertia("connections/client").
 		AssertProp("error", msgClientSecretRequired).
 		AssertProp("values", map[string]string{"client_id": "C123"})
-	require.Empty(t, f.creds.st.puts)
+	require.Empty(t, f.store.State.Puts)
 }
 
 // A new client needs its client secret: another secret will not do.
 func TestClientPageNewClientNeedsItsClientSecret(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	back := requireRedirect(t, b.inertiaPostJSON(clientLink(), clientPageForm{
 		Values: map[string]string{"client_id": "C123", signingSecretField: "sign-5ecret"},
 	}))
 
 	b.visit(back.String()).AssertProp("error", msgClientSecretRequired)
-	require.Empty(t, f.creds.st.puts)
+	require.Empty(t, f.store.State.Puts)
 }
 
 // realStore gives f a real credential store whose Slack client testGroup has
 // entered, and returns its database.
-func (f *connectFixture) realStore(t *testing.T) (*credentials.Store, *gorm.DB) {
+func (f *pageFixture) realStore(t *testing.T) (*credentials.Store, *gorm.DB) {
 	t.Helper()
 	reg, err := credentials.NewRegistry(slack.New(slack.Config{}))
 	require.NoError(t, err)
@@ -274,7 +277,7 @@ func (f *connectFixture) realStore(t *testing.T) (*credentials.Store, *gorm.DB) 
 		Secrets: map[string]string{"client_secret": "cs-5ecret", signingSecretField: "sign-5ecret"},
 	})
 	require.NoError(t, err)
-	f.o.credentials = store
+	f.s.store = store
 	return store, db
 }
 
@@ -290,7 +293,7 @@ func TestClientPageNewIDNeedsClientSecret(t *testing.T) {
 	f := newClientFixture(t)
 	_, db := f.realStore(t)
 	before := storedClient(t, db)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	back := requireRedirect(t, b.inertiaPostJSON(clientLink(), clientPageForm{
 		Values: map[string]string{"client_id": "C999", signingSecretField: "new-sign"},
@@ -306,7 +309,7 @@ func TestClientPageUnreadableSecrets(t *testing.T) {
 	f := newClientFixture(t)
 	store, db := f.realStore(t)
 	require.NoError(t, db.Exec("UPDATE credential_clients SET secret_enc = 'garbage'").Error)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 	logs := captureLogs(t)
 
 	b.visit(clientLink()).
@@ -326,7 +329,7 @@ func TestClientPageUnreadableSecrets(t *testing.T) {
 
 	b.inertiaPostJSON(clientLink(), clientPageForm{
 		Values: map[string]string{"client_id": "C123", "client_secret": "repaired"},
-	}).res.AssertOK().AssertInertia("connections/done")
+	}).AssertOK().AssertInertia("connections/done")
 
 	current, _, err := store.OrgClientFor(t.Context(), testGroup, slack.App)
 	require.NoError(t, err)
@@ -341,31 +344,31 @@ func TestClientPageSubmitRefusals(t *testing.T) {
 
 	// Signed out.
 	signIn := requireRedirect(t,
-		newTestBrowser(t, f.srv).inertiaPostJSON(clientLink(), filledClient()))
-	require.Equal(t, sessionSignInPath, signIn.Path)
+		f.newBrowser(t).inertiaPostJSON(clientLink(), filledClient()))
+	require.Equal(t, signin.PagePath, signIn.Path)
 
 	// The person the page was shown to has since signed out, and another is in.
-	b := f.signedIn(t, didA, didB)
+	b := f.signedInAs(t, didA, didB)
 	page := clientLink("login_hint", didA.String())
 	b.visit(page).AssertProp("person.did", didA.String())
-	b.post(sessionSignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
+	b.post(signin.SignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
 	signIn = requireRedirect(t, b.inertiaPostJSON(page, filledClient()))
-	require.Equal(t, sessionSignInPath, signIn.Path)
+	require.Equal(t, signin.PagePath, signIn.Path)
 	require.Equal(t, didA.String(), signIn.Query().Get("login_hint"))
 
 	// Not a member of the org.
-	delete(f.groups.members, didB)
+	delete(f.roles.members, didB)
 	f.use()
-	b.inertiaPostJSON(clientLink(), filledClient()).res.
+	b.inertiaPostJSON(clientLink(), filledClient()).
 		AssertStatus(http.StatusNotFound).
 		AssertProp("error.message", msgNoSuchOrg)
 
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestClientPageInvalidForm(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 	page := clientLink()
 
 	posted := b.inertiaPostJSON(page, clientPageForm{
@@ -375,35 +378,35 @@ func TestClientPageInvalidForm(t *testing.T) {
 	back := requireRedirect(t, posted)
 	require.Equal(t, clientPagePath+"?"+linkQuery(t, page, didA), back.RequestURI())
 	shown := inertiaGet(b, back.RequestURI())
-	shown.res.AssertOK().AssertProp("error", "client ID is required")
-	require.NotContains(t, posted.body+back.String()+shown.body, "cs-5ecret")
+	shown.AssertOK().AssertProp("error", "client ID is required")
+	require.NotContains(t, posted.Body+back.String()+shown.Body, "cs-5ecret")
 	// The failure is shown once.
-	require.NotContains(t, inertiaGet(b, back.RequestURI()).body, "is required")
-	require.Empty(t, f.creds.st.puts)
+	require.NotContains(t, inertiaGet(b, back.RequestURI()).Body, "is required")
+	require.Empty(t, f.store.State.Puts)
 }
 
 func TestClientPageSaveFails(t *testing.T) {
 	f := newClientFixture(t)
-	f.creds.st.putErr = errors.New("database is down: cs-5ecret")
-	b := f.signedIn(t, didA)
+	f.store.State.PutErr = errors.New("database is down: cs-5ecret")
+	b := f.signedInAs(t, didA)
 	logs := captureLogs(t)
 
 	back := requireRedirect(t, b.inertiaPostJSON(clientLink(), filledClient()))
 
 	shown := inertiaGet(b, back.RequestURI())
-	shown.res.AssertOK().
+	shown.AssertOK().
 		AssertProp("error", msgClientSave).
 		AssertProp("values", map[string]string{"client_id": "C123"})
-	require.NotContains(t, shown.body, "5ecret")
+	require.NotContains(t, shown.Body, "5ecret")
 	require.Contains(t, logs.String(), "database is down")
 	require.NotContains(t, logs.String(), "5ecret")
 }
 
 func TestClientPageFlashBelongsToItsLink(t *testing.T) {
 	f := newClientFixture(t)
-	f.creds.st.putErr = errors.New("database is down")
-	b := f.signedIn(t, didA, didB)
-	f.groups.members[didB] = true
+	f.store.State.PutErr = errors.New("database is down")
+	b := f.signedInAs(t, didA, didB)
+	f.roles.members[didB] = true
 	f.use()
 	page := clientLink("login_hint", didA.String())
 
@@ -417,9 +420,9 @@ func TestClientPageFlashBelongsToItsLink(t *testing.T) {
 
 			shown := inertiaGet(b, other)
 
-			shown.res.AssertOK().AssertInertia("connections/client")
-			require.NotContains(t, shown.body, "couldn't save")
-			require.NotContains(t, shown.body, "C123")
+			shown.AssertOK().AssertInertia("connections/client")
+			require.NotContains(t, shown.Body, "couldn't save")
+			require.NotContains(t, shown.Body, "C123")
 		})
 	}
 }
@@ -427,14 +430,15 @@ func TestClientPageFlashBelongsToItsLink(t *testing.T) {
 func TestClientPageChangeIDWhileInUse(t *testing.T) {
 	f := newClientFixture(t)
 	f.withClient()
-	first, second := conn(testGroup, "c1", string(slackID)), conn(testGroup, "c2", string(slackID))
+	first := testutil.Conn(testGroup, "c1", string(slackID))
+	second := testutil.Conn(testGroup, "c2", string(slackID))
 	first.Name, second.Name = "work", "personal"
-	f.creds.clientConns = map[credentials.ClientID][]credentials.Connection{
+	f.store.ClientConns = map[credentials.ClientID][]credentials.Connection{
 		"row1": {first, second},
 	}
-	f.creds.st.putErr = credentials.ErrClientInUse
+	f.store.State.PutErr = credentials.ErrClientInUse
 	f.use()
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	back := requireRedirect(t, b.inertiaPostJSON(clientLink(), filledClient()))
 
@@ -447,59 +451,59 @@ func TestClientPageChangeIDWhileInUse(t *testing.T) {
 
 func TestClientPageCancel(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	f.requireReturned(t,
 		b.inertiaPostJSON(f.returningClientLink(), clientPageForm{Cancel: true}),
 		url.Values{"error": {"cancelled"}})
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestClientPageSubmitRechecks(t *testing.T) {
 	f := newClientFixture(t)
 	f.withClient()
 
-	res := f.signedIn(t, didB).inertiaPostJSON(clientLink(), filledClient())
-	res.res.AssertStatus(http.StatusForbidden).
+	res := f.signedInAs(t, didB).inertiaPostJSON(clientLink(), filledClient())
+	res.AssertStatus(http.StatusForbidden).
 		AssertProp("error.message", msgAdminMustSetUp)
 
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 	req := b.newRequest(http.MethodPost, clientLink(), url.Values{"cancel": {"true"}})
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	res = b.do(req, false)
-	require.Equal(t, http.StatusForbidden, res.status, res.body)
-	require.Equal(t, "token-mismatch", res.header.Get("X-Csrf-Error"))
+	res = b.client.Do(req)
+	require.Equal(t, http.StatusForbidden, res.Status, res.Body)
+	require.Equal(t, "token-mismatch", res.Header.Get("X-Csrf-Error"))
 
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestClientPageSubmitUnreadableForm(t *testing.T) {
 	f := newClientFixture(t)
-	b := f.signedIn(t, didA)
+	b := f.signedInAs(t, didA)
 
 	res := b.inertiaPostJSON(clientLink(), map[string]any{
 		"values": map[string]any{"client_secret": 123456},
 	})
 
-	res.res.AssertStatus(http.StatusBadRequest).AssertProp("error.message", msgBadForm)
-	require.NotContains(t, res.body, "123456")
-	require.Equal(t, fakeConnectState{}, *f.creds.st)
+	res.AssertStatus(http.StatusBadRequest).AssertProp("error.message", msgBadForm)
+	require.NotContains(t, res.Body, "123456")
+	require.Equal(t, testutil.ConnectState{}, *f.store.State)
 }
 
 func TestConnectPageNotSetUpLinksToClientPage(t *testing.T) {
 	f := newClientFixture(t)
-	f.creds.optionErrs = map[credentials.ProviderID]error{
+	f.store.OptionErrs = map[credentials.ProviderID]error{
 		slackID: credentials.ErrNoClient, openaiID: credentials.ErrNoClient,
 	}
 	f.use()
-	b := f.signedIn(t, didA)
-	page := link("client_id", f.app.clientID(), "return_to", f.app.redirectURI())
-	want := withLoginHint(f.returningClientLink(), didA)
+	b := f.signedInAs(t, didA)
+	page := link("client_id", testApp, "return_to", appReturn)
+	want := signin.WithLoginHint(f.returningClientLink(), didA)
 
-	for _, res := range []landing{
+	for _, res := range []*webtest.Response{
 		inertiaGet(b, page), b.inertiaPostJSON(page, connectPageForm{Name: "work"}),
 	} {
-		res.res.AssertStatus(http.StatusConflict).
+		res.AssertStatus(http.StatusConflict).
 			AssertInertia("Error").
 			AssertProp("error.message", msgNoClient).
 			AssertProp("clientPage", want)
@@ -513,8 +517,8 @@ func TestConnectPageNotSetUpLinksToClientPage(t *testing.T) {
 		didB: link("owner", "member"),
 		didA: link("provider", string(openaiID)),
 	} {
-		res := inertiaGet(f.signedIn(t, who), tc)
-		res.res.AssertStatus(http.StatusConflict).
+		res := inertiaGet(f.signedInAs(t, who), tc)
+		res.AssertStatus(http.StatusConflict).
 			AssertProp("error.message", msgNoClient).
 			AssertPropMissing("clientPage")
 	}

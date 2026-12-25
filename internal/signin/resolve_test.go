@@ -1,4 +1,4 @@
-package oauthserver
+package signin
 
 import (
 	"context"
@@ -27,21 +27,21 @@ func (f fakeEmailResolver) ResolveEmailIdentity(
 
 func TestResolveLoginHintEmail(t *testing.T) {
 	alice := syntax.DID("did:web:alice.example.com")
-	o := &OAuthServer{
+	s := &Service{
 		directory:     identity.NewMockDirectory(),
 		emailResolver: fakeEmailResolver{"alice@acme.com": alice},
 	}
 
-	did, err := o.resolveLoginHint(t.Context(), "Alice@acme.com")
+	did, err := s.Resolve(t.Context(), "Alice@acme.com")
 	require.NoError(t, err)
 	require.Equal(t, alice, did)
 
-	_, err = o.resolveLoginHint(t.Context(), "bob@other.com")
+	_, err = s.Resolve(t.Context(), "bob@other.com")
 	require.ErrorIs(t, err, identity.ErrDIDNotFound)
 
 	// Without a resolver, emails keep resolving to no subject, as before.
-	o.emailResolver = nil
-	did, err = o.resolveLoginHint(t.Context(), "alice@acme.com")
+	s.emailResolver = nil
+	did, err = s.Resolve(t.Context(), "alice@acme.com")
 	require.NoError(t, err)
 	require.Empty(t, did)
 }

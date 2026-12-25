@@ -1,4 +1,4 @@
-package oauthserver
+package connections
 
 import (
 	"net/url"
@@ -9,14 +9,9 @@ import (
 )
 
 func TestValidReturn(t *testing.T) {
-	const (
-		appClient = "return-app"
-		unused    = "return-unused-app"
-	)
-	f := newBrowserFixture(t)
-	f.o.groups = fakeGroups{apps: []string{appClient, "return-unknown-app"}}
-	for _, id := range []string{appClient, unused} {
-		registerTestClient(t, f.o, id, []string{
+	const appClient = "return-app"
+	s := &Service{apps: fakeApps{
+		appClient: {
 			"https://app.example/callback",
 			"https://ported.example:8443/callback",
 			"http://127.0.0.1:4000/callback",
@@ -24,8 +19,9 @@ func TestValidReturn(t *testing.T) {
 			"http://[::1]/callback",
 			"http://plain.example/callback",
 			"com.example.app:/callback",
-		})
-	}
+		},
+		"return-gone-app": nil,
+	}}
 
 	tests := []struct {
 		name     string
@@ -87,11 +83,15 @@ func TestValidReturn(t *testing.T) {
 		{name: "http off loopback, though registered", returnTo: "http://plain.example/x"},
 		{name: "custom scheme, though registered", returnTo: "com.example.app:/callback"},
 		{
-			name:     "unknown client_id",
-			clientID: "return-unknown-app",
+			name:     "an app that can't be looked up",
+			clientID: "return-gone-app",
 			returnTo: "https://app.example/",
 		},
-		{name: "no app access", clientID: unused, returnTo: "https://app.example/"},
+		{
+			name:     "an app the org doesn't use",
+			clientID: "return-unused-app",
+			returnTo: "https://app.example/",
+		},
 		{name: "no client_id", clientID: " ", returnTo: "https://app.example/"},
 		{name: "userinfo", returnTo: "https://user@app.example/"},
 		{name: "empty userinfo", returnTo: "https://@app.example/"},
@@ -113,7 +113,7 @@ func TestValidReturn(t *testing.T) {
 			if clientID == "" {
 				clientID = appClient
 			}
-			got := f.o.validReturn(t.Context(), testGroup, strings.TrimSpace(clientID), tt.returnTo)
+			got := s.validReturn(t.Context(), testGroup, strings.TrimSpace(clientID), tt.returnTo)
 			require.Equal(t, tt.want, got)
 			if got == "" {
 				return

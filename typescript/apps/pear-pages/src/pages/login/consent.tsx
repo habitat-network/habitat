@@ -16,6 +16,7 @@ import {
   type CredentialEntry,
   type CredentialError,
 } from "@/components/credentials";
+import { RedirectNote } from "@/components/RedirectNote";
 import { ScopeAccordion } from "@/components/ScopeAccordion";
 import {
   fallbackDescribed,
@@ -31,11 +32,12 @@ type Props = {
   request: string;
   scopes: string[];
   // described and spaceTypes resolve the scopes for display; see
-  // scope.Describe.
+  // scope.Describe. described can hold access that comes without a scope: the
+  // MCP server's, for a client registered with pear.
   described?: DescribedScope[];
   spaceTypes?: SpaceTypes;
   // credentials has one entry per credential: scope requested; see
-  // internal/oauthserver. credentialError is a failed in-place connect.
+  // internal/connections. credentialError is a failed in-place connect.
   credentials?: CredentialEntry[];
   credentialError?: CredentialError;
   clientId: string;
@@ -44,6 +46,8 @@ type Props = {
   logoUri: string;
   tosUri: string;
   policyUri: string;
+  // Where the answer goes; see RedirectNote.
+  redirectTarget?: string;
 };
 
 // hostname pulls out just the domain of a URL for display, falling back to
@@ -69,6 +73,7 @@ export default function ConsentPage({
   logoUri,
   tosUri,
   policyUri,
+  redirectTarget,
 }: Props) {
   const [showDetails, setShowDetails] = useState(false);
   const describedScopes = described ?? fallbackDescribed(scopes);
@@ -83,6 +88,8 @@ export default function ConsentPage({
   const identityMismatch = Boolean(idHost && uriHost && idHost !== uriHost);
 
   const entries = credentials ?? [];
+  const identifies = signsIn(describedScopes);
+  const listsAccess = identifies || sections.length > 0 || entries.length > 0;
   const [ticked, setTicked] = useState<Record<string, string[]>>({});
   const form = useForm({ request });
   form.transform((data) => ({
@@ -93,6 +100,7 @@ export default function ConsentPage({
     e.preventDefault();
     form.post("/oauth/consent");
   };
+  const denial = useForm({ request });
 
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
@@ -127,10 +135,12 @@ export default function ConsentPage({
           )}
 
           <p className="text-sm text-muted-foreground">
-            {displayName} is asking for permission to:
+            {listsAccess
+              ? `${displayName} is asking for permission to:`
+              : `${displayName} wants to sign you in with your account.`}
           </p>
 
-          {signsIn(describedScopes) && (
+          {identifies && (
             <div className="flex items-center gap-3 px-4 text-sm">
               <UserRound
                 className="size-5 shrink-0 text-muted-foreground"
@@ -206,6 +216,7 @@ export default function ConsentPage({
                       {s}
                     </Badge>
                   ))}
+                  {scopes.length === 0 && <p className="text-xs">None</p>}
                 </div>
               </div>
             </CollapsibleContent>
@@ -216,9 +227,20 @@ export default function ConsentPage({
       {/* pear answers with inertia.Location, so the browser leaves for the
           app as a full page visit. */}
       <form onSubmit={onSubmit}>
-        <fieldset disabled={form.processing} className="flex flex-col gap-4">
+        <fieldset
+          disabled={form.processing || denial.processing}
+          className="flex flex-col gap-4"
+        >
+          <RedirectNote target={redirectTarget} />
           <Button type="submit">
             {form.processing ? "Authorizing..." : "Authorize"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => denial.post("/oauth/consent/deny")}
+          >
+            {denial.processing ? "Denying..." : "Deny"}
           </Button>
         </fieldset>
       </form>

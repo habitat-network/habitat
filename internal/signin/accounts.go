@@ -1,4 +1,4 @@
-package oauthserver
+package signin
 
 import (
 	"slices"
@@ -7,9 +7,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
-// account is one person signed in to the browser. The session holds them,
+// Account is one person signed in to the browser. The session holds them,
 // newest sign-in first.
-type account struct {
+type Account struct {
 	DID       syntax.DID `json:"did"`
 	ExpiresAt time.Time  `json:"expiresAt"`
 }
@@ -27,27 +27,27 @@ const (
 
 // addAccount returns list with did signed in at now: first, renewed if it was
 // there, and the oldest sign-ins beyond maxSignedIn dropped.
-func addAccount(list []account, did syntax.DID, now time.Time) []account {
+func addAccount(list []Account, did syntax.DID, now time.Time) []Account {
 	added := append(
-		[]account{{DID: did, ExpiresAt: now.Add(signedInLifetime)}},
+		[]Account{{DID: did, ExpiresAt: now.Add(signedInLifetime)}},
 		removeAccount(list, did)...,
 	)
 	return added[:min(len(added), maxSignedIn)]
 }
 
 // removeAccount returns list without did.
-func removeAccount(list []account, did syntax.DID) []account {
-	return slices.DeleteFunc(slices.Clone(list), func(a account) bool { return a.DID == did })
+func removeAccount(list []Account, did syntax.DID) []Account {
+	return slices.DeleteFunc(slices.Clone(list), func(a Account) bool { return a.DID == did })
 }
 
 // unexpired returns those in list still signed in at now.
-func unexpired(list []account, now time.Time) []account {
-	return slices.DeleteFunc(slices.Clone(list), func(a account) bool {
+func unexpired(list []Account, now time.Time) []Account {
+	return slices.DeleteFunc(slices.Clone(list), func(a Account) bool {
 		return !a.ExpiresAt.After(now)
 	})
 }
 
 // hasAccount reports whether did is one of list.
-func hasAccount(list []account, did syntax.DID) bool {
-	return slices.ContainsFunc(list, func(a account) bool { return a.DID == did })
+func hasAccount(list []Account, did syntax.DID) bool {
+	return slices.ContainsFunc(list, func(a Account) bool { return a.DID == did })
 }

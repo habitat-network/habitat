@@ -10,12 +10,15 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 )
@@ -121,9 +124,13 @@ func mcpAuthorizeQuery(origin, clientID string) url.Values {
 
 func (ts *mcpTestServer) startAuthorize(t *testing.T, clientID string) {
 	t.Helper()
-	res := ts.browser.step(
-		MCPAuthorizePath + "?" + mcpAuthorizeQuery(mcpTestOrigin, clientID).Encode(),
-	)
+	ts.startAuthorizeWith(t, mcpAuthorizeQuery(mcpTestOrigin, clientID))
+}
+
+// startAuthorizeWith is startAuthorize for a request with the parameters q.
+func (ts *mcpTestServer) startAuthorizeWith(t *testing.T, q url.Values) {
+	t.Helper()
+	res := ts.browser.step(MCPAuthorizePath + "?" + q.Encode())
 	require.Equal(t, http.StatusSeeOther, res.status)
 	loc, err := url.Parse(res.header.Get("Location"))
 	require.NoError(t, err)
@@ -145,25 +152,30 @@ func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) landing {
 }
 
 // authorize drives the flow from the client's initial authorize request
-// through the handle prompt and the (fake) PDS login, and returns the
-// response that redirects back to the MCP client with an authorization code.
+// through the handle prompt, the (fake) PDS login and consent, and returns the
+// location that leads back to the MCP client with an authorization code.
 // The location mcpAuthorizeSubmit returns points at the passthrough
 // login provider's own test server, which immediately redirects again to
 // this server's /oauth-callback — hence the two hops.
-// authorize runs the MCP authorize flow through to the final redirect back to
-// the client and returns that redirect's location.
 func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
 	t.Helper()
-	ts.startAuthorize(t, clientID)
+	return ts.authorizeWith(t, mcpAuthorizeQuery(mcpTestOrigin, clientID))
+}
+
+// authorizeWith is authorize for a request with the parameters q.
+func (ts *mcpTestServer) authorizeWith(t *testing.T, q url.Values) *url.URL {
+	t.Helper()
+	ts.startAuthorizeWith(t, q)
 	submitted := ts.submitHandle(t, mcpTestDID)
 	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
 	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))
 	require.Equal(t, http.StatusSeeOther, toPDS.status)
 	toCallback := ts.browser.step(toPDS.header.Get("Location"))
 	require.Equal(t, http.StatusSeeOther, toCallback.status)
-	loc, err := url.Parse(toCallback.header.Get("Location"))
+	consent, err := url.Parse(toCallback.header.Get("Location"))
 	require.NoError(t, err)
-	return loc
+	require.Equal(t, consentPath, consent.Path)
+	return approveRequest(t, ts.browser, requestOf(t, consent))
 }
 
 func (ts *mcpTestServer) token(t *testing.T, form url.Values) (int, map[string]any) {
@@ -193,6 +205,7 @@ func TestMCPOAuthFullFlow(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status, tok)
 	require.Equal(t, "Bearer", tok["token_type"])
+	require.InDelta(t, 900, tok["expires_in"], 1) // fosite rounds to whole seconds
 	access, _ := tok["access_token"].(string)
 	refresh, _ := tok["refresh_token"].(string)
 	require.NotEmpty(t, access)
@@ -221,6 +234,21 @@ func TestMCPOAuthFullFlow(t *testing.T) {
 		})
 		require.NotEqual(t, http.StatusOK, status)
 	})
+}
+
+func TestTokenErrorsHoldNoDebugText(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+	status, body := ts.token(t, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {"unknown.token"},
+		"client_id":     {clientID},
+	})
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "invalid_grant", body["error"])
+	require.NotContains(t, body["error_description"], "keyval")
+	require.NotContains(t, body["error_description"], "The refresh token can not be found.")
+	require.NotContains(t, body, "error_debug")
 }
 
 func TestMCPOAuthWrongPKCEVerifierRejected(t *testing.T) {
@@ -346,6 +374,7 @@ func TestMCPOAuthRegisterValidation(t *testing.T) {
 		"no redirect uris":       {},
 		"non-loopback http":      {"redirect_uris": []string{"http://evil.example/cb"}},
 		"javascript scheme":      {"redirect_uris": []string{"javascript:alert(1)"}},
+		"https without a host":   {"redirect_uris": []string{"https:///evil.example/cb"}},
 		"unsupported grant type": {"redirect_uris": []string{mcpTestRedirect}, "grant_types": []string{"password"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -379,4 +408,83 @@ func TestMCPOAuthMetadata(t *testing.T) {
 	require.Equal(t, mcpTestOrigin+MCPRegisterPath, md["registration_endpoint"])
 	require.Equal(t, mcpTestOrigin+MCPAuthorizePath, md["authorization_endpoint"])
 	require.NotContains(t, md, "scopes_supported", "clients shouldn't be told to request a scope")
+}
+
+func TestRedirectTarget(t *testing.T) {
+	registered := &dynamicClient{RegisteredClient: &RegisteredClient{}}
+	for name, tt := range map[string]struct {
+		client   fosite.Client
+		redirect string
+		want     string
+	}{
+		"https":           {registered, "https://claude.ai/api/cb", "claude.ai"},
+		"loopback":        {registered, "http://127.0.0.1:9/callback", "127.0.0.1"},
+		"custom scheme":   {registered, "cursor://anysphere.mcp/cb", "cursor://anysphere.mcp"},
+		"scheme only":     {registered, "com.example.app:/cb", "com.example.app:"},
+		"metadata client": {&client{&oauth.ClientMetadata{}}, "https://app.example/cb", "app.example"},
+		"userinfo":        {registered, "https://claude.ai@evil.example/cb", "evil.example"},
+		"port":            {registered, "https://claude.ai:8443/cb", "claude.ai"},
+		"IPv6":            {registered, "https://[::1]:9/cb", "::1"},
+		// Registration refuses this now, but a client may have it from before.
+		"no host": {registered, "https:///evil.example/cb", "https:///evil.example/cb"},
+		// The "а" is Cyrillic.
+		"lookalike host": {registered, "https://cl\u0430ude.ai/cb", "xn--clude-5ve.ai"},
+		"lookalike native": {
+			registered, "cursor://cl\u0430ude.ai:9/cb", "cursor://xn--clude-5ve.ai:9",
+		},
+		"bidi override": {
+			registered, "https://claude.ai%E2%80%AE.example/cb", `claude.ai\u202e.example`,
+		},
+		// A browser drops the space too, and does go to claude.ai.
+		"zero width space": {registered, "http://cla%E2%80%8Bude.ai/cb", "claude.ai"},
+		// An older mapping would name fass.de, which is another domain.
+		"sharp s": {registered, "https://fa%C3%9F.de/cb", "xn--fa-hia.de"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			redirect, err := url.Parse(tt.redirect)
+			require.NoError(t, err)
+			requester := fosite.NewAuthorizeRequest()
+			requester.Client = tt.client
+			requester.RedirectURI = redirect
+			require.Equal(t, tt.want, redirectTarget(requester))
+		})
+	}
+}
+
+// The page shows the name a client chose, whether it registered or has a
+// metadata document, so it also says where the answer goes.
+func TestMCPPageNamesADocumentClientsRedirect(t *testing.T) {
+	ts := setupMCPTest(t)
+	app := newTestClientApp(t, "atproto mcp")
+	q := mcpAuthorizeQuery(mcpTestOrigin, app.clientID())
+	q.Set("redirect_uri", app.redirectURI())
+	ts.startAuthorizeWith(t, q)
+
+	ts.browser.visit(pagePath(MCPAuthorizePagePath, ts.request)).
+		AssertInertia("login/mcp").
+		AssertProp("redirectTarget", "127.0.0.1")
+}
+
+func TestMCPPagesNameTheRedirect(t *testing.T) {
+	ts := setupMCPTest(t)
+	q := mcpAuthorizeQuery(mcpTestOrigin, ts.register(t))
+	q.Set("scope", scope.MCP)
+	res := ts.browser.step(MCPAuthorizePath + "?" + q.Encode())
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	page, err := url.Parse(res.header.Get("Location"))
+	require.NoError(t, err)
+	ts.request = requestOf(t, page)
+	ts.browser.visit(page.String()).
+		AssertInertia("login/mcp").
+		AssertProp("redirectTarget", "127.0.0.1")
+
+	submitted := ts.submitHandle(t, mcpTestDID)
+	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
+	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))
+	require.Equal(t, http.StatusSeeOther, toPDS.status, toPDS.body)
+	toConsent := ts.browser.step(toPDS.header.Get("Location"))
+	require.Equal(t, http.StatusSeeOther, toConsent.status, toConsent.body)
+	ts.browser.visit(toConsent.header.Get("Location")).
+		AssertInertia("login/consent").
+		AssertProp("redirectTarget", "127.0.0.1")
 }

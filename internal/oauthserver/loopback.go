@@ -7,15 +7,6 @@ import (
 	"slices"
 )
 
-// isLoopbackHost reports whether host, without a port, names this machine.
-func isLoopbackHost(host string) bool {
-	switch host {
-	case "localhost", "127.0.0.1", "::1":
-		return true
-	}
-	return false
-}
-
 // normalizeLoopbackRedirect rewrites a request's http://localhost[:port]
 // redirect_uri to http://127.0.0.1[:port] when the client didn't register that
 // exact URI. fosite only applies RFC 8252's ignore-the-port rule to loopback IP

@@ -14,8 +14,9 @@ func TestScopeDescribe(t *testing.T) {
 		"space:org.atgrp.meta?authority=*&action=read",
 		"rpc:org.atgrp.leaveGroup?aud=*",
 		"not a scope",
+		"mcp",
 	})
-	require.Len(t, descs, 6)
+	require.Len(t, descs, 7)
 
 	require.Equal(t, "atproto", descs[0].Resource)
 
@@ -44,6 +45,8 @@ func TestScopeDescribe(t *testing.T) {
 	require.Equal(t, []string{"org.atgrp.leaveGroup"}, descs[4].Permissions[0].Endpoint)
 
 	require.Empty(t, descs[5].Resource)
+
+	require.Equal(t, "mcp", descs[6].Resource)
 
 	require.Equal(t, "Document", spaceTypes["network.habitat.docs"].Title)
 	require.Contains(t, spaceTypes["network.habitat.docs"].Collections, "network.habitat.docs.crdt")

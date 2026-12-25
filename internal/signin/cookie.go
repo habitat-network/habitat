@@ -1,4 +1,4 @@
-package oauthserver
+package signin
 
 import (
 	"cmp"
@@ -10,13 +10,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/ory/fosite"
 )
 
 const (
@@ -40,10 +38,10 @@ const (
 // app. Empty means a host-only cookie that only pear itself sees.
 type CookieDomain string
 
-// rememberedLogin is the payload of the login-hint cookie. It holds only
+// RememberedLogin is the payload of the login-hint cookie. It holds only
 // public identifiers, never anything that grants access: it's a hint of who
 // to sign in as, and every use of it still goes through the user's real login.
-type rememberedLogin struct {
+type RememberedLogin struct {
 	DID syntax.DID `json:"did"`
 	// Handle is for display (e.g. prefilling a sign-in form); empty when the
 	// DID's handle couldn't be resolved or isn't valid.
@@ -51,8 +49,8 @@ type rememberedLogin struct {
 	IssuedAt int64  `json:"iat"`
 }
 
-// display names the login on a page: its handle, else its DID.
-func (l rememberedLogin) display() string { return cmp.Or(l.Handle, l.DID.String()) }
+// Display names the login on a page: its handle, else its DID.
+func (l RememberedLogin) Display() string { return cmp.Or(l.Handle, l.DID.String()) }
 
 // loginHintCookie writes, reads and clears the signed login-hint cookie.
 //
@@ -124,7 +122,7 @@ func (c *loginHintCookie) set(
 	dir identity.Directory,
 	did syntax.DID,
 ) *http.Cookie {
-	login := rememberedLogin{DID: did, IssuedAt: c.now().Unix()}
+	login := RememberedLogin{DID: did, IssuedAt: c.now().Unix()}
 	if dir != nil {
 		if id, err := dir.LookupDID(ctx, did); err == nil && !id.Handle.IsInvalidHandle() {
 			login.Handle = id.Handle.String()
@@ -138,28 +136,28 @@ func (c *loginHintCookie) set(
 
 // read returns the login remembered in r's login-hint cookie, if r carries one
 // pear signed that hasn't expired.
-func (c *loginHintCookie) read(r *http.Request) (rememberedLogin, bool) {
+func (c *loginHintCookie) read(r *http.Request) (RememberedLogin, bool) {
 	ck, err := r.Cookie(LoginHintCookieName)
 	if err != nil {
-		return rememberedLogin{}, false
+		return RememberedLogin{}, false
 	}
 	payload, sig, ok := strings.Cut(ck.Value, ".")
 	if !ok || !hmac.Equal([]byte(sig), []byte(c.sign(payload))) {
-		return rememberedLogin{}, false
+		return RememberedLogin{}, false
 	}
 	b, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return rememberedLogin{}, false
+		return RememberedLogin{}, false
 	}
-	var login rememberedLogin
+	var login RememberedLogin
 	if err := json.Unmarshal(b, &login); err != nil {
-		return rememberedLogin{}, false
+		return RememberedLogin{}, false
 	}
 	if _, err := syntax.ParseDID(login.DID.String()); err != nil {
-		return rememberedLogin{}, false
+		return RememberedLogin{}, false
 	}
 	if c.now().Sub(time.Unix(login.IssuedAt, 0)) > loginHintCookieMaxAge {
-		return rememberedLogin{}, false
+		return RememberedLogin{}, false
 	}
 	return login, true
 }
@@ -171,23 +169,17 @@ func (c *loginHintCookie) clear() *http.Cookie {
 	return ck
 }
 
-// asksForAccount reports whether the authorize request asked the user to pick
-// or re-enter their account (OIDC prompt=login or prompt=select_account), in
-// which case a remembered login must not be used to skip that step.
-func asksForAccount(requester fosite.AuthorizeRequester) bool {
-	asked := prompts(requester)
-	return slices.Contains(asked, "login") || slices.Contains(asked, "select_account")
+// Remember returns the cookie that remembers person as who last signed in
+// through pear.
+func (s *Service) Remember(ctx context.Context, person syntax.DID) *http.Cookie {
+	return s.loginHint.set(ctx, s.directory, person)
 }
 
-// prompts are the values of the authorize request's OIDC prompt parameter.
-func prompts(requester fosite.AuthorizeRequester) []string {
-	return strings.Fields(requester.GetRequestForm().Get("prompt"))
+// Remembered returns who r's login-hint cookie says last signed in through
+// pear, if it carries one pear signed that hasn't expired.
+func (s *Service) Remembered(r *http.Request) (RememberedLogin, bool) {
+	return s.loginHint.read(r)
 }
 
-// HandleForgetLogin clears the login-hint cookie, for "sign out" / "not you?"
-// flows that go through pear. Apps on the cookie's domain can also clear it
-// themselves from JavaScript, since it isn't HttpOnly.
-func (o *OAuthServer) HandleForgetLogin(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, o.loginHint.clear())
-	w.WriteHeader(http.StatusNoContent)
-}
+// Forget returns the cookie that expires the login-hint cookie.
+func (s *Service) Forget() *http.Cookie { return s.loginHint.clear() }

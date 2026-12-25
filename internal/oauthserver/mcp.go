@@ -14,24 +14,23 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/utils"
+	"github.com/habitat-network/habitat/internal/webui"
 )
-
-// scopeMCP is the only scope MCP clients normally request; it carries no
-// meaning of its own to the shared ScopeStrategy.
-const scopeMCP = "mcp"
 
 // Paths, relative to the origin, of the MCP-shaped endpoints OAuthServer
 // serves. They match the interface MCP clients expect — RFC 7591 dynamic
-// client registration instead of client-id metadata documents, no PAR, and
-// mandatory PKCE — but share the atproto endpoints' fosite.OAuth2Provider,
-// storage, sign-in (login.Router), and callback (callback): once the
-// client is identified and the user is prompted for their handle
-// (mcpAuthorize, mcpAuthorizeSubmit), the rest of the flow is the
-// same pipeline atproto clients go through, and PDS/Google logins both
+// client registration, no PAR, and mandatory PKCE — but share the atproto
+// endpoints' fosite.OAuth2Provider, storage, sign-in (login.Router), and
+// callback (callback): once the client is identified and the user is prompted
+// for their handle (mcpAuthorize, mcpAuthorizeSubmit), the rest of the flow is
+// the same pipeline atproto clients go through, and PDS/Google logins both
 // endpoint sets initiate land back at the one /oauth-callback the login
-// providers are registered with. See issuerFor and OAuthServer.ValidateRaw
-// for how a single token type serves both.
+// providers are registered with. See issuerFor and OAuthServer.ValidateRaw for
+// how a single token type serves both. A client with a client-id metadata
+// document is accepted here too, though the metadata advertises only
+// registration.
 const (
 	MCPMetadataPath  = "/.well-known/oauth-authorization-server/mcp"
 	MCPRegisterPath  = "/mcp/oauth/register"
@@ -52,12 +51,6 @@ const (
 func (o *OAuthServer) MCPIssuer() string { return o.issuer + MCPIssuerPath }
 
 func (o *OAuthServer) mcpResource() string { return o.issuer + MCPResourcePath }
-
-// isMCPResource reports whether resource identifies an MCP endpoint of this
-// server: the base resource or one of the per-org endpoints beneath it.
-func (o *OAuthServer) isMCPResource(resource string) bool {
-	return resource == o.mcpResource() || strings.HasPrefix(resource, o.mcpResource()+"/")
-}
 
 // HandleMCPMetadata serves RFC 8414 authorization server metadata for the MCP
 // endpoints.
@@ -132,9 +125,14 @@ func validateRedirectURI(raw string) error {
 	}
 	switch u.Scheme {
 	case "https":
+		// A browser takes the host of https:///evil.example from the path.
+		if u.Hostname() == "" {
+			return fmt.Errorf("https redirect uris must name a host: %q", raw)
+		}
 		return nil
 	case "http":
-		if isLoopbackHost(u.Hostname()) {
+		switch u.Hostname() {
+		case "localhost", "127.0.0.1", "::1":
 			return nil
 		}
 		return fmt.Errorf("http redirect uris must be loopback: %q", raw)
@@ -164,14 +162,28 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	if err != nil {
 		return o.authorizeError(ctx, ar, err)
 	}
+	// A client named by its document's URL must follow atproto's rules here
+	// too, until MCP metadata documents get a rule of their own (stage 5 of the
+	// OAuth refactor design).
+	if stop := refuseInvalidClient(ctx, ar.GetClient()); stop != nil {
+		return stop
+	}
 	if err := o.checkCredentialScopes(ar.GetRequestedScopes()); err != nil {
 		return o.authorizeError(ctx, ar, err)
 	}
-	if resource := r.Form.Get("resource"); resource != "" && !o.isMCPResource(resource) {
-		return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
-			"The 'resource' parameter does not identify this MCP server.",
-		))
+	var audience fosite.Arguments
+	if resource := r.Form.Get("resource"); resource != "" {
+		canonical, ok := o.canonicalResource(ctx, resource)
+		if !ok {
+			return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
+				"The 'resource' parameter does not identify this MCP server.",
+			))
+		}
+		audience = fosite.Arguments{canonical}
 	}
+	// Set even when empty, to replace what fosite read from its own audience
+	// parameter, which isn't checked as resource is.
+	ar.SetRequestedAudience(audience)
 	// fosite only validates PKCE when generating the authorize *response*
 	// (finishAuthorize, after the user signs in), which is too late to tell an
 	// MCP client its request was malformed. Check it eagerly here instead.
@@ -185,22 +197,23 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	if err := o.storage.CreatePARSession(ctx, requestKey, ar); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save request: %w", err)
 	}
-	if err := o.flows.bind(ctx, requestKey, browserOf(r)); err != nil {
+	if err := o.flows.bind(ctx, requestKey, signin.Browser(r)); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "bind request: %w", err)
 	}
 	// The stored request keeps no login_hint, so the page's prefill is saved
 	// alongside it.
 	loginHint := r.Form.Get("login_hint")
-	if remembered, ok := o.loginHint.read(r.Request); loginHint == "" && ok && !asksForAccount(ar) {
+	remembered, ok := o.signin.Remembered(r.Request)
+	if loginHint == "" && ok && !asksForAccount(ar) {
 		// Prefill the prompt with whoever last signed in through pear.
-		loginHint = remembered.display()
+		loginHint = remembered.Display()
 	}
 	if err := o.flows.saveHint(
-		ctx, requestKey, browserOf(r), signInHint{Display: loginHint},
+		ctx, requestKey, signin.Browser(r), signInHint{Display: loginHint},
 	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save hint: %w", err)
 	}
-	return seeOther(pagePath(MCPAuthorizePagePath, requestKey))
+	return webui.SeeOther(pagePath(MCPAuthorizePagePath, requestKey))
 }
 
 // mcpAuthorizeSubmit resolves the handle submitted from
@@ -223,11 +236,11 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	page := pagePath(MCPAuthorizePagePath, requestKey)
 	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
 	if handle == "" {
-		return formError(page, "handle", "Enter your handle.")
+		return webui.FormError(page, "handle", "Enter your handle.")
 	}
-	did, err := o.resolveLoginHint(ctx, handle)
+	did, err := o.signin.Resolve(ctx, handle)
 	if err != nil || did == "" {
-		return formError(page, "handle", msgMCPHandleFailed)
+		return webui.FormError(page, "handle", msgMCPHandleFailed)
 	}
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
 		return web.Abortf(
@@ -239,9 +252,9 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
 	if err != nil {
-		return formError(page, "handle", msgMCPHandleFailed)
+		return webui.FormError(page, "handle", msgMCPHandleFailed)
 	}
-	if err := o.flows.saveHop(ctx, state, browserOf(r), loginHop{
+	if err := o.flows.saveHop(ctx, state, signin.Browser(r), loginHop{
 		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
