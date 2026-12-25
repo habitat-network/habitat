@@ -534,14 +534,14 @@ home, or before stage 1.
 - The e2e suite runs at each stage. `groups.spec.ts` checks a page path that
   stage 3 changes.
 
-## Open question
+## Decided for now: public clients' sessions don't end after two weeks
 
-**Should public clients' sessions end after two weeks?** atproto says they should,
-however active the person is. Today a session lasts 30 days from its last refresh.
-Habitat's own web apps are public clients (`token_endpoint_auth_method: "none"`),
-so everyone would sign in again every two weeks. The way around it is to make those
-apps confidential clients, which may stay signed in indefinitely. Until this is
-answered, stage 4 records when each session began and enforces nothing.
+atproto says they should, however active the person is. Today a session lasts 30
+days from its last refresh, and it stays that way for now. Habitat's own web apps
+are public clients (`token_endpoint_auth_method: "none"`), so everyone would sign
+in again every two weeks. If this is taken up later, the way around it is to make
+those apps confidential clients, which may stay signed in indefinitely. Stage 4
+records when each session began and enforces nothing.
 
 ## Left to the builder
 
