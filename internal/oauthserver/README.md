@@ -20,14 +20,14 @@ Habitat uses a user's atproto PDS as an identity provider to provide a brokered 
 App navigates the user to Habitat's `/oauth/authorize` endpoint, with the standard OAuth authorize parameters or the `request_uri` of a request it pushed to `/oauth/par`.
 It may name the user with `login_hint`.
 Habitat parses the request and will stop the flow by responding with any errors.
-An app identified by a client metadata document has it checked against the atproto rules on every new request. Documents are fetched from public addresses only and cached for 5 minutes.
+An app identified by a client metadata document has it checked against the atproto rules on every new request. Documents are fetched from public addresses only, unless pear runs with `--allow_private_networks`, and those of up to 16 KiB are cached for 5 minutes.
 
 ### 2. Habitat begins PDS OAuth Flow
 
 Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group.
 If the request is valid, Habitat will initiate the PDS OAuth Flow (or the flow of whichever other login provider the user's org uses).
 It calls `Authorize` on its login router (`internal/login`), which returns a url where the User can enter their credentials.
-The `/oauth/authorize` response redirects the User to this url.
+The response to `/oauth/authorize`, or to the form of the page Habitat showed first, redirects the User to this url.
 The app's request is saved as a pushed request, the flow state (see below) records which browser owns it and which provider `state` leads back to it, and the login provider keeps what its own flow needs. None of this goes in a cookie.
 
 ### 3. User authenticates with PDS
@@ -38,8 +38,8 @@ The `/oauth-callback` request includes information needed to complete the PDS OA
 ### 4. Habitat completes the PDS OAuth Flow
 
 Habitat looks up the saved flow state by the callback's `state` and calls `Exchange` on the login router, which keeps whatever the provider issues: a PDS Token for a PDS sign-in, Google credentials for Google, nothing for passthrough.
-If the request asks for scopes, the user then approves them on the consent page.
-Habitat then continues the Habitat OAuth Flow and redirects to the App with an authorization code.
+The user then approves or denies the request on the consent page, which names the App and what it asks for. Every request goes there, also one that asks for no scopes: anyone can register an App under any name and send someone a link to sign in to it.
+Habitat then continues the Habitat OAuth Flow and redirects to the App with an authorization code, or with the error `access_denied`.
 
 ### 5. App issues a `/token` request
 
