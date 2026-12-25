@@ -42,9 +42,15 @@ type AtprotoServiceAuthMethod struct {
 
 var _ Verifier = (*AtprotoServiceAuthMethod)(nil)
 
+// serviceAuthToken returns the bearer token r presents, and whether there is one.
+func serviceAuthToken(r *http.Request) (string, bool) {
+	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return strings.TrimLeft(token, " "), found // RFC 7235 allows more than one
+}
+
 // CanHandle implements [Verifier].
 func (p *AtprotoServiceAuthMethod) CanHandle(r *http.Request) bool {
-	tokenStr, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	tokenStr, found := serviceAuthToken(r)
 	if !found {
 		return false
 	}
@@ -86,7 +92,7 @@ type serviceAuthClaims struct {
 // returns. A token that fails is a rejection named for why.
 func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	ctx := r.Context()
-	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	token, found := serviceAuthToken(r)
 	if !found || token == "" {
 		return "", rejectNamed(errAuthMissing, "no service auth token", nil)
 	}

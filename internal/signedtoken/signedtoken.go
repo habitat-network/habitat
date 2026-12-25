@@ -41,11 +41,9 @@ func Check(token string) error {
 	}
 	var header map[string]json.RawMessage
 	// go-jose's own decoder, or the two could read a header differently.
-	if err := josejson.Unmarshal(raw, &header); err != nil {
-		return fmt.Errorf("%w: decode header: %w", ErrRefused, err)
-	}
-	if header == nil {
-		return fmt.Errorf("%w: no header", ErrRefused)
+	// Its error may quote the header, so it isn't passed on.
+	if err := josejson.Unmarshal(raw, &header); err != nil || header == nil {
+		return fmt.Errorf("%w: its header is not a valid JSON object", ErrRefused)
 	}
 	if _, ok := header["jwk"]; ok {
 		return fmt.Errorf("%w: it has one", ErrRefused)

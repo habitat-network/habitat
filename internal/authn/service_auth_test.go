@@ -212,6 +212,7 @@ func TestServiceAuth_ChecksTheTokenFirst(t *testing.T) {
 
 	for _, fine := range []string{
 		sign(header, claims(nil)),
+		"  " + sign(header, claims(nil)), // RFC 7235 allows more than one space
 		sign(header, claims(map[string]any{"padding": strings.Repeat("x", 30_000)})),
 	} {
 		require.True(t, f.method.CanHandle(newTestRequest(t, fine)))

@@ -56,6 +56,16 @@ func TestAccessTokenIsCheckedFirst(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{mcpTestBase}, o.TokenAudience(fine))
 	}
+	// RFC 7235 allows more than one space.
+	for _, scheme := range []string{"Bearer  ", "DPoP   "} {
+		r := request("")
+		r.Header.Set("Authorization", scheme+issued)
+		require.True(t, o.CanHandle(r), scheme)
+		_, err := o.Authenticate(r)
+		require.NoError(t, err, scheme)
+		_, ok := o.Validate(httptest.NewRecorder(), r)
+		require.True(t, ok, scheme)
+	}
 	for name, token := range map[string]string{
 		"a key in the header": sign(true, nil),
 		"too long": sign(false, map[string]any{

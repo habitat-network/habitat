@@ -9,12 +9,13 @@ linters:
   settings:
     forbidigo:
       # Tells packages apart by their path, whatever name they are imported as.
+      # It can't see json.Unmarshal into a jose.JSONWebKey, which decodes a key too.
       analyze-types: true
       forbid:
         - pattern: ^(jose|jwt)\.Parse
           pkg: ^github\.com/go-jose/go-jose/
           msg: use internal/signedtoken, since anyone may have sent the token
-        - pattern: ^jwt\.Parse
+        - pattern: ^jwt\.(Parse|(Default)?Signer\.(Decode|Validate)$)
           pkg: ^github\.com/ory/fosite/token/jwt$
           msg: use internal/signedtoken, since anyone may have sent the token
     sloglint:

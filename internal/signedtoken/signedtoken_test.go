@@ -71,6 +71,7 @@ func TestRefused(t *testing.T) {
 		"a key in the header":   sign(t, withKey, map[string]any{"sub": "someone"}),
 		"no key where one goes": header(`{"alg":"ES256","jwk":null}`),
 		"a key named twice":     header(`{"alg":"ES256","jwk":null,"jwk":{}}`),
+		"another name twice":    header(`{"private":1,"private":2}`),
 		"too long": sign(t, signer, map[string]any{
 			"padding": strings.Repeat("x", MaxLength*3/4),
 		}),
@@ -87,6 +88,7 @@ func TestRefused(t *testing.T) {
 			_, err := Parse(token)
 			require.ErrorIs(t, err, ErrRefused)
 			require.NotContains(t, err.Error(), parts[1])
+			require.NotContains(t, err.Error(), "private")
 		})
 	}
 	t.Run("a part missing", func(t *testing.T) {

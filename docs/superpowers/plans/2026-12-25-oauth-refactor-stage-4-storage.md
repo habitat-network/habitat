@@ -36,6 +36,7 @@ Stage 3 must be on the branch this starts from (`internal/authorize/next.go` exi
 - A client assertion works once, counted across `/oauth/par` and the token endpoint together, and so does the assertion of a JWT bearer request. A request that is refused after its client was authenticated has used its assertion up, so a retry needs a new one.
 - Either kind must expire within 24 hours from now, by pear's clock and give or take a minute. One without a real expiry is refused.
 - An assertion longer than 64 KiB, or with a key in its header, is refused, and so is such an access token, service auth token or OpenID request object. A `request` parameter that isn't a compact JWT, or is one of those, is refused also without the scope `openid`. Until now it was ignored then.
+- An access token names every scope its app was granted, so an app with some 870 scopes or more gets one over 64 KiB, and every call with it is refused.
 - A pushed request with a multipart body is checked as any other: a wrong `login_hint` in it is refused, and `http://localhost` in its redirect URI is accepted for a client that registered `http://127.0.0.1`.
 - Of the keys at a `jwks_uri`, RSA keys over 8192 bits and private keys are ignored.
 - A JWT bearer request that also carries a wrong or used client assertion is refused. Until now that one was ignored.

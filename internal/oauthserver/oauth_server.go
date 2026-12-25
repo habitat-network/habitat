@@ -344,7 +344,9 @@ func correctReuseError(err error) error {
 }
 
 // logError logs why a token or authorize request was refused, with the debug
-// text that clients aren't sent. args are further slog attributes.
+// text that clients aren't sent. fosite may answer with an error of its own around
+// the one that says why, so the innermost is logged too. args are further slog
+// attributes.
 func logError(ctx context.Context, err error, args ...any) {
 	args = append(args, "err", err)
 	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok {
@@ -353,6 +355,20 @@ func logError(ctx context.Context, err error, args ...any) {
 			"hint", rfcErr.HintField,
 			"debug", rfcErr.DebugField,
 		)
+		cause := rfcErr
+		for {
+			next, ok := errors.AsType[*fosite.RFC6749Error](cause.Cause())
+			if !ok {
+				break
+			}
+			cause = next
+		}
+		if cause.HintField != "" && cause.HintField != rfcErr.HintField {
+			args = append(args, "cause_hint", cause.HintField)
+		}
+		if cause.DebugField != "" && cause.DebugField != rfcErr.DebugField {
+			args = append(args, "cause_debug", cause.DebugField)
+		}
 	}
 	slog.ErrorContext(ctx, "oauth request error", args...)
 }
@@ -428,7 +444,7 @@ func tokenFromRequest(r *http.Request) string {
 	tokenStr := r.Header.Get("Authorization")
 	tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
 	tokenStr = strings.TrimPrefix(tokenStr, "DPoP ")
-	return tokenStr
+	return strings.TrimLeft(tokenStr, " ") // RFC 7235 allows more than one
 }
 
 // ValidateRaw validates the given token and returns what it carries.
