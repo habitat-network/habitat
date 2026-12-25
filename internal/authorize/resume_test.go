@@ -12,8 +12,6 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const msgSignInMismatch = "login no longer matches the authorization request"
-
 // startRequest pushes a request for did and takes b to the provider for it. It
 // returns the request's key and the URL the provider sends b back to.
 func (f *sessionFixture) startRequest(
@@ -65,7 +63,16 @@ func startGroupCreate(
 	t *testing.T, creator *fakeCreator,
 ) (b *testBrowser, requestKey, providerURL string) {
 	t.Helper()
-	f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
+	return startGroupCreateOn(t, creator, pearSetup{})
+}
+
+// startGroupCreateOn is startGroupCreate on the pear s describes.
+func startGroupCreateOn(
+	t *testing.T, creator *fakeCreator, s pearSetup,
+) (b *testBrowser, requestKey, providerURL string) {
+	t.Helper()
+	s.groups, s.creator = creator, creator
+	f := newBrowserFixtureWith(t, s)
 	b = newTestBrowser(t, f.srv)
 	flow := f.newFlow("client-state")
 	form := b.get(
@@ -74,14 +81,20 @@ func startGroupCreate(
 	)
 	require.Equal(t, createGroupPath, form.url.Path, form.body)
 	requestKey = requestOf(t, form.url)
-	toProvider := b.inertiaPost(createGroupPath, url.Values{
-		"request":     {requestKey},
-		"creator":     {"alice.example.com"},
-		"handle":      {"gardeners"},
-		"displayName": {"Gardeners"},
-	})
+	toProvider := submitGroup(b, requestKey, "gardeners")
 	require.Equal(t, http.StatusConflict, toProvider.status, toProvider.body)
 	return b, requestKey, toProvider.header.Get("X-Inertia-Location")
+}
+
+// submitGroup posts the create-group page's form as alice.
+func submitGroup(b *testBrowser, requestKey, handle string) landing {
+	b.t.Helper()
+	return b.inertiaPost(createGroupPath, url.Values{
+		"request":     {requestKey},
+		"creator":     {"alice.example.com"},
+		"handle":      {handle},
+		"displayName": {"Gardeners"},
+	})
 }
 
 func TestResumeCreatesTheGroupOnce(t *testing.T) {
@@ -104,8 +117,8 @@ func TestSignInForOneRequestDoesNotSatisfyAnother(t *testing.T) {
 
 	requireAtConsent(t, b, callbackA, requestA)
 
-	requireError(b, pagePath(resumePath, requestB), http.StatusBadRequest, msgSignInMismatch)
-	requireError(b, pagePath(consentPath, requestB), http.StatusUnauthorized, msgNotSignedIn)
+	f.redirectsToProvider(t, b, pagePath(resumePath, requestB))
+	f.redirectsToProvider(t, b, pagePath(consentPath, requestB))
 
 	requireAtConsent(t, b, callbackB, requestB)
 }
@@ -116,6 +129,9 @@ func TestResumeNeedsTheSignIn(t *testing.T) {
 		// meanwhile happens while Alice is at the provider.
 		meanwhile func(f *sessionFixture, b *testBrowser, requestKey string)
 		callback  int
+		// next is where the request goes on: to sign in again, unless someone
+		// else must be named first.
+		next string
 	}{
 		{
 			name: "provider refused",
@@ -123,6 +139,7 @@ func TestResumeNeedsTheSignIn(t *testing.T) {
 				f.providerErr = errors.New("access denied")
 			},
 			callback: http.StatusInternalServerError,
+			next:     "/authorize",
 		},
 		{
 			name: "someone else signed in",
@@ -130,6 +147,7 @@ func TestResumeNeedsTheSignIn(t *testing.T) {
 				f.providerSignsIn = didB
 			},
 			callback: http.StatusUnauthorized,
+			next:     "/authorize",
 		},
 		{
 			name: "subject changed",
@@ -142,6 +160,7 @@ func TestResumeNeedsTheSignIn(t *testing.T) {
 				require.Equal(b.t, memberPath, redirectOf(b.t, res).Path)
 			},
 			callback: http.StatusSeeOther,
+			next:     memberPath,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,12 +171,14 @@ func TestResumeNeedsTheSignIn(t *testing.T) {
 			callback := b.step(callbackURL)
 			require.Equal(t, tc.callback, callback.status, callback.body)
 
-			requireError(
-				b, pagePath(resumePath, requestKey), http.StatusBadRequest, msgSignInMismatch,
-			)
-			requireError(
-				b, pagePath(consentPath, requestKey), http.StatusUnauthorized, msgNotSignedIn,
-			)
+			for _, page := range []string{resumePath, consentPath} {
+				require.Equal(t, tc.next, redirectOf(t, b.step(pagePath(page, requestKey))).Path)
+			}
+			approve := b.do(b.newRequest(
+				http.MethodPost, consentPath, url.Values{"request": {requestKey}},
+			), false)
+			require.Equal(t, tc.next, redirectOf(t, approve).Path)
+			require.Empty(t, f.app.callbacks)
 		})
 	}
 }
@@ -200,7 +221,7 @@ func TestResumeCanBeRetried(t *testing.T) {
 }
 
 // meanwhileGroups runs meanwhile once, when it is next asked about an account:
-// for resume, between checking the step and taking it.
+// between a page loading its request and deciding what it needs.
 type meanwhileGroups struct {
 	Groups
 	meanwhile func()
@@ -222,34 +243,14 @@ func TestResumeLeavesANewerSignIn(t *testing.T) {
 	resume := redirectOf(t, b.step(callbackURL)).String()
 	var newer landing
 	f.o.authorize.groups = &meanwhileGroups{Groups: f.o.authorize.groups, meanwhile: func() {
-		newer = b.step("/oauth/authorize?" + url.Values{"request_uri": {requestKey}}.Encode())
+		newer = submitAccount(b, requestKey, handleB.String())
 	}}
 
-	requireError(b, resume, http.StatusBadRequest, msgSignInMismatch)
+	b.step(resume)
 
-	requireError(b, pagePath(consentPath, requestKey), http.StatusUnauthorized, msgNotSignedIn)
-	requireAtConsent(t, b, redirectOf(t, newer).String(), requestKey)
-}
-
-// Of two loads at once, one creates the group. It finishes even though the
-// browser gave up on it for the other.
-func TestResumeTwiceAtOnceCreatesTheGroupOnce(t *testing.T) {
-	creator := &fakeCreator{}
-	b, requestKey, providerURL := startGroupCreate(t, creator)
-	resume := redirectOf(t, b.step(redirectOf(t, b.step(providerURL)).String())).String()
-	ctx, cancel := context.WithCancel(t.Context())
-	var second landing
-	creator.meanwhile = func() {
-		creator.meanwhile = nil
-		second = b.step(resume)
-		cancel()
-	}
-
-	b.do(b.newRequest(http.MethodGet, resume, nil).WithContext(ctx), false)
-
-	require.Equal(t, pagePath(consentPath, requestKey), redirectOf(t, second).String())
-	requireAtConsent(t, b, resume, requestKey)
-	require.Len(t, creator.created, 1)
+	require.Equal(t, http.StatusConflict, newer.status, newer.body)
+	f.redirectsToProvider(t, b, pagePath(consentPath, requestKey))
+	requireAtConsent(t, b, newer.header.Get("X-Inertia-Location"), requestKey)
 }
 
 func TestResumeAfterSigningOut(t *testing.T) {
@@ -262,8 +263,8 @@ func TestResumeAfterSigningOut(t *testing.T) {
 
 		signOut(b, "/", didA)
 
-		requireError(b, resume, http.StatusBadRequest, msgSignInMismatch)
-		requireError(b, pagePath(consentPath, requestKey), http.StatusUnauthorized, msgNotSignedIn)
+		f.redirectsToProvider(t, b, resume)
+		f.redirectsToProvider(t, b, pagePath(consentPath, requestKey))
 	})
 
 	// Signing the last person out ends the session the request belongs to.

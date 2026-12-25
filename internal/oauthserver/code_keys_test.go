@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Codes and pending requests are kept apart: neither can be read, changed or
+// Codes and pending requests are kept apart: neither can be read or
 // deleted under the other's key.
 func TestStoreKeepsCodesAndRequestsApart(t *testing.T) {
 	ctx := t.Context()
@@ -20,8 +20,8 @@ func TestStoreKeepsCodesAndRequestsApart(t *testing.T) {
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
 	)
 	require.NoError(t, err)
-	client, err := store.GetClient(ctx,
-		"http://localhost/?redirect_uri="+url.QueryEscape("http://127.0.0.1/callback"))
+	clientID := "http://localhost/?redirect_uri=" + url.QueryEscape("http://127.0.0.1/callback")
+	client, err := store.GetClient(ctx, clientID)
 	require.NoError(t, err)
 	const key = "same-key"
 
@@ -30,7 +30,6 @@ func TestStoreKeepsCodesAndRequestsApart(t *testing.T) {
 	require.NoError(t, store.CreateAuthorizeCodeSession(ctx, key, code))
 	_, err = store.GetPARSession(ctx, key)
 	require.ErrorIs(t, err, fosite.ErrNotFound)
-	require.NoError(t, store.UpdatePARSessionSubject(ctx, key, "did:plc:other"))
 	require.NoError(t, store.DeletePARSession(ctx, key))
 	got, err := store.GetAuthorizeCodeSession(ctx, key, nil)
 	require.NoError(t, err)
@@ -38,8 +37,7 @@ func TestStoreKeepsCodesAndRequestsApart(t *testing.T) {
 	require.NoError(t, store.InvalidateAuthorizeCodeSession(ctx, key))
 
 	request := fosite.NewAuthorizeRequest()
-	request.Client = client
-	request.Session = &session{Subject: "did:plc:request"}
+	request.Form.Set("client_id", clientID)
 	require.NoError(t, store.CreatePARSession(ctx, key, request))
 	_, err = store.GetAuthorizeCodeSession(ctx, key, nil)
 	require.ErrorIs(t, err, fosite.ErrNotFound)

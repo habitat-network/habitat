@@ -6,20 +6,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/ory/fosite"
-	"go.laravel.com/inertia"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 	"golang.org/x/net/idna"
 
-	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 )
 
@@ -36,9 +32,6 @@ const (
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
-	// msgLoginMismatch is shown when the request is no longer for who signed in
-	// for it, or their sign-in isn't the one it waits for.
-	msgLoginMismatch = "login no longer matches the authorization request"
 )
 
 // Routes registers the authorization endpoints and pages, and those of signin
@@ -48,8 +41,8 @@ const (
 func (s *Service) Routes(rt *routing.Router) {
 	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
 	// and the browser would leave the session cookie out of it.
-	rt.Get("/oauth/authorize", s.authorize)
-	rt.Get(oauthserver.MCPAuthorizePath, s.mcpAuthorize)
+	rt.Get("/oauth/authorize", s.authorizeAt(oauthserver.ATProto))
+	rt.Get(oauthserver.MCPAuthorizePath, s.authorizeAt(oauthserver.MCP))
 	rt.Get(resumePath, s.resume)
 
 	rt.Get(accountPath, s.accountPage)
@@ -57,9 +50,7 @@ func (s *Service) Routes(rt *routing.Router) {
 	rt.Get(memberPath, s.memberPage)
 	rt.Post(memberPath, s.member)
 	rt.Get(createGroupPath, s.createGroupPage)
-	if s.groupCreator != nil {
-		rt.Post(createGroupPath, s.createGroup)
-	}
+	rt.Post(createGroupPath, s.createGroup)
 	rt.Get(consentPath, s.consentPage)
 	rt.Post(consentPath, s.consent)
 	rt.Post(denyPath, s.denyConsent)
@@ -84,37 +75,41 @@ func (s *Service) refuseUnopened(
 	return respond(s.server.Refuse(ctx, req, err))
 }
 
-// pagePath is the URL of the page at path for the request requestKey names, such
-// as /ui/authorize/consent?request=<key>.
-func pagePath(path, requestKey string) string {
-	return path + "?" + url.Values{"request": {requestKey}}.Encode()
+// resumePath is where people come back to a request after signing in for it.
+const resumePath = "/ui/authorize"
+
+// pagePath is the URL of the page at path for the interaction id names, such as
+// /ui/authorize/consent?request=<id>.
+func pagePath(path, id string) string {
+	return path + "?" + url.Values{"request": {id}}.Encode()
 }
 
-// pageRequest returns the request requestKey names, for a sign-in page or
-// form, if this browser owns it and it hasn't expired. A non-nil response
-// means stop.
-func (s *Service) pageRequest(
-	r *web.Request, requestKey string,
+// expired is the answer to a step of a request that is gone, or isn't this
+// browser's.
+func expired() *web.Response { return web.Abortf(http.StatusBadRequest, msgRequestExpired) }
+
+// interaction returns the interaction id names, for a page or form, if this
+// browser owns it. A non-nil response means stop.
+func (s *Service) interaction(r *web.Request, id string) (interaction, *web.Response) {
+	i, ok := s.interactions.load(r.Context(), id, signin.Browser(r))
+	if !ok {
+		return interaction{}, expired()
+	}
+	return i, nil
+}
+
+// replay returns the request i holds, validated again: its client may have
+// changed or gone since. A non-nil response means stop.
+func (s *Service) replay(
+	ctx context.Context, i interaction,
 ) (*oauthserver.Request, *web.Response) {
-	ctx := r.Context()
-	if requestKey == "" || !s.flows.owns(ctx, requestKey, signin.Browser(r)) {
-		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
-	}
-	requester, err := s.server.LoadRequest(ctx, requestKey)
+	req, err := s.server.ReplayRequest(ctx, i.Door, i.Form)
 	if err != nil {
-		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
+		slog.WarnContext(ctx, "replay authorization request",
+			"client_id", i.Form.Get("client_id"), "error", err)
+		return nil, expired()
 	}
-	return requester, nil
-}
-
-// pageRequestOf is pageRequest for a page, which names its request in the
-// URL's request parameter.
-func (s *Service) pageRequestOf(
-	r *web.Request,
-) (string, *oauthserver.Request, *web.Response) {
-	requestKey := r.URL.Query().Get("request")
-	requester, stop := s.pageRequest(r, requestKey)
-	return requestKey, requester, stop
+	return req, nil
 }
 
 // The forms below are read with Bind, which takes Laravel's parsed input:
@@ -181,105 +176,4 @@ func asciiHost(host string) string {
 func asciiText(s string) string {
 	quoted := strconv.QuoteToASCII(s)
 	return quoted[1 : len(quoted)-1]
-}
-
-// consentPage shows the access the request asks for, to the account that
-// just signed in for it.
-func (s *Service) consentPage(r *web.Request) *web.Response {
-	requestKey := r.URL.Query().Get("request")
-	requester, proof, stop := s.consentRequest(r, requestKey)
-	if stop != nil {
-		return stop
-	}
-	grantable, stop := s.grantableScopes(
-		r.Context(), proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
-	)
-	if stop != nil {
-		return stop
-	}
-	entries, err := s.connections.Entries(r.Context(), proof.Subject, proof.Authorizer, grantable)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
-	}
-	// Not nil, which the page would get as null.
-	scopes := append([]string{}, grantable.Granted...)
-	client := requester.Client()
-	shown := scopes
-	if len(s.server.Audience(requester, scopes)) > 0 && !scope.HasMCP(scopes) {
-		// A token from the MCP endpoint works at /mcp without an MCP scope, so
-		// describe that access too.
-		shown = append(slices.Clone(scopes), scope.MCP)
-	}
-	described, spaceTypes := scope.Describe(shown)
-	target := ""
-	if client.Registered {
-		// Any other client is known by the host of its client ID, which the page
-		// shows.
-		target = redirectTarget(requester)
-	}
-	props := inertia.Props{
-		"request":     requestKey,
-		"scopes":      scopes,
-		"described":   described,
-		"spaceTypes":  spaceTypes,
-		"credentials": entries,
-		"clientId":    client.ID,
-		"clientName":  client.Name,
-		"clientUri":   client.URI,
-		"logoUri":     client.LogoURI,
-		"tosUri":      client.TosURI,
-		"policyUri":   client.PolicyURI,
-
-		"redirectTarget": target,
-	}
-	if failed, ok := connections.TakeFailure(r); ok {
-		props["credentialError"] = failed
-	}
-	return inertia.Render("authorize/consent", props)
-}
-
-// memberPage asks which member signs in for the group the request is for.
-func (s *Service) memberPage(r *web.Request) *web.Response {
-	ctx := r.Context()
-	requestKey, requester, stop := s.pageRequestOf(r)
-	if stop != nil {
-		return stop
-	}
-	profile, err := s.groups.About(ctx, subjectOf(requester))
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
-	}
-	c := requester.Client()
-	hint := s.flows.hint(ctx, requestKey, signin.Browser(r))
-	return inertia.Render("authorize/member", inertia.Props{
-		"request":     requestKey,
-		"orgProfile":  profile,
-		"clientName":  c.Name,
-		"clientUri":   c.URI,
-		"logoUri":     c.LogoURI,
-		"member":      hint.Display,
-		"memberFixed": hint.fixed(),
-	})
-}
-
-// createGroupPage asks for the group a prompt=create request creates, and
-// who creates it.
-func (s *Service) createGroupPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := s.pageRequestOf(r)
-	if stop != nil {
-		return stop
-	}
-	if s.groupCreator == nil || !asksToCreate(requester) {
-		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
-	}
-	c := requester.Client()
-	hint := s.flows.hint(r.Context(), requestKey, signin.Browser(r))
-	return inertia.Render("authorize/create-group", inertia.Props{
-		"request":      requestKey,
-		"clientName":   c.Name,
-		"clientUri":    c.URI,
-		"logoUri":      c.LogoURI,
-		"creator":      hint.Display,
-		"creatorFixed": hint.fixed(),
-	})
 }

@@ -3,20 +3,22 @@ package authorize
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/ory/fosite"
+	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui"
 )
 
@@ -30,14 +32,6 @@ type GroupCreator interface {
 
 var _ GroupCreator = (*atgrp.Provisioner)(nil)
 
-// pendingGroup is the group a prompt=create request creates once its creator
-// has signed in.
-type pendingGroup struct {
-	Handle      string `json:"h"`
-	DisplayName string `json:"n"`
-	Description string `json:"d,omitempty"`
-}
-
 // The create-group page shows these field errors as they are.
 const (
 	errHandleTaken   = "That handle is taken. Try another one."
@@ -45,17 +39,39 @@ const (
 )
 
 // asksToCreate reports whether the client asked to create a group, with OIDC's
-// prompt parameter: the account the session is for doesn't exist yet.
-func asksToCreate(requester fosite.AuthorizeRequester) bool {
-	return slices.Contains(
-		strings.Fields(requester.GetRequestForm().Get("prompt")), "create",
-	)
+// prompt parameter: the account the session is for doesn't exist yet. At the MCP
+// endpoint the parameter means nothing.
+func (s *Service) asksToCreate(i interaction) bool {
+	return s.groupCreator != nil && i.Door != oauthserver.MCP &&
+		slices.Contains(strings.Fields(i.Form.Get("prompt")), "create")
 }
 
-// createGroup takes the create-group page's form, which prompt=create sends
-// the user to: the creator's handle and the new group's handle and name. It
-// sends the creator to sign in; resume then creates the group with them as its
-// admin (see completeGroupCreate) and the client gets a session for the group,
+// createGroupPage asks for the group a prompt=create request creates, and
+// who creates it.
+func (s *Service) createGroupPage(r *web.Request) *web.Response {
+	i, stop := s.newGroupInteraction(r, r.URL.Query().Get("request"))
+	if stop != nil {
+		return stop
+	}
+	req, stop := s.replay(r.Context(), i)
+	if stop != nil {
+		return stop
+	}
+	c := req.Client()
+	creator := i.signer()
+	return inertia.Render("authorize/create-group", inertia.Props{
+		"request":      i.ID,
+		"clientName":   c.Name,
+		"clientUri":    c.URI,
+		"logoUri":      c.LogoURI,
+		"creator":      creator.Display,
+		"creatorFixed": creator.Fixed,
+	})
+}
+
+// createGroup takes the create-group page's form: the creator's handle and the
+// new group's handle and name. The creator then signs in, and makeGroup creates
+// the group with them as its admin. The client gets a session for the group,
 // made through the creator.
 func (s *Service) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
@@ -63,21 +79,16 @@ func (s *Service) createGroup(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	requestKey := form.Request
-	requester, stop := s.pageRequest(r, requestKey)
+	i, stop := s.newGroupInteraction(r, form.Request)
 	if stop != nil {
 		return stop
 	}
-	if !asksToCreate(requester) {
-		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
-	}
-	group := pendingGroup{
+	group := newGroup{
 		Handle:      strings.ToLower(strings.TrimSpace(form.Handle)),
 		DisplayName: strings.TrimSpace(form.DisplayName),
 		Description: strings.TrimSpace(form.Description),
 	}
-	page := pagePath(createGroupPath, requestKey)
-	hint := s.flows.hint(ctx, requestKey, signin.Browser(r))
+	page := pagePath(createGroupPath, i.ID)
 	if !validGroupHandle(group.Handle) {
 		return webui.FormError(page, "handle", errHandleInvalid)
 	}
@@ -96,80 +107,31 @@ func (s *Service) createGroup(r *web.Request) *web.Response {
 	case !available:
 		return webui.FormError(page, "handle", errHandleTaken)
 	}
-	// The client named who is creating the group: that's who signs in.
-	creator := hint.DID
-	if !hint.fixed() {
-		var message string
-		creator, message = s.signin.ReadHandle(ctx, form.Creator)
-		if message != "" {
-			return webui.FormError(page, "creator", message)
-		}
+	creator, message := s.readPerson(ctx, i.signer(), form.Creator)
+	if message != "" {
+		return webui.FormError(page, "creator", message)
 	}
-	// Until the group exists the request is the creator's, which also binds
-	// the creator's sign-in to it.
-	if err := s.server.SetRequestSubject(ctx, requestKey, creator); err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
+	i.NewGroup = &group
+	i.setActor(creator)
+	if stop := s.save(ctx, i, nil); stop != nil {
+		return stop
 	}
-	res, err := s.startSignIn(r, requestKey, signInStep{
-		Subject: creator, Authorizer: creator, Create: &group,
-	})
-	if err != nil {
-		return signInNotStarted(ctx, page, "creator", err)
-	}
-	return res
+	return s.next(r, i)
 }
 
-// signInHint is who a sign-in page prefills as the person signing in: the
-// creator on the create-group page, or the member who signs in for a group
-// on the member page.
-type signInHint struct {
-	// Display is what the page shows: a handle where one resolves, else a
-	// DID. Empty for no one.
-	Display string `json:"v,omitempty"`
-	// DID is set when the client named the person by an account pear resolved.
-	DID syntax.DID `json:"d,omitempty"`
-}
-
-// fixed reports whether the client named the person: the page doesn't let
-// them change it, and pear signs in that account whatever the form says.
-func (h signInHint) fixed() bool { return h.DID != "" }
-
-// signInHintFor works out the signInHint for requester. group is the group
-// being signed into, or empty for a prompt=create request.
-//
-// The client names the person with login_hint on the authorize URL. For a
-// group create that's the only place it can (the account doesn't exist yet,
-// so it can't push one), though one it pushed counts too. For a group
-// sign-in the pushed hint is the group itself, so only a login_hint on the
-// URL that names someone else is the member's. Only a handle or DID is
-// taken, never a work email, which would provision an identity. It is a
-// prefill and nothing more: the person still signs in as themselves.
-func (s *Service) signInHintFor(
-	r *http.Request, requester fosite.AuthorizeRequester, group syntax.DID,
-) signInHint {
-	ctx := r.Context()
-	hint := r.URL.Query().Get("login_hint")
-	if hint == "" && group == "" {
-		hint = requester.GetSession().GetSubject()
+// newGroupInteraction is interaction for the create-group page and its form. A
+// request whose group was made goes on with that one.
+func (s *Service) newGroupInteraction(r *web.Request, id string) (interaction, *web.Response) {
+	i, stop := s.interaction(r, id)
+	switch {
+	case stop != nil:
+		return interaction{}, stop
+	case !s.asksToCreate(i):
+		return interaction{}, expired()
+	case i.Account != "":
+		return interaction{}, s.next(r, i)
 	}
-	if atid, err := syntax.ParseAtIdentifier(hint); err == nil {
-		id, err := s.directory.Lookup(ctx, atid)
-		switch {
-		case err != nil && atid.IsDID():
-			// Unresolved now, but a DID still names one account.
-			did, _ := atid.AsDID()
-			if did != group {
-				return signInHint{Display: did.String(), DID: did}
-			}
-		case err != nil:
-		case id.DID == group:
-		case id.Handle.IsInvalidHandle():
-			return signInHint{Display: id.DID.String(), DID: id.DID}
-		default:
-			return signInHint{Display: id.Handle.String(), DID: id.DID}
-		}
-	}
-	return signInHint{}
+	return i, nil
 }
 
 // validGroupHandle is the group handle CreateGroup takes: one lowercase
@@ -183,48 +145,94 @@ func validGroupHandle(handle string) bool {
 	return err == nil
 }
 
-// completeGroupCreate creates the group step names, once its creator has signed
-// in, with them as its admin, and points the authorization request at the new
-// group. It returns the updated request, or nil and the response to send
-// instead: an error, or, when the handle was taken while the creator was
-// signing in, the create-group page again.
-func (s *Service) completeGroupCreate(
-	ctx context.Context, requestKey string, step signInStep,
-) (*oauthserver.Request, *web.Response) {
+// groupWait is how long a page waits for another load of it to create the group.
+const groupWait = 10 * time.Second
+
+// makeGroup creates the group i asks for, once its creator has signed in, with
+// them as its admin. People can load the page that leads here more than once,
+// so one load creates the group and the others wait for it.
+func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
+	err := s.interactions.claimGroup(r.Context(), i.ID)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		return s.awaitGroup(r, i)
+	}
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "claim group: %w", err)
+	}
+	// Finished even if the browser gives up on this load, or there would be a
+	// group that no request points at.
+	ctx := context.WithoutCancel(r.Context())
 	group, err := s.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
-		Handle:  step.Create.Handle,
-		Creator: step.Authorizer,
+		Handle:  i.NewGroup.Handle,
+		Creator: i.Actor,
 		About: atgrp_api.OrgAtgrpAbout{
-			DisplayName: step.Create.DisplayName,
-			Description: step.Create.Description,
+			DisplayName: i.NewGroup.DisplayName,
+			Description: i.NewGroup.Description,
 		},
 	})
-	// sendBack returns the creator to the create-group page with what to fix.
-	sendBack := func(field, message string) *web.Response {
-		return webui.FormError(pagePath(createGroupPath, requestKey), field, message)
+	if err != nil {
+		defer s.interactions.releaseGroup(ctx, i.ID)
+		return s.groupNotMade(ctx, i, err)
 	}
+	made := madeGroup{Group: group, Creator: i.Actor}
+	if err := s.interactions.saveGroup(ctx, i.ID, made); err != nil {
+		// The interaction still gets the group. This only guards against another
+		// tab undoing that.
+		slog.WarnContext(ctx, "save group made for an interaction", "error", err)
+	}
+	return s.useGroup(r, i, made)
+}
+
+// awaitGroup goes on with the group another load of the page creates, or
+// decides again if none comes of it.
+func (s *Service) awaitGroup(r *web.Request, i interaction) *web.Response {
+	ctx := r.Context()
+	var made madeGroup
+	poll(ctx, groupWait, func() (done bool) {
+		var claimed bool
+		made, claimed = s.interactions.group(ctx, i.ID)
+		return made.Group != "" || !claimed
+	})
+	if made.Group == "" {
+		return webui.SeeOther(pagePath(resumePath, i.ID))
+	}
+	return s.useGroup(r, i, made)
+}
+
+// useGroup makes i a request for the group made for it.
+func (s *Service) useGroup(r *web.Request, i interaction, made madeGroup) *web.Response {
+	ctx := context.WithoutCancel(r.Context())
+	i.Account, i.NewGroup = made.Group, nil
+	// Another tab may have named another creator since.
+	i.setActor(made.Creator)
+	if stop := s.save(ctx, i, func(err error) {
+		s.metrics.callbackErr(ctx, err, "save_proof")
+	}); stop != nil {
+		return stop
+	}
+	return s.next(r, i)
+}
+
+// groupNotMade says why the group i asks for couldn't be created: on the
+// create-group page if another one could be.
+func (s *Service) groupNotMade(ctx context.Context, i interaction, err error) *web.Response {
+	var field, message string
 	switch {
 	case errors.Is(err, hive.ErrNotCreated):
-		return nil, sendBack("handle", errHandleTaken)
+		field, message = "handle", errHandleTaken
 	case errors.Is(err, identity.ErrInvalidHandle):
-		return nil, sendBack("handle", errHandleInvalid)
+		field, message = "handle", errHandleInvalid
 	case errors.Is(err, atgrp.ErrInvalidRecord):
 		// Not about one field, so under "form", which the page shows for
 		// the form as a whole.
-		return nil, sendBack("form", "pear couldn't create the group: "+err.Error())
-	case err != nil:
-		return nil, web.Abortf(http.StatusInternalServerError, "create group: %w", err)
+		field, message = "form", "pear couldn't create the group: "+err.Error()
+	default:
+		// Loading the page again tries again.
+		return web.Abortf(http.StatusInternalServerError, "create group: %w", err)
 	}
-	if err := s.server.SetRequestSubject(ctx, requestKey, group); err != nil {
-		return nil, web.Abortf(
-			http.StatusInternalServerError,
-			"failed to update PAR subject: %w",
-			err,
-		)
+	i.NewGroup = nil
+	if stop := s.save(ctx, i, nil); stop != nil {
+		return stop
 	}
-	requester, err := s.server.LoadRequest(ctx, requestKey)
-	if err != nil {
-		return nil, web.Abortf(http.StatusInternalServerError, "failed to get request: %w", err)
-	}
-	return requester, nil
+	return webui.FormError(pagePath(createGroupPath, i.ID), field, message)
 }

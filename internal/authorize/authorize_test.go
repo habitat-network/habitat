@@ -1205,29 +1205,16 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	var outerRequest string
 	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
 		"/provider": func(w http.ResponseWriter, r *http.Request) {
-			// Stand in for a nested sign-in in the same browser: it binds
-			// its own request and saves its own step, then the outer
-			// provider returns to the callback.
-			ctx := r.Context()
+			// Stand in for a nested sign-in in the same browser: its own request
+			// starts, then the outer provider returns to the callback.
+			interactions := oauthServer.authorize.interactions
 			// The browser ID isn't visible to a client, so read it from the
-			// record binding the outer request.
-			var outer flowRecord[struct{}]
-			require.NoError(
-				t,
-				oauthServer.authorize.flows.kv.Get(ctx, bindKey(outerRequest), &outer),
-			)
-			require.NoError(
-				t,
-				oauthServer.authorize.flows.bind(ctx, "nested-request-key", outer.Browser),
-			)
-			require.NoError(
-				t,
-				oauthServer.authorize.flows.saveStep(
-					ctx, "nested-request-key", outer.Browser, signInStep{Subject: adminDID},
-				),
-			)
-			require.True(t, oauthServer.authorize.flows.owns(ctx, outerRequest, outer.Browser),
-				"the outer request stays bound to this browser")
+			// outer request.
+			var outer interaction
+			require.NoError(t, interactions.kv.Get(r.Context(), outerRequest, &outer))
+			require.NoError(t, interactions.create(r.Context(), interaction{
+				ID: "nested-request", Browser: outer.Browser, Account: adminDID, SignIn: "nested",
+			}))
 			http.Redirect(
 				w, r, pds.redirectURI+"?code=dummy&state=outer-state", http.StatusSeeOther,
 			)

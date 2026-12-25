@@ -12,8 +12,7 @@ import (
 )
 
 const (
-	// flowNamespace is the keyval namespace holding connections in progress,
-	// which package authorize's requests share.
+	// flowNamespace is the keyval namespace holding connections in progress.
 	flowNamespace = "oauth_flows"
 	// flowTTL bounds how long connecting at a provider may take.
 	flowTTL = 10 * time.Minute

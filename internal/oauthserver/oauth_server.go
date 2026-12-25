@@ -159,7 +159,6 @@ func NewOAuthServer(
 // but not required, so clients may also call /oauth/authorize directly.
 func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	sess := newSession()
 	if hasJSONBody(r) {
 		var body parRequestBody
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -173,12 +172,12 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err == nil {
 		o.normalizeLoopbackRedirect(ctx, r.Form)
 	}
-	did, err := o.hooks.ResolveHint(ctx, r.FormValue("login_hint"))
-	if err != nil {
+	// Checked now, while the client can still be told. Who it names is worked out
+	// when the request is opened.
+	if _, err := o.hooks.ResolveHint(ctx, r.FormValue("login_hint")); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 		return
 	}
-	sess.SetSubject(did.String())
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
 		logError(ctx, err)
@@ -196,11 +195,7 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
-	// Only the MCP door lets a client choose its audience, with resource. Here
-	// fosite's own audience parameter is ignored: an MCP client would be granted
-	// what it named, unchecked.
-	req.SetRequestedAudience(nil)
-	resp, err := o.provider.NewPushedAuthorizeResponse(ctx, req, sess)
+	resp, err := o.provider.NewPushedAuthorizeResponse(ctx, req, newSession())
 	if err != nil {
 		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)

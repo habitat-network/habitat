@@ -31,17 +31,15 @@ func (s *Service) connectCredential(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	ctx := r.Context()
-	requester, proof, stop := s.consentRequest(r, form.Request)
+	i, req, stop := s.atConsent(r, form.Request)
 	if stop != nil {
 		return stop
 	}
-	grantable, stop := s.grantableScopes(
-		ctx, proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
-	)
+	grantable, stop := s.grantableScopes(ctx, i.Account, i.Actor, req.GetRequestedScopes())
 	if stop != nil {
 		return stop
 	}
-	entries, err := s.connections.Entries(ctx, proof.Subject, proof.Authorizer, grantable)
+	entries, err := s.connections.Entries(ctx, i.Account, i.Actor, grantable)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
 	}
@@ -51,7 +49,6 @@ func (s *Service) connectCredential(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusForbidden, connections.MsgCannotConnect)
 	}
 	return s.connections.Connect(r, connections.Target{
-		Org: proof.Subject, Member: proof.Authorizer,
-		Return: pagePath(consentPath, form.Request),
+		Org: i.Account, Member: i.Actor, Return: pagePath(consentPath, i.ID),
 	}, form.Provider, form.Values)
 }

@@ -1,11 +1,14 @@
 package authorize
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 	"gorm.io/gorm"
 
@@ -32,6 +35,7 @@ type pearSetup struct {
 	// credentials and providers are nil by default, for no credentials.
 	credentials connections.Store
 	providers   connections.Providers
+	meter       metric.Meter // one that records nothing
 }
 
 // testPear is the OAuth part of pear, for tests to serve.
@@ -59,6 +63,9 @@ func newPear(t *testing.T, s pearSetup) *testPear {
 	if s.groups == nil {
 		s.groups = fakeGroups{}
 	}
+	if s.meter == nil {
+		s.meter = noop.Meter{}
+	}
 	p := &testPear{issuer: mcpTestOrigin, now: time.Now}
 	var err error
 	p.signin, err = signin.New(
@@ -78,8 +85,96 @@ func newPear(t *testing.T, s pearSetup) *testPear {
 	)
 	require.NoError(t, err)
 	p.authorize, err = New(
-		p.OAuthServer, p.signin, conns, s.groups, s.creator, s.directory, s.kv, noop.Meter{},
+		p.OAuthServer, p.signin, conns, s.groups, s.creator, s.directory, s.kv, s.meter,
 	)
 	require.NoError(t, err)
 	return p
+}
+
+// hookedStore calls its hook ahead of the operations that can race, so that a
+// test can make something else happen in between.
+type hookedStore struct {
+	keyval.Store
+	namespace string
+	hook      *storeHook
+}
+
+// storeHook is what a hookedStore calls, if set. Set it between requests only.
+type storeHook struct {
+	before func(op, namespace string)
+}
+
+// newHookedStore returns a store and the hook of it and every store derived
+// from it.
+func newHookedStore(t *testing.T) (keyval.Store, *storeHook) {
+	t.Helper()
+	hook := &storeHook{}
+	return hookedStore{Store: keyval_testutil.New(t), hook: hook}, hook
+}
+
+// once makes the next op in namespace run do first. What do asks of the store
+// runs nothing.
+func (h *storeHook) once(op, namespace string, do func()) {
+	var ran atomic.Bool
+	h.before = func(o, ns string) {
+		if o == op && ns == namespace && ran.CompareAndSwap(false, true) {
+			do()
+		}
+	}
+}
+
+func (s hookedStore) call(op string) {
+	if s.hook.before != nil {
+		s.hook.before(op, s.namespace)
+	}
+}
+
+func (s hookedStore) Namespace(ns string) keyval.Store {
+	return hookedStore{Store: s.Store.Namespace(ns), namespace: ns, hook: s.hook}
+}
+
+func (s hookedStore) Get(ctx context.Context, key string, dst any) error {
+	s.call("Get")
+	return s.Store.Get(ctx, key, dst)
+}
+
+func (s hookedStore) PutIfAbsent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) error {
+	s.call("PutIfAbsent")
+	return s.Store.PutIfAbsent(ctx, key, value, ttl)
+}
+
+func (s hookedStore) PutIfPresent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) error {
+	s.call("PutIfPresent")
+	return s.Store.PutIfPresent(ctx, key, value, ttl)
+}
+
+func (s hookedStore) Delete(ctx context.Context, key string) error {
+	s.call("Delete")
+	return s.Store.Delete(ctx, key)
+}
+
+func (s hookedStore) Consume(ctx context.Context, key string, dst any) error {
+	s.call("Consume")
+	return s.Store.Consume(ctx, key, dst)
+}
+
+// raceTimeout is how long a test waits for the other side of a race. It is
+// shorter than pear lets a load wait for another.
+const raceTimeout = 5 * time.Second
+
+// receive returns what ch gives, failing the test if it doesn't in time.
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(raceTimeout):
+		t.Error("nothing happened in time")
+		var zero T
+		return zero
+	}
 }

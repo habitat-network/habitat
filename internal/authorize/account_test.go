@@ -49,12 +49,12 @@ func openAccountPage(
 	return requestOf(t, page.url)
 }
 
-// readOnlyStore is a store that can't be written to.
+// readOnlyStore is a store whose entries can't be changed.
 type readOnlyStore struct {
 	keyval.Store
 }
 
-func (readOnlyStore) Put(context.Context, string, any, time.Duration) error {
+func (readOnlyStore) PutIfPresent(context.Context, string, any, time.Duration) error {
 	return errors.New("store is down")
 }
 
@@ -127,8 +127,8 @@ func TestAccountPage(t *testing.T) {
 				"group lookup fails": {handleA, func(s *Service) {
 					s.groups = unreachableGroups{s.groups}
 				}},
-				"saving the hint fails": {handleGroup, func(s *Service) {
-					s.flows.kv = readOnlyStore{s.flows.kv}
+				"saving the account fails": {handleGroup, func(s *Service) {
+					s.interactions.kv = readOnlyStore{s.interactions.kv}
 				}},
 			} {
 				t.Run(name, func(t *testing.T) {
@@ -218,21 +218,24 @@ func TestChangingTheAccountNeedsANewSignIn(t *testing.T) {
 			alice := submitAccount(b, request, handleA.String())
 			requireAtConsent(t, b, alice.header.Get("X-Inertia-Location"), request)
 
-			requireNotApproved := func() {
+			// requireNotApproved requires that approving issues nothing, and that
+			// both it and the consent page lead to next.
+			requireNotApproved := func(next string) {
 				t.Helper()
-				requireError(
-					b, pagePath(consentPath, request), http.StatusBadRequest, msgSignInMismatch,
-				)
-				refused := b.post(consentPath, url.Values{"request": {request}})
-				require.Equal(t, http.StatusBadRequest, refused.status, refused.body)
+				page := redirectOf(t, b.step(pagePath(consentPath, request)))
+				require.Equal(t, next, page.Path)
+				refused := redirectOf(t, b.do(b.newRequest(
+					http.MethodPost, consentPath, url.Values{"request": {request}},
+				), false))
+				require.Equal(t, next, refused.Path)
 				require.Empty(t, f.app.callbacks)
 			}
 			// Alice may sign in for the group, but hasn't for this request.
 			redirectOf(t, submitAccount(b, request, handleGroup.String()))
-			requireNotApproved()
+			requireNotApproved(memberPath)
 			bob := submitAccount(b, request, handleB.String())
 			require.Equal(t, http.StatusConflict, bob.status, bob.body)
-			requireNotApproved()
+			requireNotApproved("/authorize")
 
 			requireAtConsent(t, b, bob.header.Get("X-Inertia-Location"), request)
 			code := approveRequest(t, b, request).Query().Get("code")
@@ -282,5 +285,161 @@ func TestAuthorizeIgnoresDisambiguation(t *testing.T) {
 		page := b.get(authorizeURL(t, start, bob))
 		require.Equal(t, accountPath, page.url.Path, page.body)
 		b.visit(page.url.String()).AssertProp("loginHint", "")
+	})
+}
+
+// anyMember is a group whose members are didA and didB.
+type anyMember struct {
+	fakeGroups
+}
+
+func (anyMember) IsMember(_ context.Context, group, actor syntax.DID) (bool, error) {
+	return group == testGroup && (actor == didA || actor == didB), nil
+}
+
+func (anyMember) AuthorizeGroupScopes(
+	_ context.Context, _, _ syntax.DID, requested []string,
+) ([]string, error) {
+	return requested, nil
+}
+
+func TestChangingTheMemberNeedsANewSignIn(t *testing.T) {
+	f := newSessionFixture(t)
+	f.o.authorize.groups = anyMember{}
+	b := newTestBrowser(t, f.srv)
+	flow := f.newFlow("client-state")
+	page := b.get(f.authorizeURL(flow, testGroup))
+	require.Equal(t, memberPath, page.url.Path, page.body)
+	request := requestOf(t, page.url)
+	signInMember := func(did syntax.DID) landing {
+		return b.inertiaPost(memberPath, url.Values{"request": {request}, "handle": {did.String()}})
+	}
+	alice := signInMember(didA)
+	requireAtConsent(t, b, alice.header.Get("X-Inertia-Location"), request)
+
+	bob := signInMember(didB)
+
+	require.Equal(t, http.StatusConflict, bob.status, bob.body)
+	f.redirectsToProvider(t, b, pagePath(consentPath, request))
+	refused := b.inertiaPost(consentPath, url.Values{"request": {request}})
+	require.Contains(t, refused.header.Get("X-Inertia-Location"), "/authorize?state=")
+	require.Empty(t, f.app.callbacks)
+
+	requireAtConsent(t, b, bob.header.Get("X-Inertia-Location"), request)
+	code := approveRequest(t, b, request).Query().Get("code")
+	token, ok, err := f.o.ValidateRaw(t.Context(), f.exchange(t, flow, code).AccessToken)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, testGroup, token.Subject)
+	require.Equal(t, didB, token.Authorizer)
+}
+
+// Someone who left the group since they signed in for it approves nothing.
+func TestConsentNeedsAMember(t *testing.T) {
+	f := newSessionFixture(t)
+	f.o.authorize.groups = anyMember{}
+	b := newTestBrowser(t, f.srv)
+	page := b.get(f.authorizeURL(f.newFlow("client-state"), testGroup))
+	request := requestOf(t, page.url)
+	alice := b.inertiaPost(memberPath, url.Values{
+		"request": {request}, "handle": {didA.String()},
+	})
+	requireAtConsent(t, b, alice.header.Get("X-Inertia-Location"), request)
+
+	f.o.authorize.groups = formerMember{}
+
+	res := b.step(pagePath(consentPath, request))
+	require.Equal(t, http.StatusUnauthorized, res.status, res.body)
+	res = b.inertiaPost(consentPath, url.Values{"request": {request}})
+	require.Equal(t, http.StatusUnauthorized, res.status, res.body)
+	require.Empty(t, f.app.callbacks)
+}
+
+// formerMember is anyMember once everyone left.
+type formerMember struct {
+	anyMember
+}
+
+func (formerMember) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) {
+	return false, nil
+}
+
+// The member page is about a group, so a request for a person passes it by.
+func TestMemberPageNeedsAGroup(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	request := openAccountPage(t, b, f.newFlow("client-state"), noHint)
+	require.Equal(t, accountPath, redirectOf(t, b.step(pagePath(memberPath, request))).Path)
+
+	alice := submitAccount(b, request, handleA.String())
+	res := b.inertiaPost(memberPath, url.Values{"request": {request}, "handle": {didB.String()}})
+	require.Equal(t, http.StatusConflict, res.status, res.body)
+
+	requireAtConsent(t, b, alice.header.Get("X-Inertia-Location"), request)
+	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
+}
+
+// When a provider can't start, the page that asks who is signing in says so,
+// and takes another answer.
+func TestProviderCannotStart(t *testing.T) {
+	setup := func(t *testing.T) (*sessionFixture, *testBrowser) {
+		t.Helper()
+		f := newSessionFixture(t)
+		f.o.authorize.groupCreator = &fakeCreator{}
+		return f, newTestBrowser(t, f.srv)
+	}
+	requireAsksAgain := func(t *testing.T, b *testBrowser, res landing, page, field string) {
+		t.Helper()
+		require.Equal(t, http.StatusFound, res.status, res.body)
+		back, err := url.Parse(res.header.Get("Location"))
+		require.NoError(t, err)
+		require.Equal(t, page, back.Path)
+		b.visit(back.String()).AssertProp("errors", map[string]string{field: msgCannotStart})
+		// Coming back later asks too, rather than trying the same person again.
+		again := redirectOf(t, b.step(pagePath(resumePath, requestOf(t, back))))
+		require.Equal(t, page, again.Path)
+	}
+
+	t.Run("request with a hint", func(t *testing.T) {
+		f, b := setup(t)
+		f.startErr = errors.New("provider is down")
+		res := b.step(f.authorizeURL(f.newFlow("client-state"), didA))
+		requireAsksAgain(t, b, res, accountPath, "handle")
+		b.visit(res.header.Get("Location")).AssertProp("loginHint", didA.String())
+	})
+
+	t.Run("account page", func(t *testing.T) {
+		f, b := setup(t)
+		request := openAccountPage(t, b, f.newFlow("client-state"), noHint)
+		f.startErr = errors.New("provider is down")
+		requireAsksAgain(t, b, submitAccount(b, request, handleA.String()), accountPath, "handle")
+
+		f.startErr = nil
+		bob := submitAccount(b, request, handleB.String())
+		requireAtConsent(t, b, bob.header.Get("X-Inertia-Location"), request)
+	})
+
+	t.Run("member page", func(t *testing.T) {
+		f, b := setup(t)
+		page := b.get(f.authorizeURL(f.newFlow("client-state"), testGroup))
+		f.startErr = errors.New("provider is down")
+		res := b.inertiaPost(memberPath, url.Values{
+			"request": {requestOf(t, page.url)}, "handle": {didA.String()},
+		})
+		requireAsksAgain(t, b, res, memberPath, "handle")
+	})
+
+	t.Run("create-group page", func(t *testing.T) {
+		f, b := setup(t)
+		page := b.get(unpushedURL(t, f.newFlow("client-state"), url.Values{
+			"login_hint": {""}, "prompt": {"create"},
+		}))
+		require.Equal(t, createGroupPath, page.url.Path, page.body)
+		f.startErr = errors.New("provider is down")
+		res := b.inertiaPost(createGroupPath, url.Values{
+			"request": {requestOf(t, page.url)}, "creator": {handleA.String()},
+			"handle": {"gardeners"}, "displayName": {"Gardeners"},
+		})
+		requireAsksAgain(t, b, res, createGroupPath, "creator")
 	})
 }

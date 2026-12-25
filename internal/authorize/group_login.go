@@ -43,12 +43,6 @@ type Groups interface {
 	) error
 }
 
-// isGroupAccount reports whether did is a group, so signs in through one of
-// its members rather than directly.
-func (s *Service) isGroupAccount(ctx context.Context, did syntax.DID) (bool, error) {
-	return s.groups.IsGroup(ctx, did)
-}
-
 // RecordAppAccess returns what [oauthserver.Hooks] does once a code is exchanged:
 // for a session for a group, it notes that the client may act as it. It isn't a
 // method, since the server is there before the Service.

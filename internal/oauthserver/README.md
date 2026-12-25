@@ -22,7 +22,9 @@ Habitat uses a user's atproto PDS as an identity provider to provide a brokered 
 3. User authenticates with PDS
 4. Habitat completes the PDS OAuth Flow, and the user approves the App's request
 
-For it, this package reads the App's request (`OpenRequest`), keeps it while the user signs in, and ends it (`Approve` or `Refuse`). What it needs to know from the rest of pear, it asks through `Hooks`.
+For it, this package reads the App's request (`OpenRequest`) and ends it (`Approve` or `Refuse`). `internal/authorize` keeps the request in between, as the parameters `Request.Form` returns, and `ReplayRequest` validates them again whenever it is needed. What this package needs to know from the rest of pear, it asks through `Hooks`.
+
+It keeps only the requests Apps push to `/oauth/par`, for 10 minutes, as the parameters that were validated without the App's credentials. A pushed request can be opened once.
 
 A request comes through one of two doors, the atproto endpoints or the MCP ones. The door decides which issuer answers it and what its tokens are for. A client registered with pear always counts as an MCP client.
 

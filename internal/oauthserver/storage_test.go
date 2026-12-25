@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/db/testutil"
+	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
@@ -75,8 +77,8 @@ func TestGetClientRedirectUriPortNotMatched(t *testing.T) {
 	require.Equal(t, "http://127.0.0.1:5173/callback", matched.String())
 }
 
-// A pushed authorization request survives the keyval round trip with its
-// subject update, and is gone once deleted.
+// A pushed authorization request survives the keyval round trip as its form,
+// without the client's credentials, and is gone once deleted.
 func TestStorePARSessionRoundTrip(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
@@ -85,44 +87,43 @@ func TestStorePARSessionRoundTrip(t *testing.T) {
 	ctx := t.Context()
 
 	clientID := "http://localhost/?redirect_uri=" + url.QueryEscape("http://127.0.0.1/callback")
-	client, err := store.GetClient(ctx, clientID)
-	require.NoError(t, err)
-	redirect, err := url.Parse("http://127.0.0.1:5173/callback")
-	require.NoError(t, err)
-	req := &fosite.AuthorizeRequest{
-		ResponseTypes: fosite.Arguments{"code"},
-		RedirectURI:   redirect,
-		Request: fosite.Request{
-			Client:         client,
-			RequestedScope: fosite.Arguments{"a", "b"},
-			Session:        &session{Subject: "did:plc:one"},
-			Form: url.Values{
-				"code_challenge":        {"challenge"},
-				"code_challenge_method": {"S256"},
-				"redirect_uri":          {"https://not-validated.example/callback"},
-				"state":                 {"st"},
-			},
-		},
+	want := url.Values{
+		"client_id": {clientID}, "code_challenge": {"challenge"}, "login_hint": {"alice"},
+		"redirect_uri": {"http://127.0.0.1:5173/callback"}, "state": {"st"},
 	}
+	req := fosite.NewAuthorizeRequest()
+	req.Form = maps.Clone(want)
+	req.Form.Set("client_assertion", "secret")
+	req.Form.Set("client_assertion_type", "jwt")
+	req.Form.Set("client_secret", "secret")
 
 	require.NoError(t, store.CreatePARSession(ctx, "urn:req:1", req))
-	require.NoError(t, store.UpdatePARSessionSubject(ctx, "urn:req:1", "did:plc:two"))
 
 	got, err := store.GetPARSession(ctx, "urn:req:1")
 	require.NoError(t, err)
-	require.Equal(t, "did:plc:two", got.GetSession().GetSubject())
-	require.Equal(t, "st", got.GetState())
-	require.Equal(t, "challenge", got.GetRequestForm().Get("code_challenge"))
-	require.Equal(t, "S256", got.GetRequestForm().Get("code_challenge_method"))
-	// The validated redirect URI is kept, not the form's.
-	require.Equal(t, redirect, got.GetRedirectURI())
+	require.Equal(t, clientID, got.GetClient().GetID())
+	require.Equal(t, want, got.GetRequestForm())
 
 	require.NoError(t, store.DeletePARSession(ctx, "urn:req:1"))
 	_, err = store.GetPARSession(ctx, "urn:req:1")
 	require.ErrorIs(t, err, fosite.ErrNotFound)
-	// Updating or deleting a session that is gone is not an error.
-	require.NoError(t, store.UpdatePARSessionSubject(ctx, "urn:req:1", "did:plc:two"))
+	// Deleting a request that is gone is not an error.
 	require.NoError(t, store.DeletePARSession(ctx, "urn:req:1"))
+}
+
+// Requests pushed before their forms were stored can't be opened any more.
+func TestStorePARSessionWithoutFormIsExpired(t *testing.T) {
+	store, err := newStore(
+		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+	)
+	require.NoError(t, err)
+	require.NoError(t, store.kv.Put(t.Context(), requestEntryKey("urn:req:1"), map[string]string{
+		"client_id": "http://localhost", "subject": "did:plc:one", "scopes": "atproto",
+	}, time.Minute))
+
+	_, err = store.GetPARSession(t.Context(), "urn:req:1")
+
+	require.ErrorIs(t, err, keyval.ErrNotFound)
 }
 
 // A refresh token session survives the keyval round trip with the expiry the
@@ -202,11 +203,11 @@ func TestDropRetiredScopes(t *testing.T) {
 }
 
 func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
-	record := requestRecord{
+	record := codeRecord{
 		ClientID: "https://client", Subject: "did:plc:group",
 		Authorizer: "did:plc:member", Scopes: "atproto rpc:a",
 	}
-	rebuilt := record.toAuthorizeRequest(nil, true)
+	rebuilt := record.toRequest(nil)
 	require.Equal(t, "did:plc:member", authorizerOf(rebuilt.GetSession()))
 
 	claims := (&session{Authorizer: "did:plc:member"}).GetJWTClaims().ToMapClaims()

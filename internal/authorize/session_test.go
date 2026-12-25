@@ -90,6 +90,8 @@ func (p anyoneProvider) Exchange(
 // resolves to the one it belongs to.
 type namedDirectory struct {
 	identity.Directory
+	// down, when set to true, is a directory that resolves nothing.
+	down *bool
 }
 
 const (
@@ -120,6 +122,9 @@ func (d namedDirectory) LookupDID(
 func (d namedDirectory) Lookup(
 	ctx context.Context, atid syntax.AtIdentifier,
 ) (*identity.Identity, error) {
+	if *d.down {
+		return nil, errors.New("directory is down")
+	}
 	if did := atid.DID(); did != "" {
 		return d.LookupDID(ctx, did)
 	}
@@ -143,6 +148,8 @@ type sessionFixture struct {
 	providerErr error
 	// startErr, when set, is how the provider fails to start every sign-in.
 	startErr error
+	// directoryDown, when set, is a directory that resolves nothing.
+	directoryDown bool
 
 	// What the probe route last saw.
 	signedIn   []syntax.DID
@@ -163,7 +170,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 		logins: &login.Router{Pds: anyoneProvider{
 			pds, &f.providerSignsIn, &f.providerErr, &f.startErr,
 		}},
-		directory: namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url")},
+		directory: namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url"), &f.directoryDown},
 		groups:    fakeGroups{member: didA},
 	})
 	o.now = func() time.Time { return f.now }
@@ -606,17 +613,42 @@ func TestSessionSignInWrongAccount(t *testing.T) {
 	require.Empty(t, f.probe(t, b))
 }
 
-// msgNotSignedIn is what consent answers when nothing proves who is approving.
-const msgNotSignedIn = "complete sign-in before approving access"
-
-// requireConsentRefused requires that b can neither see nor approve the
-// request waiting at consent.
-func (f *sessionFixture) requireConsentRefused(t *testing.T, b *testBrowser, consent landing) {
+// requireConsentSignsIn requires that b can neither see nor approve the request
+// waiting at consent, and that both send it to the login provider instead. It
+// returns the provider's URL.
+func (f *sessionFixture) requireConsentSignsIn(
+	t *testing.T, b *testBrowser, consent landing,
+) string {
 	t.Helper()
-	requireError(b, consent.url.RequestURI(), http.StatusUnauthorized, msgNotSignedIn)
-	done := b.post(consentPath, url.Values{"request": {requestOf(t, consent.url)}})
-	require.Equal(t, http.StatusUnauthorized, done.status, done.body)
+	f.redirectsToProvider(t, b, consent.url.RequestURI())
+	res := b.do(b.newRequest(
+		http.MethodPost, consentPath, url.Values{"request": {requestOf(t, consent.url)}},
+	), false)
+	provider := redirectOf(t, res)
+	require.Equal(t, "/authorize", provider.Path)
 	require.Empty(t, f.app.callbacks)
+	return provider.String()
+}
+
+// Signing out takes back what the request had, and signing in again carries on.
+func TestSignedOutRequestSignsInAgain(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	flow := f.newFlow("client-state")
+	consent := b.get(f.authorizeURL(flow, didA))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	f.signInAs(t, b, didB)
+	signOut(b, "/", didA)
+
+	provider := f.requireConsentSignsIn(t, b, consent)
+
+	request := requestOf(t, consent.url)
+	requireAtConsent(t, b, provider, request)
+	code := approveRequest(t, b, request).Query().Get("code")
+	token, ok, err := f.o.ValidateRaw(t.Context(), f.exchange(t, flow, code).AccessToken)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, didA, token.Subject)
 }
 
 func TestConsentRefusedAfterSignOut(t *testing.T) {
@@ -629,7 +661,7 @@ func TestConsentRefusedAfterSignOut(t *testing.T) {
 	b.post(signin.SignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
-	f.requireConsentRefused(t, b, consent)
+	f.requireConsentSignsIn(t, b, consent)
 }
 
 // Signing one person out changes the session ID, but not what the others were in
@@ -663,7 +695,7 @@ func TestConsentRefusedAfterSignInExpires(t *testing.T) {
 	f.now = start.Add(12*time.Hour + time.Second)
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
-	f.requireConsentRefused(t, b, consent)
+	f.requireConsentSignsIn(t, b, consent)
 }
 
 func inertiaGet(b *testBrowser, u string) landing {

@@ -7,22 +7,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
@@ -40,42 +38,62 @@ type fakeCreator struct {
 	exists bool
 	// cannotStart, if set, is how sending the creator to sign in fails.
 	cannotStart error
-	// meanwhile, if set, runs while a group is being created.
-	meanwhile func()
+	// meanwhile, if set, runs while a group is being created, and whileChecking
+	// while a handle is looked up.
+	meanwhile, whileChecking func()
 	// signsInAs, if set, is the account the creator signs in with instead of
 	// the one they named.
-	signsInAs  syntax.DID
+	signsInAs syntax.DID
+	// createErr, if set, is how creating a group fails.
+	createErr  error
 	taken      string
 	takenLater string
+	mu         sync.Mutex // guards created
 	created    []atgrp.CreateGroupInput
 }
 
+func (f *fakeCreator) hasCreated() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.created) > 0
+}
+
 func (f *fakeCreator) GroupHandleAvailable(_ context.Context, handle string) (bool, error) {
+	if run := f.whileChecking; run != nil {
+		f.whileChecking = nil
+		run()
+	}
 	return handle != f.taken, nil
 }
 
 func (f *fakeCreator) CreateGroup(
 	ctx context.Context, in atgrp.CreateGroupInput,
 ) (syntax.DID, error) {
-	if f.meanwhile != nil {
-		f.meanwhile()
+	if run := f.meanwhile; run != nil {
+		f.meanwhile = nil
+		run()
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if f.createErr != nil {
+		return "", f.createErr
+	}
 	if in.Handle == f.taken || in.Handle == f.takenLater {
 		return "", hive.ErrNotCreated
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.created = append(f.created, in)
 	return testGroup, nil
 }
 
 func (f *fakeCreator) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
-	return did == testGroup && (f.exists || len(f.created) > 0), nil
+	return did == testGroup && (f.exists || f.hasCreated()), nil
 }
 
 func (f *fakeCreator) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
-	return actor == testCreator && len(f.created) > 0, nil
+	return actor == testCreator && f.hasCreated(), nil
 }
 
 func (*fakeCreator) AllowsCredential(
@@ -406,34 +424,233 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 }
 
 func TestAsksToCreate(t *testing.T) {
+	s := &Service{groupCreator: &fakeCreator{}}
 	prompts := map[string]bool{"create": true, "login create": true, "login": false}
 	for prompt, want := range prompts {
-		r := fosite.NewAuthorizeRequest()
-		r.Form = url.Values{"prompt": {prompt}}
-		require.Equal(t, want, asksToCreate(r), prompt)
+		i := interaction{Door: oauthserver.ATProto, Form: url.Values{"prompt": {prompt}}}
+		require.Equal(t, want, s.asksToCreate(i), prompt)
+		i.Door = oauthserver.MCP
+		require.False(t, s.asksToCreate(i), "the MCP door knows no prompt")
 	}
 }
 
-func TestSignInHintForGroupSignIn(t *testing.T) {
-	dir := pdsoauth.NewDummyDirectory("http://pds.url")
-	signins, err := signin.New(
-		nil, dir, nil, nil, keyval_testutil.New(t), noop.Meter{}, time.Now,
-	)
-	require.NoError(t, err)
-	s := &Service{directory: dir, signin: signins}
-	requester := fosite.NewAuthorizeRequest()
-	hintFor := func(loginHint string) signInHint {
-		r := httptest.NewRequest(
-			http.MethodGet, "/oauth/authorize?login_hint="+url.QueryEscape(loginHint), http.NoBody,
-		)
-		return s.signInHintFor(r, requester, testGroup)
+func TestNamedBy(t *testing.T) {
+	s := &Service{
+		directory: namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url"), new(bool)},
+		groups:    fakeGroups{},
+	}
+	for hint, want := range map[string]named{
+		"":                   {},
+		"not a handle":       {},
+		"alice@example.com":  {}, // an email could mint an account
+		unknownHandle:        {},
+		handleA.String():     {Display: handleA.String(), DID: didA, Fixed: true},
+		didA.String():        {Display: handleA.String(), DID: didA, Fixed: true},
+		handleGroup.String(): {Display: handleGroup.String(), DID: testGroup},
+	} {
+		require.Equal(t, want, s.namedBy(t.Context(), hint), hint)
 	}
 
-	// The app connecting a group names the member signing in for it.
-	require.Equal(t, signInHint{
-		Display: "example.handle.com", DID: testCreator,
-	}, hintFor(testCreator.String()))
-	// A hint naming the group itself says nothing about the member.
-	require.Equal(t, signInHint{}, hintFor(testGroup.String()))
-	require.Equal(t, signInHint{}, hintFor(""))
+	// Unresolved now, but a DID still names one account.
+	*s.directory.(namedDirectory).down = true
+	require.Equal(t, named{Display: didA.String(), DID: didA, Fixed: true},
+		s.namedBy(t.Context(), didA.String()))
+}
+
+// A hint naming the group itself says nothing about who signs in for it.
+func TestSignerIsNotTheGroup(t *testing.T) {
+	alice := named{Display: handleA.String(), DID: didA, Fixed: true}
+	group := named{Display: handleGroup.String(), DID: testGroup}
+	require.Equal(t, alice, interaction{Account: testGroup, Named: alice}.signer())
+	require.Empty(t, interaction{Account: testGroup, Named: group}.signer())
+	require.Equal(t, group, interaction{Named: group}.signer(), "shown on the create-group page")
+}
+
+func TestGroupIsCreatedOnce(t *testing.T) {
+	// start returns a browser whose creator just signed in, and the page that
+	// creates the group.
+	start := func(t *testing.T, creator *fakeCreator) (
+		b *testBrowser, hook *storeHook, request, resume string,
+	) {
+		t.Helper()
+		kv, hook := newHookedStore(t)
+		b, request, provider := startGroupCreateOn(t, creator, pearSetup{kv: kv})
+		callback := redirectOf(t, b.step(provider)).String()
+		return b, hook, request, redirectOf(t, b.step(callback)).String()
+	}
+	// loadAgain makes a second load of resume run while the first creates the
+	// group, and wait for it.
+	loadAgain := func(
+		t *testing.T, b *testBrowser, hook *storeHook, creator *fakeCreator, req *http.Request,
+		then func(second <-chan landing),
+	) <-chan landing {
+		t.Helper()
+		second := make(chan landing, 1)
+		creator.meanwhile = func() {
+			waiting := make(chan struct{})
+			hook.once("Get", groupNamespace, func() { close(waiting) })
+			go func() { second <- b.do(req, false) }()
+			receive(t, waiting)
+			then(second)
+		}
+		return second
+	}
+
+	for name, tabCloses := range map[string]bool{
+		"two loads at once": false, "the first of two loads gives up": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			creator := &fakeCreator{}
+			b, hook, request, resume := start(t, creator)
+			ctx, closeTab := context.WithCancel(t.Context())
+			defer closeTab()
+			second := loadAgain(
+				t, b, hook, creator, b.newRequest(http.MethodGet, resume, nil),
+				func(<-chan landing) {
+					if tabCloses {
+						closeTab()
+					}
+				},
+			)
+
+			first := b.do(b.newRequest(http.MethodGet, resume, nil).WithContext(ctx), false)
+
+			consent := pagePath(consentPath, request)
+			require.Equal(t, consent, redirectOf(t, receive(t, second)).String())
+			if !tabCloses {
+				require.Equal(t, consent, redirectOf(t, first).String())
+			}
+			requireAtConsent(t, b, resume, request)
+			require.Len(t, creator.created, 1)
+		})
+	}
+
+	t.Run("a load that waits stops with its tab", func(t *testing.T) {
+		creator := &fakeCreator{}
+		b, hook, request, resume := start(t, creator)
+		ctx, closeTab := context.WithCancel(t.Context())
+		loadAgain(
+			t, b, hook, creator, b.newRequest(http.MethodGet, resume, nil).WithContext(ctx),
+			func(second <-chan landing) {
+				closeTab()
+				receive(t, second)
+			},
+		)
+		requireAtConsent(t, b, resume, request)
+		require.Len(t, creator.created, 1)
+	})
+
+	t.Run("the form sent again goes on with the first group", func(t *testing.T) {
+		creator := &fakeCreator{}
+		b, _, request, resume := start(t, creator)
+		requireAtConsent(t, b, resume, request)
+
+		again := submitGroup(b, request, "growers")
+
+		requireAtConsent(t, b, redirectOf(t, again).String(), request)
+		require.Len(t, creator.created, 1)
+		// Nor does the page ask for another.
+		requireAtConsent(t, b, pagePath(createGroupPath, request), request)
+	})
+
+	// The form's own write then puts the request back to before the group.
+	t.Run("the form sent while the group is created", func(t *testing.T) {
+		creator := &fakeCreator{}
+		b, _, request, resume := start(t, creator)
+		creator.whileChecking = func() { requireAtConsent(t, b, resume, request) }
+
+		again := submitGroup(b, request, "growers")
+
+		requireAtConsent(t, b, redirectOf(t, again).String(), request)
+		require.Len(t, creator.created, 1)
+		require.Equal(t, "gardeners", creator.created[0].Handle)
+	})
+}
+
+// A group that was created isn't lost because the request couldn't be saved.
+func TestGroupOutlastsAFailedSave(t *testing.T) {
+	creator := &fakeCreator{}
+	f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
+	b := newTestBrowser(t, f.srv)
+	form := b.get(unpushedURL(t, f.newFlow("client-state"), url.Values{
+		"login_hint": {""}, "prompt": {"create"},
+	}))
+	request := requestOf(t, form.url)
+	provider := submitGroup(b, request, "gardeners").header.Get("X-Inertia-Location")
+	interactions := f.o.authorize.interactions
+	working := interactions.kv
+	creator.meanwhile = func() { interactions.kv = readOnlyStore{working} }
+	failed := b.get(provider)
+	require.Equal(t, http.StatusInternalServerError, failed.status, failed.body)
+
+	interactions.kv = working
+
+	requireAtConsent(t, b, pagePath(resumePath, request), request)
+	require.Len(t, creator.created, 1)
+}
+
+func TestTakenHandleKeepsTheSignIn(t *testing.T) {
+	creator := &fakeCreator{takenLater: "gardeners"}
+	b, request, provider := startGroupCreate(t, creator)
+	form := b.get(provider)
+	require.Equal(t, pagePath(createGroupPath, request), form.url.RequestURI(), form.body)
+	form.res.AssertProp("errors", map[string]string{"handle": errHandleTaken})
+
+	again := submitGroup(b, request, "growers")
+
+	requireAtConsent(t, b, redirectOf(t, again).String(), request)
+	require.Len(t, creator.created, 1)
+	require.Equal(t, "growers", creator.created[0].Handle)
+}
+
+// A failure that isn't about the form can be tried again.
+func TestGroupCreationCanBeRetried(t *testing.T) {
+	creator := &fakeCreator{createErr: errors.New("database is down")}
+	b, request, provider := startGroupCreate(t, creator)
+	failed := b.get(provider)
+	require.Equal(t, http.StatusInternalServerError, failed.status, failed.body)
+
+	creator.createErr = nil
+
+	requireAtConsent(t, b, pagePath(resumePath, request), request)
+	require.Len(t, creator.created, 1)
+}
+
+func TestGroupNamedAsCreatorCanBeCorrected(t *testing.T) {
+	creator := &fakeCreator{exists: true}
+	f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
+	b := newTestBrowser(t, f.srv)
+	page := b.get(unpushedURL(t, f.newFlow("client-state"), url.Values{
+		"login_hint": {testGroup.String()}, "prompt": {"create"},
+	}))
+	require.Equal(t, createGroupPath, page.url.Path, page.body)
+	b.visit(page.url.String()).
+		AssertProp("creator", "example.handle.com").
+		AssertProp("creatorFixed", false)
+
+	request := requestOf(t, page.url)
+	res := submitGroup(b, request, "gardeners")
+
+	requireAtConsent(t, b, res.header.Get("X-Inertia-Location"), request)
+	require.Equal(t, testCreator, creator.created[0].Creator)
+}
+
+func TestCreateRequestHasNoAccountPage(t *testing.T) {
+	creator := &fakeCreator{}
+	f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
+	create := url.Values{"login_hint": {""}, "prompt": {"create"}}
+
+	b := newTestBrowser(t, f.srv)
+	page := b.get(unpushedURL(t, f.newFlow("client-state"), create))
+	require.Equal(t, createGroupPath, page.url.Path, page.body)
+	request := requestOf(t, page.url)
+	requireExpired(t, inertiaGet(b, pagePath(accountPath, request)))
+	requireExpired(t, submitAccount(b, request, testPerson))
+	require.Equal(t, createGroupPath, redirectOf(t, b.step(pagePath(resumePath, request))).Path)
+
+	t.Run("prompt means nothing at the MCP door", func(t *testing.T) {
+		request := openAccountPage(t, b, f.atMCPDoor(f.registerApp(t)), create)
+		requireExpired(t, inertiaGet(b, pagePath(createGroupPath, request)))
+		requireExpired(t, submitGroup(b, request, "gardeners"))
+	})
 }

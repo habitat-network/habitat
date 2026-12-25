@@ -7,9 +7,12 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ory/fosite"
+
+	"github.com/habitat-network/habitat/internal/keyval"
 )
 
 // Door is which set of authorization endpoints a request came through.
@@ -60,27 +63,111 @@ func (r *Request) Client() ClientInfo {
 // isn't one to redirect to.
 var ErrInvalidClient = errors.New("client metadata document breaks the rules")
 
+// ErrClientMismatch means a pushed request was opened with the client_id of
+// another client.
+var ErrClientMismatch = errors.New("request was pushed by another client")
+
+// replayable is form without what is only good for sending it once: the
+// request_uri it was opened with, and the client's credentials.
+func replayable(form url.Values) url.Values {
+	form = maps.Clone(form)
+	for _, param := range []string{
+		"request_uri", "client_assertion", "client_assertion_type", "client_secret",
+	} {
+		form.Del(param)
+	}
+	return form
+}
+
+// Form is the validated request's parameters, enough to replay it. It has no
+// request_uri and no client credentials.
+func (r *Request) Form() url.Values { return replayable(r.GetRequestForm()) }
+
 // OpenRequest validates the authorization request params describe. On an error
 // it may still return the request, for Refuse. With ErrInvalidClient it always
 // does, to say which client it was.
+//
+// With a request_uri it opens the request pushed as that, and of the other
+// parameters reads only client_id. That works once: fosite.ErrInvalidRequestURI
+// means the request expired or was opened before.
 func (o *OAuthServer) OpenRequest(
 	ctx context.Context, door Door, params url.Values,
 ) (*Request, error) {
-	switch door {
-	case MCP:
+	params = maps.Clone(params)
+	switch {
+	case params.Get("request_uri") == "":
+		if door == ATProto {
+			o.normalizeLoopbackRedirect(ctx, params)
+		}
+	case door == MCP:
 		// There are no pushed requests here, and fosite would mix one with the
 		// parameters of this one.
-		if params.Get("request_uri") != "" {
-			return nil, fosite.ErrInvalidRequest.WithHint(
-				"The 'request_uri' parameter is not supported.",
-			)
+		return nil, fosite.ErrInvalidRequest.WithHint(
+			"The 'request_uri' parameter is not supported.",
+		)
+	default:
+		var err error
+		if params, err = o.takePushed(
+			ctx, params.Get("request_uri"), params.Get("client_id"),
+		); err != nil {
+			return nil, err
 		}
-	case ATProto:
-		params = maps.Clone(params)
-		o.normalizeLoopbackRedirect(ctx, params)
 	}
+	req, err := o.ReplayRequest(ctx, door, params)
+	if err != nil {
+		return req, err
+	}
+	// Only the MCP door lets a client choose its audience, with resource. What
+	// it names is kept as fosite's own audience parameter, which replaying reads
+	// back. One the client sent is dropped, since it isn't checked as resource
+	// is.
+	form := req.GetRequestForm()
+	form.Del("audience")
+	var audience fosite.Arguments
+	if door == MCP {
+		if audience, err = o.checkMCPRequest(ctx, form); err != nil {
+			return req, err
+		}
+		for _, resource := range audience {
+			form.Set("audience", resource)
+		}
+	}
+	req.SetRequestedAudience(audience)
+	return req, nil
+}
+
+// takePushed returns the parameters of the request pushed as requestURI, which
+// is gone after that, also when clientID isn't the client that pushed it.
+func (o *OAuthServer) takePushed(
+	ctx context.Context, requestURI, clientID string,
+) (url.Values, error) {
+	if !strings.HasPrefix(requestURI, o.config.GetPushedAuthorizeRequestURIPrefix(ctx)) {
+		// fosite would ignore it, and read the other parameters instead.
+		return nil, fosite.ErrInvalidRequestURI
+	}
+	pushed, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: url.Values{
+		"request_uri": {requestURI}, "client_id": {clientID},
+	}})
+	if errors.Is(err, fosite.ErrInvalidRequest) {
+		return nil, fmt.Errorf("%w: %w", ErrClientMismatch, err)
+	}
+	if err != nil {
+		if errors.Is(err, fosite.ErrInvalidRequestURI) && !errors.Is(err, keyval.ErrNotFound) {
+			// Logged, since to the browser this looks like a request that expired.
+			logError(ctx, err)
+		}
+		return nil, err
+	}
+	return replayable(pushed.GetRequestForm()), nil
+}
+
+// ReplayRequest validates a request again from its Form. On an error it may
+// still return the request, as OpenRequest does.
+func (o *OAuthServer) ReplayRequest(
+	ctx context.Context, door Door, form url.Values,
+) (*Request, error) {
 	// fosite only reads the form.
-	ar, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: params})
+	ar, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: maps.Clone(form)})
 	req := &Request{AuthorizeRequester: ar, Door: doorOf(ar.GetClient(), door)}
 	if err != nil {
 		return req, err
@@ -91,20 +178,7 @@ func (o *OAuthServer) OpenRequest(
 	if err := checkClientMetadata(req.GetClient()); err != nil {
 		return req, fmt.Errorf("%w: %w", ErrInvalidClient, err)
 	}
-	if err := o.checkScopes(req.GetRequestedScopes()); err != nil {
-		return req, err
-	}
-	var audience fosite.Arguments
-	if door == MCP {
-		if audience, err = o.checkMCPRequest(ctx, req.GetRequestForm()); err != nil {
-			return req, err
-		}
-	}
-	// Set even when empty, to replace what fosite read from its own audience
-	// parameter, which isn't checked as resource is (see HandlePAR).
-	req.SetRequestedAudience(audience)
-	req.SetSession(newSession())
-	return req, nil
+	return req, o.checkScopes(req.GetRequestedScopes())
 }
 
 // checkMCPRequest checks what only the MCP endpoint asks of a request, and
@@ -213,35 +287,12 @@ func (o *OAuthServer) issuerAt(door Door) string {
 type Hooks struct {
 	// CheckScopes says why no app may be granted requested, or nil.
 	CheckScopes func(requested []string) error
-	// ResolveHint returns the account a pushed request's login hint names, "" for
-	// none.
+	// ResolveHint returns the account a login hint names, "" for none. A request
+	// can't be pushed with a hint it fails on.
 	ResolveHint func(ctx context.Context, hint string) (syntax.DID, error)
 	// CodeExchanged runs once a client's code is exchanged, before it gets its
 	// tokens. An error keeps them from it.
 	CodeExchanged func(
 		ctx context.Context, subject syntax.DID, clientID string, scopes []string,
 	) error
-}
-
-// The functions below are temporary. They keep a request between the pages a
-// person goes through, and go once the pages' own record does.
-
-// SaveRequest keeps req under key.
-func (o *OAuthServer) SaveRequest(ctx context.Context, key string, req *Request) error {
-	return o.storage.saveRequest(ctx, key, req, req.Door)
-}
-
-// LoadRequest returns the request kept under key, or the one pushed as key.
-func (o *OAuthServer) LoadRequest(ctx context.Context, key string) (*Request, error) {
-	return o.storage.loadRequest(ctx, key)
-}
-
-// SetRequestSubject changes who the request under key is for.
-func (o *OAuthServer) SetRequestSubject(ctx context.Context, key string, did syntax.DID) error {
-	return o.storage.UpdatePARSessionSubject(ctx, key, did)
-}
-
-// DropRequest forgets the request under key.
-func (o *OAuthServer) DropRequest(ctx context.Context, key string) error {
-	return o.storage.DeletePARSession(ctx, key)
 }

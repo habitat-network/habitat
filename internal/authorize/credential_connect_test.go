@@ -274,7 +274,7 @@ func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
+	c.dropRequest(t)
 
 	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 	require.Equal(t, http.StatusSeeOther, res.status, res.body)
@@ -286,13 +286,19 @@ func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
 		st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 		c := newConnectConsent(t, true, st, redirectOption)
 		c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-		require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
+		c.dropRequest(t)
 		*c.groups = fakeGroups{member: "did:plc:someone-else", manage: true}
 
 		res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 		require.Equal(t, http.StatusForbidden, res.status, res.body)
 		require.Empty(t, st.Completes)
 	})
+}
+
+// dropRequest makes c's request expire.
+func (c credentialConsent) dropRequest(t *testing.T) {
+	t.Helper()
+	require.NoError(t, c.f.o.authorize.interactions.kv.Delete(t.Context(), c.request))
 }
 
 // requireRequestExpired requires the consent page to say its request expired.
@@ -414,21 +420,23 @@ func TestCredentialConnectUnreadableForm(t *testing.T) {
 }
 
 // expireSignIns moves c's clock past every sign-in's limit, leaving the
-// request and its flows.
+// request.
 func (c credentialConsent) expireSignIns() {
 	c.f.o.now = func() time.Time { return time.Now().Add(signedInLifetime + time.Second) }
 }
 
 // A group's consent is proven by the member who signed in for it, so it ends
-// with their sign-in.
+// with their sign-in, and they sign in again.
 func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
 	t.Run("approve", func(t *testing.T) {
 		c := newConnectConsent(t, true, &testutil.ConnectState{}, apiKeyOption)
 		c.expireSignIns()
 
-		done := c.b.post(consentPath, url.Values{"request": {c.request}})
+		done := c.b.do(c.b.newRequest(
+			http.MethodPost, consentPath, url.Values{"request": {c.request}},
+		), false)
 
-		require.Equal(t, http.StatusUnauthorized, done.status, done.body)
+		require.Equal(t, "/authorize", redirectOf(t, done).Path)
 		require.Empty(t, c.f.app.callbacks)
 	})
 
@@ -442,7 +450,7 @@ func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
 			"values": map[string]string{"apiKey": "sk-secret"},
 		})
 
-		require.Equal(t, http.StatusUnauthorized, res.status, res.body)
+		require.Contains(t, res.header.Get("X-Inertia-Location"), "/authorize?state=")
 		require.Empty(t, st.Forms)
 	})
 
@@ -455,7 +463,7 @@ func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
 			c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 			c.expireSignIns()
 			if requestGone {
-				require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
+				c.dropRequest(t)
 			}
 
 			res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
@@ -501,9 +509,11 @@ func TestCredentialCallbackAfterSubjectChanged(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	require.NoError(t, c.f.o.SetRequestSubject(
-		t.Context(), c.request, "did:plc:someone-else",
-	))
+	kv := c.f.o.authorize.interactions.kv
+	var i interaction
+	require.NoError(t, kv.Get(t.Context(), c.request, &i))
+	i.setAccount("did:plc:someone-else")
+	require.NoError(t, kv.Put(t.Context(), c.request, i, interactionTTL))
 
 	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 
@@ -536,7 +546,7 @@ func TestCredentialCallbackAfterRequestExpiredFails(t *testing.T) {
 	}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
+	c.dropRequest(t)
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))

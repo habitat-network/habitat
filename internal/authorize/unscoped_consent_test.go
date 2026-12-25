@@ -80,14 +80,6 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 			_, provider := f.signInAtMCPDoor(t, b, flow)
 			return b.get(provider)
 		},
-		// The person never sees the MCP door's page, which the attacker went
-		// through for them.
-		"request stored by another browser": func(
-			t *testing.T, f browserFixture, b *testBrowser, flow pkceFlow,
-		) landing {
-			request, _ := f.signInAtMCPDoor(t, newTestBrowser(t, f.srv), flow)
-			return b.get("/oauth/authorize?" + url.Values{"request_uri": {request}}.Encode())
-		},
 		"group": func(t *testing.T, f browserFixture, b *testBrowser, flow pkceFlow) landing {
 			page := b.get(unpushedURL(t, flow, url.Values{"login_hint": {testGroup.String()}}))
 			require.Equal(t, memberPath, page.url.Path, page.body)
@@ -145,6 +137,22 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Nor can an attacker go through the account page for the person, and send them
+// the request.
+func TestRequestStoredByAnotherBrowserIsRefused(t *testing.T) {
+	f := newBrowserFixture(t)
+	flow := f.registerApp(t)
+	request, _ := f.signInAtMCPDoor(t, newTestBrowser(t, f.srv), flow)
+	b := newTestBrowser(t, f.srv)
+
+	requireError(b, "/oauth/authorize?"+url.Values{
+		"request_uri": {request}, "client_id": {flow.config.ClientID},
+	}.Encode(), http.StatusBadRequest, msgRequestExpired)
+
+	requireError(b, pagePath(resumePath, request), http.StatusBadRequest, msgRequestExpired)
+	require.Empty(t, f.app.callbacks)
 }
 
 // Both doors' metadata says every answer names its issuer (RFC 9207).

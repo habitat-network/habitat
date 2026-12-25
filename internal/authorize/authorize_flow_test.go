@@ -1,12 +1,14 @@
 package authorize
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/sdk/metric"
 	"golang.org/x/oauth2"
 )
 
@@ -49,9 +51,11 @@ func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
 	consentA := b.get(toProviderA.String())
 	require.Equal(t, consentPath, consentA.url.Path, consentA.body)
 
-	requireError(b, pagePath(consentPath, requestB), http.StatusUnauthorized, msgNotSignedIn)
-	refused := b.post(consentPath, url.Values{"request": {requestB}})
-	require.Equal(t, http.StatusUnauthorized, refused.status, refused.body)
+	second.redirectsToProvider(t, b, pagePath(consentPath, requestB))
+	refused := b.do(
+		b.newRequest(http.MethodPost, consentPath, url.Values{"request": {requestB}}), false,
+	)
+	require.Equal(t, "/authorize", redirectOf(t, refused).Path)
 	require.Empty(t, second.app.callbacks)
 
 	done := b.post(consentPath, url.Values{"request": {requestOf(t, consentA.url)}})
@@ -89,12 +93,7 @@ func TestDoubleSubmitOfConsent(t *testing.T) {
 func TestDoubleSubmitOfCreateGroup(t *testing.T) {
 	creator := &fakeCreator{}
 	b, request, firstProvider := startGroupCreate(t, creator)
-	again := b.inertiaPost(createGroupPath, url.Values{
-		"request":     {request},
-		"creator":     {"alice.example.com"},
-		"handle":      {"gardeners"},
-		"displayName": {"Gardeners"},
-	})
+	again := submitGroup(b, request, "gardeners")
 	require.Equal(t, http.StatusConflict, again.status, again.body)
 
 	requireAtConsent(t, b, again.header.Get("X-Inertia-Location"), request)
@@ -134,4 +133,107 @@ func TestUnknownPARHintIsRefused(t *testing.T) {
 	// pear's own error name, not OAuth's invalid_request.
 	require.Equal(t, "InvalidRequest", out.Error)
 	require.Empty(t, out.RequestURI)
+}
+
+func TestConsentIssuesOneCode(t *testing.T) {
+	kv, hook := newHookedStore(t)
+	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
+	b := newTestBrowser(t, f.srv)
+	consent := b.get(f.par(t, f.newFlow("client-state")))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	form := map[string]any{"request": requestOf(t, consent.url)}
+	var second landing
+	// Both submits have passed every check by the time either finishes.
+	hook.once("Consume", interactionNamespace, func() {
+		second = b.inertiaPostJSON(consentPath, form)
+	})
+
+	first := b.inertiaPostJSON(consentPath, form)
+
+	require.Contains(t, second.header.Get("X-Inertia-Location"), "code=")
+	requireExpired(t, first)
+}
+
+// requireExpired requires res to be the page that says the request is over.
+func requireExpired(t *testing.T, res landing) {
+	t.Helper()
+	require.Equal(t, http.StatusBadRequest, res.status, res.body)
+	require.Empty(t, res.header.Get("X-Inertia-Location"))
+	res.res.AssertInertia("Error").AssertProp("error.message", msgRequestExpired)
+}
+
+// What is approved is what was checked: a page in another tab may name another
+// account after the checks.
+func TestConsentIsForTheAccountThatWasChecked(t *testing.T) {
+	kv, hook := newHookedStore(t)
+	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
+	b := newTestBrowser(t, f.srv)
+	consent := b.get(f.par(t, f.newFlow("client-state")))
+	request := requestOf(t, consent.url)
+	var other landing
+	hook.once("Consume", interactionNamespace, func() {
+		other = submitAccount(b, request, testAnother)
+	})
+
+	res := b.inertiaPostJSON(consentPath, map[string]any{"request": request})
+
+	require.Equal(t, http.StatusConflict, other.status, other.body)
+	requireExpired(t, res)
+	require.Empty(t, f.app.callbacks)
+}
+
+// Closing the tab can't leave a request that is over, but has no answer.
+func TestApprovalOutlastsItsTab(t *testing.T) {
+	kv, hook := newHookedStore(t)
+	reader := metric.NewManualReader()
+	f := newBrowserFixtureWith(t, pearSetup{
+		kv: kv, meter: metric.NewMeterProvider(metric.WithReader(reader)).Meter(testMeter),
+	})
+	b := newTestBrowser(t, f.srv)
+	consent := b.get(f.par(t, f.newFlow("client-state")))
+	ctx, closeTab := context.WithCancel(t.Context())
+	hook.once("Consume", interactionNamespace, closeTab)
+	req := b.newRequest(
+		http.MethodPost, consentPath, url.Values{"request": {requestOf(t, consent.url)}},
+	)
+
+	b.do(req.WithContext(ctx), false)
+
+	require.Error(t, ctx.Err())
+	require.EqualValues(t, 1, countsOf(t, reader)["oauth.callback.success"])
+}
+
+func TestFinishedRequestStaysFinished(t *testing.T) {
+	for name, path := range map[string]string{"approved": consentPath, "denied": denyPath} {
+		t.Run(name, func(t *testing.T) {
+			// With a creator, so that every page is served.
+			creator := &fakeCreator{}
+			f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
+			b := newTestBrowser(t, f.srv)
+			start := f.par(t, f.newFlow("client-state"))
+			consent := b.get(start)
+			require.Equal(t, consentPath, consent.url.Path, consent.body)
+			request := requestOf(t, consent.url)
+			done := b.inertiaPostJSON(path, map[string]any{"request": request})
+			require.Equal(t, http.StatusConflict, done.status, done.body)
+
+			for _, page := range []string{
+				pagePath(resumePath, request), pagePath(accountPath, request),
+				pagePath(memberPath, request), pagePath(createGroupPath, request),
+				pagePath(consentPath, request), start,
+			} {
+				requireExpired(t, inertiaGet(b, page))
+			}
+			for _, form := range []string{
+				accountPath, memberPath, createGroupPath, consentPath, denyPath, connectPath,
+			} {
+				requireExpired(t, b.inertiaPostJSON(form, map[string]any{
+					"request": request, "handle": "alice", "creator": testPerson,
+					"displayName": "Gardeners", "provider": "openai.com",
+				}))
+			}
+			require.Empty(t, f.app.callbacks)
+			require.Empty(t, creator.created)
+		})
+	}
 }
