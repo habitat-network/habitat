@@ -29,9 +29,9 @@ type Props = {
 // and gives their own handle (prefilled when the app knows it). pear then
 // checks the handle is free and sends them to sign in; only once they have
 // does it create the group with them as its admin and hand the app a session
-// for it. A taken or invalid handle, before or after
-// signing in, brings them back here with the problem shown on its field
-// (or, under "form", for the form as a whole).
+// for it. A taken or invalid handle, before or after signing in, brings them
+// back here with the problem shown on its field (or, under "form", for the
+// form as a whole).
 export default function CreateGroupPage({
   request,
   clientName,

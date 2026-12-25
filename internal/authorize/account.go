@@ -1,7 +1,6 @@
 package authorize
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -34,16 +33,12 @@ func (s *Service) accountPage(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	target := ""
-	if requester.Door == oauthserver.MCP {
-		// Consent shows the host of any other client's ID.
-		target = redirectTarget(requester)
-	}
 	return inertia.Render("authorize/account", inertia.Props{
-		"request":        requestKey,
-		"clientName":     requester.Client().Name,
-		"loginHint":      s.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
-		"redirectTarget": target,
+		"request":    requestKey,
+		"clientName": requester.Client().Name,
+		"loginHint":  s.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
+		// For every app, since anyone can choose the name above.
+		"redirectTarget": redirectTarget(requester),
 	})
 }
 
@@ -80,8 +75,9 @@ func (s *Service) account(r *web.Request) *web.Response {
 }
 
 // continueAs sends the browser on for a request whose account, did, is known: to
-// sign in, or for a group to the page that asks which member does. On an error
-// no one was sent anywhere.
+// sign in, or for a group to the page that asks which member does. It returns
+// an error only when the sign-in couldn't start (see startSignIn), so that the
+// caller can ask again; anything else that fails is the 500 it returns.
 func (s *Service) continueAs(
 	r *web.Request, requestKey string, requester *oauthserver.Request, did syntax.DID,
 ) (*web.Response, error) {
@@ -89,7 +85,9 @@ func (s *Service) continueAs(
 	isGroup, err := s.isGroupAccount(ctx, did)
 	if err != nil {
 		s.metrics.authorizeErr(ctx, err, "check_group_account")
-		return nil, fmt.Errorf("check group account: %w", err)
+		return web.Abortf(
+			http.StatusInternalServerError, "failed to check group account: %w", err,
+		), nil
 	}
 	if isGroup {
 		// Saved also when it is empty, to replace the account page's: that one is
@@ -97,7 +95,9 @@ func (s *Service) continueAs(
 		hint := s.signInHintFor(r.Request, requester, did)
 		if err := s.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
 			s.metrics.authorizeErr(ctx, err, "save_hint")
-			return nil, fmt.Errorf("save hint: %w", err)
+			return web.Abortf(
+				http.StatusInternalServerError, "failed to save hint: %w", err,
+			), nil
 		}
 		return webui.SeeOther(pagePath(memberPath, requestKey)), nil
 	}

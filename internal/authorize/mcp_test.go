@@ -404,8 +404,9 @@ func TestRedirectTarget(t *testing.T) {
 }
 
 // The page shows the name a client chose, whether it registered or has a
-// metadata document, so it also says where the answer goes.
-func TestMCPPageNamesADocumentClientsRedirect(t *testing.T) {
+// metadata document, so it also says where the answer goes. TestAccountPage has
+// the atproto endpoint's; this is one at the MCP endpoint.
+func TestAccountPageNamesADocumentClientsRedirect(t *testing.T) {
 	ts := setupMCPTest(t)
 	app := newTestClientApp(t, "atproto mcp")
 	q := mcpAuthorizeQuery(mcpTestOrigin, app.clientID())

@@ -238,7 +238,7 @@ Still on today's records. Each page posts to its own URL, and one page asks for 
 | `createGroupPath` | `/ui/authorize/create-group` | `authorize/create-group` | as today |
 | `consentPath` | `/ui/authorize/consent` | `authorize/consent` | as today |
 
-  and, POST only, `/ui/authorize/consent/deny` and `/ui/authorize/consent/credential`. Props keep their names. The account page has today's MCP page's props: `request`, `clientName`, `loginHint`, `redirectTarget`; the last is empty unless the request's door is MCP.
+  and, POST only, `/ui/authorize/consent/deny` and `/ui/authorize/consent/credential`. Props keep their names. The account page has today's MCP page's props: `request`, `clientName`, `loginHint`, `redirectTarget`, for every app: anyone can choose an app's name, so the page also says where the answer goes.
 - Removed: `/oauth/consent`, `/oauth/consent/deny`, `/oauth/consent/credential`, `/oauth/opensocial`, `/oauth/create-group`, `/mcp/oauth/authorize/submit`, the `/ui/login/*` pages, and the `disambiguation` parameter of `/oauth/authorize`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -322,10 +322,11 @@ func nextStep(i interaction, create, group, signedIn bool) step
   - `TestGroupIsCreatedOnce`: two loads of `/ui/authorize` while the creator blocks: one group, both end at consent; going back and submitting the form with another handle goes on to consent for the first group.
   - `TestTakenHandleKeepsTheSignIn`: a handle taken during sign-in returns to the form with the message; submitting another handle for the same creator creates the group without a second sign-in.
   - `TestConsentIssuesOneCode`: two submits at once give one code; the other gets the expired page.
-  - `TestFinishedRequestStaysFinished`: after approving, and after denying, every page of the request, `/ui/authorize` and `/oauth/authorize` with the same `request_uri` answer with the expired page.
+  - `TestFinishedRequestStaysFinished`: after approving, and after denying, every page and form of the request, `/ui/authorize` and `/oauth/authorize` with the same `request_uri` answer with the expired page.
   - `TestChangingTheAccountNeedsANewSignIn`: after signing in, posting another account on the account page sends them to a provider, and approving meanwhile issues nothing. The same for the member page.
   - `TestSignedOutRequestSignsInAgain`: signing out before consent makes both the consent page and its form send the browser to the provider, and no code is issued.
   - `TestGroupNamedAsCreatorCanBeCorrected`: `prompt=create` with a group's `login_hint` shows an editable creator field.
+  - `TestCreateRequestHasNoAccountPage`: the account page and form of a `prompt=create` request answer as the create-group page does for other requests. At the MCP door `prompt=create` means nothing, as today.
   - `TestProviderCannotStart`: for each of a request with a hint, the account page, the member page and the create-group page, the matching page shows `signin.StartMessage`'s text.
 - [ ] **Step 4: Open the interaction.** `/oauth/authorize` and `/mcp/oauth/authorize` call one handler with their `Door`:
   - For a `request_uri`, the interaction's ID is the `request_uri` itself: first look for an interaction with that ID, which carries on in its browser and is refused in another; else call `OpenRequest` with only `client_id` and `request_uri`, then `create`; when that says it exists, or fosite no longer has the request, look once more before giving up. Any other request gets a random ID.

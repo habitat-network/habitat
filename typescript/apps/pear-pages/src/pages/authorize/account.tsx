@@ -12,8 +12,7 @@ type Props = {
   clientName: string;
   // Who to prefill: the app's login_hint. Empty for no one.
   loginHint: string;
-  // Where the answer goes; see RedirectNote. Empty for an app that came
-  // through the atproto endpoint, whose host the consent page shows.
+  // Where the answer goes; see RedirectNote.
   redirectTarget?: string;
 };
 

@@ -260,18 +260,22 @@ type testClientApp struct {
 	invalid bool
 }
 
+// testAppName is what a testClientApp calls itself.
+const testAppName = "Test app"
+
 func (c *testClientApp) clientID() string    { return c.URL + "/client-metadata.json" }
 func (c *testClientApp) redirectURI() string { return c.URL + "/oauth-callback" }
 
 func newTestClientApp(t *testing.T, scope string) *testClientApp {
 	t.Helper()
-	app := &testClientApp{}
+	app, name := &testClientApp{}, testAppName
 	app.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
 				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				ClientName:              &name,
 				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
 				ResponseTypes:           []string{"code"},
 				GrantTypes:              []string{"authorization_code", "refresh_token"},

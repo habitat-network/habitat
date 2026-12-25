@@ -22,10 +22,10 @@ const (
 // flowStore keeps how far the browser is through each authorization request in
 // keyval, under the request's key rather than in one blob per browser. A Laravel
 // session is saved whole at the end of each request, so two flows in one browser
-// (two tabs, or opensocial's nested PDS login) would overwrite each other's
-// state there. Each record carries the signin.BrowserID it belongs to, not the
-// session ID, which changes when someone signs in, so a request key copied into
-// another browser is refused.
+// (two tabs, or a member's own PDS login, nested in a group's) would overwrite
+// each other's state there. Each record carries the signin.BrowserID it belongs
+// to, not the session ID, which changes when someone signs in, so a request key
+// copied into another browser is refused.
 type flowStore struct {
 	kv keyval.Store
 }

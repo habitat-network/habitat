@@ -13,7 +13,7 @@ An app identified by a client metadata document has it checked against the atpro
 
 ### 2. Habitat begins PDS OAuth Flow
 
-Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group. An MCP client's request always gets the page that asks for the account, starting with its `login_hint`. Each page posts to its own URL.
+Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group. An MCP client's request always gets the page that asks for the account, starting with its `login_hint`. That page also says where the answer goes, for every app, since anyone can choose an app's name. Each page posts to its own URL.
 If the request is valid, Habitat will initiate the PDS OAuth Flow (or the flow of whichever other login provider the user's org uses).
 `internal/signin` does this: its `Start` calls `Authorize` on the login router (`internal/login`), which returns a url where the User can enter their credentials.
 The response to `/oauth/authorize`, or to the form of the last page Habitat showed, redirects the User to this url.

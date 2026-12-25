@@ -1,14 +1,17 @@
 package authorize
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/signin"
 )
 
@@ -16,20 +19,21 @@ import (
 type accountDoor struct {
 	// flow is a request of a client that comes through the door.
 	flow func(t *testing.T, f *sessionFixture) pkceFlow
-	// redirectTarget is what the account page says of where the answer goes.
-	redirectTarget string
+	// clientName is what that client calls itself.
+	clientName string
 }
 
 var accountDoors = map[string]accountDoor{
 	"atproto": {
-		flow: func(_ *testing.T, f *sessionFixture) pkceFlow { return f.newFlow("client-state") },
+		flow:       func(_ *testing.T, f *sessionFixture) pkceFlow { return f.newFlow("client-state") },
+		clientName: testAppName,
 	},
 	"MCP": {
 		flow: func(t *testing.T, f *sessionFixture) pkceFlow {
 			t.Helper()
 			return f.atMCPDoor(f.registerApp(t))
 		},
-		redirectTarget: "127.0.0.1",
+		clientName: "Claude",
 	},
 }
 
@@ -43,6 +47,15 @@ func openAccountPage(
 	require.Equal(t, http.StatusOK, page.status, page.body)
 	require.Equal(t, accountPath, page.url.Path, page.body)
 	return requestOf(t, page.url)
+}
+
+// readOnlyStore is a store that can't be written to.
+type readOnlyStore struct {
+	keyval.Store
+}
+
+func (readOnlyStore) Put(context.Context, string, any, time.Duration) error {
+	return errors.New("store is down")
 }
 
 // noHint is a request that doesn't say who is signing in.
@@ -76,7 +89,9 @@ func TestAccountPage(t *testing.T) {
 					AssertInertia("authorize/account").
 					AssertProp("request", request).
 					AssertProp("loginHint", hint).
-					AssertProp("redirectTarget", door.redirectTarget)
+					AssertProp("clientName", door.clientName).
+					// Anyone can choose that name, so the page says this too.
+					AssertProp("redirectTarget", "127.0.0.1")
 			})
 
 			for name, tt := range map[string]struct {
@@ -101,6 +116,26 @@ func TestAccountPage(t *testing.T) {
 					b.visit(res.header.Get("Location")).
 						AssertInertia("authorize/account").
 						AssertProp("errors", map[string]string{"handle": tt.message})
+				})
+			}
+
+			// None of these is about the handle.
+			for name, tt := range map[string]struct {
+				handle syntax.Handle
+				fail   func(s *Service)
+			}{
+				"group lookup fails": {handleA, func(s *Service) {
+					s.groups = unreachableGroups{s.groups}
+				}},
+				"saving the hint fails": {handleGroup, func(s *Service) {
+					s.flows.kv = readOnlyStore{s.flows.kv}
+				}},
+			} {
+				t.Run(name, func(t *testing.T) {
+					f, b, request := setup(t)
+					tt.fail(f.o.authorize)
+					res := submitAccount(b, request, tt.handle.String())
+					require.Equal(t, http.StatusInternalServerError, res.status, res.body)
 				})
 			}
 
