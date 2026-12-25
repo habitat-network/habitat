@@ -37,6 +37,7 @@ exclude:
     - internal/jobs/jobstest # Test helper that runs and drains a job queue
     - internal/mcpgateway/mcpgatewaytest # Test helper that fakes an OAuth MCP server
     - internal/credentials/credtest # Test helper: a fake provider for credential store tests
+    - internal/webui/webuitest # Test helper that serves routes through a webui Kernel
     - api/
     # Each service names its GORM models in a `migrations` package, which the
     # tests that migrate with it already cover.

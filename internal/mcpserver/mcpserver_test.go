@@ -35,6 +35,7 @@ import (
 // fakeTokens is a TokenVerifier fake standing in for
 // oauthserver.OAuthServer: a token verifies as the account whose DID equals
 // the token string itself, and any other token (including empty) is invalid.
+// Every token is meant for the whole MCP server.
 type fakeTokens struct{}
 
 func (fakeTokens) VerifyToken(_ context.Context, token string) (authn.Caller, error) {
@@ -43,6 +44,8 @@ func (fakeTokens) VerifyToken(_ context.Context, token string) (authn.Caller, er
 	}
 	return authn.Account{DID: syntax.DID(token)}, nil
 }
+
+func (fakeTokens) TokenAudience(string) []string { return []string{testBase} }
 
 // bearerTransport adds a static bearer token to every outgoing request, so
 // tests can drive the MCP client as a specific authenticated caller.

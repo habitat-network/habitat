@@ -1,4 +1,4 @@
-package oauthserver
+package signin
 
 import (
 	"fmt"
@@ -17,7 +17,7 @@ const (
 // signInStart is when the tests' first sign-in happens.
 var signInStart = time.Date(2026, time.December, 18, 9, 0, 0, 0, time.UTC)
 
-func didsOf(accounts []account) []syntax.DID {
+func didsOf(accounts []Account) []syntax.DID {
 	dids := []syntax.DID{}
 	for _, a := range accounts {
 		dids = append(dids, a.DID)
@@ -30,7 +30,7 @@ func TestAddAccountRenewsOnePerson(t *testing.T) {
 	later := signInStart.Add(time.Hour)
 	list = addAccount(list, didA, later)
 
-	require.Equal(t, []account{{DID: didA, ExpiresAt: later.Add(12 * time.Hour)}}, list)
+	require.Equal(t, []Account{{DID: didA, ExpiresAt: later.Add(12 * time.Hour)}}, list)
 }
 
 func TestAddAccountPutsTheNewestFirstAndKeepsTheRest(t *testing.T) {
@@ -43,7 +43,7 @@ func TestAddAccountPutsTheNewestFirstAndKeepsTheRest(t *testing.T) {
 }
 
 func TestAddAccountDropsOldestPastFive(t *testing.T) {
-	var list []account
+	var list []Account
 	for i := range maxSignedIn + 1 {
 		did := syntax.DID(fmt.Sprintf("did:plc:person%d", i))
 		list = addAccount(list, did, signInStart.Add(time.Duration(i)*time.Minute))

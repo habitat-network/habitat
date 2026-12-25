@@ -6,6 +6,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/go-jose/go-jose/v3"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/ory/fosite"
 )
 
@@ -32,6 +33,20 @@ var (
 	_ fosite.OpenIDConnectClient = (*client)(nil)
 	_ clientDisplay              = (*client)(nil)
 )
+
+// checkClientMetadata checks the document c was read from against the rules
+// for atproto clients. Every new authorization request is checked, whether
+// pushed, or started at the atproto or the MCP authorize endpoint. Nothing
+// after that is, so a document that breaks a rule later doesn't end the sessions
+// the app already has. But while the document names another client_id, redirects
+// or is at a private address, GetClient fails, and so does every refresh. A
+// client registered with pear has no document to check.
+func checkClientMetadata(c fosite.Client) error {
+	if atproto, ok := c.(*client); ok {
+		return atproto.Validate(c.GetID())
+	}
+	return nil
+}
 
 func (c *client) displayName() string {
 	if c.ClientName != nil {
@@ -216,7 +231,7 @@ func (c *dynamicClient) GetResponseTypes() fosite.Arguments { return fosite.Argu
 
 // GetScopes implements fosite.Client. Dynamically registered clients may
 // request any scope this server's ScopeStrategy grants.
-func (c *dynamicClient) GetScopes() fosite.Arguments { return fosite.Arguments{scopeMCP} }
+func (c *dynamicClient) GetScopes() fosite.Arguments { return fosite.Arguments{scope.MCP} }
 
 // GetAudience implements fosite.Client.
 func (c *dynamicClient) GetAudience() fosite.Arguments { return fosite.Arguments{} }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -25,6 +26,7 @@ import (
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
 )
 
 // The dummy directory resolves every handle to this DID.
@@ -174,11 +176,13 @@ func runCreateGroup(
 		switch r.URL.Path {
 		case "/client-metadata.json":
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         "atproto",
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -230,8 +234,8 @@ func runCreateGroup(
 	run.body = landed.body
 	run.server = oauthServer
 	// The chooser lists who is signed in; with nobody it redirects instead.
-	if b.step(server.URL+sessionChoosePath).status == http.StatusOK {
-		for _, a := range b.visit(sessionChoosePath).Prop[[]chooserAccount]("accounts") {
+	if b.step(server.URL+signin.ChoosePath).status == http.StatusOK {
+		for _, a := range b.visit(signin.ChoosePath).Prop[[]chooserAccount]("accounts") {
 			run.people = append(run.people, a.DID)
 		}
 	}
@@ -387,10 +391,12 @@ func TestAsksToCreate(t *testing.T) {
 }
 
 func TestSignInHintForGroupSignIn(t *testing.T) {
-	o := &OAuthServer{
-		directory: pdsoauth.NewDummyDirectory("http://pds.url"),
-		loginHint: &loginHintCookie{},
-	}
+	dir := pdsoauth.NewDummyDirectory("http://pds.url")
+	signins, err := signin.New(
+		[]byte("secret"), "https://pear.test", "", dir, nil, noop.Meter{}, time.Now,
+	)
+	require.NoError(t, err)
+	o := &OAuthServer{directory: dir, signin: signins}
 	requester := fosite.NewAuthorizeRequest()
 	hintFor := func(loginHint string) signInHint {
 		r := httptest.NewRequest(

@@ -41,7 +41,7 @@ export type SpaceTypes = Record<
 // way the atproto consent screen gathers them.
 export type ScopeSection = {
   key: string;
-  kind: "set" | "space" | "rpc" | "blob" | "repo" | "other";
+  kind: "set" | "space" | "rpc" | "blob" | "repo" | "mcp" | "other";
   title: string;
   detail?: string;
   description?: string;
@@ -49,7 +49,7 @@ export type ScopeSection = {
   // couldn't be resolved to a title.
   nsid?: string;
   permissions: Permission[];
-  // scopes the section lists only as raw strings (unparsed scopes).
+  // scopes the section lists only as raw strings (MCP and unparsed scopes).
   raw: string[];
 };
 
@@ -76,6 +76,11 @@ const PLAIN: Record<
     kind: "repo",
     title: "Repository",
     detail: "Publish changes to your public data.",
+  },
+  mcp: {
+    kind: "mcp",
+    title: "Tools",
+    detail: "Search your organization's data and use its connected tools.",
   },
 };
 
@@ -118,6 +123,8 @@ export function sectionsFor(scopes: DescribedScope[]): ScopeSection[] {
       plain.set(s.resource, section);
     }
     section.permissions.push(...(s.permissions ?? []));
+    // MCP scopes grant no permissions to list, so name the scope itself.
+    if (section.kind === "mcp") section.raw.push(s.scope);
   }
 
   const out = [...sets, ...plain.values()];

@@ -1,5 +1,5 @@
 // Reads and clears the login-hint cookie pear sets after a user signs in
-// (internal/oauthserver/login_hint_cookie.go). It is scoped to the shared
+// (internal/signin/cookie.go). It is scoped to the shared
 // parent domain when pear runs with --login_hint_cookie_domain, so every app
 // under that domain can see who last signed in and skip asking for a handle.
 //

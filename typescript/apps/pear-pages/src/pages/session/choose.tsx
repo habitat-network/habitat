@@ -1,7 +1,7 @@
 import { Head } from "@inertiajs/react";
 
-// The account chooser. pear (internal/oauthserver,
-// OAuthServer.sessionChoosePage) sends a person here when several people are
+// The account chooser. pear (internal/signin,
+// Service.sessionChoosePage) sends a person here when several people are
 // signed in to this browser and a page doesn't say which it is for.
 type Props = {
   accounts: {
