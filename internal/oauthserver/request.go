@@ -189,6 +189,9 @@ func (o *OAuthServer) takePushed(
 func (o *OAuthServer) ReplayRequest(
 	ctx context.Context, door Door, form url.Values,
 ) (*Request, error) {
+	if err := checkToken(form.Get("request"), fosite.ErrInvalidRequestObject); err != nil {
+		return nil, err
+	}
 	// fosite only reads the form.
 	ar, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: maps.Clone(form)})
 	req := &Request{AuthorizeRequester: ar, Door: doorOf(ar.GetClient(), door)}

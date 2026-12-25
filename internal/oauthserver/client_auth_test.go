@@ -393,6 +393,35 @@ func TestLongAssertionIsRefused(t *testing.T) {
 		}}
 	}
 
+	t.Run("a day, by a clock that is ahead", func(t *testing.T) {
+		o := newSigningServer(t, key)
+		var lasts time.Duration
+		kv := o.storage.kv
+		o.storage.kv = hookedStore{kv, func(op, key string, ttl time.Duration) error {
+			if op == "PutIfAbsent" && strings.HasPrefix(key, "jti/") {
+				lasts = ttl
+			}
+			return nil
+		}}
+		const day, ahead = 24 * time.Hour, 30 * time.Second
+		clock := time.Now().Add(ahead)
+		// A client that also says when it signed gets nowhere with such a clock:
+		// fosite refuses one that is ahead at all.
+		claims := map[string]any{"exp": clock.Add(day).Unix()}
+		form := signedForm(newCodeForm(t, o, signingClientID),
+			key.assertion(t, signingClientID, "client", claims))
+		requestTokens(t, o, form)
+		require.Greater(t, lasts, day+ahead+10*time.Second, "it must outlast the assertion")
+		requireUsed(t, postToken(t, o, form))
+		// It allows that for a service, whose assertion must say it.
+		claims["sub"], claims["iat"] = testService, clock.Unix()
+		requestTokens(t, o, bearerForm(key.assertion(t, signingClientID, "bearer", claims)))
+
+		claims = map[string]any{"exp": now + 24*60*60 + 120}
+		requireOAuthError(t, postToken(t, o, signedForm(newCodeForm(t, o, signingClientID),
+			key.assertion(t, signingClientID, "longer", claims),
+		)), http.StatusUnauthorized, "invalid_client")
+	})
 	for name, exp := range map[string]any{
 		"25 hours": now + 25*60*60, "a thousand years": now + 1000*365*24*60*60,
 		"huge": int64(1) << 62,

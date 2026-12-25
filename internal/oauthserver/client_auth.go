@@ -31,12 +31,18 @@ const grantJWTBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 func (o *OAuthServer) authenticateClient(
 	ctx context.Context, r *http.Request, form url.Values,
 ) (fosite.Client, error) {
+	signs := form.Get("client_assertion_type") != ""
+	if signs {
+		if err := checkToken(form.Get("client_assertion"), fosite.ErrInvalidClient); err != nil {
+			return nil, err
+		}
+	}
 	f := &fosite.Fosite{Store: o.storage, Config: o.config}
 	c, err := f.DefaultClientAuthenticationStrategy(ctx, r, form)
 	if err != nil {
 		return nil, err
 	}
-	if form.Get("client_assertion_type") == "" {
+	if !signs {
 		return c, nil
 	}
 	assertion, err := jwt.ParseSigned(form.Get("client_assertion"))
@@ -130,8 +136,10 @@ func maySign(key jose.JSONWebKey, header jose.Header) bool {
 // errNotClaimed means that the store couldn't record that an assertion was used.
 var errNotClaimed = errors.New("assertion not claimed")
 
-// claimSlack is how much longer a used assertion is remembered than it lasts,
-// since another server's clock may be a little behind.
+// claimSlack is how far apart clocks may be. An assertion may expire this much
+// later than the longest one does, since its client's clock may be ahead. A used
+// one is remembered this much longer than it lasts, since another server's clock
+// may be behind.
 const claimSlack = time.Minute
 
 // assertionClaim is what the store needs to know of an assertion to use it up.
@@ -158,7 +166,7 @@ func (o *OAuthServer) newClaim(
 	left := claims.Expiry - float64(time.Now().Unix())
 	longest := o.config.GetJWTMaxDuration(ctx)
 	// fosite takes an exp of 0 for an assertion that never expires.
-	if left > longest.Seconds() || math.Trunc(claims.Expiry) == 0 {
+	if left > (longest+claimSlack).Seconds() || math.Trunc(claims.Expiry) == 0 {
 		return assertionClaim{}, refusal.WithHintf("An assertion must expire within %s.", longest)
 	}
 	return assertionClaim{

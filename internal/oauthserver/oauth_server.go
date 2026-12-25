@@ -155,6 +155,10 @@ func NewOAuthServer(
 	for _, opt := range opts {
 		opt(o)
 	}
+	if config.JWKSFetcherStrategy == nil {
+		// fosite's own would take keys of any size.
+		config.JWKSFetcherStrategy = newKeyFetcher(httpx.NewClient())
+	}
 	return o, nil
 }
 
@@ -182,6 +186,11 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	// when the request is opened.
 	if err := o.hooks.CheckHint(ctx, r.FormValue("login_hint")); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
+		return
+	}
+	if err := checkToken(r.FormValue("request"), fosite.ErrInvalidRequestObject); err != nil {
+		logError(ctx, err)
+		o.provider.WritePushedAuthorizeError(ctx, w, nil, err)
 		return
 	}
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
@@ -249,6 +258,13 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		logError(ctx, err)
 		o.provider.WriteAccessError(ctx, w, nil, err)
 		return
+	}
+	if isJWTBearer(r.PostForm) {
+		if err := checkToken(r.PostForm.Get("assertion"), fosite.ErrInvalidGrant); err != nil {
+			logError(ctx, err)
+			o.provider.WriteAccessError(ctx, w, nil, err)
+			return
+		}
 	}
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {

@@ -29,12 +29,22 @@ Stage 3 must be on the branch this starts from (`internal/authorize/next.go` exi
 
 - An app that sends a redirect URI at the token endpoint that isn't the one it signed in with is refused. One that sends none still works, since OAuth 2.1, which MCP follows, drops that parameter.
 - An app that uses a refresh token a second time, more than a minute after the first, is signed out: every refresh token of that sign-in stops working. Within that minute it is only refused. The same happens when a code is used twice.
-- After that, an access token already issued still works until it expires, at most 15 minutes.
-- A client that signs its requests must keep signing with the key it signed in with. When it changes keys, its people sign in again.
-- A client assertion works once, and so does the assertion of a JWT bearer request. Either may last 24 hours at most.
+- When an app sends a refresh token twice at the same moment, only one request gets tokens.
+- After a reuse, an access token already issued still works until it expires, at most 15 minutes.
+- When a code can't be read, or its client's document can't be fetched then, the answer is a 500 and no longer `invalid_grant`, so the app can try again.
+- A client that signs its requests must keep signing with one key: the one it signed the session's first token request with, or for a session from before, the first it refreshes with. When it changes keys, its people sign in again.
+- A client assertion works once, counted across `/oauth/par` and the token endpoint together, and so does the assertion of a JWT bearer request. A request that is refused after its client was authenticated has used its assertion up, so a retry needs a new one.
+- Either kind must expire within 24 hours from now, by pear's clock and give or take a minute. One without a real expiry is refused.
+- An assertion longer than 16 KiB, or with a key in its header, is refused, and so is such an OpenID request object. Of the keys at a `jwks_uri`, RSA keys over 8192 bits and private keys are ignored.
 - A JWT bearer request that also carries a wrong or used client assertion is refused. Until now that one was ignored.
 - A registered client that sends a client secret, which it was never given, is refused. Until now the secret was ignored.
-- Tokens for a client with a metadata document that signed in at the MCP endpoints are now `Bearer`, as registered clients' are.
+- Tokens for a client with a metadata document are now `Bearer`, as registered clients' are, for people who sign in at the MCP endpoints after the deploy. Older sessions stay `DPoP` until they sign in again.
+
+For whoever runs pear:
+
+- After a rollback, sessions that were revoked for reuse work again, and a used code can be used once more until it expires, for up to 15 minutes.
+- Every refresh leaves a small marker for 30 days, about 96 a day for a busy session.
+- Traces from before the deploy still hold token signatures.
 
 ## Review Focus
 
@@ -234,8 +244,8 @@ func (o *OAuthServer) authenticateClient(ctx context.Context, r *http.Request, f
   - `TestJWTBearerAssertionWorksOnce`.
   - `TestSessionKeepsItsClientKey`: sign in with key 1; refreshing with key 2, also in the client's document, is `invalid_grant`, and afterwards key 1 still refreshes the same token; a different key under key 1's `kid` is refused; a session from before keys were recorded takes the first key it refreshes with; keys at a `jwks_uri` work the same.
 - [ ] **Step 2: Implement.**
-  - The key is the one of the client's published keys that verifies the assertion, from the document or through the configured JWKS fetcher, which is asked for a new copy once if none does. Only keys fosite could pick are tried, at most three of a set: those for signing, of the right type, and with the assertion's `kid` if it has one. Its thumbprint is `jwk.Thumbprint(crypto.SHA256)`, base64url without padding.
-  - `authenticateClient` calls fosite's `DefaultClientAuthenticationStrategy`, then claims the verified assertion with `PutIfAbsent` until a minute after it expires, answering `fosite.ErrJTIKnown` when it is taken. One that expires more than fosite's `GetJWTMaxDuration` (24 hours) from now, or never, is refused before that, as `invalid_client`, or as `invalid_grant` if it is a JWT bearer assertion. The key is `jti/` and the hex SHA-256 of the client ID, a newline and the `jti`, since a `jti` can be any length. `HandleToken` claims a JWT bearer assertion the same way, under its issuer, between `NewAccessRequest` and `NewAccessResponse`. fosite ignores a failed client authentication in that grant, so `HandleToken` checks a client assertion sent along itself, once the bearer assertion is verified. The `jti` methods of the store stay permissive; their comments say where the check is.
+  - The key is the one of the client's published keys that verifies the assertion, from the document or through the configured JWKS fetcher, which is asked for a new copy once if none does. Only keys fosite could pick are tried, at most three of a set: those for signing, of the right type, and with the assertion's `kid` if it has one. The fetcher leaves out RSA keys over 8192 bits and private keys before go-jose decodes them, since both cost seconds of CPU, and `checkToken` refuses a token with a key in its header before anything parses it. Its thumbprint is `jwk.Thumbprint(crypto.SHA256)`, base64url without padding.
+  - `authenticateClient` calls fosite's `DefaultClientAuthenticationStrategy`, then claims the verified assertion with `PutIfAbsent` until a minute after it expires, answering `fosite.ErrJTIKnown` when it is taken. One that expires more than fosite's `GetJWTMaxDuration` (24 hours) and a minute from now, or never, is refused before that, as `invalid_client`, or as `invalid_grant` if it is a JWT bearer assertion. The key is `jti/` and the hex SHA-256 of the client ID, a newline and the `jti`, since a `jti` can be any length. `HandleToken` claims a JWT bearer assertion the same way, under its issuer, between `NewAccessRequest` and `NewAccessResponse`. fosite ignores a failed client authentication in that grant, so `HandleToken` checks a client assertion sent along itself, once the bearer assertion is verified. The `jti` methods of the store stay permissive; their comments say where the check is.
   - `HandleToken` compares the session's `ClientKey` with the client's after `NewAccessRequest`, which has used nothing up yet, except for the JWT bearer grant. An empty one is set.
 - [ ] **Step 3: Run everything, then commit** `[oauth]: accept a client assertion once and tie sessions to its key`
 
