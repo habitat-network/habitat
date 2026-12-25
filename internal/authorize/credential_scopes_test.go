@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"encoding/json"
@@ -12,6 +12,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 )
 
 // fakeCredentialProviders accepts exactly the providers it lists.
@@ -28,7 +29,7 @@ func TestPARRejectsUnrequestableCredentialScope(t *testing.T) {
 		"credential:nosuch.example",
 		"credential:mcp",
 	}
-	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
+	f := newBrowserFixtureWith(t, pearSetup{providers: fakeCredentialProviders{"openai.com": true}})
 	// The client registers every scope it asks for, so fosite's own scope
 	// check passes and the rejection comes from credential validation.
 	f.app = newTestClientApp(t, "atproto "+strings.Join(rejected, " "))
@@ -57,7 +58,7 @@ func TestPARRejectsUnrequestableCredentialScope(t *testing.T) {
 }
 
 func TestPARAcceptsRequestableCredentialScope(t *testing.T) {
-	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
+	f := newBrowserFixtureWith(t, pearSetup{providers: fakeCredentialProviders{"openai.com": true}})
 	f.app = newTestClientApp(t, "atproto credential:openai.com?action=proxy")
 	flow := f.newFlow("state-0001")
 	res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", url.Values{
@@ -77,7 +78,7 @@ func TestPARAcceptsRequestableCredentialScope(t *testing.T) {
 
 func TestAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
 	const scope = "credential:openai.com?action=manage"
-	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
+	f := newBrowserFixtureWith(t, pearSetup{providers: fakeCredentialProviders{"openai.com": true}})
 	f.app = newTestClientApp(t, "atproto "+scope)
 	flow := f.newFlow("state-0001")
 	b := newTestBrowser(t, f.srv)
@@ -104,13 +105,13 @@ func TestMCPAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
 	// The client's metadata registers the scope, so fosite's own scope check
 	// passes and the refusal is mcpAuthorize's credential check.
 	const scope = "credential:mcp"
-	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
+	f := newBrowserFixtureWith(t, pearSetup{providers: fakeCredentialProviders{"openai.com": true}})
 	f.app = newTestClientApp(t, "atproto "+scope)
 	flow := f.newFlow("state-0001")
 	b := newTestBrowser(t, f.srv)
 
 	authorize := func(requested string) *url.URL {
-		got := b.step(MCPAuthorizePath + "?" + url.Values{
+		got := b.step(oauthserver.MCPAuthorizePath + "?" + url.Values{
 			"client_id":             {f.app.clientID()},
 			"redirect_uri":          {f.app.redirectURI()},
 			"response_type":         {"code"},
@@ -118,7 +119,7 @@ func TestMCPAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
 			"state":                 {flow.state},
 			"code_challenge":        {oauth2.S256ChallengeFromVerifier(flow.verifier)},
 			"code_challenge_method": {"S256"},
-			"resource":              {f.o.issuer + MCPResourcePath},
+			"resource":              {f.o.issuer + oauthserver.MCPResourcePath},
 		}.Encode())
 		require.Equal(t, http.StatusSeeOther, got.status, got.body)
 		loc, err := url.Parse(got.header.Get("Location"))
@@ -132,7 +133,7 @@ func TestMCPAuthorizeRejectsUnrequestableCredentialScope(t *testing.T) {
 
 	require.Equal(
 		t,
-		MCPAuthorizePagePath,
+		mcpPagePath,
 		authorize("atproto").Path,
 		"the same client otherwise proceeds",
 	)

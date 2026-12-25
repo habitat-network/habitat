@@ -1,9 +1,11 @@
-// Package oauthserver provides an OAuth 2.0 authorization server implementation
-// that initiates a confidential client atproto OAuth flow
+// Package oauthserver is the protocol half of pear's OAuth server: the endpoints
+// programs call, the clients and requests it accepts, and the codes and tokens
+// it issues. It knows nothing of browsers. Package authorize takes a person
+// through a request, between [OAuthServer.OpenRequest] and
+// [OAuthServer.Approve] or [OAuthServer.Refuse].
 package oauthserver
 
 import (
-	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -20,39 +22,18 @@ import (
 	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
-	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
-	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/scope"
-	"github.com/habitat-network/habitat/internal/signin"
-	"github.com/habitat-network/habitat/internal/webui"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/token/hmac"
-	"go.laravel.com/web"
 	"go.opentelemetry.io/otel/metric"
 	"gorm.io/gorm"
 )
 
-const (
-	disambiguationPath = "/ui/login/disambiguate"
-	consentPath        = "/ui/login/consent"
-	opensocialPath     = "/ui/login/opensocial"
-	createGroupPath    = "/ui/login/create-group"
-)
-
 const accessTokenLifetime = 15 * time.Minute
-
-type loginProof struct {
-	RequestKey string     `json:"r"`
-	Subject    syntax.DID `json:"s"`
-	Authorizer syntax.DID `json:"a,omitempty"`
-}
-
-// person is who proved who they are: a group's authorizer, else the subject.
-func (p loginProof) person() syntax.DID { return cmp.Or(p.Authorizer, p.Subject) }
 
 // OAuthServer implements an OAuth 2.0 authorization server with AT Protocol integration.
 // It handles OAuth authorization flows, token issuance, and integrates with DPoP
@@ -62,39 +43,17 @@ type OAuthServer struct {
 	metrics *metrics
 
 	provider fosite.OAuth2Provider
-	// config is the provider's configuration, which authorizeError reads as
-	// fosite's own error writer does.
+	// config is the provider's configuration, which Refuse reads as fosite's own
+	// error writer does.
 	config    *fosite.Config
 	directory identity.Directory // AT Protocol identity directory for handle resolution
 	storage   *store
 
-	// flows holds the state of authorization requests in the browser.
-	flows *flowStore
-
 	// issuer origin (https URL, no path) the discovery metadata is built from.
 	issuer string
-	// groups serves Atmosphere Groups.
-	groups Groups
-	// groupCreator creates groups for prompt=create; nil turns it off.
-	groupCreator GroupCreator
 
-	// signin signs people in, and keeps who is signed in to a browser.
-	signin *signin.Service
-
-	// credentialProviders says which providers an app may request credential
-	// scopes for; nil allows none.
-	credentialProviders connections.Providers
-	// credentials lists the connections consent offers; nil grants no
-	// credential scope.
-	credentials connections.Store
-	// connections offers, narrows and connects those credentials.
-	connections *connections.Service
-
-	// hooks is what the endpoints programs call ask of the packages above.
+	// hooks is what the endpoints programs call ask of the rest of pear.
 	hooks Hooks
-
-	// now is the clock sign-ins are recorded and expire by.
-	now func() time.Time
 }
 
 // NewOAuthServer creates a new OAuth 2.0 authorization server instance.
@@ -108,33 +67,26 @@ type OAuthServer struct {
 //   - Database storage for OAuth sessions and PDS tokens
 //
 // Parameters:
-//   - loginRouter: the login providers people sign in with, whichever endpoint
-//     set they came through
 //   - directory: AT Protocol identity directory for resolving handles to DIDs
 //   - db: GORM database connection for storing OAuth sessions
-//   - kv: short-lived OAuth flow state (pushed requests, authorization codes,
-//     and, each under its own namespace, requests in the browser, see
-//     flowStore, and sign-ins in progress, see [signin.New]); the caller passes
-//     a store already namespaced for this server
+//   - kv: short-lived OAuth state (requests, authorization codes and refresh
+//     tokens); the caller passes a store already namespaced for this server
 //   - issuer: this server's issuer origin (an https URL with no path), from
 //     which the endpoint URLs in the discovery metadata and the token endpoint
 //     URL (used to validate the "aud" claim of JWT Bearer assertions) are built
-//   - emailResolver: resolves work-email login hints; nil disables them
-//   - opts: optional settings, such as [WithCredentialProviders]
+//   - hooks: what the server asks of the rest of pear
+//   - opts: optional settings, such as [WithOutboundClient]
 //
 // Returns a configured OAuthServer ready to handle authorization requests.
 func NewOAuthServer(
 	secret []byte,
-	loginRouter *login.Router,
 	directory identity.Directory,
 	db *gorm.DB,
 	kv keyval.Store,
 	meter metric.Meter,
 	issuer string,
 	approvedJwtBearerClients ApprovedClientStore,
-	groups Groups,
-	groupCreator GroupCreator,
-	emailResolver signin.EmailIdentityResolver,
+	hooks Hooks,
 	opts ...Option,
 ) (*OAuthServer, error) {
 	mcpResource := issuer + MCPResourcePath
@@ -188,166 +140,16 @@ func NewOAuthServer(
 			compose.RFC7523AssertionGrantFactory,
 			compose.PushedAuthorizeHandlerFactory,
 		),
-		config:       config,
-		flows:        newFlowStore(kv),
-		directory:    directory,
-		storage:      storage,
-		issuer:       issuer,
-		groups:       groups,
-		groupCreator: groupCreator,
-		now:          time.Now,
-	}
-	o.signin, err = signin.New(
-		loginRouter, directory, emailResolver, o.isGroupAccount, kv, meter,
-		// Not o.now itself, so that tests can set it later.
-		func() time.Time { return o.now() },
-	)
-	if err != nil {
-		return nil, err
+		config:    config,
+		directory: directory,
+		storage:   storage,
+		issuer:    issuer,
+		hooks:     hooks,
 	}
 	for _, opt := range opts {
 		opt(o)
 	}
-	o.connections = connections.New(
-		o.credentials, o.credentialProviders, o.groups, o.signin, kv, issuer,
-	)
-	o.hooks = Hooks{
-		CheckScopes:   o.connections.CheckRequested,
-		ResolveHint:   o.signin.Resolve,
-		CodeExchanged: o.recordAppAccess,
-	}
 	return o, nil
-}
-
-func fositeErrReason(err error) string {
-	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok {
-		return rfcErr.ErrorField // "invalid_grant", "invalid_client", etc.
-	}
-	return "unknown"
-}
-
-// authorize processes OAuth 2.0 authorization requests from the client.
-//
-// It validates the request, or finds the one the client pushed, and binds it to
-// this browser. The user is then sent to sign in with their login provider,
-// which brings them back to resume. Three kinds of request go to a page of
-// pear's first: one to create a group, one that doesn't say who is signing in,
-// and one for a group, which a member signs in for.
-//
-// OAuth-specific errors are returned in the OAuth error format.
-func (o *OAuthServer) authorize(r *web.Request) *web.Response {
-	ctx := r.Context()
-	requester, requestKey, stop := o.retrieveAuthorizeRequest(r)
-	if stop != nil {
-		return stop
-	}
-	if asksToCreate(requester) && o.groupCreator != nil {
-		hint := o.signInHintFor(r.Request, requester, "")
-		if err := o.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
-			o.metrics.authorizeErr(ctx, err, "save_hint")
-			return web.Abortf(http.StatusInternalServerError, "failed to save hint: %w", err)
-		}
-		return webui.SeeOther(pagePath(createGroupPath, requestKey))
-	}
-	did := syntax.DID(requester.GetSession().GetSubject())
-	if did == "" {
-		return webui.SeeOther(pagePath(disambiguationPath, requestKey))
-	}
-	isGroupAccount, err := o.isGroupAccount(ctx, did)
-	if err != nil {
-		o.metrics.authorizeErr(ctx, err, "check_group_account")
-		return web.Abortf(http.StatusInternalServerError, "failed to check group account: %w", err)
-	}
-	if isGroupAccount {
-		hint := o.signInHintFor(r.Request, requester, did)
-		if err := o.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
-			o.metrics.authorizeErr(ctx, err, "save_hint")
-			return web.Abortf(http.StatusInternalServerError, "failed to save hint: %w", err)
-		}
-		return webui.SeeOther(pagePath(opensocialPath, requestKey))
-	}
-	res, err := o.startSignIn(r, requestKey, signInStep{Subject: did})
-	if err != nil {
-		o.metrics.authorizeErr(ctx, err, "begin_login")
-		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
-	}
-	o.metrics.authorizeSuccess(ctx)
-	return res
-}
-
-// retrieveAuthorizeRequest finds the authorization request r continues, and
-// its key, and binds the request to this browser's session so the latest
-// browser to start a request is the one that finishes it. A non-nil response
-// means stop.
-func (o *OAuthServer) retrieveAuthorizeRequest(
-	r *web.Request,
-) (*Request, string, *web.Response) {
-	ctx := r.Context()
-	// nil until it is known without reading it back, which would fetch the
-	// client's metadata again.
-	var requester *Request
-	requestKey := r.FormValue("request_uri")
-	// A pushed request was validated when it was pushed. It is used as it is
-	// stored, and never given to fosite with the URL's parameters, which would
-	// mix the two. The URL may still name who is asked to sign in
-	// (disambiguation).
-	if requestKey == "" && r.FormValue("response_type") == "code" {
-		// non-par authorize requests start with /oauth/authorize with a "code" response_type
-		loginHint := r.URL.Query().Get("login_hint")
-		if loginHint == "" {
-			loginHint = r.URL.Query().Get("handle")
-		}
-		did, err := o.signin.Resolve(ctx, loginHint)
-		if err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
-		}
-		requester, err = o.OpenRequest(ctx, ATProto, r.Form)
-		if err != nil {
-			return nil, "", o.refuseUnopened(ctx, requester, err)
-		}
-		requester.SetSession(&fosite.DefaultSession{Subject: did.String()})
-		// for non-par, create a fake PAR session to persist it
-		requestKey = requester.GetID()
-		if err := o.SaveRequest(ctx, requestKey, requester); err != nil {
-			return nil, "", web.Abortf(
-				http.StatusInternalServerError, "failed to save request session: %w", err,
-			)
-		}
-	}
-	if requestKey == "" {
-		return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
-	}
-	if r.FormValue("disambiguation") != "" {
-		did, err := o.signin.Resolve(ctx, r.FormValue("disambiguation"))
-		if err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
-		}
-		if err := o.SetRequestSubject(ctx, requestKey, did); err != nil {
-			return nil, "", web.Abortf(
-				http.StatusInternalServerError, "failed to update PAR subject: %w", err,
-			)
-		}
-		requester = nil
-	}
-	if requester == nil {
-		var err error
-		if requester, err = o.LoadRequest(ctx, requestKey); err != nil {
-			return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
-		}
-	}
-	if r.FormValue("client_id") != "" {
-		if r.FormValue("client_id") != requester.GetClient().GetID() {
-			return nil, "", web.Abortf(http.StatusBadRequest, msgClientMismatch)
-		}
-	}
-	if err := o.flows.bind(ctx, requestKey, signin.Browser(r)); err != nil {
-		return nil, "", web.Abortf(
-			http.StatusInternalServerError,
-			"failed to bind request: %w",
-			err,
-		)
-	}
-	return requester, requestKey, nil
 }
 
 // HandlePAR processes RFC 9126 Pushed Authorization Requests. The client POSTs
@@ -405,17 +207,6 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.provider.WritePushedAuthorizeResponse(ctx, w, req, resp)
-}
-
-// issuerFor returns the "iss" this server should identify itself as for an
-// authorize response, which depends on which endpoint set the client
-// belongs to: a client dynamically registered through the MCP endpoints
-// (see HandleMCPRegister) gets the MCP issuer, everything else (atproto
-// client-id metadata and JWT-bearer allow-listed clients) gets the atproto
-// one. The two endpoint sets otherwise share this exact same authorize/token
-// pipeline — see finishAuthorize and HandleToken.
-func (o *OAuthServer) issuerFor(client fosite.Client) string {
-	return o.issuerAt(doorOf(client, ATProto))
 }
 
 // HandleToken processes OAuth 2.0 token requests from the client.
@@ -491,158 +282,6 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.SetTokenType(tokenType)
 	o.provider.WriteAccessResponse(ctx, w, req, resp)
-}
-
-// consent processes the user's approval of the requested OAuth scopes, sent
-// by the consent page's form for the request its request field names. It:
-//  1. Grants all requested scopes
-//  2. Creates the OAuth authorization response, redirecting the user agent
-//     back to the client application with an authorization code.
-func (o *OAuthServer) consent(r *web.Request) *web.Response {
-	form, err := r.Bind[requestForm]()
-	if err != nil {
-		return web.Fail(err)
-	}
-	requester, proof, stop := o.consentRequest(r, form.Request)
-	if stop != nil {
-		return stop
-	}
-	return o.finishAuthorize(r, form.Request, requester, proof.Authorizer, form.Credentials)
-}
-
-// denyConsent answers the client that the user denied its request, sent by the
-// consent page for the request its request field names. Unlike consent it
-// doesn't check who is signed in: a request may always be turned down in the
-// browser it belongs to.
-func (o *OAuthServer) denyConsent(r *web.Request) *web.Response {
-	ctx := r.Context()
-	form, err := r.Bind[requestForm]()
-	if err != nil {
-		return web.Fail(err)
-	}
-	requester, stop := o.pageRequest(r, form.Request)
-	if stop != nil {
-		return stop
-	}
-	if err := o.DropRequest(ctx, form.Request); err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)
-	}
-	return respond(o.Refuse(ctx, requester, fosite.ErrAccessDenied.WithHint(
-		"The user denied the request.",
-	)))
-}
-
-// consentRequest is pageRequest for the consent page and its forms, which also
-// need who signed in for the request (see consentProof).
-func (o *OAuthServer) consentRequest(
-	r *web.Request, requestKey string,
-) (*Request, loginProof, *web.Response) {
-	requester, stop := o.pageRequest(r, requestKey)
-	if stop != nil {
-		return nil, loginProof{}, stop
-	}
-	proof, stop := o.consentProof(r, requestKey, requester)
-	return requester, proof, stop
-}
-
-// consentProof returns who signed in for requestKey in this browser, if they
-// are still signed in and may approve it. A non-nil response means stop.
-func (o *OAuthServer) consentProof(
-	r *web.Request, requestKey string, requester *Request,
-) (loginProof, *web.Response) {
-	ctx := r.Context()
-	proof, ok := o.flows.proof(ctx, requestKey, signin.Browser(r))
-	// The proof outlasts their sign-in, so that is checked too.
-	if !ok || proof.Subject == "" || !o.signin.IsSignedIn(r, proof.person()) {
-		return loginProof{}, web.Abortf(
-			http.StatusUnauthorized,
-			"complete sign-in before approving access",
-		)
-	}
-	if requester.GetSession().GetSubject() != proof.Subject.String() {
-		return loginProof{}, web.Abortf(http.StatusBadRequest, msgLoginMismatch)
-	}
-	if proof.Authorizer != "" {
-		if stop := o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer); stop != nil {
-			return loginProof{}, stop
-		}
-	}
-	return proof, nil
-}
-
-// finishAuthorize grants the requester's requested scopes and returns the
-// fosite authorize response, redirecting the user agent back to the client
-// application with an authorization code. It deletes the underlying PAR
-// session, since the authorization request is now complete. chosen is the
-// connections the member ticked for each credential provider; see
-// [connections.Service.Narrow].
-func (o *OAuthServer) finishAuthorize(
-	r *web.Request,
-	requestKey string,
-	requester *Request,
-	authorizer syntax.DID,
-	chosen map[string][]string,
-) *web.Response {
-	ctx := r.Context()
-	subject, err := syntax.ParseDID(requester.GetSession().GetSubject())
-	if err != nil {
-		o.metrics.callbackErr(ctx, err, "parse_did")
-		return web.Abortf(http.StatusInternalServerError, "failed to parse stored subject: %w", err)
-	}
-	grantable, stop := o.grantableScopes(
-		ctx, subject, authorizer, requester.GetRequestedScopes(),
-	)
-	if stop != nil {
-		return stop
-	}
-	scopes, stop := o.narrowedScopes(ctx, subject, grantable, chosen)
-	if stop != nil {
-		return stop
-	}
-	if err := o.DropRequest(ctx, requestKey); err != nil {
-		o.metrics.callbackErr(ctx, err, "delete_request")
-		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)
-	}
-
-	answer, err := o.Approve(ctx, requester, Approval{
-		Subject: subject, Authorizer: authorizer, Scopes: scopes,
-	})
-	if err != nil {
-		o.metrics.callbackErr(ctx, err, fositeErrReason(err))
-		return web.Abortf(http.StatusInternalServerError, "failed to create response: %w", err)
-	}
-	o.metrics.callbackSuccess()
-	return respond(answer)
-}
-
-// narrowedScopes is the scopes a session carries once the member's choice of
-// connections is applied to g's credential scopes. A non-nil response means
-// stop: the choice named a connection the member was not offered, or nothing
-// remains to grant.
-func (o *OAuthServer) narrowedScopes(
-	ctx context.Context,
-	subject syntax.DID,
-	g connections.Grantable,
-	chosen map[string][]string,
-) ([]string, *web.Response) {
-	scopes, err := o.connections.Narrow(ctx, subject, g, chosen)
-	if errors.Is(err, connections.ErrNotOffered) {
-		return nil, web.Abortf(http.StatusBadRequest, "choose from the connections offered")
-	}
-	if err != nil {
-		return nil, web.Abortf(
-			http.StatusInternalServerError,
-			"failed to list credentials: %w",
-			err,
-		)
-	}
-	if len(scopes) == 0 && len(g.Granted) > 0 {
-		return nil, web.Abortf(
-			http.StatusUnauthorized,
-			"your roles grant none of the requested access",
-		)
-	}
-	return scopes, nil
 }
 
 // logError logs why a token or authorize request was refused, with the debug
@@ -780,64 +419,4 @@ func (o *OAuthServer) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Re
 // Metadata document at /.well-known/oauth-protected-resource.
 func (o *OAuthServer) HandleProtectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(r.Context(), w, http.StatusOK, buildProtectedResourceMetadata(o.issuer))
-}
-
-// subjectOf returns the account requester is for: a person, or the group a
-// group sign-in request is for.
-func subjectOf(requester fosite.AuthorizeRequester) syntax.DID {
-	return syntax.DID(requester.GetSession().GetSubject())
-}
-
-// opensocial takes the member signing in for a group from the opensocial
-// page, and sends them to sign in with their login provider.
-func (o *OAuthServer) opensocial(r *web.Request) *web.Response {
-	ctx := r.Context()
-	form, err := r.Bind[handleForm]()
-	if err != nil {
-		return web.Fail(err)
-	}
-	requestKey := form.Request
-	requester, stop := o.pageRequest(r, requestKey)
-	if stop != nil {
-		return stop
-	}
-	page := pagePath(opensocialPath, requestKey)
-	orgDID := subjectOf(requester)
-	// The client named the member signing in: that's who signs in.
-	memberID := o.flows.hint(ctx, requestKey, signin.Browser(r)).DID
-	if memberID == "" {
-		// The page leaves the field optional in the browser so an empty
-		// submit lands here and gets a message beside the field, rather than
-		// the Error page requireGroupAuthorizer would show.
-		var message string
-		memberID, message = o.signin.ReadHandle(ctx, form.Handle)
-		if message != "" {
-			return webui.FormError(page, "handle", message)
-		}
-	}
-	if stop := o.requireGroupAuthorizer(ctx, orgDID, memberID); stop != nil {
-		return stop
-	}
-	res, err := o.startSignIn(r, requestKey, signInStep{Subject: orgDID, Authorizer: memberID})
-	if err != nil {
-		return signInNotStarted(ctx, page, "handle", err)
-	}
-	return res
-}
-
-func (o *OAuthServer) requireGroupAuthorizer(
-	ctx context.Context,
-	group, authorizer syntax.DID,
-) *web.Response {
-	if authorizer == "" {
-		return web.Abortf(http.StatusUnauthorized, "sign in with an admin account")
-	}
-	member, err := o.groups.IsMember(ctx, group, authorizer)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to check membership: %w", err)
-	}
-	if !member {
-		return web.Abortf(http.StatusUnauthorized, "not a member of this group")
-	}
-	return nil
 }

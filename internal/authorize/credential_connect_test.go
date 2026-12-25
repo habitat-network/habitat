@@ -1,14 +1,12 @@
-package oauthserver
+package authorize
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +15,7 @@ import (
 	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/connections/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 )
 
 const (
@@ -279,7 +278,7 @@ func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+	require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
 
 	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 	require.Equal(t, http.StatusSeeOther, res.status, res.body)
@@ -291,7 +290,7 @@ func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
 		st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 		c := newConnectConsent(t, true, st, redirectOption)
 		c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-		require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+		require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
 		*c.groups = fakeGroups{member: "did:plc:someone-else", manage: true}
 
 		res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
@@ -312,30 +311,15 @@ func TestCredentialConnectRedirectUsesAtprotoCallbackForMCPClient(t *testing.T) 
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 
-	// Re-bind the pending request to a dynamically registered MCP client.
-	body, err := json.Marshal(map[string]any{
-		"redirect_uris": []string{"https://mcp.example/cb"}, "client_name": "MCP",
-	})
+	// Make it a request that came through the MCP door, which has an issuer of
+	// its own.
+	req, err := c.f.o.LoadRequest(t.Context(), c.request)
 	require.NoError(t, err)
-	reg, err := c.f.srv.Client().Post(
-		c.f.srv.URL+MCPRegisterPath, "application/json", strings.NewReader(string(body)))
+	req.Door = oauthserver.MCP
+	require.NoError(t, c.f.o.SaveRequest(t.Context(), c.request, req))
+	req, err = c.f.o.LoadRequest(t.Context(), c.request)
 	require.NoError(t, err)
-	defer func() { _ = reg.Body.Close() }()
-	require.Equal(t, http.StatusCreated, reg.StatusCode)
-	var client struct {
-		ClientID string `json:"client_id"`
-	}
-	require.NoError(t, json.NewDecoder(reg.Body).Decode(&client))
-	var rec requestRecord
-	require.NoError(t, c.f.o.storage.kv.Get(t.Context(), requestEntryKey(c.request), &rec))
-	rec.ClientID = client.ClientID
-	require.NoError(
-		t,
-		c.f.o.storage.kv.Put(t.Context(), requestEntryKey(c.request), rec, parSessionTTL),
-	)
-	requester, err := c.f.o.storage.GetPARSession(t.Context(), c.request)
-	require.NoError(t, err)
-	require.NotEqual(t, c.f.o.issuer, c.f.o.issuerFor(requester.GetClient()), "an MCP client")
+	require.Equal(t, oauthserver.MCP, req.Door)
 
 	res := c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 	require.Equal(t, http.StatusConflict, res.status, res.body)
@@ -476,7 +460,7 @@ func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
 			c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 			c.expireSignIns()
 			if requestGone {
-				require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+				require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
 			}
 
 			res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
@@ -522,7 +506,7 @@ func TestCredentialCallbackAfterSubjectChanged(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	require.NoError(t, c.f.o.storage.UpdatePARSessionSubject(
+	require.NoError(t, c.f.o.SetRequestSubject(
 		t.Context(), c.request, "did:plc:someone-else",
 	))
 
@@ -557,7 +541,7 @@ func TestCredentialCallbackAfterRequestExpiredFails(t *testing.T) {
 	}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+	require.NoError(t, c.f.o.DropRequest(t.Context(), c.request))
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))

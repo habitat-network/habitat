@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -14,11 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
-	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
 
-	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
@@ -158,25 +155,16 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
 	f := &sessionFixture{now: signInStart}
-	o, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{Pds: anyoneProvider{
+	o := newPear(t, pearSetup{
+		logins: &login.Router{Pds: anyoneProvider{
 			pds, &f.providerSignsIn, &f.providerErr, &f.startErr,
 		}},
-		namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url")},
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{member: didA},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+		directory: namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url")},
+		groups:    fakeGroups{member: didA},
+	})
 	o.now = func() time.Time { return f.now }
 	browser := webuitest.New(t, keyval_testutil.New(t), func(rt *routing.Router) {
-		o.BrowserRoutes(rt)
+		o.authorize.Routes(rt)
 		rt.Get(pickPath, func(r *web.Request) *web.Response {
 			did, stop := o.signin.Require(r)
 			if stop != nil {

@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"bytes"
@@ -10,18 +10,13 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/bluesky-social/indigo/atproto/auth/oauth"
-	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/encrypt"
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/metric/noop"
 )
 
 const (
@@ -34,11 +29,11 @@ const (
 	mcpTestDID = "did:web:example.did.com"
 )
 
-// mcpTestServer wires an OAuthServer's MCP-shaped endpoints, plus the shared
+// mcpTestServer wires pear's MCP-shaped endpoints, plus the shared
 // /oauth-callback and /oauth/token endpoints the MCP sign-in flow lands on,
 // onto an httptest.Server, mirroring how cmd/pear/main.go mounts them.
 type mcpTestServer struct {
-	*OAuthServer
+	*testPear
 	http    *httptest.Server
 	client  *http.Client
 	browser *testBrowser
@@ -50,26 +45,10 @@ type mcpTestServer struct {
 
 func setupMCPTest(t *testing.T) *mcpTestServer {
 	t.Helper()
-	key, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	secret, err := encrypt.ParseKey(key)
-	require.NoError(t, err)
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	srv, err := NewOAuthServer(
-		secret,
-		&login.Router{Pds: pds},
-		dummyDir,
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		mcpTestOrigin,
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	srv := newPear(t, pearSetup{
+		logins: &login.Router{Pds: pds},
+	})
 
 	httpServer := newOAuthTestServer(t, srv, nil)
 	pds.RedirectURI = httpServer.URL + "/oauth-callback"
@@ -80,11 +59,11 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		return http.ErrUseLastResponse
 	}
 	return &mcpTestServer{
-		OAuthServer: srv,
-		http:        httpServer,
-		client:      &client,
-		browser:     browser,
-		pds:         pds,
+		testPear: srv,
+		http:     httpServer,
+		client:   &client,
+		browser:  browser,
+		pds:      pds,
 	}
 }
 
@@ -95,7 +74,7 @@ func (ts *mcpTestServer) register(t *testing.T) string {
 	)
 	require.NoError(t, err)
 	resp, err := ts.client.Post(
-		ts.http.URL+MCPRegisterPath,
+		ts.http.URL+oauthserver.MCPRegisterPath,
 		"application/json",
 		bytes.NewReader(body),
 	)
@@ -120,7 +99,7 @@ func mcpAuthorizeQuery(origin, clientID string) url.Values {
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
 		"state":                 {"client-state-123"},
-		"resource":              {origin + MCPResourcePath},
+		"resource":              {origin + oauthserver.MCPResourcePath},
 	}
 }
 
@@ -132,11 +111,11 @@ func (ts *mcpTestServer) startAuthorize(t *testing.T, clientID string) {
 // startAuthorizeWith is startAuthorize for a request with the parameters q.
 func (ts *mcpTestServer) startAuthorizeWith(t *testing.T, q url.Values) {
 	t.Helper()
-	res := ts.browser.step(MCPAuthorizePath + "?" + q.Encode())
+	res := ts.browser.step(oauthserver.MCPAuthorizePath + "?" + q.Encode())
 	require.Equal(t, http.StatusSeeOther, res.status)
 	loc, err := url.Parse(res.header.Get("Location"))
 	require.NoError(t, err)
-	require.Equal(t, MCPAuthorizePagePath, loc.Path)
+	require.Equal(t, mcpPagePath, loc.Path)
 	ts.request = requestOf(t, loc)
 	// The browser loads the prompt, which is where a rejected handle is sent
 	// back to.
@@ -147,7 +126,7 @@ func (ts *mcpTestServer) startAuthorizeWith(t *testing.T, q url.Values) {
 // submitHandle posts the handle prompt's form as pear-pages does.
 func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) landing {
 	t.Helper()
-	return ts.browser.inertiaPost(MCPAuthorizeSubmitPath, url.Values{
+	return ts.browser.inertiaPost(mcpSubmitPath, url.Values{
 		"request": {ts.request},
 		"handle":  {handle},
 	})
@@ -179,7 +158,7 @@ func (ts *mcpTestServer) authorizeWith(t *testing.T, q url.Values) *url.URL {
 
 func (ts *mcpTestServer) token(t *testing.T, form url.Values) (int, map[string]any) {
 	t.Helper()
-	resp, err := ts.client.PostForm(ts.http.URL+MCPTokenPath, form)
+	resp, err := ts.client.PostForm(ts.http.URL+oauthserver.MCPTokenPath, form)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	var out map[string]any
@@ -278,7 +257,7 @@ func (ts *mcpTestServer) authorizeOutcome(
 	q url.Values,
 ) (toPage bool, errorCode string) {
 	t.Helper()
-	resp, err := ts.client.Get(ts.http.URL + MCPAuthorizePath + "?" + q.Encode())
+	resp, err := ts.client.Get(ts.http.URL + oauthserver.MCPAuthorizePath + "?" + q.Encode())
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	if resp.StatusCode != http.StatusSeeOther {
@@ -286,7 +265,7 @@ func (ts *mcpTestServer) authorizeOutcome(
 	}
 	loc, err := resp.Location()
 	require.NoError(t, err)
-	if loc.Path == MCPAuthorizePagePath {
+	if loc.Path == mcpPagePath {
 		return true, ""
 	}
 	return false, loc.Query().Get("error")
@@ -313,7 +292,7 @@ func TestMCPOAuthAuthorizeValidation(t *testing.T) {
 	require.Equal(t, "invalid_request", errCode)
 
 	// An unregistered redirect_uri or client_id can't be redirected to at all.
-	resp, err := ts.client.Get(ts.http.URL + MCPAuthorizePath + "?" + func() string {
+	resp, err := ts.client.Get(ts.http.URL + oauthserver.MCPAuthorizePath + "?" + func() string {
 		q := mcpAuthorizeQuery(mcpTestOrigin, clientID)
 		q.Set("redirect_uri", "http://127.0.0.1:9/other")
 		return q.Encode()
@@ -322,7 +301,7 @@ func TestMCPOAuthAuthorizeValidation(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	require.NotEqual(t, http.StatusSeeOther, resp.StatusCode)
 
-	resp, err = ts.client.Get(ts.http.URL + MCPAuthorizePath + "?" + func() string {
+	resp, err = ts.client.Get(ts.http.URL + oauthserver.MCPAuthorizePath + "?" + func() string {
 		q := mcpAuthorizeQuery(mcpTestOrigin, clientID)
 		q.Set("client_id", "mcp-unknown")
 		return q.Encode()
@@ -344,7 +323,7 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 		require.Equal(t, http.StatusFound, submitted.status, "%q is sent back", handle)
 		back, err := url.Parse(submitted.header.Get("Location"))
 		require.NoError(t, err)
-		require.Equal(t, MCPAuthorizePagePath, back.Path)
+		require.Equal(t, mcpPagePath, back.Path)
 		ts.browser.visit(back.String()).
 			AssertInertia("login/mcp").
 			AssertProp("errors", map[string]string{"handle": message})
@@ -385,86 +364,40 @@ func TestMCPOAuthHandlePromptErrorStaysInItsTab(t *testing.T) {
 	ts.request = first
 	submitted := ts.submitHandle(t, "")
 
-	require.Equal(t, pagePath(MCPAuthorizePagePath, first), submitted.header.Get("Location"))
-}
-
-func TestMCPOAuthRegisterValidation(t *testing.T) {
-	ts := setupMCPTest(t)
-	for name, body := range map[string]map[string]any{
-		"no redirect uris":       {},
-		"non-loopback http":      {"redirect_uris": []string{"http://evil.example/cb"}},
-		"javascript scheme":      {"redirect_uris": []string{"javascript:alert(1)"}},
-		"https without a host":   {"redirect_uris": []string{"https:///evil.example/cb"}},
-		"unsupported grant type": {"redirect_uris": []string{mcpTestRedirect}, "grant_types": []string{"password"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			b, err := json.Marshal(body)
-			require.NoError(t, err)
-			resp, err := ts.client.Post(
-				ts.http.URL+MCPRegisterPath,
-				"application/json",
-				bytes.NewReader(b),
-			)
-			require.NoError(t, err)
-			require.NoError(t, resp.Body.Close())
-			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
-			require.Equal(t, "application/json", resp.Header.Get("Content-Type"))
-		})
-	}
-	// Native app custom schemes and https are fine.
-	for _, uri := range []string{"cursor://anysphere.cursor/callback", "https://claude.ai/api/mcp/auth_callback"} {
-		require.NoError(t, validateRedirectURI(uri))
-	}
-}
-
-func TestMCPOAuthMetadata(t *testing.T) {
-	ts := setupMCPTest(t)
-	resp, err := ts.client.Get(ts.http.URL + MCPMetadataPath)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	var md map[string]any
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&md))
-	require.Equal(t, mcpTestOrigin+"/mcp", md["issuer"])
-	require.Equal(t, mcpTestOrigin+MCPRegisterPath, md["registration_endpoint"])
-	require.Equal(t, mcpTestOrigin+MCPAuthorizePath, md["authorization_endpoint"])
-	require.NotContains(t, md, "scopes_supported", "clients shouldn't be told to request a scope")
+	require.Equal(t, pagePath(mcpPagePath, first), submitted.header.Get("Location"))
 }
 
 func TestRedirectTarget(t *testing.T) {
-	registered := &dynamicClient{RegisteredClient: &RegisteredClient{}}
 	for name, tt := range map[string]struct {
-		client   fosite.Client
 		redirect string
 		want     string
 	}{
-		"https":           {registered, "https://claude.ai/api/cb", "claude.ai"},
-		"loopback":        {registered, "http://127.0.0.1:9/callback", "127.0.0.1"},
-		"custom scheme":   {registered, "cursor://anysphere.mcp/cb", "cursor://anysphere.mcp"},
-		"scheme only":     {registered, "com.example.app:/cb", "com.example.app:"},
-		"metadata client": {&client{&oauth.ClientMetadata{}}, "https://app.example/cb", "app.example"},
-		"userinfo":        {registered, "https://claude.ai@evil.example/cb", "evil.example"},
-		"port":            {registered, "https://claude.ai:8443/cb", "claude.ai"},
-		"IPv6":            {registered, "https://[::1]:9/cb", "::1"},
+		"https":         {"https://claude.ai/api/cb", "claude.ai"},
+		"loopback":      {"http://127.0.0.1:9/callback", "127.0.0.1"},
+		"custom scheme": {"cursor://anysphere.mcp/cb", "cursor://anysphere.mcp"},
+		"scheme only":   {"com.example.app:/cb", "com.example.app:"},
+		"userinfo":      {"https://claude.ai@evil.example/cb", "evil.example"},
+		"port":          {"https://claude.ai:8443/cb", "claude.ai"},
+		"IPv6":          {"https://[::1]:9/cb", "::1"},
 		// Registration refuses this now, but a client may have it from before.
-		"no host": {registered, "https:///evil.example/cb", "https:///evil.example/cb"},
+		"no host": {"https:///evil.example/cb", "https:///evil.example/cb"},
 		// The "а" is Cyrillic.
-		"lookalike host": {registered, "https://cl\u0430ude.ai/cb", "xn--clude-5ve.ai"},
+		"lookalike host": {"https://cl\u0430ude.ai/cb", "xn--clude-5ve.ai"},
 		"lookalike native": {
-			registered, "cursor://cl\u0430ude.ai:9/cb", "cursor://xn--clude-5ve.ai:9",
+			"cursor://cl\u0430ude.ai:9/cb", "cursor://xn--clude-5ve.ai:9",
 		},
 		"bidi override": {
-			registered, "https://claude.ai%E2%80%AE.example/cb", `claude.ai\u202e.example`,
+			"https://claude.ai%E2%80%AE.example/cb", `claude.ai\u202e.example`,
 		},
 		// A browser drops the space too, and does go to claude.ai.
-		"zero width space": {registered, "http://cla%E2%80%8Bude.ai/cb", "claude.ai"},
+		"zero width space": {"http://cla%E2%80%8Bude.ai/cb", "claude.ai"},
 		// An older mapping would name fass.de, which is another domain.
-		"sharp s": {registered, "https://fa%C3%9F.de/cb", "xn--fa-hia.de"},
+		"sharp s": {"https://fa%C3%9F.de/cb", "xn--fa-hia.de"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			redirect, err := url.Parse(tt.redirect)
 			require.NoError(t, err)
 			requester := fosite.NewAuthorizeRequest()
-			requester.Client = tt.client
 			requester.RedirectURI = redirect
 			require.Equal(t, tt.want, redirectTarget(requester))
 		})
@@ -480,7 +413,7 @@ func TestMCPPageNamesADocumentClientsRedirect(t *testing.T) {
 	q.Set("redirect_uri", app.redirectURI())
 	ts.startAuthorizeWith(t, q)
 
-	ts.browser.visit(pagePath(MCPAuthorizePagePath, ts.request)).
+	ts.browser.visit(pagePath(mcpPagePath, ts.request)).
 		AssertInertia("login/mcp").
 		AssertProp("redirectTarget", "127.0.0.1")
 }
@@ -489,7 +422,7 @@ func TestMCPPagesNameTheRedirect(t *testing.T) {
 	ts := setupMCPTest(t)
 	q := mcpAuthorizeQuery(mcpTestOrigin, ts.register(t))
 	q.Set("scope", scope.MCP)
-	res := ts.browser.step(MCPAuthorizePath + "?" + q.Encode())
+	res := ts.browser.step(oauthserver.MCPAuthorizePath + "?" + q.Encode())
 	require.Equal(t, http.StatusSeeOther, res.status, res.body)
 	page, err := url.Parse(res.header.Get("Location"))
 	require.NoError(t, err)

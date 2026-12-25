@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"encoding/json"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/scope"
 )
 
@@ -17,7 +18,7 @@ import (
 func (f browserFixture) registerApp(t *testing.T) pkceFlow {
 	t.Helper()
 	res, err := f.srv.Client().Post(
-		f.srv.URL+MCPRegisterPath, "application/json",
+		f.srv.URL+oauthserver.MCPRegisterPath, "application/json",
 		strings.NewReader(`{"client_name":"Claude","redirect_uris":["`+f.app.redirectURI()+`"]}`),
 	)
 	require.NoError(t, err)
@@ -36,7 +37,7 @@ func (f browserFixture) registerApp(t *testing.T) pkceFlow {
 // atMCPDoor is flow started at the MCP authorize endpoint.
 func (f browserFixture) atMCPDoor(flow pkceFlow) pkceFlow {
 	config := *flow.config
-	config.Endpoint.AuthURL = f.srv.URL + MCPAuthorizePath
+	config.Endpoint.AuthURL = f.srv.URL + oauthserver.MCPAuthorizePath
 	flow.config = &config
 	return flow
 }
@@ -48,9 +49,9 @@ func (f browserFixture) signInAtMCPDoor(
 ) (request, provider string) {
 	t.Helper()
 	page := b.get(unpushedURL(t, f.atMCPDoor(flow), nil))
-	require.Equal(t, MCPAuthorizePagePath, page.url.Path, page.body)
+	require.Equal(t, mcpPagePath, page.url.Path, page.body)
 	request = requestOf(t, page.url)
-	res := b.inertiaPost(MCPAuthorizeSubmitPath, url.Values{
+	res := b.inertiaPost(mcpSubmitPath, url.Values{
 		"request": {request}, "handle": {testPerson},
 	})
 	require.Equal(t, http.StatusConflict, res.status, res.body)
@@ -100,8 +101,8 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			setup := func(t *testing.T) (browserFixture, *testBrowser, pkceFlow, landing) {
 				t.Helper()
-				f := newBrowserFixture(t, func(o *OAuthServer) {
-					o.groups = fakeGroups{member: testCreator}
+				f := newBrowserFixtureWith(t, pearSetup{
+					groups: fakeGroups{member: testCreator},
 				})
 				b, flow := newTestBrowser(t, f.srv), f.registerApp(t)
 				consent := open(t, f, b, flow)

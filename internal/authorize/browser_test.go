@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -16,33 +16,31 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/webtest"
-	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
-	"gorm.io/gorm"
 
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/encrypt"
-	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/telemetry/testutil"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
 
 // newBrowser returns o's browser routes served by a webui Kernel with keyval
 // sessions and a production build's manifest.
-func newBrowser(t *testing.T, o *OAuthServer) *webuitest.Handler {
+func newBrowser(t *testing.T, o *testPear) *webuitest.Handler {
 	t.Helper()
-	return webuitest.New(t, keyval_testutil.New(t), o.BrowserRoutes)
+	return webuitest.New(t, keyval_testutil.New(t), o.authorize.Routes)
 }
 
 // newOAuthTestServer serves o as cmd/pear mounts it: the browser routes
 // through the Kernel, and the machine-facing endpoints on net/http. extra
 // adds test-only paths.
 func newOAuthTestServer(
-	t *testing.T, o *OAuthServer, extra map[string]http.HandlerFunc,
+	t *testing.T, o *testPear, extra map[string]http.HandlerFunc,
 ) *httptest.Server {
 	t.Helper()
 	return serveOAuth(t, o, newBrowser(t, o), extra)
@@ -50,7 +48,7 @@ func newOAuthTestServer(
 
 // serveOAuth is newOAuthTestServer with the browser routes already built.
 func serveOAuth(
-	t *testing.T, o *OAuthServer, browser *webuitest.Handler, extra map[string]http.HandlerFunc,
+	t *testing.T, o *testPear, browser *webuitest.Handler, extra map[string]http.HandlerFunc,
 ) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -61,9 +59,9 @@ func serveOAuth(
 	mux.HandleFunc("/oauth/token", o.HandleToken)
 	mux.HandleFunc("/.well-known/oauth-authorization-server", o.HandleAuthServerMetadata)
 	mux.HandleFunc("/.well-known/oauth-protected-resource", o.HandleProtectedResourceMetadata)
-	mux.HandleFunc(MCPMetadataPath, o.HandleMCPMetadata)
-	mux.HandleFunc(MCPRegisterPath, o.HandleMCPRegister)
-	mux.HandleFunc(MCPTokenPath, o.HandleToken)
+	mux.HandleFunc(oauthserver.MCPMetadataPath, o.HandleMCPMetadata)
+	mux.HandleFunc(oauthserver.MCPRegisterPath, o.HandleMCPRegister)
+	mux.HandleFunc(oauthserver.MCPTokenPath, o.HandleToken)
 	for path, h := range extra {
 		mux.HandleFunc(path, h)
 	}
@@ -291,44 +289,30 @@ func newTestClientApp(t *testing.T, scope string) *testClientApp {
 	return app
 }
 
-// browserFixture is an OAuthServer whose passthrough provider signs in
+// browserFixture is a pear whose passthrough provider signs in
 // did:web:example.did.com, served as pear serves it.
 type browserFixture struct {
-	o   *OAuthServer
+	o   *testPear
 	srv *httptest.Server
 	app *testClientApp
+	pds *login_testutil.PassthroughProvider
 }
 
-func newBrowserFixture(t *testing.T, opts ...Option) browserFixture {
+func newBrowserFixture(t *testing.T) browserFixture {
 	t.Helper()
-	return newBrowserFixtureOn(t, dbtestutil.NewDB(t, Models()), keyval_testutil.New(t), opts...)
+	return newBrowserFixtureWith(t, pearSetup{})
 }
 
-// newBrowserFixtureOn is newBrowserFixture with the server's stores given, for
-// a test that starts a second server on them.
-func newBrowserFixtureOn(
-	t *testing.T, db *gorm.DB, kv keyval.Store, opts ...Option,
-) browserFixture {
+// newBrowserFixtureWith is newBrowserFixture with what s chooses, other than
+// how people sign in.
+func newBrowserFixtureWith(t *testing.T, s pearSetup) browserFixture {
 	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
-	o, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{Pds: pds},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		db,
-		kv,
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-		opts...,
-	)
-	require.NoError(t, err)
+	s.logins = &login.Router{Pds: pds}
+	o := newPear(t, s)
 	srv := newOAuthTestServer(t, o, nil)
 	pds.RedirectURI = srv.URL + "/oauth-callback"
-	return browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
+	return browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto"), pds: pds}
 }
 
 // pkceFlow is one authorization request a client started.
@@ -474,8 +458,8 @@ func TestConsentRefusesRequestBoundToAnotherSession(t *testing.T) {
 // Only new sign-ins need valid metadata: a session its app already has must not
 // end because the app's document has a fault.
 func TestInvalidClientMetadataRefused(t *testing.T) {
-	db, kv := dbtestutil.NewDB(t, Models()), keyval_testutil.New(t)
-	before := newBrowserFixtureOn(t, db, kv)
+	db, kv := dbtestutil.NewDB(t, oauthserver.Models()), keyval_testutil.New(t)
+	before := newBrowserFixtureWith(t, pearSetup{db: db, kv: kv})
 	flow := before.newFlow("client-state")
 	b := newTestBrowser(t, before.srv)
 	consent := b.get(before.par(t, flow))
@@ -486,7 +470,7 @@ func TestInvalidClientMetadataRefused(t *testing.T) {
 
 	// A new server has no copy of the document from when it was valid.
 	before.app.invalid = true
-	f := newBrowserFixtureOn(t, db, kv)
+	f := newBrowserFixtureWith(t, pearSetup{db: db, kv: kv})
 	f.app = before.app
 	flow = f.newFlow("client-state")
 
@@ -514,10 +498,10 @@ func TestInvalidClientMetadataRefused(t *testing.T) {
 
 	for name, path := range map[string]string{
 		"authorize":     "/oauth/authorize",
-		"MCP authorize": MCPAuthorizePath,
+		"MCP authorize": oauthserver.MCPAuthorizePath,
 	} {
 		t.Run(name, func(t *testing.T) {
-			logs := captureLogs(t)
+			logs := testutil.CaptureLogs(t)
 			config := *flow.config
 			config.Endpoint.AuthURL = f.srv.URL + path
 			page := newTestBrowser(t, f.srv).get(config.AuthCodeURL(
@@ -578,7 +562,7 @@ func TestPushedRequestRefusalsAreLogged(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			logs := captureLogs(t)
+			logs := testutil.CaptureLogs(t)
 			res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", url.Values{
 				"client_id":             {tt.clientID},
 				"redirect_uri":          {tt.redirectURI},
@@ -666,7 +650,7 @@ func TestAuthorizeWithoutHintAsksWhoIsSigningIn(t *testing.T) {
 	require.Equal(t, disambiguationPath, page.url.Path, page.body)
 
 	page = b.get(unpushedURL(t, f.atMCPDoor(f.registerApp(t)), noHint))
-	require.Equal(t, MCPAuthorizePagePath, page.url.Path, page.body)
+	require.Equal(t, mcpPagePath, page.url.Path, page.body)
 	b.visit(page.url.RequestURI()).AssertProp("loginHint", "")
 }
 
@@ -707,26 +691,9 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 	})
 
 	t.Run("opensocial", func(t *testing.T) {
-		pds := login_testutil.NewPassthroughProvider(t)
 		groups, _, orgDID := newTestGroup(t, "did:web:example.did.com")
-		o, err := NewOAuthServer(
-			encrypt.TestKey,
-			&login.Router{Pds: pds},
-			pdsoauth.NewDummyDirectory("http://pds.url"),
-			dbtestutil.NewDB(t, Models()),
-			keyval_testutil.New(t),
-			noop.Meter{},
-			"https://habitat.example",
-			NewJWTBearerStore(),
-			groups,
-			nil,
-			nil,
-		)
-		require.NoError(t, err)
-		srv := newOAuthTestServer(t, o, nil)
-		pds.RedirectURI = srv.URL + "/oauth-callback"
-		f := browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
-		b := newTestBrowser(t, srv)
+		f := newBrowserFixtureWith(t, pearSetup{groups: groups})
+		b := newTestBrowser(t, f.srv)
 
 		flow := f.newFlow("client-state")
 		landed := b.get(
@@ -763,14 +730,14 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 			"handle":  "admin.example.com",
 		})
 		require.Equal(t, http.StatusConflict, res.status, res.body)
-		require.True(t, strings.HasPrefix(res.header.Get("X-Inertia-Location"), pds.Server.URL))
+		require.True(t, strings.HasPrefix(res.header.Get("X-Inertia-Location"), f.pds.Server.URL))
 	})
 
 	t.Run("mcp", func(t *testing.T) {
 		ts := setupMCPTest(t)
 		ts.startAuthorize(t, ts.register(t))
 
-		res := ts.browser.inertiaPostJSON(MCPAuthorizeSubmitPath, map[string]string{
+		res := ts.browser.inertiaPostJSON(mcpSubmitPath, map[string]string{
 			"request": ts.request,
 			"handle":  mcpTestDID,
 		})
@@ -779,26 +746,9 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 	})
 
 	t.Run("create-group field error", func(t *testing.T) {
-		pds := login_testutil.NewPassthroughProvider(t)
 		creator := &fakeCreator{}
-		o, err := NewOAuthServer(
-			encrypt.TestKey,
-			&login.Router{Pds: pds},
-			pdsoauth.NewDummyDirectory("http://pds.url"),
-			dbtestutil.NewDB(t, Models()),
-			keyval_testutil.New(t),
-			noop.Meter{},
-			"https://habitat.example",
-			NewJWTBearerStore(),
-			creator,
-			creator,
-			nil,
-		)
-		require.NoError(t, err)
-		srv := newOAuthTestServer(t, o, nil)
-		pds.RedirectURI = srv.URL + "/oauth-callback"
-		f := browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
-		b := newTestBrowser(t, srv)
+		f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
+		b := newTestBrowser(t, f.srv)
 
 		flow := f.newFlow("client-state")
 		landed := b.get(
@@ -831,20 +781,10 @@ func (unknownHandles) Lookup(context.Context, syntax.AtIdentifier) (*identity.Id
 }
 
 func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
-	o, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{Pds: login_testutil.NewPassthroughProvider(t)},
-		unknownHandles{pdsoauth.NewDummyDirectory("http://pds.url")},
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	o := newPear(t, pearSetup{
+		logins:    &login.Router{Pds: login_testutil.NewPassthroughProvider(t)},
+		directory: unknownHandles{pdsoauth.NewDummyDirectory("http://pds.url")},
+	})
 	b := newTestBrowser(t, newOAuthTestServer(t, o, nil))
 
 	b.get("/oauth/authorize?request_uri=any&disambiguation=nobody.example.com").res.

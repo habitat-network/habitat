@@ -200,3 +200,18 @@ func TestDropRetiredScopes(t *testing.T) {
 	still := &client{ClientMetadata: &oauth.ClientMetadata{Scope: "atproto transition:generic"}}
 	require.Equal(t, scopes, dropRetiredScopes(still, scopes))
 }
+
+func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
+	record := requestRecord{
+		ClientID: "https://client", Subject: "did:plc:group",
+		Authorizer: "did:plc:member", Scopes: "atproto rpc:a",
+	}
+	rebuilt := record.toAuthorizeRequest(nil, true)
+	require.Equal(t, "did:plc:member", authorizerOf(rebuilt.GetSession()))
+
+	claims := (&session{Authorizer: "did:plc:member"}).GetJWTClaims().ToMapClaims()
+	require.Equal(t, "did:plc:member", claims[authorizerClaim])
+
+	plain := (&session{Subject: "did:plc:person"}).GetJWTClaims().ToMapClaims()
+	require.NotContains(t, plain, authorizerClaim)
+}

@@ -197,7 +197,7 @@ func (o *OAuthServer) Refuse(ctx context.Context, req *Request, err error) Answe
 
 // Audience is what a token for req would be meant for if scopes were granted.
 func (o *OAuthServer) Audience(req *Request, scopes []string) []string {
-	return audienceAt(req.Door, req.GetRequestedAudience(), scopes, o.mcpResource())
+	return grantedAudience(req.Door, req.GetRequestedAudience(), scopes, o.mcpResource())
 }
 
 // issuerAt is the "iss" this server identifies itself as at door: each door's

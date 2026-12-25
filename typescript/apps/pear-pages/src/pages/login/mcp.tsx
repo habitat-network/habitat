@@ -3,7 +3,7 @@ import { HandleForm } from "@/components/HandleForm";
 import { RedirectNote } from "@/components/RedirectNote";
 
 // MCP OAuth handle prompt. pear's MCP authorization endpoint
-// (internal/oauthserver, OAuthServer.mcpAuthorize) redirects here once it
+// (internal/authorize, Service.mcpAuthorize) redirects here once it
 // has validated the client's request, which the page names in its request
 // prop. Submitting posts the handle back to /mcp/oauth/authorize/submit,
 // which signs the user in the same way the regular Habitat login flow does

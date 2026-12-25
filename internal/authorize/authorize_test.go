@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -21,20 +21,18 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
-	"github.com/habitat-network/habitat/internal/clientmetadata"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/hive"
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -61,41 +59,10 @@ func newTestGroup(t *testing.T, creator syntax.DID) (*atgrp.Store, *spaces.Store
 }
 
 func TestOAuthServerErrorPaths(t *testing.T) {
-	t.Run("NewOAuthServer rejects invalid secret", func(t *testing.T) {
-		_, err := NewOAuthServer(
-			[]byte("not valid base64"),
-			nil, nil, nil, nil, noop.Meter{},
-			"https://habitat.example",
-			NewJWTBearerStore(),
-			fakeGroups{},
-			nil,
-			nil,
-		)
-		require.Error(t, err)
-	})
-
 	// Common setup for all handler tests.
-	db := dbtestutil.NewDB(t, Models())
-	secretStr, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	secret, err := encrypt.ParseKey(secretStr)
-	require.NoError(t, err)
-	oauthSrv, err := NewOAuthServer(
-		secret,
-		&login.Router{
-			Pds: login_testutil.NewPassthroughProvider(t),
-		},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthSrv := newPear(t, pearSetup{
+		logins: &login.Router{Pds: login_testutil.NewPassthroughProvider(t)},
+	})
 
 	server := newOAuthTestServer(t, oauthSrv, map[string]http.HandlerFunc{
 		"/resource": func(w http.ResponseWriter, r *http.Request) { oauthSrv.Validate(w, r) },
@@ -104,7 +71,7 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 	t.Run("CanHandle returns true for oauth header", func(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
 		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{}).
-			SignedString(secret)
+			SignedString(encrypt.TestKey)
 		require.NoError(t, err)
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Habitat-Auth-Method", "oauth")
@@ -162,30 +129,10 @@ func TestOAuthServerErrorPaths(t *testing.T) {
 }
 
 func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
-
 	pds := login_testutil.NewPassthroughProvider(t)
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		&login.Router{
-			Pds: pds,
-		},
-		dummyDir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthServer := newPear(t, pearSetup{
+		logins: &login.Router{Pds: pds},
+	})
 
 	server := newOAuthTestServer(t, oauthServer, nil)
 
@@ -262,33 +209,10 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 }
 
 func TestOAuthServerE2E(t *testing.T) {
-	// setup test database
-	db := dbtestutil.NewDB(t, Models())
-
-	// Generate RSA key for JWT signing
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err, "failed to generate secret")
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
-
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		&login.Router{
-			Pds: pds,
-		},
-		dummyDir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err, "failed to setup oauth server")
+	oauthServer := newPear(t, pearSetup{
+		logins: &login.Router{Pds: pds},
+	})
 
 	// setup http server oauth client to make requests to
 	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
@@ -416,7 +340,7 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	const memberDomain = "unreachable.invalid"
 	const pearDomain = "pear." + memberDomain
 
-	hiveDB := dbtestutil.NewDB(t, Models(), hive.Models())
+	hiveDB := dbtestutil.NewDB(t, oauthserver.Models(), hive.Models())
 	h, err := hive.NewHive(memberDomain, pearDomain, hiveDB)
 	require.NoError(t, err, "failed to create hive")
 
@@ -424,32 +348,12 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	member, err := h.MintIdentity(t.Context(), "alice", "acme")
 	require.NoError(t, err, "failed to mint hive-served identity")
 
-	// setup test database
-	db := dbtestutil.NewDB(t, Models())
-
-	// Generate RSA key for JWT signing
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err, "failed to generate secret")
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
-
 	pds := login_testutil.NewPassthroughProvider(t)
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		&login.Router{
-			Pds: pds,
-		},
-		h, // the OAuth server resolves handles/DIDs via hive, not a public directory
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err, "failed to setup oauth server")
+	oauthServer := newPear(t, pearSetup{
+		logins: &login.Router{Pds: pds},
+		// the OAuth server resolves handles/DIDs via hive, not a public directory
+		directory: h,
+	})
 
 	// setup http server oauth client to make requests to
 	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
@@ -574,7 +478,7 @@ func approveConsent(
 // resulting bearer access token issued by srv.
 func acquireAccessToken(
 	t *testing.T,
-	srv *OAuthServer,
+	srv *testPear,
 	pds *login_testutil.PassthroughProvider,
 ) string {
 	t.Helper()
@@ -638,35 +542,17 @@ func acquireAccessToken(
 
 // TestValidate tests every error and success pathway of OAuthServer.Validate.
 func TestValidate(t *testing.T) {
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
+	db := dbtestutil.NewDB(t, oauthserver.Models())
 
 	// newSrv creates an OAuthServer sharing the same secret and database.
 	// Stateless JWT introspection means tokens issued by any server here are
 	// valid for all others created with the same secret.
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
-	newSrv := func() (*OAuthServer, *login_testutil.PassthroughProvider) {
+	newSrv := func() (*testPear, *login_testutil.PassthroughProvider) {
 		p := login_testutil.NewPassthroughProvider(t)
-		s, srvErr := NewOAuthServer(
-			bytes,
-			&login.Router{
-				Pds: p,
-			},
-			dummyDir,
-			db,
-			keyval_testutil.New(t),
-			noop.Meter{},
-			"https://habitat.example",
-			NewJWTBearerStore(),
-			fakeGroups{},
-			nil,
-			nil,
-		)
-		require.NoError(t, srvErr)
+		s := newPear(t, pearSetup{
+			logins: &login.Router{Pds: p},
+			db:     db,
+		})
 		return s, p
 	}
 
@@ -676,7 +562,7 @@ func TestValidate(t *testing.T) {
 
 	// callValidate issues a GET against a minimal HTTP server wrapping srv.Validate
 	// and returns the HTTP status code together with Validate's return values.
-	callValidate := func(srv *OAuthServer, bearerToken string) (status int, did *authn.CredentialInfo, ok bool, header http.Header) {
+	callValidate := func(srv *testPear, bearerToken string) (status int, did *authn.CredentialInfo, ok bool, header http.Header) {
 		var (
 			mu     sync.Mutex
 			retDID *authn.CredentialInfo
@@ -759,31 +645,14 @@ func TestValidate(t *testing.T) {
 }
 
 func TestValidateWithScopeChecking(t *testing.T) {
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
+	db := dbtestutil.NewDB(t, oauthserver.Models())
 
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
-	newSrv := func() (*OAuthServer, *login_testutil.PassthroughProvider) {
+	newSrv := func() (*testPear, *login_testutil.PassthroughProvider) {
 		p := login_testutil.NewPassthroughProvider(t)
-		s, srvErr := NewOAuthServer(
-			bytes,
-			&login.Router{
-				Pds: p,
-			},
-			dummyDir,
-			db,
-			keyval_testutil.New(t),
-			noop.Meter{},
-			"https://habitat.example",
-			NewJWTBearerStore(),
-			fakeGroups{},
-			nil,
-			nil,
-		)
-		require.NoError(t, srvErr)
+		s := newPear(t, pearSetup{
+			logins: &login.Router{Pds: p},
+			db:     db,
+		})
 		return s, p
 	}
 
@@ -863,26 +732,13 @@ func runIndigoClientAppFlow(t *testing.T, config func(clientAppURL string) oauth
 	// exchange.
 	const pdsLoginDID = "did:web:example.did.com"
 
-	db := dbtestutil.NewDB(t, Models())
 	loginProvider := login_testutil.NewPassthroughProvider(t)
 	loginProvider.LoginID = pdsLoginDID
 	dir := pdsoauth.NewDummyDirectory("https://habitat.example")
-	oauthServer, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{
-			Pds: loginProvider,
-		},
-		dir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthServer := newPear(t, pearSetup{
+		logins:    &login.Router{Pds: loginProvider},
+		directory: dir,
+	})
 
 	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
 		"/resource": func(w http.ResponseWriter, r *http.Request) { oauthServer.Validate(w, r) },
@@ -1010,30 +866,10 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 // disambiguation page; the page (simulated here) re-issues the request with
 // a handle, and the flow completes normally.
 func TestHandleAuthorizeDisambiguation(t *testing.T) {
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
-
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		&login.Router{
-			Pds: pds,
-		},
-		dummyDir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthServer := newPear(t, pearSetup{
+		logins: &login.Router{Pds: pds},
+	})
 
 	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
@@ -1123,15 +959,9 @@ func TestHandleOpensocialSignInE2E(t *testing.T) {
 
 func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	t.Helper()
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
 
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
+	adminDID := syntax.DID("did:web:example.did.com") // what the directory resolves any handle to
 	groups, spaceStore, orgDID := newTestGroup(t, adminDID)
 
 	router := &login.Router{Pds: pds}
@@ -1142,20 +972,10 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		router.Google = google
 		router.EmailStore = emailStore
 	}
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		router,
-		dummyDir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		groups,
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthServer := newPear(t, pearSetup{
+		logins: router,
+		groups: groups,
+	})
 
 	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
@@ -1274,38 +1094,18 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 	require.NoError(t, err, "the app's approval is recorded after token issuance")
 }
 
-// TestHandleOpensocialRejectsNonAdmin verifies that HandleOpensocial refuses
+// TestHandleOpensocialRejectsNonAdmin verifies that the opensocial form refuses
 // to start a PDS login when the submitted handle doesn't resolve to an admin
 // of the org, and never invokes the login provider.
 func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
-
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := login_testutil.NewPassthroughProvider(t)
-	// A group with no member matching the DID dummyDir will resolve the
-	// submitted handle to.
+	// A group without the member the directory resolves the submitted handle to.
 	groups, _, orgDID := newTestGroup(t, "did:plc:someone-else")
 
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		&login.Router{
-			Pds: pds,
-		},
-		dummyDir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		groups,
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthServer := newPear(t, pearSetup{
+		logins: &login.Router{Pds: pds},
+		groups: groups,
+	})
 
 	server := newOAuthTestServer(t, oauthServer, nil)
 
@@ -1346,7 +1146,7 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 	require.Equal(t, opensocialPath, pageURL.Path)
 
 	// Post, as the opensocial page does, a handle that resolves (via
-	// dummyDir) to a DID with no role in the org.
+	// the directory) to a DID with no role in the org.
 	postResp := b.inertiaPost("/oauth/opensocial", url.Values{
 		"request": {requestOf(t, pageURL)},
 		"handle":  {"stranger.example.com"},
@@ -1392,31 +1192,14 @@ func (p *statefulProvider) Exchange(
 // own step while the member is at the provider. The callback must find the
 // right sign-in, and so request, by the `state` it echoes back.
 func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
-	db := dbtestutil.NewDB(t, Models())
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	bytes, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
-
-	dummyDir := pdsoauth.NewDummyDirectory("http://pds.url")
 	pds := &statefulProvider{}
-	adminDID := syntax.DID("did:web:example.did.com") // dummyDir resolves any handle to this DID
+	adminDID := syntax.DID("did:web:example.did.com") // what the directory resolves any handle to
 	groups, _, orgDID := newTestGroup(t, adminDID)
 
-	oauthServer, err := NewOAuthServer(
-		bytes,
-		&login.Router{Pds: pds},
-		dummyDir,
-		db,
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		groups,
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthServer := newPear(t, pearSetup{
+		logins: &login.Router{Pds: pds},
+		groups: groups,
+	})
 
 	var outerRequest string
 	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
@@ -1428,15 +1211,21 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 			// The browser ID isn't visible to a client, so read it from the
 			// record binding the outer request.
 			var outer flowRecord[struct{}]
-			require.NoError(t, oauthServer.flows.kv.Get(ctx, bindKey(outerRequest), &outer))
-			require.NoError(t, oauthServer.flows.bind(ctx, "nested-request-key", outer.Browser))
 			require.NoError(
 				t,
-				oauthServer.flows.saveStep(
+				oauthServer.authorize.flows.kv.Get(ctx, bindKey(outerRequest), &outer),
+			)
+			require.NoError(
+				t,
+				oauthServer.authorize.flows.bind(ctx, "nested-request-key", outer.Browser),
+			)
+			require.NoError(
+				t,
+				oauthServer.authorize.flows.saveStep(
 					ctx, "nested-request-key", outer.Browser, signInStep{Subject: adminDID},
 				),
 			)
-			require.True(t, oauthServer.flows.owns(ctx, outerRequest, outer.Browser),
+			require.True(t, oauthServer.authorize.flows.owns(ctx, outerRequest, outer.Browser),
 				"the outer request stays bound to this browser")
 			http.Redirect(
 				w, r, pds.redirectURI+"?code=dummy&state=outer-state", http.StatusSeeOther,
@@ -1503,53 +1292,4 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	result = b.post("/oauth/consent", url.Values{"request": {outerRequest}})
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "outer flow should resume after the nested flow")
-}
-
-// jwksHost serves an empty JWKS for every URL and records which were asked for.
-type jwksHost struct {
-	requested []string
-}
-
-func (h *jwksHost) RoundTrip(req *http.Request) (*http.Response, error) {
-	h.requested = append(h.requested, req.URL.String())
-	w := httptest.NewRecorder()
-	if _, err := w.WriteString(`{"keys":[]}`); err != nil {
-		return nil, err
-	}
-	return w.Result(), nil
-}
-
-func TestJWKSFetchedWithOutboundClient(t *testing.T) {
-	secretStr, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	secret, err := encrypt.ParseKey(secretStr)
-	require.NoError(t, err)
-	host := &jwksHost{}
-	o, err := NewOAuthServer(
-		secret,
-		&login.Router{},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-		WithOutboundClient(&http.Client{Transport: host}),
-	)
-	require.NoError(t, err)
-
-	const jwksURI = "https://client.example/jwks.json"
-	_, err = o.config.GetJWKSFetcherStrategy(t.Context()).Resolve(t.Context(), jwksURI, true)
-	require.NoError(t, err)
-	require.Equal(t, []string{jwksURI}, host.requested)
-
-	// Client metadata goes through the same client; the host's answer to it
-	// names no client.
-	const clientID = "https://client.example/client-metadata.json"
-	_, err = o.storage.GetClient(t.Context(), clientID)
-	require.ErrorIs(t, err, clientmetadata.ErrClientIDMismatch)
-	require.Equal(t, []string{jwksURI, clientID}, host.requested)
 }

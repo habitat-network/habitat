@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/habitat-network/habitat/internal/connections"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 )
@@ -40,44 +41,48 @@ const (
 	msgLoginMismatch = "login no longer matches the authorization request"
 )
 
-// BrowserRoutes registers the browser half of pear's OAuth flows and package
-// signin's pages on rt, a router whose routes run with sessions, CSRF
+// Routes registers the authorization endpoints and pages, and those of signin
+// and connections, on rt, a router whose routes run with sessions, CSRF
 // protection and Inertia (see webui.New). Every handler that reads or writes
 // flow state is here, since only a Kernel route can reach the session.
-func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
+func (s *Service) Routes(rt *routing.Router) {
 	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
 	// and the browser would leave the session cookie out of it.
-	rt.Get("/oauth/authorize", o.authorize)
-	rt.Post("/oauth/consent", o.consent)
-	rt.Post("/oauth/consent/deny", o.denyConsent)
-	rt.Post("/oauth/consent/credential", o.connectCredential)
-	rt.Post("/oauth/opensocial", o.opensocial)
-	if o.groupCreator != nil {
-		rt.Post("/oauth/create-group", o.createGroup)
+	rt.Get("/oauth/authorize", s.authorize)
+	rt.Post("/oauth/consent", s.consent)
+	rt.Post("/oauth/consent/deny", s.denyConsent)
+	rt.Post("/oauth/consent/credential", s.connectCredential)
+	rt.Post("/oauth/opensocial", s.opensocial)
+	if s.groupCreator != nil {
+		rt.Post("/oauth/create-group", s.createGroup)
 	}
-	rt.Get(MCPAuthorizePath, o.mcpAuthorize)
-	rt.Post(MCPAuthorizeSubmitPath, o.mcpAuthorizeSubmit)
+	rt.Get(oauthserver.MCPAuthorizePath, s.mcpAuthorize)
+	rt.Post(mcpSubmitPath, s.mcpAuthorizeSubmit)
 
-	rt.Get(resumePath, o.resume)
-	rt.Get(consentPath, o.consentPage)
-	rt.Get(opensocialPath, o.opensocialPage)
-	rt.Get(createGroupPath, o.createGroupPage)
-	rt.Get(MCPAuthorizePagePath, o.mcpPage)
-	rt.Get(disambiguationPath, o.disambiguatePage)
+	rt.Get(resumePath, s.resume)
+	rt.Get(consentPath, s.consentPage)
+	rt.Get(opensocialPath, s.opensocialPage)
+	rt.Get(createGroupPath, s.createGroupPage)
+	rt.Get(mcpPagePath, s.mcpPage)
+	rt.Get(disambiguationPath, s.disambiguatePage)
 
-	o.connections.Routes(rt)
-	o.signin.Routes(rt)
+	s.connections.Routes(rt)
+	s.signin.Routes(rt)
 }
 
 // refuseUnopened answers a request OpenRequest failed on with err. A client
 // whose document is wrong isn't one to redirect to, so that is the Error page.
-func (o *OAuthServer) refuseUnopened(ctx context.Context, req *Request, err error) *web.Response {
-	if errors.Is(err, ErrInvalidClient) {
+func (s *Service) refuseUnopened(
+	ctx context.Context,
+	req *oauthserver.Request,
+	err error,
+) *web.Response {
+	if errors.Is(err, oauthserver.ErrInvalidClient) {
 		slog.WarnContext(ctx, "refuse client with invalid metadata",
 			"client_id", req.Client().ID, "err", err)
 		return web.Abortf(http.StatusBadRequest, msgClientInvalid)
 	}
-	return respond(o.Refuse(ctx, req, err))
+	return respond(s.server.Refuse(ctx, req, err))
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey
@@ -89,14 +94,14 @@ func pagePath(path, requestKey string) string {
 // pageRequest returns the request requestKey names, for a sign-in page or
 // form, if this browser owns it and it hasn't expired. A non-nil response
 // means stop.
-func (o *OAuthServer) pageRequest(
+func (s *Service) pageRequest(
 	r *web.Request, requestKey string,
-) (*Request, *web.Response) {
+) (*oauthserver.Request, *web.Response) {
 	ctx := r.Context()
-	if requestKey == "" || !o.flows.owns(ctx, requestKey, signin.Browser(r)) {
+	if requestKey == "" || !s.flows.owns(ctx, requestKey, signin.Browser(r)) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
-	requester, err := o.LoadRequest(ctx, requestKey)
+	requester, err := s.server.LoadRequest(ctx, requestKey)
 	if err != nil {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
@@ -105,11 +110,11 @@ func (o *OAuthServer) pageRequest(
 
 // pageRequestOf is pageRequest for a page, which names its request in the
 // URL's request parameter.
-func (o *OAuthServer) pageRequestOf(
+func (s *Service) pageRequestOf(
 	r *web.Request,
-) (string, *Request, *web.Response) {
+) (string, *oauthserver.Request, *web.Response) {
 	requestKey := r.URL.Query().Get("request")
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := s.pageRequest(r, requestKey)
 	return requestKey, requester, stop
 }
 
@@ -181,19 +186,19 @@ func asciiText(s string) string {
 
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
-func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
+func (s *Service) consentPage(r *web.Request) *web.Response {
 	requestKey := r.URL.Query().Get("request")
-	requester, proof, stop := o.consentRequest(r, requestKey)
+	requester, proof, stop := s.consentRequest(r, requestKey)
 	if stop != nil {
 		return stop
 	}
-	grantable, stop := o.grantableScopes(
+	grantable, stop := s.grantableScopes(
 		r.Context(), proof.Subject, proof.Authorizer, requester.GetRequestedScopes(),
 	)
 	if stop != nil {
 		return stop
 	}
-	entries, err := o.connections.Entries(r.Context(), proof.Subject, proof.Authorizer, grantable)
+	entries, err := s.connections.Entries(r.Context(), proof.Subject, proof.Authorizer, grantable)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
 	}
@@ -201,7 +206,7 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	scopes := append([]string{}, grantable.Granted...)
 	client := requester.Client()
 	shown := scopes
-	if len(o.Audience(requester, scopes)) > 0 && !scope.HasMCP(scopes) {
+	if len(s.server.Audience(requester, scopes)) > 0 && !scope.HasMCP(scopes) {
 		// A token from the MCP endpoint works at /mcp without an MCP scope, so
 		// describe that access too.
 		shown = append(slices.Clone(scopes), scope.MCP)
@@ -236,18 +241,18 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 
 // opensocialPage asks which member signs in for the group the request is
 // for.
-func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
+func (s *Service) opensocialPage(r *web.Request) *web.Response {
 	ctx := r.Context()
-	requestKey, requester, stop := o.pageRequestOf(r)
+	requestKey, requester, stop := s.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
-	profile, err := o.groups.About(ctx, subjectOf(requester))
+	profile, err := s.groups.About(ctx, subjectOf(requester))
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
 	c := requester.Client()
-	hint := o.flows.hint(ctx, requestKey, signin.Browser(r))
+	hint := s.flows.hint(ctx, requestKey, signin.Browser(r))
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
@@ -261,16 +266,16 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 
 // createGroupPage asks for the group a prompt=create request creates, and
 // who creates it.
-func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequestOf(r)
+func (s *Service) createGroupPage(r *web.Request) *web.Response {
+	requestKey, requester, stop := s.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
-	if o.groupCreator == nil || !asksToCreate(requester) {
+	if s.groupCreator == nil || !asksToCreate(requester) {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	c := requester.Client()
-	hint := o.flows.hint(r.Context(), requestKey, signin.Browser(r))
+	hint := s.flows.hint(r.Context(), requestKey, signin.Browser(r))
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.Name,
@@ -283,23 +288,23 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 
 // mcpPage asks an MCP client's user for their handle, prefilled with the
 // hint mcpAuthorize saved.
-func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequestOf(r)
+func (s *Service) mcpPage(r *web.Request) *web.Response {
+	requestKey, requester, stop := s.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
 	return inertia.Render("login/mcp", inertia.Props{
 		"request":        requestKey,
 		"clientName":     requester.Client().Name,
-		"loginHint":      o.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
+		"loginHint":      s.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
 		"redirectTarget": redirectTarget(requester),
 	})
 }
 
 // disambiguatePage asks who is signing in, for a request that didn't say. It
 // sends the answer back to /oauth/authorize as a GET form.
-func (o *OAuthServer) disambiguatePage(r *web.Request) *web.Response {
-	requestKey, _, stop := o.pageRequestOf(r)
+func (s *Service) disambiguatePage(r *web.Request) *web.Response {
+	requestKey, _, stop := s.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}

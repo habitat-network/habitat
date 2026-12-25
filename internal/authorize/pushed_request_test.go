@@ -1,13 +1,16 @@
-package oauthserver
+package authorize
 
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
+
+	"github.com/habitat-network/habitat/internal/oauthserver"
 )
 
 const (
@@ -59,7 +62,7 @@ func TestPushedRequestIgnoresURLParameters(t *testing.T) {
 		t.Helper()
 		require.Equal(t, consentPath, page.url.Path, page.body)
 		request := requestOf(t, page.url)
-		stored, err := f.o.storage.GetPARSession(t.Context(), request)
+		stored, err := f.o.LoadRequest(t.Context(), request)
 		require.NoError(t, err)
 		require.Equal(t, testPerson, stored.GetSession().GetSubject())
 		require.Equal(t, fosite.Arguments{"atproto"}, stored.GetRequestedScopes())
@@ -112,10 +115,42 @@ func TestMCPAuthorizeRefusesRequestURI(t *testing.T) {
 	u, err := url.Parse(start)
 	require.NoError(t, err)
 
-	res := b.get(MCPAuthorizePath + "?" + u.RawQuery)
+	res := b.get(oauthserver.MCPAuthorizePath + "?" + u.RawQuery)
 	require.Equal(t, http.StatusBadRequest, res.status)
 	require.Contains(t, res.body, "invalid_request")
 
 	page := b.get(start)
 	require.Equal(t, consentPath, page.url.Path, "the pushed request is still there")
+}
+
+// An authorization code names no request: the authorization endpoint can't
+// find it, and it stays for whoever approved it.
+func TestAuthorizationCodeIsNotARequest(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	flow := f.newFlow("state-aaaa")
+	page := b.get(f.par(t, flow))
+	approved := b.inertiaPostJSON(
+		"/oauth/consent", map[string]any{"request": requestOf(t, page.url)},
+	)
+	loc, err := url.Parse(approved.header.Get("X-Inertia-Location"))
+	require.NoError(t, err)
+	code := loc.Query().Get("code")
+	require.NotEmpty(t, code, approved.body)
+	signature := code[strings.LastIndex(code, ".")+1:]
+
+	for _, uri := range []string{signature, "code/" + signature} {
+		res := b.step("/oauth/authorize?" + url.Values{
+			"request_uri": {uri}, "disambiguation": {"did:web:another.example.com"},
+		}.Encode())
+		// Not fatal, so that a failure also shows whose token comes out.
+		if res.status != 400 {
+			t.Errorf("request_uri %q: status %d, want 400", uri, res.status)
+		}
+	}
+
+	info, ok, err := f.o.ValidateRaw(t.Context(), f.exchange(t, flow, code).AccessToken)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "did:web:example.did.com", info.Subject.String())
 }

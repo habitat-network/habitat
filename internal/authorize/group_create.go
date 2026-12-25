@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
+	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui"
 )
@@ -56,14 +57,14 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 // sends the creator to sign in; resume then creates the group with them as its
 // admin (see completeGroupCreate) and the client gets a session for the group,
 // made through the creator.
-func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
+func (s *Service) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
 	form, err := r.Bind[groupForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	requestKey := form.Request
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := s.pageRequest(r, requestKey)
 	if stop != nil {
 		return stop
 	}
@@ -76,7 +77,7 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 		Description: strings.TrimSpace(form.Description),
 	}
 	page := pagePath(createGroupPath, requestKey)
-	hint := o.flows.hint(ctx, requestKey, signin.Browser(r))
+	hint := s.flows.hint(ctx, requestKey, signin.Browser(r))
 	if !validGroupHandle(group.Handle) {
 		return webui.FormError(page, "handle", errHandleInvalid)
 	}
@@ -86,7 +87,7 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	// Check the handle now so a taken one is caught before the creator goes
 	// off to sign in. Nothing is held: the group is only made once they have
 	// signed in, and a handle taken in between sends them back here too.
-	available, err := o.groupCreator.GroupHandleAvailable(ctx, group.Handle)
+	available, err := s.groupCreator.GroupHandleAvailable(ctx, group.Handle)
 	switch {
 	case errors.Is(err, identity.ErrInvalidHandle):
 		return webui.FormError(page, "handle", errHandleInvalid)
@@ -99,17 +100,17 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	creator := hint.DID
 	if !hint.fixed() {
 		var message string
-		creator, message = o.signin.ReadHandle(ctx, form.Creator)
+		creator, message = s.signin.ReadHandle(ctx, form.Creator)
 		if message != "" {
 			return webui.FormError(page, "creator", message)
 		}
 	}
 	// Until the group exists the request is the creator's, which also binds
 	// the creator's sign-in to it.
-	if err := o.SetRequestSubject(ctx, requestKey, creator); err != nil {
+	if err := s.server.SetRequestSubject(ctx, requestKey, creator); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
 	}
-	res, err := o.startSignIn(r, requestKey, signInStep{
+	res, err := s.startSignIn(r, requestKey, signInStep{
 		Subject: creator, Authorizer: creator, Create: &group,
 	})
 	if err != nil {
@@ -143,7 +144,7 @@ func (h signInHint) fixed() bool { return h.DID != "" }
 // URL that names someone else is the member's. Only a handle or DID is
 // taken, never a work email, which would provision an identity. It is a
 // prefill and nothing more: the person still signs in as themselves.
-func (o *OAuthServer) signInHintFor(
+func (s *Service) signInHintFor(
 	r *http.Request, requester fosite.AuthorizeRequester, group syntax.DID,
 ) signInHint {
 	ctx := r.Context()
@@ -152,7 +153,7 @@ func (o *OAuthServer) signInHintFor(
 		hint = requester.GetSession().GetSubject()
 	}
 	if atid, err := syntax.ParseAtIdentifier(hint); err == nil {
-		id, err := o.directory.Lookup(ctx, atid)
+		id, err := s.directory.Lookup(ctx, atid)
 		switch {
 		case err != nil && atid.IsDID():
 			// Unresolved now, but a DID still names one account.
@@ -187,10 +188,10 @@ func validGroupHandle(handle string) bool {
 // group. It returns the updated request, or nil and the response to send
 // instead: an error, or, when the handle was taken while the creator was
 // signing in, the create-group page again.
-func (o *OAuthServer) completeGroupCreate(
+func (s *Service) completeGroupCreate(
 	ctx context.Context, requestKey string, step signInStep,
-) (*Request, *web.Response) {
-	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
+) (*oauthserver.Request, *web.Response) {
+	group, err := s.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  step.Create.Handle,
 		Creator: step.Authorizer,
 		About: atgrp_api.OrgAtgrpAbout{
@@ -214,14 +215,14 @@ func (o *OAuthServer) completeGroupCreate(
 	case err != nil:
 		return nil, web.Abortf(http.StatusInternalServerError, "create group: %w", err)
 	}
-	if err := o.SetRequestSubject(ctx, requestKey, group); err != nil {
+	if err := s.server.SetRequestSubject(ctx, requestKey, group); err != nil {
 		return nil, web.Abortf(
 			http.StatusInternalServerError,
 			"failed to update PAR subject: %w",
 			err,
 		)
 	}
-	requester, err := o.LoadRequest(ctx, requestKey)
+	requester, err := s.server.LoadRequest(ctx, requestKey)
 	if err != nil {
 		return nil, web.Abortf(http.StatusInternalServerError, "failed to get request: %w", err)
 	}

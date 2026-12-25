@@ -43,17 +43,11 @@ func (o *OAuthServer) canonicalResource(ctx context.Context, resource string) (s
 	return base + "/" + did.String(), true
 }
 
-// grantedAudience returns the audience of client's tokens. A client registered
-// with pear is an MCP client, and so is one whose granted scopes hold an MCP
-// scope: it gets the MCP endpoints it requested, or base, which covers them
-// all, when it named none. Any other client gets no audience, whatever it
-// requested.
-func grantedAudience(client fosite.Client, requested, scopes []string, base string) []string {
-	return audienceAt(doorOf(client, ATProto), requested, scopes, base)
-}
-
-// audienceAt is grantedAudience for a request that came through door.
-func audienceAt(door Door, requested, scopes []string, base string) []string {
+// grantedAudience returns the audience of the tokens for a request that came
+// through door. One through the MCP door, and one whose granted scopes hold an
+// MCP scope, gets the MCP endpoints it requested, or base, which covers them
+// all, when it named none. Any other gets no audience, whatever it requested.
+func grantedAudience(door Door, requested, scopes []string, base string) []string {
 	if door != MCP && !scope.HasMCP(scopes) {
 		return nil
 	}

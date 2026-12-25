@@ -14,7 +14,7 @@
 // ui_sessions (see KeyvalSessions). Flow state is not kept in the session, so
 // that concurrent sign-ins in one browser don't overwrite each other. Its
 // records last 10 minutes: the signin package keeps them in the keyval
-// namespace signin, and the oauthserver and connections packages in
+// namespace signin, and the authorize and connections packages in
 // oauth_flows.
 //
 // The production build is produced by the pear-pages app into

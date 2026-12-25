@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -86,31 +86,31 @@ func (fakeGroups) RecordAppAccess(context.Context, syntax.DID, string, []string)
 }
 
 func TestGrantableScopesNarrowsGroupSessions(t *testing.T) {
-	o := &OAuthServer{groups: fakeGroups{held: []string{"atproto", "rpc:a"}}}
+	s := &Service{groups: fakeGroups{held: []string{"atproto", "rpc:a"}}}
 	requested := []string{"atproto", "rpc:a", "rpc:b"}
 
 	t.Run("a group session gets what its authorizer holds", func(t *testing.T) {
-		got, stop := o.grantableScopes(t.Context(), testGroup, testMember, requested)
+		got, stop := s.grantableScopes(t.Context(), testGroup, testMember, requested)
 		require.Nil(t, stop)
 		require.Equal(t, []string{"atproto", "rpc:a"}, got.Granted)
 	})
 
 	t.Run("it is refused when nothing requested remains", func(t *testing.T) {
-		_, stop := o.grantableScopes(t.Context(), testGroup, testMember, []string{"rpc:b"})
+		_, stop := s.grantableScopes(t.Context(), testGroup, testMember, []string{"rpc:b"})
 		require.NotNil(t, stop)
 		require.Equal(t, http.StatusUnauthorized, stop.Status)
 	})
 
 	t.Run("any other session gets what it requested", func(t *testing.T) {
-		got, stop := o.grantableScopes(t.Context(), "did:plc:person", "", requested)
+		got, stop := s.grantableScopes(t.Context(), "did:plc:person", "", requested)
 		require.Nil(t, stop)
 		require.Equal(t, requested, got.Granted)
 	})
 }
 
 func TestGrantableScopesWithholdsCredentials(t *testing.T) {
-	o := &OAuthServer{groups: fakeGroups{held: []string{"rpc:a"}}}
-	got, stop := o.grantableScopes(
+	s := &Service{groups: fakeGroups{held: []string{"rpc:a"}}}
+	got, stop := s.grantableScopes(
 		t.Context(), testGroup, testMember, []string{"rpc:a", "credential:adp.com"},
 	)
 	require.Nil(t, stop)
@@ -119,8 +119,8 @@ func TestGrantableScopesWithholdsCredentials(t *testing.T) {
 }
 
 func TestGrantableScopesKeepsRoleNarrowedCredential(t *testing.T) {
-	o := &OAuthServer{groups: fakeGroups{held: []string{"credential:adp.com?action=proxy"}}}
-	got, stop := o.grantableScopes(
+	s := &Service{groups: fakeGroups{held: []string{"credential:adp.com?action=proxy"}}}
+	got, stop := s.grantableScopes(
 		t.Context(), testGroup, testMember,
 		[]string{"credential:adp.com?action=proxy", "credential:adp.com?action=token"},
 	)
@@ -130,28 +130,13 @@ func TestGrantableScopesKeepsRoleNarrowedCredential(t *testing.T) {
 }
 
 func TestGrantableScopesDropsCredentialsForPersonalSessions(t *testing.T) {
-	o := &OAuthServer{groups: fakeGroups{}}
-	got, stop := o.grantableScopes(
+	s := &Service{groups: fakeGroups{}}
+	got, stop := s.grantableScopes(
 		t.Context(), "did:plc:person", "", []string{"atproto", "credential:adp.com"},
 	)
 	require.Nil(t, stop)
 	require.Equal(t, []string{"atproto"}, got.Granted)
 	require.Empty(t, got.Withheld)
-}
-
-func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
-	record := requestRecord{
-		ClientID: "https://client", Subject: testGroup.String(),
-		Authorizer: testMember.String(), Scopes: "atproto rpc:a",
-	}
-	rebuilt := record.toAuthorizeRequest(nil, true)
-	require.Equal(t, testMember.String(), authorizerOf(rebuilt.GetSession()))
-
-	claims := (&session{Authorizer: testMember.String()}).GetJWTClaims().ToMapClaims()
-	require.Equal(t, testMember.String(), claims[authorizerClaim])
-
-	plain := (&session{Subject: "did:plc:person"}).GetJWTClaims().ToMapClaims()
-	require.NotContains(t, plain, authorizerClaim)
 }
 
 func TestSessionScopeIsWhatTheRolesGrant(t *testing.T) {

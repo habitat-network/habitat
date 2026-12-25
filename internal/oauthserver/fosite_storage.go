@@ -667,7 +667,7 @@ func (s *store) GetRefreshTokenSession(
 	if len(audience) == 0 {
 		// An MCP client that signed in before audiences were stored gains one
 		// here, so it needn't sign in again.
-		audience = grantedAudience(client, nil, scopes, s.mcpResource)
+		audience = grantedAudience(doorOf(client, ATProto), nil, scopes, s.mcpResource)
 	}
 
 	return &fosite.Request{

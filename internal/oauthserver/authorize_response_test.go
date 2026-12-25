@@ -1,11 +1,7 @@
 package oauthserver
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
-	"log/slog"
-	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,53 +10,9 @@ import (
 
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
-	"go.laravel.com/config"
-	"go.laravel.com/routing"
-	"go.laravel.com/web"
-	"go.opentelemetry.io/otel/metric/noop"
 
-	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/encrypt"
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
-	"github.com/habitat-network/habitat/internal/login"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/telemetry/testutil"
 )
-
-// serveWeb serves res through a one-route web.Kernel, as the browser routes
-// do, and returns what a client receives.
-func serveWeb(
-	t *testing.T,
-	req *http.Request,
-	res func(r *web.Request) *web.Response,
-) *http.Response {
-	t.Helper()
-	rt := routing.New()
-	rt.Any("/", res)
-	h, err := rt.Handler()
-	require.NoError(t, err)
-	rec := httptest.NewRecorder()
-	(&web.Kernel{Config: config.Default(), Handler: h}).ServeHTTP(rec, req)
-	return rec.Result()
-}
-
-func newParityServer(t *testing.T) *OAuthServer {
-	t.Helper()
-	o, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
-	)
-	require.NoError(t, err)
-	return o
-}
 
 // sortedValues makes url.Values comparable as sets: fosite and pear may add
 // keys and repeated values in different orders.
@@ -95,39 +47,23 @@ func parseLocation(t *testing.T, raw string) parsedLocation {
 	}
 }
 
-func mediaType(t *testing.T, header string) string {
+// requireSameAuthorizeResponse compares what a browser acts on. The status of a
+// redirect and the headers are package authorize's, whose TestRespond checks
+// them.
+func requireSameAuthorizeResponse(t *testing.T, want *http.Response, got Answer) {
 	t.Helper()
-	if header == "" {
-		return ""
+	require.Equal(t, parseLocation(t, want.Header.Get("Location")), parseLocation(t, got.Location))
+	if want.StatusCode == http.StatusSeeOther {
+		require.Nil(t, got.Error)
+		return
 	}
-	mt, _, err := mime.ParseMediaType(header)
+	require.Equal(t, want.StatusCode, got.Error.CodeField)
+	body, err := json.Marshal(got.Error)
 	require.NoError(t, err)
-	return mt
-}
-
-// requireSameAuthorizeResponse compares what a browser acts on.
-func requireSameAuthorizeResponse(t *testing.T, want, got *http.Response) {
-	t.Helper()
-	require.Equal(t, want.StatusCode, got.StatusCode)
-	require.Equal(
-		t,
-		parseLocation(t, want.Header.Get("Location")),
-		parseLocation(t, got.Header.Get("Location")),
-	)
-	for _, h := range []string{"Cache-Control", "Pragma", "X-Custom"} {
-		require.Equal(t, want.Header.Get(h), got.Header.Get(h), h)
-	}
-	require.Equal(
-		t,
-		mediaType(t, want.Header.Get("Content-Type")),
-		mediaType(t, got.Header.Get("Content-Type")),
-	)
-	if want.StatusCode != http.StatusSeeOther {
-		var wantBody, gotBody map[string]any
-		require.NoError(t, json.NewDecoder(want.Body).Decode(&wantBody))
-		require.NoError(t, json.NewDecoder(got.Body).Decode(&gotBody))
-		require.Equal(t, wantBody, gotBody)
-	}
+	var wantBody, gotBody map[string]any
+	require.NoError(t, json.NewDecoder(want.Body).Decode(&wantBody))
+	require.NoError(t, json.Unmarshal(body, &gotBody))
+	require.Equal(t, wantBody, gotBody)
 }
 
 // addToLocation adds a parameter to the redirect res where mode puts them.
@@ -149,7 +85,7 @@ func addToLocation(
 }
 
 func TestAuthorizeResponsesMatchFosite(t *testing.T) {
-	o := newParityServer(t)
+	o := newTestServer(t)
 	modes := map[string]fosite.ResponseModeType{
 		"default":  fosite.ResponseModeDefault,
 		"query":    fosite.ResponseModeQuery,
@@ -191,7 +127,6 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 				resp.AddParameter("state", "client-state")
 				resp.AddParameter("scope", "atproto")
 				resp.AddParameter("iss", "https://habitat.example")
-				resp.AddHeader("X-Custom", "kept")
 
 				rec := httptest.NewRecorder()
 				o.provider.WriteAuthorizeResponse(
@@ -202,11 +137,7 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 				)
 
 				ar := newRequest(mode, redirect, true)
-				got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-					func(*web.Request) *web.Response {
-						return authorizeRedirect(ar, resp)
-					})
-				defer func() { _ = got.Body.Close() }()
+				got := Answer{Location: successLocation(ar, resp)}
 				requireSameAuthorizeResponse(t, rec.Result(), got)
 				require.Equal(t, redirect, ar.GetRedirectURI().String(),
 					"pear must not change the request's redirect URI")
@@ -224,15 +155,9 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 							t.Context(), rec, newRequest(mode, redirect, valid), authErr,
 						)
 
-						got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-							func(r *web.Request) *web.Response {
-								return o.authorizeError(
-									r.Context(),
-									newRequest(mode, redirect, valid),
-									authErr,
-								)
-							})
-						defer func() { _ = got.Body.Close() }()
+						got := o.Refuse(t.Context(), &Request{
+							AuthorizeRequester: newRequest(mode, redirect, valid), Door: ATProto,
+						}, authErr)
 						want := rec.Result()
 						if valid {
 							// The one thing pear adds: fosite's errors don't name the issuer.
@@ -246,67 +171,22 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 	}
 
 	t.Run("no request", func(t *testing.T) {
-		got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-			func(r *web.Request) *web.Response {
-				return o.authorizeError(r.Context(), nil, fosite.ErrInvalidRequest)
-			})
-		defer func() { _ = got.Body.Close() }()
-		require.Equal(t, http.StatusBadRequest, got.StatusCode)
-		require.Equal(t, "no-store", got.Header.Get("Cache-Control"))
-		var body map[string]any
-		require.NoError(t, json.NewDecoder(got.Body).Decode(&body))
-		require.Equal(t, "invalid_request", body["error"])
+		got := o.Refuse(t.Context(), nil, fosite.ErrInvalidRequest)
+		require.Empty(t, got.Location)
+		require.Equal(t, http.StatusBadRequest, got.Error.CodeField)
+		require.Equal(t, "invalid_request", got.Error.ErrorField)
 	})
-}
-
-// captureLogs returns what is logged from here to the end of the test.
-func captureLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &logs
 }
 
 // The debug text is kept from clients, so the log is the only place for it.
 func TestAuthorizeErrorLogsDebugText(t *testing.T) {
-	o := newParityServer(t)
-	logs := captureLogs(t)
-	got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-		func(r *web.Request) *web.Response {
-			return o.authorizeError(
-				r.Context(), nil, fosite.ErrInvalidRequest.WithDebug("the detail"),
-			)
-		})
-	defer func() { _ = got.Body.Close() }()
-	body, err := io.ReadAll(got.Body)
+	o := newTestServer(t)
+	logs := testutil.CaptureLogs(t)
+	got := o.Refuse(t.Context(), nil, fosite.ErrInvalidRequest.WithDebug("the detail"))
+	body, err := json.Marshal(got.Error)
 	require.NoError(t, err)
 	require.NotContains(t, string(body), "the detail")
 	require.Contains(t, logs.String(), "the detail")
 	require.Contains(t, logs.String(), "invalid_request")
 	require.NotContains(t, logs.String(), "token")
-}
-
-func TestLeaveUsesInertiaLocation(t *testing.T) {
-	const loc = "https://client.example/cb?code=abc"
-	handler := func(*web.Request) *web.Response {
-		return leave(loc)
-	}
-
-	t.Run("inertia visit", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
-		req.Header.Set("X-Inertia", "true")
-		res := serveWeb(t, req, handler)
-		defer func() { _ = res.Body.Close() }()
-		require.Equal(t, http.StatusConflict, res.StatusCode)
-		require.Equal(t, loc, res.Header.Get("X-Inertia-Location"))
-	})
-
-	t.Run("plain request", func(t *testing.T) {
-		res := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody), handler)
-		defer func() { _ = res.Body.Close() }()
-		require.Equal(t, http.StatusSeeOther, res.StatusCode)
-		require.Equal(t, loc, res.Header.Get("Location"))
-	})
 }

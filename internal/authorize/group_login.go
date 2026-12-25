@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"github.com/habitat-network/habitat/internal/scope"
 )
 
-// Groups is how the OAuth server treats Atmosphere Groups: a group signs in
+// Groups is how authorization treats Atmosphere Groups: a group signs in
 // through one of its members, who may authorize a session up to the access
 // their roles hold.
 type Groups interface {
@@ -45,25 +45,31 @@ type Groups interface {
 
 // isGroupAccount reports whether did is a group, so signs in through one of
 // its members rather than directly.
-func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool, error) {
-	return o.groups.IsGroup(ctx, did)
+func (s *Service) isGroupAccount(ctx context.Context, did syntax.DID) (bool, error) {
+	return s.groups.IsGroup(ctx, did)
 }
 
-// recordAppAccess notes, for a session for a group, that clientID may act as it.
-func (o *OAuthServer) recordAppAccess(
+// RecordAppAccess returns what [oauthserver.Hooks] does once a code is exchanged:
+// for a session for a group, it notes that the client may act as it. It isn't a
+// method, since the server is there before the Service.
+func RecordAppAccess(groups Groups) func(
 	ctx context.Context, subject syntax.DID, clientID string, scopes []string,
 ) error {
-	isGroup, err := o.isGroupAccount(ctx, subject)
-	if err != nil {
-		return fmt.Errorf("failed to check group: %w", err)
-	}
-	if !isGroup {
+	return func(
+		ctx context.Context, subject syntax.DID, clientID string, scopes []string,
+	) error {
+		isGroup, err := groups.IsGroup(ctx, subject)
+		if err != nil {
+			return fmt.Errorf("failed to check group: %w", err)
+		}
+		if !isGroup {
+			return nil
+		}
+		if err := groups.RecordAppAccess(ctx, subject, clientID, scopes); err != nil {
+			return fmt.Errorf("failed to grant app access: %w", err)
+		}
 		return nil
 	}
-	if err := o.groups.RecordAppAccess(ctx, subject, clientID, scopes); err != nil {
-		return fmt.Errorf("failed to grant app access: %w", err)
-	}
-	return nil
 }
 
 // grantableScopes returns the scopes a session for subject may carry. A group
@@ -72,7 +78,7 @@ func (o *OAuthServer) recordAppAccess(
 // granted scope names is withheld. Every other session gets what it
 // requested, less credential scopes, which only a group holds. A non-nil
 // response means stop.
-func (o *OAuthServer) grantableScopes(
+func (s *Service) grantableScopes(
 	ctx context.Context,
 	subject, authorizer syntax.DID,
 	requested []string,
@@ -81,7 +87,7 @@ func (o *OAuthServer) grantableScopes(
 	if authorizer == "" || len(requested) == 0 {
 		return personal, nil
 	}
-	isGroup, err := o.groups.IsGroup(ctx, subject)
+	isGroup, err := s.groups.IsGroup(ctx, subject)
 	if err != nil {
 		return connections.Grantable{}, web.Abortf(
 			http.StatusInternalServerError,
@@ -92,7 +98,7 @@ func (o *OAuthServer) grantableScopes(
 	if !isGroup {
 		return personal, nil
 	}
-	granted, err := o.groups.AuthorizeGroupScopes(ctx, subject, authorizer, requested)
+	granted, err := s.groups.AuthorizeGroupScopes(ctx, subject, authorizer, requested)
 	if err != nil {
 		return connections.Grantable{}, web.Abortf(
 			http.StatusInternalServerError,

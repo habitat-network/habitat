@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"fmt"
@@ -51,10 +51,10 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 
 	const requested = "credential:openai.com?action=proxy&action=token"
-	c := startCredentialConsent(t, org, []Option{
-		WithCredentialProviders(fakeCredentialProviders{"openai.com": true}),
-		WithCredentials(creds),
-		func(o *OAuthServer) { o.groups = groups },
+	c := startCredentialConsent(t, org, pearSetup{
+		providers:   fakeCredentialProviders{"openai.com": true},
+		credentials: creds,
+		groups:      groups,
 	}, requested)
 
 	entries := c.b.visit(pagePath(consentPath, c.request)).

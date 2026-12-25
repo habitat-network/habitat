@@ -97,7 +97,7 @@ type Service struct {
 //     makes every credential scope invalid
 //   - roles: says which members manage a provider's credentials
 //   - people: says who is signed in to the browser a provider sends back
-//   - kv: the store the OAuth server keeps its flow state in, before any
+//   - kv: the store package authorize keeps its flow state in, before any
 //     namespace of its own
 //   - issuer: pear's origin
 func New(

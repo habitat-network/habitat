@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -19,8 +19,6 @@ import (
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
-	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/hive"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
@@ -113,7 +111,7 @@ type createGroupRun struct {
 	body   string
 	// token is the access token the client got, if any.
 	token  string
-	server *OAuthServer
+	server *testPear
 	// prefilled is the creator the create-group page was told to prefill,
 	// and prefillFixed whether it may change it.
 	prefilled    string
@@ -155,26 +153,13 @@ func runCreateGroup(
 	t *testing.T, creator *fakeCreator, loginHint string, form url.Values,
 ) createGroupRun {
 	t.Helper()
-	secret, err := encrypt.GenerateKey()
-	require.NoError(t, err)
-	key, err := encrypt.ParseKey(secret)
-	require.NoError(t, err)
 	pds := login_testutil.NewPassthroughProvider(t)
 	run := &createGroupRun{}
-	oauthServer, err := NewOAuthServer(
-		key,
-		&login.Router{Pds: signInRecorder{pds, creator, run}},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		creator,
-		creator,
-		nil,
-	)
-	require.NoError(t, err)
+	oauthServer := newPear(t, pearSetup{
+		logins:  &login.Router{Pds: signInRecorder{pds, creator, run}},
+		groups:  creator,
+		creator: creator,
+	})
 
 	server := newOAuthTestServer(t, oauthServer, nil)
 	pds.RedirectURI = server.URL + "/oauth-callback"
@@ -435,13 +420,13 @@ func TestSignInHintForGroupSignIn(t *testing.T) {
 		nil, dir, nil, nil, keyval_testutil.New(t), noop.Meter{}, time.Now,
 	)
 	require.NoError(t, err)
-	o := &OAuthServer{directory: dir, signin: signins}
+	s := &Service{directory: dir, signin: signins}
 	requester := fosite.NewAuthorizeRequest()
 	hintFor := func(loginHint string) signInHint {
 		r := httptest.NewRequest(
 			http.MethodGet, "/oauth/authorize?login_hint="+url.QueryEscape(loginHint), http.NoBody,
 		)
-		return o.signInHintFor(r, requester, testGroup)
+		return s.signInHintFor(r, requester, testGroup)
 	}
 
 	// The app connecting a group names the member signing in for it.

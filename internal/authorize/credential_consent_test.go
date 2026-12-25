@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"net/http"
@@ -44,22 +44,22 @@ func newCredentialConsent(
 ) credentialConsent {
 	t.Helper()
 	groups.member = testCreator
-	c := startCredentialConsent(t, testGroup, []Option{
-		WithCredentialProviders(fakeCredentialProviders{"openai.com": true}),
-		WithCredentials(creds),
-		func(o *OAuthServer) { o.groups = &groups },
+	c := startCredentialConsent(t, testGroup, pearSetup{
+		providers:   fakeCredentialProviders{"openai.com": true},
+		credentials: creds,
+		groups:      &groups,
 	}, requested...)
 	c.groups = &groups
 	return c
 }
 
-// startCredentialConsent signs testCreator in to org on a server built with
-// opts, for an app that asks for requested, up to the consent page.
+// startCredentialConsent signs testCreator in to org on the pear s describes,
+// for an app that asks for requested, up to the consent page.
 func startCredentialConsent(
-	t *testing.T, org syntax.DID, opts []Option, requested ...string,
+	t *testing.T, org syntax.DID, s pearSetup, requested ...string,
 ) credentialConsent {
 	t.Helper()
-	f := newBrowserFixture(t, opts...)
+	f := newBrowserFixtureWith(t, s)
 	scopes := append([]string{"atproto"}, requested...)
 	f.app = newTestClientApp(t, strings.Join(scopes, " "))
 	flow := f.newFlow("client-state")
@@ -286,7 +286,7 @@ func TestConsentGrantsRequestedCredentialScope(t *testing.T) {
 
 func TestPersonalSessionTokenCarriesNoCredentialScope(t *testing.T) {
 	const requested = "atproto credential:openai.com"
-	f := newBrowserFixture(t, WithCredentialProviders(fakeCredentialProviders{"openai.com": true}))
+	f := newBrowserFixtureWith(t, pearSetup{providers: fakeCredentialProviders{"openai.com": true}})
 	f.app = newTestClientApp(t, requested)
 	flow := f.newFlow("client-state")
 	flow.config.ClientID = f.app.clientID()

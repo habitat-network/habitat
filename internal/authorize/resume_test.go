@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"context"
@@ -9,15 +9,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
-
-	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/encrypt"
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
-	"github.com/habitat-network/habitat/internal/login"
-	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
 )
 
 const msgSignInMismatch = "login no longer matches the authorization request"
@@ -73,25 +65,8 @@ func startGroupCreate(
 	t *testing.T, creator *fakeCreator,
 ) (b *testBrowser, requestKey, providerURL string) {
 	t.Helper()
-	pds := login_testutil.NewPassthroughProvider(t)
-	o, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{Pds: pds},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		creator,
-		creator,
-		nil,
-	)
-	require.NoError(t, err)
-	srv := newOAuthTestServer(t, o, nil)
-	pds.RedirectURI = srv.URL + "/oauth-callback"
-	f := browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
-	b = newTestBrowser(t, srv)
+	f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
+	b = newTestBrowser(t, f.srv)
 	flow := f.newFlow("client-state")
 	form := b.get(
 		flow.config.AuthCodeURL(flow.state, oauth2.S256ChallengeOption(flow.verifier)) +
@@ -214,12 +189,12 @@ func TestResumeCanBeRetried(t *testing.T) {
 	b := newTestBrowser(t, f.srv)
 	requestKey, callbackURL := f.startRequest(t, b, didA)
 	resume := redirectOf(t, b.step(callbackURL)).String()
-	groups := f.o.groups
-	f.o.groups = unreachableGroups{groups}
+	groups := f.o.authorize.groups
+	f.o.authorize.groups = unreachableGroups{groups}
 	failed := b.step(resume)
 	require.Equal(t, http.StatusInternalServerError, failed.status, failed.body)
 
-	f.o.groups = groups
+	f.o.authorize.groups = groups
 
 	requireAtConsent(t, b, resume, requestKey)
 }
@@ -246,7 +221,7 @@ func TestResumeLeavesANewerSignIn(t *testing.T) {
 	requestKey, callbackURL := f.startRequest(t, b, didA)
 	resume := redirectOf(t, b.step(callbackURL)).String()
 	var newer landing
-	f.o.groups = &meanwhileGroups{Groups: f.o.groups, meanwhile: func() {
+	f.o.authorize.groups = &meanwhileGroups{Groups: f.o.authorize.groups, meanwhile: func() {
 		newer = b.step("/oauth/authorize?" + url.Values{"request_uri": {requestKey}}.Encode())
 	}}
 

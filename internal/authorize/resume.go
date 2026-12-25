@@ -1,4 +1,4 @@
-package oauthserver
+package authorize
 
 import (
 	"cmp"
@@ -40,15 +40,15 @@ func (s signInStep) person() syntax.DID { return cmp.Or(s.Authorizer, s.Subject)
 // step for when they come back (see resume). It replaces the step of an earlier
 // sign-in for the request, so only the latest one counts. On an error no one
 // was sent, so the caller can ask again.
-func (o *OAuthServer) startSignIn(
+func (s *Service) startSignIn(
 	r *web.Request, requestKey string, step signInStep,
 ) (*web.Response, error) {
-	attempt, res, err := o.signin.Start(r, step.person(), pagePath(resumePath, requestKey))
+	attempt, res, err := s.signin.Start(r, step.person(), pagePath(resumePath, requestKey))
 	if err != nil {
 		return nil, err
 	}
 	step.Attempt = attempt
-	if err := o.flows.saveStep(r.Context(), requestKey, signin.Browser(r), step); err != nil {
+	if err := s.flows.saveStep(r.Context(), requestKey, signin.Browser(r), step); err != nil {
 		return nil, fmt.Errorf("save sign-in step: %w", err)
 	}
 	return res, nil
@@ -67,26 +67,26 @@ func signInNotStarted(ctx context.Context, page, field string, err error) *web.R
 // resume continues an authorization request once the person it sent to sign in
 // is back, creating the group first if it asked for one. People can load this
 // page again, so a request that is already past it goes on to consent.
-func (o *OAuthServer) resume(r *web.Request) *web.Response {
+func (s *Service) resume(r *web.Request) *web.Response {
 	ctx := r.Context()
-	requestKey, requester, stop := o.pageRequestOf(r)
+	requestKey, requester, stop := s.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
 	toConsent := webui.SeeOther(pagePath(consentPath, requestKey))
-	step, ok := o.flows.step(ctx, requestKey, signin.Browser(r))
+	step, ok := s.flows.step(ctx, requestKey, signin.Browser(r))
 	if !ok {
 		// Consent refuses the request if no one signed in for it.
 		return toConsent
 	}
-	if !o.signin.Completed(r, step.Attempt, step.person()) ||
+	if !s.signin.Completed(r, step.Attempt, step.person()) ||
 		subjectOf(requester) != step.Subject {
 		return web.Abortf(http.StatusBadRequest, msgLoginMismatch)
 	}
 	if step.Create == nil {
-		isGroupAccount, err := o.isGroupAccount(ctx, step.Subject)
+		isGroupAccount, err := s.isGroupAccount(ctx, step.Subject)
 		if err != nil {
-			o.metrics.callbackErr(ctx, err, "check_group_account")
+			s.metrics.callbackErr(ctx, err, "check_group_account")
 			return web.Abortf(
 				http.StatusInternalServerError, "failed to check group account: %w", err,
 			)
@@ -97,7 +97,7 @@ func (o *OAuthServer) resume(r *web.Request) *web.Response {
 			)
 		}
 		if isGroupAccount {
-			if stop := o.requireGroupAuthorizer(ctx, step.Subject, step.Authorizer); stop != nil {
+			if stop := s.requireGroupAuthorizer(ctx, step.Subject, step.Authorizer); stop != nil {
 				return stop
 			}
 		}
@@ -108,24 +108,24 @@ func (o *OAuthServer) resume(r *web.Request) *web.Response {
 	ctx = context.WithoutCancel(ctx)
 	// Taken only now, so that a load that failed above can be tried again. Of
 	// two loads at once, one gets it, so a group is created once.
-	taken, ok := o.flows.takeStep(ctx, requestKey, signin.Browser(r))
+	taken, ok := s.flows.takeStep(ctx, requestKey, signin.Browser(r))
 	if !ok {
 		return toConsent
 	}
 	if taken.Attempt != step.Attempt {
 		// A newer sign-in replaced the one checked above. It is still to be
 		// resumed.
-		if err := o.flows.putBackStep(ctx, requestKey, signin.Browser(r), taken); err != nil {
+		if err := s.flows.putBackStep(ctx, requestKey, signin.Browser(r), taken); err != nil {
 			slog.WarnContext(ctx, "put back sign-in step", "error", err)
 		}
 		return web.Abortf(http.StatusBadRequest, msgLoginMismatch)
 	}
 	if step.Create != nil {
-		if requester, stop = o.completeGroupCreate(ctx, requestKey, step); stop != nil {
+		if requester, stop = s.completeGroupCreate(ctx, requestKey, step); stop != nil {
 			return stop
 		}
 	}
-	return o.continueToConsent(ctx, signin.Browser(r), requestKey, requester, step.Authorizer)
+	return s.continueToConsent(ctx, signin.Browser(r), requestKey, requester, step.Authorizer)
 }
 
 // continueToConsent sends the user on to approve or deny requester, the request
@@ -133,19 +133,19 @@ func (o *OAuthServer) resume(r *web.Request) *web.Response {
 // also when the request asks for no scopes: anyone can register a client under
 // any name, and send someone a link that signs them in to it, so they must see
 // who is asking before it gets a code.
-func (o *OAuthServer) continueToConsent(
+func (s *Service) continueToConsent(
 	ctx context.Context, browser signin.BrowserID,
 	requestKey string, requester fosite.AuthorizeRequester, authorizer syntax.DID,
 ) *web.Response {
 	// Consent must use this request and the account just authenticated, not an
 	// account provided in the consent URL or a later parallel sign-in.
-	if err := o.flows.saveProof(ctx, browser, loginProof{
+	if err := s.flows.saveProof(ctx, browser, loginProof{
 		RequestKey: requestKey,
 		// For a group just created, the group rather than its creator.
 		Subject:    subjectOf(requester),
 		Authorizer: authorizer,
 	}); err != nil {
-		o.metrics.callbackErr(ctx, err, "save_proof")
+		s.metrics.callbackErr(ctx, err, "save_proof")
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
 	return webui.SeeOther(pagePath(consentPath, requestKey))
