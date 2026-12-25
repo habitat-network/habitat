@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -315,7 +316,11 @@ func ImportSpaceMeta(s *services.Services, w http.ResponseWriter, r *http.Reques
 	if err := importSpaceMeta(s, r, caller, subject, meta); err != nil {
 		switch {
 		case errors.Is(err, authn.ErrDenied):
-			httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
+			// What was denied depends on whether the space exists here, so
+			// the caller gets one answer and only the log says which it was.
+			slog.WarnContext(ctx, "import space meta denied", "space", meta.Space, "err", err)
+			httpx.WriteError(ctx, w, "NotAuthorized", "the caller may not import this space",
+				http.StatusForbidden)
 		case errors.Is(err, spaces.ErrUnsupportedPolicy):
 			writePolicyError(ctx, w, err)
 		default:

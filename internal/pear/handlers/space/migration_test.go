@@ -9,10 +9,15 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/comatproto"
+	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/authn"
+	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
 	spacehandler "github.com/habitat-network/habitat/internal/pear/handlers/space"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spacepolicy/memberspace"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -288,4 +293,78 @@ func TestServer_SpaceMetaMigration(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, w.Code)
 		require.Contains(t, w.Body.String(), "InvalidSpaceMeta")
 	})
+}
+
+// TestServer_ImportSpaceMetaHidesWhetherASpaceExists checks that a caller a
+// space does not admit gets one answer from importSpaceMeta, whether the space
+// is missing, exists or was deleted.
+func TestServer_ImportSpaceMetaHidesWhetherASpaceExists(t *testing.T) {
+	session := &authntest.Verifier{}
+	ts := handlers_testutil.NewTestServer(
+		t, handlers_testutil.WithVerifier(authn.ValidatorMethodOAuth, session),
+	)
+	group, err := atgrp.NewProvisioner(ts.DB, ts.SpaceStore, ts.Hive).CreateGroup(
+		t.Context(),
+		atgrp.CreateGroupInput{
+			Handle:  "gardeners",
+			Creator: owner,
+			About:   atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"},
+		},
+	)
+	require.NoError(t, err)
+
+	const authority = syntax.DID("did:plc:elsewhere")
+	policy := spaces.Policy{Type: spaces.PolicyMemberSpace}
+	missing := habitat_syntax.ConstructSpaceURI(authority, groupTp, "missing")
+	existing, err := ts.SpaceLifecycle.Create(t.Context(), authority, groupTp, "existing", policy)
+	require.NoError(t, err)
+	deleted, err := ts.SpaceLifecycle.Create(t.Context(), authority, groupTp, "deleted", policy)
+	require.NoError(t, err)
+	require.NoError(t, ts.SpaceLifecycle.Delete(t.Context(), deleted))
+
+	importMeta := func(t *testing.T, space habitat_syntax.SpaceURI) *httptest.ResponseRecorder {
+		t.Helper()
+		archive, err := spaces.WriteSpaceMetaStar(spaces.SpaceMeta{Space: space, Policy: policy})
+		require.NoError(t, err)
+		req := httptest.NewRequest(
+			http.MethodPost, "/xrpc/com.atproto.space.importSpaceMeta", bytes.NewReader(archive),
+		)
+		req.Header.Set("Content-Type", "application/vnd.dasl.star")
+		w := httptest.NewRecorder()
+		ts.Server.ServeHTTP(w, req)
+		return w
+	}
+
+	manage := []string{"space:*?authority=*&collection=*&manage=create&manage=update&manage=delete"}
+	callers := []struct {
+		name   string
+		caller authn.Caller
+	}{
+		{"account", authn.Account{DID: alice}},
+		{"group session", authn.GroupSession{
+			Group: group, Authorizer: owner, Scopes: scope.Granted(manage, group),
+		}},
+		{"group session whose token does not manage", authn.GroupSession{
+			Group: group, Authorizer: owner,
+			Scopes: scope.Granted([]string{"space:*?authority=*&collection=*"}, group),
+		}},
+	}
+	for _, tt := range callers {
+		t.Run(tt.name, func(t *testing.T) {
+			session.Caller = tt.caller
+			want := importMeta(t, missing)
+			require.Equal(t, http.StatusForbidden, want.Code, want.Body.String())
+			require.JSONEq(
+				t,
+				`{"error":"NotAuthorized","message":"the caller may not import this space"}`,
+				want.Body.String(),
+			)
+			for _, space := range []habitat_syntax.SpaceURI{existing, deleted} {
+				got := importMeta(t, space)
+				require.Equal(t, want.Code, got.Code, space)
+				require.Equal(t, want.Header(), got.Header(), space)
+				require.Equal(t, want.Body.String(), got.Body.String(), space)
+			}
+		})
+	}
 }

@@ -54,6 +54,7 @@ func (s *Store) RecordAppAccess(
 		return fmt.Errorf("construct app access rkey: %w", err)
 	}
 	value, err := spaces.MarshalRecord(habitat_api.NetworkHabitatSpaceAppAccess{
+		ClientId:  clientID,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		Scopes:    scopes,
 	})
