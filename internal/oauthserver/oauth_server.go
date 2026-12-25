@@ -453,21 +453,24 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	sess.SetSubject(did.String())
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
+		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
 	if err := checkClientMetadata(req.GetClient()); err != nil {
-		o.provider.WritePushedAuthorizeError(
-			ctx, w, req, fosite.ErrInvalidClient.WithHint(err.Error()),
-		)
+		err := fosite.ErrInvalidClient.WithHint(err.Error())
+		logError(ctx, err)
+		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
 	if err := o.checkCredentialScopes(req.GetRequestedScopes()); err != nil {
+		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
 	resp, err := o.provider.NewPushedAuthorizeResponse(ctx, req, sess)
 	if err != nil {
+		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}

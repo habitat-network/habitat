@@ -571,6 +571,63 @@ func TestInvalidClientMetadataRefused(t *testing.T) {
 	})
 }
 
+func TestPushedRequestRefusalsAreLogged(t *testing.T) {
+	f := newBrowserFixture(t)
+	invalid := newTestClientApp(t, "atproto")
+	invalid.invalid = true
+	unrequestable := newTestClientApp(t, "atproto credential:nosuch.example")
+
+	for name, tt := range map[string]struct {
+		clientID, redirectURI, scope string
+		want                         string
+		// private is set when want is debug text, which the client isn't sent.
+		private bool
+	}{
+		"client not found": {
+			clientID:    f.app.URL + "/missing.json",
+			redirectURI: f.app.redirectURI(),
+			scope:       "atproto",
+			want:        "failed to fetch client metadata: status 404",
+			private:     true,
+		},
+		"invalid metadata": {
+			clientID:    invalid.clientID(),
+			redirectURI: invalid.redirectURI(),
+			scope:       "atproto",
+			want:        "dpop_bound_access_tokens",
+		},
+		"unrequestable credential": {
+			clientID:    unrequestable.clientID(),
+			redirectURI: unrequestable.redirectURI(),
+			scope:       "atproto credential:nosuch.example",
+			want:        "invalid_scope",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", url.Values{
+				"client_id":             {tt.clientID},
+				"redirect_uri":          {tt.redirectURI},
+				"response_type":         {"code"},
+				"scope":                 {tt.scope},
+				"state":                 {"client-state"},
+				"code_challenge":        {oauth2.S256ChallengeFromVerifier("verifier")},
+				"code_challenge_method": {"S256"},
+			})
+			require.NoError(t, err)
+			defer func() { _ = res.Body.Close() }()
+			body, err := io.ReadAll(res.Body)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, res.StatusCode, http.StatusBadRequest)
+			if tt.private {
+				require.NotContains(t, string(body), tt.want)
+			}
+			require.Contains(t, logs.String(), tt.want)
+			require.Equal(t, 1, strings.Count(logs.String(), "oauth request error"))
+		})
+	}
+}
+
 func TestConsentPageProps(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
