@@ -193,6 +193,7 @@ func TestMCPOAuthFullFlow(t *testing.T) {
 	})
 	require.Equal(t, http.StatusOK, status, tok)
 	require.Equal(t, "Bearer", tok["token_type"])
+	require.InDelta(t, 900, tok["expires_in"], 1) // fosite rounds to whole seconds
 	access, _ := tok["access_token"].(string)
 	refresh, _ := tok["refresh_token"].(string)
 	require.NotEmpty(t, access)
@@ -221,6 +222,19 @@ func TestMCPOAuthFullFlow(t *testing.T) {
 		})
 		require.NotEqual(t, http.StatusOK, status)
 	})
+}
+
+func TestTokenErrorsHoldNoDebugText(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+	status, body := ts.token(t, url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {"unknown.token"}, "client_id": {clientID},
+	})
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, "invalid_grant", body["error"])
+	require.NotContains(t, body["error_description"], "keyval")
+	require.NotContains(t, body["error_description"], "The refresh token can not be found.")
+	require.NotContains(t, body, "error_debug")
 }
 
 func TestMCPOAuthWrongPKCEVerifierRejected(t *testing.T) {

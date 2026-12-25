@@ -42,6 +42,8 @@ const (
 	createGroupPath    = "/ui/login/create-group"
 )
 
+const accessTokenLifetime = 15 * time.Minute
+
 // loginHop is the flow a provider redirect was started for. Exactly one of
 // RequestKey and Return is set.
 type loginHop struct {
@@ -167,11 +169,11 @@ func NewOAuthServer(
 	opts ...Option,
 ) (*OAuthServer, error) {
 	config := &fosite.Config{
-		GlobalSecret:               secret,
-		SendDebugMessagesToClients: true,
-		RefreshTokenScopes:         []string{},
-		ScopeStrategy:              scopeStrategy,
-		TokenURL:                   issuer,
+		GlobalSecret:        secret,
+		AccessTokenLifespan: accessTokenLifetime,
+		RefreshTokenScopes:  []string{},
+		ScopeStrategy:       scopeStrategy,
+		TokenURL:            issuer,
 		// The JWT Bearer grant identifies the client solely via the "iss"
 		// claim of the assertion (checked against jwtBearerAllowedClients),
 		// so a separate client_id/secret on the token request isn't required.
