@@ -54,16 +54,20 @@ type connectForm struct {
 // page lists, by its form or by sending the member to the provider. Only a
 // member who holds manage for the provider may.
 func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	form, err := r.Bind[connectForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	ctx := r.Context()
-	requester, stop := o.pageRequest(r, form.Request)
+	requester, stop := o.pageRequest(r, browser, form.Request)
 	if stop != nil {
 		return stop
 	}
-	proof, stop := o.consentProof(r, form.Request, requester)
+	proof, stop := o.consentProof(r, browser, form.Request, requester)
 	if stop != nil {
 		return stop
 	}
@@ -78,7 +82,7 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	}
 	in := credentials.ConnectInput{Org: org, Provider: provider, Actor: authorizer}
 	if option.Kind == credentials.ConnectRedirect {
-		return o.startCredentialRedirect(r, form, in)
+		return o.startCredentialRedirect(r, browser, form, in)
 	}
 	names, err := o.freeNames(ctx, org, form.Provider)
 	if err != nil {
@@ -158,6 +162,7 @@ func (o *OAuthServer) freeNames(
 // store picks the client: the org's for the provider's app, else Habitat's.
 func (o *OAuthServer) startCredentialRedirect(
 	r *web.Request,
+	browser BrowserID,
 	form connectForm,
 	in credentials.ConnectInput,
 ) *web.Response {
@@ -185,7 +190,7 @@ func (o *OAuthServer) startCredentialRedirect(
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
 	if err := o.flows.saveCredentialState(
-		ctx, r.Session().ID(), form.Request, state, form.Provider,
+		ctx, browser, form.Request, state, form.Provider,
 	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
@@ -196,9 +201,12 @@ func (o *OAuthServer) startCredentialRedirect(
 // in the browser that started it, and returns them to consent.
 func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 	ctx := r.Context()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	query := r.URL.Query()
 	state := query.Get("state")
-	browser := r.Session().ID()
 	flow, ok := o.flows.credentialState(ctx, browser, state)
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
@@ -208,11 +216,12 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 		// A reload: the connection was already made, or failed, once.
 		return seeOther(pagePath(consentPath, requestKey))
 	}
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := o.pageRequest(r, browser, requestKey)
 	if stop != nil {
 		// The request is gone but the member did connect: keep the
 		// connection, which they will find on their next sign-in.
 		if proof, ok := o.flows.proof(ctx, requestKey, browser); ok &&
+			o.isSignedIn(r, proof.person()) &&
 			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil {
 			if _, err := o.credentials.CompleteConnection(
 				ctx, proof.Authorizer, state, query,
@@ -222,7 +231,7 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 		}
 		return stop
 	}
-	proof, stop := o.consentProof(r, requestKey, requester)
+	proof, stop := o.consentProof(r, browser, requestKey, requester)
 	if stop != nil {
 		return stop
 	}

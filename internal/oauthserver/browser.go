@@ -56,6 +56,11 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(createGroupPath, o.createGroupPage)
 	rt.Get(MCPAuthorizePagePath, o.mcpPage)
 	rt.Get(disambiguationPath, o.disambiguatePage)
+
+	rt.Get(sessionSignInPath, o.sessionSignInPage)
+	rt.Post(sessionSignInPath, o.sessionSignIn)
+	rt.Get(sessionChoosePath, o.sessionChoosePage)
+	rt.Post(sessionSignOutPath, o.sessionSignOut)
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey
@@ -68,10 +73,10 @@ func pagePath(path, requestKey string) string {
 // form, if this browser owns it and it hasn't expired. A non-nil response
 // means stop.
 func (o *OAuthServer) pageRequest(
-	r *web.Request, requestKey string,
+	r *web.Request, browser BrowserID, requestKey string,
 ) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
-	if requestKey == "" || !o.flows.owns(ctx, requestKey, r.Session().ID()) {
+	if requestKey == "" || !o.flows.owns(ctx, requestKey, browser) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
@@ -84,10 +89,10 @@ func (o *OAuthServer) pageRequest(
 // pageRequestOf is pageRequest for a page, which names its request in the
 // URL's request parameter.
 func (o *OAuthServer) pageRequestOf(
-	r *web.Request,
+	r *web.Request, browser BrowserID,
 ) (string, fosite.AuthorizeRequester, *web.Response) {
 	requestKey := r.URL.Query().Get("request")
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := o.pageRequest(r, browser, requestKey)
 	return requestKey, requester, stop
 }
 
@@ -137,11 +142,15 @@ func (noDisplay) policyURI() string   { return "" }
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
 func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequestOf(r)
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
+	requestKey, requester, stop := o.pageRequestOf(r, browser)
 	if stop != nil {
 		return stop
 	}
-	proof, stop := o.consentProof(r, requestKey, requester)
+	proof, stop := o.consentProof(r, browser, requestKey, requester)
 	if stop != nil {
 		return stop
 	}
@@ -181,7 +190,11 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 // for.
 func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 	ctx := r.Context()
-	requestKey, requester, stop := o.pageRequestOf(r)
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
+	requestKey, requester, stop := o.pageRequestOf(r, browser)
 	if stop != nil {
 		return stop
 	}
@@ -190,7 +203,7 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
 	c := display(requester)
-	hint := o.flows.hint(ctx, requestKey, r.Session().ID())
+	hint := o.flows.hint(ctx, requestKey, browser)
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
@@ -205,7 +218,11 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 // createGroupPage asks for the group a prompt=create request creates, and
 // who creates it.
 func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequestOf(r)
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
+	requestKey, requester, stop := o.pageRequestOf(r, browser)
 	if stop != nil {
 		return stop
 	}
@@ -213,7 +230,7 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	c := display(requester)
-	hint := o.flows.hint(r.Context(), requestKey, r.Session().ID())
+	hint := o.flows.hint(r.Context(), requestKey, browser)
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.displayName(),
@@ -227,21 +244,29 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 // mcpPage asks an MCP client's user for their handle, prefilled with the
 // hint mcpAuthorize saved.
 func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
-	requestKey, requester, stop := o.pageRequestOf(r)
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
+	requestKey, requester, stop := o.pageRequestOf(r, browser)
 	if stop != nil {
 		return stop
 	}
 	return inertia.Render("login/mcp", inertia.Props{
 		"request":    requestKey,
 		"clientName": display(requester).displayName(),
-		"loginHint":  o.flows.hint(r.Context(), requestKey, r.Session().ID()).Display,
+		"loginHint":  o.flows.hint(r.Context(), requestKey, browser).Display,
 	})
 }
 
 // disambiguatePage asks who is signing in, for a request that didn't say. It
 // sends the answer back to /oauth/authorize as a GET form.
 func (o *OAuthServer) disambiguatePage(r *web.Request) *web.Response {
-	requestKey, _, stop := o.pageRequestOf(r)
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
+	requestKey, _, stop := o.pageRequestOf(r, browser)
 	if stop != nil {
 		return stop
 	}

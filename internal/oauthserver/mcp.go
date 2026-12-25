@@ -160,7 +160,10 @@ func validateRedirectURI(raw string) error {
 // back to mcpAuthorizeSubmit.
 func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	ar, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
 	if err != nil {
 		loc, res := o.authorizeError(ctx, ar, err)
@@ -226,12 +229,16 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 // for the shared callback to pick up once the login completes.
 func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	ctx := r.Context()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	form, err := r.Bind[handleForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	requestKey := form.Request
-	if _, stop := o.pageRequest(r, requestKey); stop != nil {
+	if _, stop := o.pageRequest(r, browser, requestKey); stop != nil {
 		return stop
 	}
 	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
@@ -254,7 +261,7 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Invalid("handle", msgMCPHandleFailed)
 	}
-	if err := o.flows.saveHop(ctx, state, r.Session().ID(), loginHop{
+	if err := o.flows.saveHop(ctx, state, browser, loginHop{
 		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)

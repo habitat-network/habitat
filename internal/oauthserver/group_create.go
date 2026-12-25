@@ -60,13 +60,16 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 // the group, made through the creator.
 func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser := r.Session().ID()
+	browser, err := browserOf(r)
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	}
 	form, err := r.Bind[groupForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	requestKey := form.Request
-	requester, stop := o.pageRequest(r, requestKey)
+	requester, stop := o.pageRequest(r, browser, requestKey)
 	if stop != nil {
 		return stop
 	}
@@ -214,6 +217,10 @@ func (o *OAuthServer) completeGroupCreate(
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, "complete_login")
 		return nil, web.Abortf(http.StatusInternalServerError, "failed to complete login: %w", err)
+	}
+	if err := o.signIn(r, creator); err != nil {
+		o.metrics.callbackErr(ctx, err, "save_sign_in")
+		return nil, web.Abortf(http.StatusInternalServerError, "failed to save sign-in: %w", err)
 	}
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  hop.Create.Handle,

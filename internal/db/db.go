@@ -3,14 +3,18 @@ package db
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/url"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 	"gorm.io/plugin/opentelemetry/tracing"
 )
 
@@ -36,6 +40,16 @@ func New(dsn string, opts ...utils.Opt[config]) (db *gorm.DB, err error) {
 		config{
 			gormConfig: &gorm.Config{
 				TranslateError: true,
+				// gorm's default logger, except that it leaves out query values,
+				// which can be secrets (session IDs, browser IDs, flow records).
+				// Raw queries read with .Scan() are not covered: gorm logs their
+				// values.
+				Logger: logger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), logger.Config{
+					SlowThreshold:        200 * time.Millisecond,
+					LogLevel:             logger.Warn,
+					Colorful:             true,
+					ParameterizedQueries: true,
+				}),
 			},
 		},
 		opts,

@@ -6,9 +6,12 @@
 // the app scope would: the root view, the session store, and the Vite asset
 // tags and version. Handlers are registered through Options.Routes.
 //
-// Sessions are server-side: the browser holds only the pear_session cookie
-// (30 minutes idle) and the payload lives in the keyval namespace ui_sessions
-// (see KeyvalSessions). Sign-in flow state is not kept in the session; the
+// Every response on a routed path forbids framing and sends no referrer to
+// other sites.
+//
+// Sessions are server-side: the browser holds only the __Host-pear_session
+// cookie (30 minutes idle) and the payload lives in the keyval namespace
+// ui_sessions (see KeyvalSessions). Sign-in flow state is not kept in the session; the
 // oauthserver package stores it per request in the keyval namespace
 // oauth_flows (10 minutes), so concurrent sign-ins in one browser don't
 // overwrite each other.
@@ -37,6 +40,11 @@ import (
 	"go.laravel.com/session"
 	"go.laravel.com/web"
 )
+
+// SessionCookie names the session cookie. The __Host- prefix makes browsers
+// accept it only when Secure, with Path=/ and no Domain, so a sibling subdomain
+// can't plant one.
+const SessionCookie = "__Host-pear_session"
 
 // sessionLifetime is how long an idle sign-in session lasts.
 const sessionLifetime = 30 * time.Minute
@@ -72,8 +80,8 @@ type UI struct {
 }
 
 // New builds the Kernel and the asset handler. It fails if opts.Sessions is
-// nil or the production build's manifest can't be read, so a missing build surfaces at startup
-// rather than on the first page load.
+// nil or the production build's manifest can't be read, so a missing build
+// surfaces at startup rather than on the first page load.
 func New(opts Options) (*UI, error) {
 	// A nil Store makes middleware.StartSession fall back to cookie sessions,
 	// which this Kernel doesn't configure, so every request would fail. Refuse
@@ -142,7 +150,8 @@ func kernelConfig() *config.Config {
 	cfg := config.Default()
 	// The default title and cookie names derive from "Laravel".
 	cfg.App.Name = "Habitat"
-	cfg.Session.Cookie = "pear_session"
+	cfg.Session.Cookie = SessionCookie
+	cfg.Session.Path = "/"
 	cfg.Session.Lifetime = sessionLifetime
 	cfg.Session.Secure = config.SecureAlways
 	cfg.Session.HTTPOnly = true
@@ -154,8 +163,18 @@ func kernelConfig() *config.Config {
 
 // ServeHTTP sends the Kernel's routes to the Kernel and every other path to
 // the built assets (or the dev server).
+//
+// The security headers are set here rather than in a route middleware because
+// the Kernel answers some requests for a routed path, such as a 405 or an
+// OPTIONS, without running any.
 func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if u.routed[r.URL.Path] {
+		// frame-ancestors stops another site overlaying a page to steal
+		// clicks. same-origin keeps a page's URL from the sites it links to,
+		// while pear's own forms still send the Referer that a validation
+		// error redirects back to.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		u.kernel.ServeHTTP(w, r)
 		return
 	}
