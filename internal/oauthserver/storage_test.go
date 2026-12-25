@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,4 +196,29 @@ func TestDropRetiredScopes(t *testing.T) {
 
 	still := clientFromMetadata(&oauth.ClientMetadata{Scope: "atproto transition:generic"})
 	require.Equal(t, scopes, dropRetiredScopes(still, scopes))
+}
+
+// A marker is there for as long as what it refuses can be.
+func TestMarkersOutliveWhatTheyRefuse(t *testing.T) {
+	o := newTestServer(t)
+	o.config.AuthorizeCodeLifespan = 2 * time.Hour
+	o.config.RefreshTokenLifespan = 90 * 24 * time.Hour
+	advance := moveClock(o)
+	lasts := map[string]time.Duration{}
+	o.storage.kv = hookedStore{o.storage.kv, func(_, key string, ttl time.Duration) error {
+		if ttl != 0 {
+			kind, _, _ := strings.Cut(key, "/")
+			lasts[kind] = ttl
+		}
+		return nil
+	}}
+	clientID, tokens := signInTokens(t, o)
+	requestTokens(t, o, refreshForm(clientID, tokens.Refresh))
+	advance(pastGrace)
+	requireInvalidGrant(t, o, refreshForm(clientID, tokens.Refresh), refreshWasUsed)
+
+	require.Greater(t, lasts["code-used"], o.config.AuthorizeCodeLifespan)
+	require.Greater(t, lasts["refresh-used"], o.config.RefreshTokenLifespan)
+	// A refresh in progress may write its token after the family is revoked.
+	require.Greater(t, lasts["revoked"], o.config.RefreshTokenLifespan+time.Minute)
 }

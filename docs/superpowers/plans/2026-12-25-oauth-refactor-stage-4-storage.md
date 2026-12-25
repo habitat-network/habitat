@@ -201,9 +201,11 @@ const reuseGrace = time.Minute
   - `TestStoreFailureRefuses`: a store that fails to read the used or revoked marker gives a 500 and no tokens.
 - [ ] **Step 2: Implement.**
   - `InvalidateAuthorizeCodeSession` claims the code with `PutIfAbsent` for the code's whole lifetime and answers `fosite.ErrInvalidatedAuthorizeCode` when it is taken; `HandleToken` turns that into `invalid_grant`, since fosite would call it a server error. `GetAuthorizeCodeSession` returns the request with that error for a used code, which makes fosite revoke. The code's own record isn't deleted.
-  - `RotateRefreshToken` takes the record with `Consume`, then writes the marker for 30 days. A record already gone is `fosite.ErrNotFound`.
+  - A record without a request ID takes its own signature as the ID where it is read, so two uses at once agree on it.
+  - `RotateRefreshToken` reads the record, writes the marker, then takes the record with `Consume`. If it stops in between, the token still works, since a record that is there wins over a marker. A record already gone is `fosite.ErrNotFound`.
   - `GetRefreshTokenSession`: no record and a marker within the grace is `ErrNotFound`; past it, `ErrInactiveToken` with a request holding the ID and client; a record whose family is revoked is `ErrNotFound`.
-  - `RevokeRefreshToken` writes the family's marker for 30 days and logs a warning with the client ID. `RevokeAccessToken` does nothing, successfully.
+  - `RevokeRefreshToken` writes the family's marker. The warning with the client ID is logged where the reuse is found, since fosite passes only the request ID here. `RevokeAccessToken` does nothing, successfully.
+  - The markers of used refresh tokens and revoked families last a little longer than the configured refresh token lifetime, since a refresh in progress may still store its token.
 - [ ] **Step 3: Run everything, then commit** `[oauth]: sign an app out when a code or refresh token is reused`
 
 ---

@@ -318,7 +318,9 @@ didn't register rewritten to `127.0.0.1`.
   fosite's `ClientAuthenticationStrategy` so the client it returns carries the key
   that signed the assertion.
 - **Refresh tokens** rotate with `Consume`, so two requests can't both succeed. A
-  used one leaves a marker holding its request ID.
+  used one leaves a marker holding its request ID. The marker is written first:
+  if the server stops in between, the token still works, since its record counts
+  for more than the marker.
 - **Reuse** revokes the family: `RevokeRefreshToken` writes `revoked/<request
   ID>`, which every refresh checks.
 - **Reuse within 60 seconds is refused without revoking. (call)** An app that
@@ -328,7 +330,8 @@ didn't register rewritten to `127.0.0.1`.
   nothing, successfully, and they last until they expire. This is why they are
   short.
 - **Existing refresh tokens keep working.** The reader accepts today's
-  `refreshRecord`, giving it a request ID, door and start time on first use.
+  `refreshRecord`, giving it a door and start time on first use, and its own
+  signature as its request ID, so two uses at once agree on it.
   `dropRetiredScopes` stays.
 
 ## Laravel

@@ -34,7 +34,9 @@ The App now calls the `/oauth/token` endpoint to receive a Habitat Token.
 Habitat looks up the request the authorization code stands for and responds with an access token, which lasts 15 minutes, and a refresh token, which lasts 30 days.
 If the App names a redirect URI, it must be the one its request named, or it gets `invalid_grant` and can try again with the right one. It may leave it out, as OAuth 2.1 does.
 
-What a code or refresh token stands for is stored as a `grant`. A code and every refresh token that comes from it hold the same request ID, door and start of the session. A record from before those were stored gets them the first time it is used.
+What a code or refresh token stands for is stored as a `grant`. A code and every refresh token that comes from it hold the same request ID, door and start of the session. A record from before those were stored gets them the first time it is used, with its own signature as the ID.
+
+A code and a refresh token each work once. Of two requests at once, one gets tokens and the other an error. A used code or refresh token leaves a marker, and using it again signs the App out: the request ID is marked as revoked, and no refresh token with it works any more. An access token that was already issued lasts until it expires. A second use of a refresh token within a minute of the first is only refused, since an App may refresh from two places at once.
 
 ### 6. App can now make authenticated resource requests to Habitat
 

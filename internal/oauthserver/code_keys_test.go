@@ -38,14 +38,16 @@ func TestStoreKeepsCodesAndRequestsApart(t *testing.T) {
 	require.Equal(t, "did:plc:code", got.GetSession().GetSubject())
 	require.NoError(t, store.InvalidateAuthorizeCodeSession(ctx, key))
 
+	// The used code above is still known by its key.
+	const otherKey = "other-key"
 	request := fosite.NewAuthorizeRequest()
 	request.Form.Set("client_id", clientID)
-	require.NoError(t, store.CreatePARSession(ctx, key, request))
-	_, err = store.GetAuthorizeCodeSession(ctx, key, nil)
+	require.NoError(t, store.CreatePARSession(ctx, otherKey, request))
+	_, err = store.GetAuthorizeCodeSession(ctx, otherKey, nil)
 	require.ErrorIs(t, err, fosite.ErrNotFound)
-	_, err = store.GetPKCERequestSession(ctx, key, nil)
+	_, err = store.GetPKCERequestSession(ctx, otherKey, nil)
 	require.ErrorIs(t, err, fosite.ErrNotFound)
-	require.NoError(t, store.InvalidateAuthorizeCodeSession(ctx, key))
-	_, err = store.GetPARSession(ctx, key)
+	require.NoError(t, store.InvalidateAuthorizeCodeSession(ctx, otherKey))
+	_, err = store.GetPARSession(ctx, otherKey)
 	require.NoError(t, err)
 }

@@ -124,6 +124,7 @@ func NewOAuthServer(
 		return nil, fmt.Errorf("failed to create storage: %w", err)
 	}
 	storage.mcpResource = mcpResource
+	storage.lifespans = config
 
 	oauthMetrics, err := newMetrics(meter)
 	if err != nil {
@@ -239,6 +240,7 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {
+		err = correctReuseError(err)
 		logError(ctx, err)
 		o.provider.WriteAccessError(ctx, w, req, err)
 		return
@@ -254,6 +256,7 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := o.provider.NewAccessResponse(ctx, req)
 	if err != nil {
+		err = correctReuseError(err)
 		logError(ctx, err)
 		o.provider.WriteAccessError(ctx, w, req, err)
 		return
@@ -284,6 +287,24 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.SetTokenType(tokenType)
 	o.provider.WriteAccessResponse(ctx, w, req, resp)
+}
+
+// correctReuseError is err, except where fosite blames the wrong side for what
+// happened to a used code.
+func correctReuseError(err error) error {
+	if errors.Is(err, fosite.ErrInvalidatedAuthorizeCode) {
+		// Another request used the code after this one read it, which fosite
+		// takes for a fault of the store.
+		return fosite.ErrInvalidGrant.WithWrap(err).
+			WithHint("The authorization code has already been used.")
+	}
+	// When a used code's session can't be revoked, fosite still answers that the
+	// code is wrong. It keeps nothing of the cause but its text.
+	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok &&
+		strings.Contains(rfcErr.DebugField, errNotRevoked.Error()) {
+		return fosite.ErrServerError.WithWrap(err).WithDebug(rfcErr.DebugField)
+	}
+	return err
 }
 
 // logError logs why a token or authorize request was refused, with the debug

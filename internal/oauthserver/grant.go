@@ -13,7 +13,8 @@ import (
 // fosite's own request, whose client and session don't survive JSON.
 type grant struct {
 	// RequestID is the same for a code and every token that comes from it. A
-	// record from before it was stored has none, nor a door or a start.
+	// record from before it was stored has none, nor a door or a start, and
+	// readGrant gives it one.
 	RequestID string `json:"request_id,omitempty"`
 	ClientID  string `json:"client_id"`
 	Door      Door   `json:"door,omitempty"`
@@ -39,6 +40,17 @@ type grant struct {
 	CodeChallengeMethod string `json:"code_challenge_method,omitempty"`
 }
 
+// usedGrant is left behind by a refresh token that was used.
+type usedGrant struct {
+	RequestID string    `json:"request_id"`
+	ClientID  string    `json:"client_id"`
+	At        time.Time `json:"at"`
+}
+
+// reuseGrace is how long after its first use a refresh token is only refused.
+// An app that refreshes from two places at once isn't a thief.
+const reuseGrace = time.Minute
+
 // grantFrom is what to store for r's token of kind.
 func grantFrom(r fosite.Requester, kind fosite.TokenType) grant {
 	sess := sessionOf(r)
@@ -63,9 +75,8 @@ func grantFrom(r fosite.Requester, kind fosite.TokenType) grant {
 }
 
 // request is the request g was stored for, from client. What a record from
-// before it was stored lacks is filled in, except the ID: fosite makes one when
-// it is first asked for, which the next record then keeps. The session has no
-// expiry, since only the caller knows which kind of token g is.
+// before it was stored lacks is filled in, and the next record keeps it. The
+// session has no expiry, since only the caller knows which kind of token g is.
 func (g grant) request(client *client, mcpResource string) *fosite.Request {
 	sess := newSession()
 	sess.SetSubject(g.Subject)

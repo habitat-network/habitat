@@ -195,7 +195,8 @@ func TestGrantReadsOldRecords(t *testing.T) {
 			got := grantFrom(r, kind)
 			// When the session began isn't known, so it begins now.
 			require.WithinDuration(t, time.Now(), got.Began, 5*time.Second)
-			require.NotEmpty(t, got.RequestID)
+			// Every use of the record agrees on its ID.
+			require.Equal(t, name, got.RequestID)
 			got.Began, got.RequestID = time.Time{}, ""
 			require.Equal(t, tt.want, got)
 		})

@@ -1,9 +1,11 @@
 package oauthserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -28,11 +30,19 @@ type store struct {
 	approvedJwtBearerClients ApprovedClientStore
 	clientMeta               *clientmetadata.Resolver
 	// kv holds pushed authorization requests, authorization codes and refresh
-	// tokens. It must already be namespaced.
+	// tokens, and the markers of those that were used and the sessions that were
+	// revoked. It must already be namespaced.
 	kv keyval.Store
 	// mcpResource is the MCP server's base URL, the audience a refresh token
 	// issued before audiences were stored may gain.
 	mcpResource string
+	// lifespans is how long the codes and refresh tokens fosite issues last.
+	lifespans interface {
+		fosite.AuthorizeCodeLifespanProvider
+		fosite.RefreshTokenLifespanProvider
+	}
+	// now is the clock that tells a refresh token's reuse from two uses at once.
+	now func() time.Time
 }
 
 // pushedRequest is a pushed authorization request. It is kept as the form that
@@ -55,6 +65,19 @@ func codeKey(signature string) string { return "code/" + signature }
 
 // refreshKey is the entry of the refresh token with signature.
 func refreshKey(signature string) string { return "refresh/" + signature }
+
+// usedCodeKey and usedRefreshKey are the markers of the used code and of the
+// used refresh token with signature.
+func usedCodeKey(signature string) string    { return "code-used/" + signature }
+func usedRefreshKey(signature string) string { return "refresh-used/" + signature }
+
+// revokedKey is the marker of a session that was revoked: every refresh token
+// with requestID.
+func revokedKey(requestID string) string { return "revoked/" + requestID }
+
+// markerSlack is how much longer a marker lasts than what it refuses. A refresh
+// in progress when its session is revoked may store its token a little later.
+const markerSlack = time.Hour
 
 // RegisteredClient is an OAuth client registered through RFC 7591 dynamic
 // client registration (the MCP endpoints; see HandleMCPRegister). Clients
@@ -79,6 +102,8 @@ func newStore(
 		approvedJwtBearerClients: approvedJwtBearerClients,
 		clientMeta:               clientMeta,
 		kv:                       kv,
+		lifespans:                &fosite.Config{}, // fosite's defaults
+		now:                      time.Now,
 	}, nil
 }
 
@@ -299,7 +324,19 @@ func (s *store) GetAuthorizeCodeSession(
 	defer span.End()
 	span.SetAttributes(attribute.String("auth_signature", signature))
 
-	g, client, err := s.getGrant(ctx, codeKey(signature))
+	g, err := s.readGrant(ctx, codeKey, signature)
+	if err != nil {
+		return nil, err
+	}
+	used, err := s.isMarked(ctx, usedCodeKey(signature))
+	if err != nil {
+		return nil, err
+	}
+	if used {
+		slog.WarnContext(ctx, "authorization code used again", "client_id", g.ClientID)
+		return reusedRequest(g.RequestID, g.ClientID), fosite.ErrInvalidatedAuthorizeCode
+	}
+	client, err := s.findClient(ctx, g.ClientID)
 	if err != nil {
 		return nil, err
 	}
@@ -313,27 +350,58 @@ func (s *store) putGrant(ctx context.Context, key string, g grant) error {
 	return s.kv.Put(ctx, key, g, time.Until(g.ExpiresAt))
 }
 
-// getGrant returns the grant stored at key, and its client. The error is
-// fosite.ErrNotFound only if there is no grant. Any other means that it can't be
-// read now, which must not look to the client like a bad code or token.
-func (s *store) getGrant(ctx context.Context, key string) (grant, *client, error) {
+// readGrant returns the grant of the code or refresh token with signature,
+// which keyOf gives the key of. The error is fosite.ErrNotFound only if there is
+// none. Any other means that it can't be read now, which must not look to the
+// client like a bad code or token.
+func (s *store) readGrant(
+	ctx context.Context, keyOf func(signature string) string, signature string,
+) (grant, error) {
 	var g grant
-	if err := s.kv.Get(ctx, key, &g); err != nil {
-		if errors.Is(err, keyval.ErrNotFound) {
-			err = errors.Join(fosite.ErrNotFound, err)
-		}
-		return grant{}, nil, err
+	if err := s.kv.Get(ctx, keyOf(signature), &g); err != nil {
+		return grant{}, orNotFound(err)
 	}
-	client, err := s.findClient(ctx, g.ClientID)
-	if err != nil {
-		return grant{}, nil, err
-	}
-	return g, client, nil
+	// Two uses at once of a record without an ID must agree on one, or reuse
+	// could revoke the session of the one that lost.
+	g.RequestID = cmp.Or(g.RequestID, signature)
+	return g, nil
 }
 
-// InvalidateAuthorizeCodeSession implements oauth2.CoreStorage.
+// orNotFound makes the store's error for an absent entry fosite's.
+func orNotFound(err error) error {
+	if errors.Is(err, keyval.ErrNotFound) {
+		return errors.Join(fosite.ErrNotFound, err)
+	}
+	return err
+}
+
+// isMarked reports whether there is a marker at key.
+func (s *store) isMarked(ctx context.Context, key string) (bool, error) {
+	var at time.Time
+	err := s.kv.Get(ctx, key, &at)
+	if errors.Is(err, keyval.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// reusedRequest is what fosite needs of the request behind a used code or
+// refresh token to revoke its session.
+func reusedRequest(requestID, clientID string) fosite.Requester {
+	return &fosite.Request{ID: requestID, Client: &fosite.DefaultClient{ID: clientID}}
+}
+
+// InvalidateAuthorizeCodeSession implements oauth2.CoreStorage. The code's
+// grant stays, since a second use needs its ID to revoke the session. Of two
+// uses at once, the one that loses gets fosite.ErrInvalidatedAuthorizeCode.
 func (s *store) InvalidateAuthorizeCodeSession(ctx context.Context, signature string) (err error) {
-	return ignoreNotFound(s.kv.Delete(ctx, codeKey(signature)))
+	err = s.kv.PutIfAbsent(
+		ctx, usedCodeKey(signature), s.now(), s.lifespans.GetAuthorizeCodeLifespan(ctx)+markerSlack,
+	)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		return fosite.ErrInvalidatedAuthorizeCode
+	}
+	return err
 }
 
 // CreatePKCERequestSession implements pkce.PKCERequestStorage. The challenge is
@@ -347,7 +415,7 @@ func (s *store) CreatePKCERequestSession(
 }
 
 // DeletePKCERequestSession implements pkce.PKCERequestStorage. The challenge
-// goes with the code's grant, in InvalidateAuthorizeCodeSession.
+// goes with the code's grant, when it expires.
 func (s *store) DeletePKCERequestSession(ctx context.Context, signature string) error {
 	return nil
 }
@@ -359,7 +427,11 @@ func (s *store) GetPKCERequestSession(
 	signature string,
 	_ fosite.Session,
 ) (fosite.Requester, error) {
-	g, client, err := s.getGrant(ctx, codeKey(signature))
+	g, err := s.readGrant(ctx, codeKey, signature)
+	if err != nil {
+		return nil, err
+	}
+	client, err := s.findClient(ctx, g.ClientID)
 	if err != nil {
 		return nil, err
 	}
@@ -389,9 +461,10 @@ func (s *store) DeleteAccessTokenSession(_ context.Context, _ string) error {
 	return nil
 }
 
-// RevokeAccessToken implements oauth2.TokenRevocationStorage.
-func (s *store) RevokeAccessToken(ctx context.Context, requestID string) error {
-	return fmt.Errorf("access token revocation not supported")
+// RevokeAccessToken implements oauth2.TokenRevocationStorage. Access tokens
+// aren't stored, so they last until they expire, which is soon.
+func (s *store) RevokeAccessToken(_ context.Context, _ string) error {
+	return nil
 }
 
 // CreateRefreshTokenSession implements oauth2.CoreStorage.
@@ -420,7 +493,9 @@ func (s *store) DeleteRefreshTokenSession(ctx context.Context, signature string)
 	return ignoreNotFound(s.kv.Delete(ctx, refreshKey(signature)))
 }
 
-// GetRefreshTokenSession implements oauth2.CoreStorage.
+// GetRefreshTokenSession implements oauth2.CoreStorage. For a token that was
+// used, the error is fosite.ErrInactiveToken, which makes fosite revoke its
+// session, unless that was so recently that it may be the same app.
 func (s *store) GetRefreshTokenSession(
 	ctx context.Context,
 	signature string,
@@ -430,7 +505,21 @@ func (s *store) GetRefreshTokenSession(
 	defer span.End()
 	span.SetAttributes(attribute.String("refresh_signature", signature))
 
-	g, client, err := s.getGrant(ctx, refreshKey(signature))
+	g, err := s.readGrant(ctx, refreshKey, signature)
+	if errors.Is(err, fosite.ErrNotFound) {
+		return s.usedRefreshToken(ctx, signature)
+	}
+	if err != nil {
+		return nil, err
+	}
+	revoked, err := s.isMarked(ctx, revokedKey(g.RequestID))
+	if err != nil {
+		return nil, err
+	}
+	if revoked {
+		return nil, fosite.ErrNotFound
+	}
+	client, err := s.findClient(ctx, g.ClientID)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +529,22 @@ func (s *store) GetRefreshTokenSession(
 	return r, nil
 }
 
-// RotateRefreshToken implements oauth2.CoreStorage.
+// usedRefreshToken answers GetRefreshTokenSession for a token without a record.
+func (s *store) usedRefreshToken(ctx context.Context, signature string) (fosite.Requester, error) {
+	var used usedGrant
+	if err := s.kv.Get(ctx, usedRefreshKey(signature), &used); err != nil {
+		return nil, orNotFound(err)
+	}
+	if s.now().Sub(used.At) <= reuseGrace {
+		return nil, fosite.ErrNotFound
+	}
+	slog.WarnContext(ctx, "refresh token used again, revoking its session",
+		"client_id", used.ClientID)
+	return reusedRequest(used.RequestID, used.ClientID), fosite.ErrInactiveToken
+}
+
+// RotateRefreshToken implements oauth2.CoreStorage. Of two uses at once, the
+// one that loses gets fosite.ErrNotFound.
 func (s *store) RotateRefreshToken(
 	ctx context.Context,
 	requestID string,
@@ -452,12 +556,41 @@ func (s *store) RotateRefreshToken(
 		attribute.String("request_id", requestID),
 		attribute.String("refresh_signature", refreshTokenSignature),
 	)
-	return s.DeleteRefreshTokenSession(ctx, refreshTokenSignature)
+	g, err := s.readGrant(ctx, refreshKey, refreshTokenSignature)
+	if err != nil {
+		return err
+	}
+	// The marker comes first: if this stops in between, the token still works,
+	// since its record counts for more. The other way round it would be used
+	// without a trace.
+	if err := s.kv.Put(ctx, usedRefreshKey(refreshTokenSignature),
+		usedGrant{RequestID: g.RequestID, ClientID: g.ClientID, At: s.now()},
+		s.refreshMarkerTTL(ctx),
+	); err != nil {
+		return err
+	}
+	return orNotFound(s.kv.Consume(ctx, refreshKey(refreshTokenSignature), &g))
 }
 
-// RevokeRefreshToken implements oauth2.TokenRevocationStorage.
-func (s *store) RevokeRefreshToken(_ context.Context, _ string) error {
-	return fmt.Errorf("refresh token revocation not supported")
+// refreshMarkerTTL is how long the markers of used refresh tokens and revoked
+// sessions last: longer than any refresh token there is by now.
+func (s *store) refreshMarkerTTL(ctx context.Context) time.Duration {
+	return s.lifespans.GetRefreshTokenLifespan(ctx) + markerSlack
+}
+
+// errNotRevoked means that a session goes on, although its code or refresh token
+// was used twice.
+var errNotRevoked = errors.New("session not revoked")
+
+// RevokeRefreshToken implements oauth2.TokenRevocationStorage. It revokes every
+// refresh token with requestID, also one that is being issued.
+func (s *store) RevokeRefreshToken(ctx context.Context, requestID string) error {
+	if err := s.kv.Put(
+		ctx, revokedKey(requestID), s.now(), s.refreshMarkerTTL(ctx),
+	); err != nil {
+		return fmt.Errorf("%w: %w", errNotRevoked, err)
+	}
+	return nil
 }
 
 // Models returns the GORM models this package persists. Their tables are
