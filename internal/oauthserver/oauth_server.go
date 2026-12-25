@@ -21,6 +21,7 @@ import (
 	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/login"
@@ -107,10 +108,12 @@ type OAuthServer struct {
 
 	// credentialProviders says which providers an app may request credential
 	// scopes for; nil allows none.
-	credentialProviders CredentialProviders
+	credentialProviders connections.Providers
 	// credentials lists the connections consent offers; nil grants no
 	// credential scope.
-	credentials Credentials
+	credentials connections.Store
+	// connections offers, narrows and connects those credentials.
+	connections *connections.Service
 
 	// now is the clock sign-ins are recorded and expire by.
 	now func() time.Time
@@ -234,6 +237,9 @@ func NewOAuthServer(
 	for _, opt := range opts {
 		opt(o)
 	}
+	o.connections = connections.New(
+		o.credentials, o.credentialProviders, o.groups, consents{o}, kv, issuer,
+	)
 	return o, nil
 }
 
@@ -769,7 +775,7 @@ func (o *OAuthServer) consentProof(
 // application with an authorization code. It deletes the underlying PAR
 // session, since the authorization request is now complete. chosen is the
 // connections the member ticked for each credential provider; see
-// [narrowCredentials].
+// [connections.Service.Narrow].
 func (o *OAuthServer) finishAuthorize(
 	r *web.Request,
 	requestKey string,
@@ -829,25 +835,17 @@ func (o *OAuthServer) finishAuthorize(
 func (o *OAuthServer) narrowedScopes(
 	ctx context.Context,
 	subject syntax.DID,
-	g grantable,
+	g connections.Grantable,
 	chosen map[string][]string,
 ) ([]string, *web.Response) {
-	entries, err := o.offeredEntries(ctx, subject, g)
-	if err != nil {
-		return nil, web.Abortf(
-			http.StatusInternalServerError,
-			"failed to list credentials: %w",
-			err,
-		)
-	}
-	scopes, err := narrowCredentials(g.Granted, entries, chosen)
-	if errors.Is(err, errUnknownConnection) {
+	scopes, err := o.connections.Narrow(ctx, subject, g, chosen)
+	if errors.Is(err, connections.ErrNotOffered) {
 		return nil, web.Abortf(http.StatusBadRequest, "choose from the connections offered")
 	}
 	if err != nil {
 		return nil, web.Abortf(
 			http.StatusInternalServerError,
-			"failed to narrow credentials: %w",
+			"failed to list credentials: %w",
 			err,
 		)
 	}

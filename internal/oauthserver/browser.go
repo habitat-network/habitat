@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/web"
 	"golang.org/x/net/idna"
 
+	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 )
@@ -50,8 +51,6 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get("/oauth/authorize", o.authorize)
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
-	rt.Post("/oauth/consent/credential", o.connectCredential)
-	rt.Get(credentialCallbackPath, o.credentialCallback)
 	rt.Post("/oauth/opensocial", o.opensocial)
 	if o.groupCreator != nil {
 		rt.Post("/oauth/create-group", o.createGroup)
@@ -65,6 +64,7 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(MCPAuthorizePagePath, o.mcpPage)
 	rt.Get(disambiguationPath, o.disambiguatePage)
 
+	o.connections.Routes(rt)
 	o.signin.Routes(rt)
 	rt.Post(signin.PagePath, o.sessionSignIn)
 }
@@ -215,7 +215,7 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	entries, err := o.credentialEntries(r.Context(), proof.Subject, proof.Authorizer, grantable)
+	entries, err := o.connections.Entries(r.Context(), proof.Subject, proof.Authorizer, grantable)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
 	}
@@ -237,7 +237,7 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 
 		"redirectTarget": redirectTarget(requester),
 	}
-	if failed, ok := r.Session().Value[credentialError](credentialErrorKey); ok {
+	if failed, ok := connections.TakeFailure(r); ok {
 		props["credentialError"] = failed
 	}
 	return inertia.Render("login/consent", props)

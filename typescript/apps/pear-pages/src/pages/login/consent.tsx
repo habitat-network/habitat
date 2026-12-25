@@ -36,7 +36,7 @@ type Props = {
   described?: DescribedScope[];
   spaceTypes?: SpaceTypes;
   // credentials has one entry per credential: scope requested; see
-  // internal/oauthserver. credentialError is a failed in-place connect.
+  // internal/connections. credentialError is a failed in-place connect.
   credentials?: CredentialEntry[];
   credentialError?: CredentialError;
   clientId: string;
