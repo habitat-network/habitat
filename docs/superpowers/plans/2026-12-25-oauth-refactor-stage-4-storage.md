@@ -32,6 +32,7 @@ Stage 3 must be on the branch this starts from (`internal/authorize/next.go` exi
 - After that, an access token already issued still works until it expires, at most 15 minutes.
 - A client that signs its requests must keep signing with the key it signed in with. When it changes keys, its people sign in again.
 - A client assertion works once.
+- A registered client that sends a client secret, which it was never given, is refused. Until now the secret was ignored.
 - Tokens for a client with a metadata document that signed in at the MCP endpoints are now `Bearer`, as registered clients' are.
 
 ## Review Focus
@@ -76,7 +77,7 @@ func (c *client) GetResponseModes() []fosite.ResponseModeType
 
 - Removed: `clientDisplay`, `dynamicClient` and both adapters' getters.
 
-- [ ] **Step 1: Write the test.** `TestClientFromMetadata` and `TestClientFromRow`, tables over every fosite getter: ID, redirect URIs, grant types, response types, scopes (split on spaces; `mcp` for a registered client), empty audience, public, auth method (`none` when the document names none), signing algorithm, keys (without a `kid` skipped, `use` defaulting to `sig`), `jwks_uri`, response modes, and the display fields. Two traps to pin: `DefaultOpenIDConnectClient` answers `RS256` when no signing algorithm is set, and `DefaultClient` fills in empty grant and response types. The first is unreachable because a document that signs must name its algorithm; the second must not let a document without `refresh_token` refresh.
+- [ ] **Step 1: Write the test.** `TestClientFromMetadata` and `TestClientFromRow`, tables over every fosite getter: ID, redirect URIs, grant types, response types, scopes (split on spaces; `mcp` for a registered client), empty audience, public, auth method (`none` when the document names none), signing algorithm, keys (without a `kid` skipped, `use` defaulting to `sig`), `jwks_uri`, response modes, and the display fields. `DefaultOpenIDConnectClient` answers `RS256` when no signing algorithm is set, and `DefaultClient` fills in empty grant and response types. Neither may happen: a document that leaves them out is treated as it is today.
 - [ ] **Step 2: Run, see it fail, implement, run the package.** Every existing test passes unchanged.
 - [ ] **Step 3: Commit** `[oauth]: use fosite's client type`
 
