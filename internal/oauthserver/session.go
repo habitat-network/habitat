@@ -1,184 +1,14 @@
 package oauthserver
 
 import (
-	"context"
 	"net/http"
-	"net/url"
 	"strings"
-	"sync"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
-	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
-	"github.com/habitat-network/habitat/internal/utils"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui"
 )
-
-const (
-	sessionSignInPath  = "/ui/session/sign-in"
-	sessionChoosePath  = "/ui/session/choose"
-	sessionSignOutPath = "/ui/session/sign-out"
-)
-
-// BrowserID names one browser's session for as long as it lasts. Unlike the
-// cookie's token it does not change when someone signs in.
-type BrowserID string
-
-// browserKey is the session key holding the browser's ID.
-const browserKey = "browser"
-
-// browserOf returns the session's browser ID, creating it on first use.
-func browserOf(r *web.Request) BrowserID {
-	if id, ok := r.Session().Value[BrowserID](browserKey); ok && id != "" {
-		return id
-	}
-	id := BrowserID(utils.RandomNonce(32))
-	r.Session().Put(browserKey, id)
-	return id
-}
-
-// signIn records that did proved who they are in this browser and
-// regenerates the session ID.
-func (o *OAuthServer) signIn(r *web.Request, did syntax.DID) {
-	r.Session().Put(accountsKey, addAccount(o.accounts(r), did, o.now()))
-	// Whoever held the session ID before the sign-in, such as someone who
-	// planted it, doesn't get the sign-in.
-	r.Session().Regenerate()
-	o.metrics.sessionSignIn(r.Context())
-}
-
-// accounts returns who is signed in to this browser, newest first.
-func (o *OAuthServer) accounts(r *web.Request) []account {
-	list, _ := r.Session().Value[[]account](accountsKey)
-	return unexpired(list, o.now())
-}
-
-// isSignedIn reports whether did is signed in to this browser.
-func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) bool {
-	return hasAccount(o.accounts(r), did)
-}
-
-// safeReturn is raw, re-serialized, if it is a path on pear, else "/". Its
-// result stays a path on pear however often it is parsed and written again.
-func safeReturn(raw string) string {
-	u, ok := parseLocalPath(raw)
-	if !ok {
-		return "/"
-	}
-	// Writing u again can re-escape its path, turning a "%2F" into a slash, so
-	// what will be sent is judged too.
-	written := u.String()
-	if _, ok := parseLocalPath(written); !ok {
-		return "/"
-	}
-	return written
-}
-
-// parseLocalPath parses raw, reporting whether it names a path on this site.
-func parseLocalPath(raw string) (*url.URL, bool) {
-	// A browser reads "//host" and "/\host" as another site.
-	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") ||
-		strings.HasPrefix(raw, `/\`) {
-		return nil, false
-	}
-	// Parse also refuses control characters, which a browser would strip,
-	// turning "/\t/host" into "//host".
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "" || u.Host != "" {
-		return nil, false
-	}
-	return u, true
-}
-
-// signInURL is the sign-in page that comes back to returnPath.
-func signInURL(returnPath, loginHint string) string {
-	query := url.Values{"return": {returnPath}}
-	if loginHint != "" {
-		query.Set("login_hint", loginHint)
-	}
-	return sessionSignInPath + "?" + query.Encode()
-}
-
-// withLoginHint is path with its login_hint query value set to did, or
-// removed when did is "". Like safeReturn, it is "/" for anything that would
-// not be a path on pear.
-func withLoginHint(path string, did syntax.DID) string {
-	u, err := url.Parse(path)
-	if err != nil {
-		// Callers pass what safeReturn returned, which always parses.
-		return "/"
-	}
-	query := u.Query()
-	if did == "" {
-		query.Del("login_hint")
-	} else {
-		query.Set("login_hint", did.String())
-	}
-	u.RawQuery = query.Encode()
-	return safeReturn(u.String())
-}
-
-// pickAccount says who the page at r acts as, per the spec's table in
-// "Choosing who a page acts as". A non-nil response means stop and send
-// it: a redirect to sign-in or to the chooser, returning to r's URL.
-func (o *OAuthServer) pickAccount(r *web.Request) (syntax.DID, *web.Response) {
-	accounts := o.accounts(r)
-	hint := r.URL.Query().Get("login_hint")
-	returnPath := safeReturn(r.URL.RequestURI())
-	if len(accounts) == 0 {
-		return "", seeOther(signInURL(returnPath, hint))
-	}
-	if did := o.hintedDID(r.Context(), hint); did != "" {
-		if hasAccount(accounts, did) {
-			return did, nil
-		}
-		return "", seeOther(signInURL(returnPath, hint))
-	}
-	if len(accounts) == 1 {
-		return accounts[0].DID, nil
-	}
-	return "", seeOther(sessionChoosePath + "?" + url.Values{"return": {returnPath}}.Encode())
-}
-
-// hintedDID is who loginHint names, or "" if it doesn't say.
-func (o *OAuthServer) hintedDID(ctx context.Context, loginHint string) syntax.DID {
-	// A DID needs no lookup. Looking it up would let a directory failure turn
-	// a form posted as one person into a submit by whoever else is signed in.
-	if did, err := syntax.ParseDID(loginHint); err == nil {
-		return did
-	}
-	did, err := o.resolveLoginHint(ctx, loginHint)
-	if err != nil {
-		// An unresolvable hint is the same as none, not a failure of the page.
-		return ""
-	}
-	return did
-}
-
-// handleOf is how a page names did: by handle, or by DID if it has none.
-func (o *OAuthServer) handleOf(ctx context.Context, did syntax.DID) string {
-	id, err := o.directory.LookupDID(ctx, did)
-	if err != nil || id.Handle.IsInvalidHandle() {
-		return did.String()
-	}
-	return id.Handle.String()
-}
-
-// sessionSignInPage asks for the handle of the person signing in, prefilled
-// from the login hint, else with whoever last signed in through pear.
-func (o *OAuthServer) sessionSignInPage(r *web.Request) *web.Response {
-	query := r.URL.Query()
-	hint := query.Get("login_hint")
-	if hint == "" {
-		if remembered, ok := o.loginHint.read(r.Request); ok {
-			hint = remembered.Handle
-		}
-	}
-	return inertia.Render("session/sign-in", inertia.Props{
-		"return":    safeReturn(query.Get("return")),
-		"loginHint": hint,
-	})
-}
 
 // signInForm is the sign-in page's form.
 type signInForm struct {
@@ -195,19 +25,19 @@ func (o *OAuthServer) sessionSignIn(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
-	returnPath := safeReturn(form.Return)
+	returnPath := signin.SafeReturn(form.Return)
 	// The form again, prefilled with what was typed.
-	page := signInURL(returnPath, handle)
-	did, err := o.resolveLoginHint(ctx, handle)
+	page := signin.PageURL(returnPath, handle)
+	did, err := o.signin.Resolve(ctx, handle)
 	if err != nil || did == "" {
-		return formError(page, "handle", "We couldn't find that account.")
+		return webui.FormError(page, "handle", "We couldn't find that account.")
 	}
 	isGroup, err := o.isGroupAccount(ctx, did)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to check group account: %w", err)
 	}
 	if isGroup {
-		return formError(page, "handle", "Sign in as a person, not an organization.")
+		return webui.FormError(page, "handle", "Sign in as a person, not an organization.")
 	}
 	return o.startLogin(r, loginHop{Return: returnPath, Subject: did})
 }
@@ -219,80 +49,14 @@ func (o *OAuthServer) completeSignIn(r *web.Request, hop loginHop) *web.Response
 		return stop
 	}
 	o.metrics.callbackSuccess()
-	return seeOther(withLoginHint(hop.Return, hop.Subject)).
-		WithCookie(o.loginHint.set(r.Context(), o.directory, hop.Subject))
+	return webui.SeeOther(signin.WithLoginHint(hop.Return, hop.Subject)).
+		WithCookie(o.signin.Remember(r.Context(), hop.Subject))
 }
 
-// chooserAccount is one signed-in person on the account chooser.
-type chooserAccount struct {
-	DID    syntax.DID `json:"did"`
-	Handle string     `json:"handle"`
-	// Href is the page to return to, acting as this person.
-	Href string `json:"href"`
-}
-
-// sessionChoosePage lists who is signed in, to pick who a page acts as.
-func (o *OAuthServer) sessionChoosePage(r *web.Request) *web.Response {
-	signedIn := o.accounts(r)
-	returnPath := safeReturn(r.URL.Query().Get("return"))
-	another := signInURL(returnPath, "")
-	if len(signedIn) == 0 {
-		return seeOther(another)
-	}
-	accounts := make([]chooserAccount, len(signedIn))
-	// At once, since each handle may be looked up over the network.
-	var lookups sync.WaitGroup
-	for i, a := range signedIn {
-		lookups.Go(func() {
-			accounts[i] = chooserAccount{
-				DID:    a.DID,
-				Handle: o.handleOf(r.Context(), a.DID),
-				Href:   withLoginHint(returnPath, a.DID),
-			}
-		})
-	}
-	lookups.Wait()
-	return inertia.Render("session/choose", inertia.Props{
-		"accounts": accounts,
-		"another":  another,
-	})
-}
-
-// signOutForm is the sign-out form. An empty DID signs everyone out.
-type signOutForm struct {
-	Return string `json:"return"`
-	// DID is a string because binding an empty syntax.DID fails.
-	DID string `json:"did"`
-}
-
-// sessionSignOut ends one person's sign-in to this browser, or everyone's.
-// Ending the last one ends the session.
-func (o *OAuthServer) sessionSignOut(r *web.Request) *web.Response {
-	form, err := r.Bind[signOutForm]()
-	if err != nil {
-		return web.Fail(err)
-	}
-	did := syntax.DID(form.DID)
-	accounts := o.accounts(r)
-	signedIn := hasAccount(accounts, did)
-	everyone := did == "" || (signedIn && len(accounts) == 1)
-	res := seeOther(safeReturn(form.Return))
-	if !everyone && !signedIn {
-		return res
-	}
-	if everyone {
-		if len(accounts) > 0 {
-			o.metrics.sessionSignOut(r.Context())
-		}
-		r.Session().Invalidate()
-		return res.WithCookie(o.loginHint.clear())
-	}
-	r.Session().Put(accountsKey, removeAccount(accounts, did))
-	// The session ID that had did signed in is destroyed.
-	r.Session().Regenerate()
-	o.metrics.sessionSignOut(r.Context())
-	if remembered, ok := o.loginHint.read(r.Request); ok && remembered.DID == did {
-		return res.WithCookie(o.loginHint.clear())
-	}
-	return res
+// HandleForgetLogin clears the login-hint cookie, for "sign out" / "not you?"
+// flows that go through pear. Apps on the cookie's domain can also clear it
+// themselves from JavaScript, since it isn't HttpOnly.
+func (o *OAuthServer) HandleForgetLogin(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, o.signin.Forget())
+	w.WriteHeader(http.StatusNoContent)
 }

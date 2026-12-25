@@ -26,7 +26,7 @@ catalogs:
       version: 0.3.3
     '@atproto/lexicon':
       specifier: ^0.7.23
-      version: 0.7.23
+      version: 0.7.25
     '@atproto/syntax':
       specifier: ^0.8.0
       version: 0.8.0
@@ -127,7 +127,7 @@ importers:
         version: 0.32.11
       '@atproto/lexicon':
         specifier: 'catalog:'
-        version: 0.7.23
+        version: 0.7.25
       '@atproto/xrpc':
         specifier: 'catalog:'
         version: 0.8.22
@@ -823,7 +823,7 @@ importers:
     dependencies:
       '@atproto/lexicon':
         specifier: 'catalog:'
-        version: 0.7.23
+        version: 0.7.25
       fast-glob:
         specifier: ^3.3.3
         version: 3.3.3
@@ -1113,8 +1113,8 @@ packages:
     engines: {node: '>=22'}
     hasBin: true
 
-  '@atproto/lexicon@0.7.23':
-    resolution: {integrity: sha512-DLglhtYsYRbY4H6y9mKc+E6bWQi7xnMoTazWNaZXLFQAvksCYPMjcZ0D+tmPlbSOu+hBL+UYHs6G1eCW6kqVvA==}
+  '@atproto/lexicon@0.7.25':
+    resolution: {integrity: sha512-4pj6sAnpQNWWXQske/4GNRSj3NOfnoDSZ7LtbrM/K1Hv023QqpBP8z3J3PraMJnITj8lCQpBlSMDHIfK6WntHA==}
     engines: {node: '>=22'}
 
   '@atproto/oauth-client-browser@0.5.20':
@@ -12379,7 +12379,7 @@ snapshots:
   '@atproto/api@0.32.11':
     dependencies:
       '@atproto/common-web': 0.5.22
-      '@atproto/lexicon': 0.7.23
+      '@atproto/lexicon': 0.7.25
       '@atproto/syntax': 0.8.0
       '@atproto/xrpc': 0.8.22
       await-lock: 3.0.0
@@ -12636,9 +12636,11 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@atproto/lexicon@0.7.23':
+  '@atproto/lexicon@0.7.25':
     dependencies:
-      '@atproto/common-web': 0.5.22
+      '@atproto/common-web': 0.5.23
+      '@atproto/lex-data': 0.1.13
+      '@atproto/lex-json': 0.2.1
       '@atproto/syntax': 0.8.0
       multiformats: 13.4.2
       zod: 3.25.76
@@ -12733,7 +12735,7 @@ snapshots:
 
   '@atproto/xrpc@0.8.22':
     dependencies:
-      '@atproto/lexicon': 0.7.23
+      '@atproto/lexicon': 0.7.25
       zod: 3.25.76
 
   '@babel/code-frame@7.29.7':

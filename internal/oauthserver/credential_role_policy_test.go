@@ -12,6 +12,7 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/api/habitat"
 	"github.com/habitat-network/habitat/internal/atgrp"
+	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/spaces"
 	spaces_testutil "github.com/habitat-network/habitat/internal/spaces/testutil"
@@ -57,9 +58,9 @@ func TestRolePolicyCredentialConsentEndToEnd(t *testing.T) {
 	}, requested)
 
 	entries := c.b.visit(pagePath(consentPath, c.request)).
-		Prop[[]credentialEntry]("credentials")
+		Prop[[]connections.Entry]("credentials")
 	require.Len(t, entries, 1)
-	require.Equal(t, entryReady, entries[0].State)
+	require.Equal(t, connections.EntryReady, entries[0].State)
 	require.Equal(t, []string{c1, c2}, ids(entries[0].Connections), "c3 is outside the policy")
 	// openai.com keys are only proxied: the provider cannot export a token.
 	require.Equal(t, []string{"proxy"}, entries[0].Actions)

@@ -3,15 +3,6 @@ name: Integration Tests
 on:
   workflow_dispatch:
   pull_request:
-    paths:
-      - integration/playwright/**
-      - integration/testbed/**
-      - typescript/internal/**
-      - typescript/apps/app/**
-      - cmd/pear/**
-      - internal/**
-      - typescript/apps/pear-pages/**
-      - .github/workflows/integration.yml
 
 jobs:
   integration:

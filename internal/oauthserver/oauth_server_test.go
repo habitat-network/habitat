@@ -27,6 +27,7 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/clientmetadata"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -210,10 +211,13 @@ func TestHandleCallbackDIDNotInAllowlist(t *testing.T) {
 			case "/client-metadata.json":
 				w.Header().Set("Content-Type", "application/json")
 				require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-					ClientID:      "http://" + r.Host + "/client-metadata.json",
-					RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-					ResponseTypes: []string{"code"},
-					GrantTypes:    []string{"authorization_code", "refresh_token"},
+					ClientID:                "http://" + r.Host + "/client-metadata.json",
+					RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+					ResponseTypes:           []string{"code"},
+					GrantTypes:              []string{"authorization_code", "refresh_token"},
+					Scope:                   "atproto",
+					TokenEndpointAuthMethod: "none",
+					DPoPBoundAccessTokens:   true,
 				}))
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -319,10 +323,13 @@ func TestOAuthServerE2E(t *testing.T) {
 			case "/client-metadata.json":
 				w.Header().Set("Content-Type", "application/json")
 				err := json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-					ClientID:      "http://" + r.Host + "/client-metadata.json",
-					RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-					ResponseTypes: []string{"code"},
-					GrantTypes:    []string{"authorization_code", "refresh_token"},
+					ClientID:                "http://" + r.Host + "/client-metadata.json",
+					RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+					ResponseTypes:           []string{"code"},
+					GrantTypes:              []string{"authorization_code", "refresh_token"},
+					Scope:                   "atproto",
+					TokenEndpointAuthMethod: "none",
+					DPoPBoundAccessTokens:   true,
 				})
 				require.NoError(t, err, "failed to encode client metadata")
 				return
@@ -355,9 +362,8 @@ func TestOAuthServerE2E(t *testing.T) {
 	)+"&handle=did:web:example.did.com", http.NoBody)
 	require.NoError(t, err)
 
-	// make authorize requests which will follow redirects all thw way to token response
-	result, err := server.Client().Do(authRequest)
-	require.NoError(t, err, "failed to make authorize request")
+	// approve the request, and follow redirects all the way to token response
+	result := approveConsent(t, server, authRequest)
 	respBytes, err := io.ReadAll(result.Body)
 	require.NoError(t, err, "failed to read response body")
 	require.NoError(t, result.Body.Close())
@@ -479,10 +485,13 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 			case "/client-metadata.json":
 				w.Header().Set("Content-Type", "application/json")
 				err := json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-					ClientID:      "http://" + r.Host + "/client-metadata.json",
-					RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-					ResponseTypes: []string{"code"},
-					GrantTypes:    []string{"authorization_code", "refresh_token"},
+					ClientID:                "http://" + r.Host + "/client-metadata.json",
+					RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+					ResponseTypes:           []string{"code"},
+					GrantTypes:              []string{"authorization_code", "refresh_token"},
+					Scope:                   "atproto",
+					TokenEndpointAuthMethod: "none",
+					DPoPBoundAccessTokens:   true,
 				})
 				require.NoError(t, err, "failed to encode client metadata")
 				return
@@ -515,9 +524,8 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	)+"&handle="+member.Handle.String(), http.NoBody)
 	require.NoError(t, err)
 
-	// make authorize requests which will follow redirects all the way to token response
-	result, err := server.Client().Do(authRequest)
-	require.NoError(t, err, "failed to make authorize request")
+	// approve the request, and follow redirects all the way to token response
+	result := approveConsent(t, server, authRequest)
 	respBytes, err := io.ReadAll(result.Body)
 	require.NoError(t, err, "failed to read response body")
 	require.NoError(t, result.Body.Close())
@@ -549,6 +557,24 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "resource request failed: %s", respBytes)
 }
 
+// approveConsent sends authRequest with server's client, whose cookie jar makes
+// it one browser, approves the consent page it leads to, and follows the answer
+// to the client app.
+func approveConsent(
+	t *testing.T, server *httptest.Server, authRequest *http.Request,
+) *http.Response {
+	t.Helper()
+	page, err := server.Client().Do(authRequest)
+	require.NoError(t, err, "failed to make authorize request")
+	require.NoError(t, page.Body.Close())
+	require.Equal(t, consentPath, page.Request.URL.Path)
+	res, err := server.Client().PostForm(server.URL+"/oauth/consent", url.Values{
+		"request": {requestOf(t, page.Request.URL)},
+	})
+	require.NoError(t, err, "failed to approve")
+	return res
+}
+
 // acquireAccessToken drives the full authorization code flow and returns the
 // resulting bearer access token issued by srv.
 func acquireAccessToken(
@@ -578,10 +604,13 @@ func acquireAccessToken(
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, flowServer.Client())
@@ -606,8 +635,7 @@ func acquireAccessToken(
 		oauth2.S256ChallengeOption(verifier),
 	)+"&handle=did:web:example.did.com", http.NoBody)
 	require.NoError(t, err)
-	resp, err := flowServer.Client().Do(authReq)
-	require.NoError(t, err)
+	resp := approveConsent(t, flowServer, authReq)
 	defer func() { _ = resp.Body.Close() }()
 	require.NotEmpty(t, capturedToken, "no access token captured during OAuth flow")
 	return capturedToken
@@ -1033,10 +1061,13 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -1073,6 +1104,9 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		"request_uri":    {page.Prop[string]("request")},
 		"disambiguation": {"did:web:example.did.com"},
 	}.Encode())
+	require.Equal(t, consentPath, result.url.Path, result.body)
+	require.Empty(t, capturedToken, "no token before consent")
+	result = b.post("/oauth/consent", url.Values{"request": {requestOf(t, result.url)}})
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after disambiguation")
 }
@@ -1151,11 +1185,13 @@ func runOpensocialSignIn(t *testing.T, removeAdmin, emailAdmin bool) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
-				Scope:         "atproto",
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -1289,10 +1325,13 @@ func TestHandleOpensocialRejectsNonAdmin(t *testing.T) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1434,10 +1473,13 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 		case "/client-metadata.json":
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
-				ClientID:      "http://" + r.Host + "/client-metadata.json",
-				RedirectURIs:  []string{"http://" + r.Host + "/oauth-callback"},
-				ResponseTypes: []string{"code"},
-				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ClientID:                "http://" + r.Host + "/client-metadata.json",
+				RedirectURIs:            []string{"http://" + r.Host + "/oauth-callback"},
+				ResponseTypes:           []string{"code"},
+				GrantTypes:              []string{"authorization_code", "refresh_token"},
+				Scope:                   "atproto",
+				TokenEndpointAuthMethod: "none",
+				DPoPBoundAccessTokens:   true,
 			}))
 		case "/oauth-callback":
 			ctx := context.WithValue(r.Context(), oauth2.HTTPClient, server.Client())
@@ -1469,6 +1511,58 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	require.Equal(t, http.StatusConflict, toProvider.status, toProvider.body)
 
 	result := b.get(toProvider.header.Get("X-Inertia-Location"))
+	require.Equal(t, consentPath, result.url.Path, result.body)
+	result = b.post("/oauth/consent", url.Values{"request": {outerRequest}})
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "outer flow should resume after the nested flow")
+}
+
+// jwksHost serves an empty JWKS for every URL and records which were asked for.
+type jwksHost struct {
+	requested []string
+}
+
+func (h *jwksHost) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.requested = append(h.requested, req.URL.String())
+	w := httptest.NewRecorder()
+	if _, err := w.WriteString(`{"keys":[]}`); err != nil {
+		return nil, err
+	}
+	return w.Result(), nil
+}
+
+func TestJWKSFetchedWithOutboundClient(t *testing.T) {
+	secretStr, err := encrypt.GenerateKey()
+	require.NoError(t, err)
+	secret, err := encrypt.ParseKey(secretStr)
+	require.NoError(t, err)
+	host := &jwksHost{}
+	o, err := NewOAuthServer(
+		secret,
+		&login.Router{},
+		pdsoauth.NewDummyDirectory("http://pds.url"),
+		dbtestutil.NewDB(t, Models()),
+		keyval_testutil.New(t),
+		noop.Meter{},
+		"https://habitat.example",
+		NewJWTBearerStore(),
+		fakeGroups{},
+		nil,
+		nil,
+		"",
+		WithOutboundClient(&http.Client{Transport: host}),
+	)
+	require.NoError(t, err)
+
+	const jwksURI = "https://client.example/jwks.json"
+	_, err = o.config.GetJWKSFetcherStrategy(t.Context()).Resolve(t.Context(), jwksURI, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{jwksURI}, host.requested)
+
+	// Client metadata goes through the same client; the host's answer to it
+	// names no client.
+	const clientID = "https://client.example/client-metadata.json"
+	_, err = o.storage.GetClient(t.Context(), clientID)
+	require.ErrorIs(t, err, clientmetadata.ErrClientIDMismatch)
+	require.Equal(t, []string{jwksURI, clientID}, host.requested)
 }

@@ -32,6 +32,9 @@ type store struct {
 	// kv holds the short-lived OAuth flow state (pushed authorization requests,
 	// in-flight requests, authorization codes). It must already be namespaced.
 	kv keyval.Store
+	// mcpResource is the MCP server's base URL, the audience a refresh token
+	// issued before audiences were stored may gain.
+	mcpResource string
 }
 
 // requestRecord is the serialized value of one in-flight OAuth flow: pushed
@@ -58,6 +61,9 @@ type requestRecord struct {
 	// Prompt is the client's OIDC prompt param; prompt=login/select_account
 	// stops a remembered login from skipping the account prompt.
 	Prompt string `json:"prompt,omitempty"`
+	// Audience is what the token is meant for. Like Scopes, it is the one
+	// requested, or for a code the one granted.
+	Audience []string `json:"audience,omitempty"`
 }
 
 // toAuthorizeRequest rebuilds the fosite.AuthorizeRequest this row was stored
@@ -66,14 +72,16 @@ type requestRecord struct {
 //
 // A pushed request has been granted nothing yet: its stored scopes are the
 // ones requested, and finishAuthorize grants the narrowed set. An issued
-// authorization code stores the scopes granted, so granted is true for it.
+// authorization code stores the scopes granted, so granted is true for it. The
+// audience is stored the same way.
 func (r *requestRecord) toAuthorizeRequest(
 	client fosite.Client, granted bool,
 ) *fosite.AuthorizeRequest {
 	scopes := fosite.Arguments(strings.Fields(r.Scopes))
-	var grantedScopes, sessionScopes fosite.Arguments
+	var grantedScopes, sessionScopes, audience fosite.Arguments
 	if granted {
 		grantedScopes, sessionScopes = scopes, scopes
+		audience = r.Audience
 	}
 	var redirectURI *url.URL
 	redirectURI, _ = url.Parse(r.RedirectURI)
@@ -91,8 +99,10 @@ func (r *requestRecord) toAuthorizeRequest(
 				ClientID:   r.ClientID,
 				Scopes:     sessionScopes,
 			},
-			RequestedScope: scopes,
-			GrantedScope:   grantedScopes,
+			RequestedScope:    scopes,
+			GrantedScope:      grantedScopes,
+			RequestedAudience: r.Audience,
+			GrantedAudience:   audience,
 			Form: url.Values{
 				"code_challenge":        {r.CodeChallenge},
 				"code_challenge_method": {r.CodeChallengeMethod},
@@ -107,12 +117,13 @@ func (r *requestRecord) toAuthorizeRequest(
 //
 // An issued authorization code (granted) stores only the scopes that were
 // granted, which may be fewer than those requested, or none. A pushed request
-// has granted none yet, so it stores those requested.
+// has granted none yet, so it stores those requested. The audience follows the
+// same rule.
 func requestRecordFrom(requester fosite.Requester, granted bool) requestRecord {
 	form := requester.GetRequestForm()
-	scopes := requester.GetGrantedScopes()
+	scopes, audience := requester.GetGrantedScopes(), requester.GetGrantedAudience()
 	if !granted {
-		scopes = requester.GetRequestedScopes()
+		scopes, audience = requester.GetRequestedScopes(), requester.GetRequestedAudience()
 	}
 	return requestRecord{
 		ClientID:            requester.GetClient().GetID(),
@@ -125,6 +136,7 @@ func requestRecordFrom(requester fosite.Requester, granted bool) requestRecord {
 		ResponseMode:        form.Get("response_mode"),
 		Prompt:              form.Get("prompt"),
 		Subject:             requester.GetSession().GetSubject(),
+		Audience:            audience,
 	}
 }
 
@@ -161,9 +173,12 @@ type refreshRecord struct {
 	ClientID string `json:"client_id"`
 	Subject  string `json:"subject"`
 	// Authorizer is the personal account that authorized a group session.
-	Authorizer string    `json:"authorizer,omitempty"`
-	Scopes     string    `json:"scopes"` // space-separated
-	ExpiresAt  time.Time `json:"expires_at"`
+	Authorizer string `json:"authorizer,omitempty"`
+	Scopes     string `json:"scopes"` // space-separated
+	// Audience is the audience granted. It is empty when there was none, and in
+	// a record from before audiences were stored.
+	Audience  []string  `json:"audience,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // The keys below separate the kinds of entry in the OAuth server's keyval
@@ -566,6 +581,7 @@ func (s *store) CreateRefreshTokenSession(
 		Subject:    sess.Subject,
 		Authorizer: sess.Authorizer,
 		Scopes:     strings.Join(sess.Scopes, " "),
+		Audience:   request.GetGrantedAudience(),
 		ExpiresAt:  sess.GetExpiresAt(fosite.RefreshToken),
 	}
 
@@ -613,6 +629,13 @@ func (s *store) GetRefreshTokenSession(
 		scopes = dropRetiredScopes(client, strings.Split(oauthSession.Scopes, " "))
 	}
 
+	audience := oauthSession.Audience
+	if len(audience) == 0 {
+		// An MCP client that signed in before audiences were stored gains one
+		// here, so it needn't sign in again.
+		audience = grantedAudience(client, nil, scopes, s.mcpResource)
+	}
+
 	return &fosite.Request{
 		Client: client,
 		Session: &session{
@@ -622,8 +645,10 @@ func (s *store) GetRefreshTokenSession(
 			Scopes:                scopes,
 			RefreshTokenExpiresAt: oauthSession.ExpiresAt,
 		},
-		RequestedScope: scopes,
-		GrantedScope:   scopes,
+		RequestedScope:    scopes,
+		GrantedScope:      scopes,
+		RequestedAudience: audience,
+		GrantedAudience:   audience,
 	}, nil
 }
 
