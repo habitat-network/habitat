@@ -496,10 +496,13 @@ func (s *store) CreateRefreshTokenSession(
 	return s.putGrant(ctx, refreshKey(signature), grantFrom(request, fosite.RefreshToken))
 }
 
-// DeleteRefreshTokenSession implements oauth2.CoreStorage.
+// DeleteRefreshTokenSession implements oauth2.CoreStorage. fosite calls it before
+// RevokeRefreshToken, which it leaves out if this fails.
 func (s *store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
 	ctx, span := tracer.Start(ctx, "DeleteRefreshTokenSession")
 	defer span.End()
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	return ignoreNotFound(s.kv.Delete(ctx, refreshKey(signature)))
 }
 
@@ -590,11 +593,16 @@ var errNotRevoked = errors.New("session not revoked")
 // revokeTimeout bounds how long a revocation goes on after its client is gone.
 const revokeTimeout = 10 * time.Second
 
+// detached is ctx for what must happen once a code or refresh token was seen to
+// be used again. Whoever sent it can't stop that by hanging up.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+}
+
 // RevokeRefreshToken implements oauth2.TokenRevocationStorage. It revokes every
-// refresh token with requestID, also one that is being issued. Whoever used a
-// token again can't stop this by hanging up.
+// refresh token with requestID, also one that is being issued.
 func (s *store) RevokeRefreshToken(ctx context.Context, requestID string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	ctx, cancel := detached(ctx)
 	defer cancel()
 	if err := s.kv.Put(
 		ctx, revokedKey(requestID), s.now(), s.refreshMarkerTTL(ctx),

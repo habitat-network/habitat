@@ -7,15 +7,18 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -326,43 +329,119 @@ func TestAssertionStaysUsedUntilItExpires(t *testing.T) {
 		exp     any
 		atLeast time.Duration
 	}{
-		"a minute":          {now + 60, time.Minute},
-		"a fraction":        {float64(now) + 60.9, time.Minute},
-		"a year":            {now + 365*24*60*60, 364 * 24 * time.Hour},
-		"a thousand years":  {now + 1000*365*24*60*60, 50 * 365 * 24 * time.Hour},
-		"beyond a duration": {int64(1) << 62, 50 * 365 * 24 * time.Hour},
-		// fosite reads these as an assertion that doesn't expire.
-		"zero":               {0, 50 * 365 * 24 * time.Hour},
-		"less than a second": {0.5, 50 * 365 * 24 * time.Hour},
+		"a minute":        {now + 60, time.Minute},
+		"a fraction":      {float64(now) + 60.9, time.Minute},
+		"nearly too long": {now + 23*60*60, 23 * time.Hour},
 	} {
 		t.Run(name, func(t *testing.T) {
+			client := key.assertion(t, signingClientID, "client", map[string]any{"exp": tt.exp})
+			bearer := key.assertion(t, signingClientID, "bearer", map[string]any{
+				"sub": testService, "exp": tt.exp,
+			})
 			o := newSigningServer(t, key)
-			form := newCodeForm(t, o, signingClientID)
-			var lasts time.Duration
-			o.storage.kv = hookedStore{
-				o.storage.kv, func(op, key string, ttl time.Duration) error {
+			for _, form := range []url.Values{
+				signedForm(newCodeForm(t, o, signingClientID), client), bearerForm(bearer),
+			} {
+				var lasts time.Duration
+				kv := o.storage.kv
+				o.storage.kv = hookedStore{kv, func(op, key string, ttl time.Duration) error {
 					if op == "PutIfAbsent" && strings.HasPrefix(key, "jti/") {
 						lasts = ttl
 					}
 					return nil
-				},
+				}}
+				requestTokens(t, o, form)
+				o.storage.kv = kv
+				// Another server's clock may be a little behind.
+				require.Greater(t, lasts, tt.atLeast+10*time.Second)
+				require.Less(t, lasts, tt.atLeast+5*time.Minute)
+				requireUsed(t, postToken(t, o, form))
 			}
-			form = signedForm(form, key.assertion(
-				t, signingClientID, "once", map[string]any{"exp": tt.exp},
-			))
-			requestTokens(t, o, form)
-			// Another server's clock may be a little behind.
-			require.Greater(t, lasts, tt.atLeast+10*time.Second)
-			requireUsed(t, postToken(t, o, form))
 		})
 	}
+}
 
-	t.Run("already past", func(t *testing.T) {
-		for _, exp := range []float64{-1e300, -1, 0, float64(now) - 1e6, float64(now), 1e300} {
-			lasts := claimLifetime(exp)
-			require.Greater(t, lasts, 10*time.Second, exp)
-			require.Less(t, lasts, 101*365*24*time.Hour, exp)
-		}
+// An assertion that has just expired by the time it is claimed must not be
+// stored for ever, nor count as expired in the store.
+func TestClaimOfAnExpiredAssertion(t *testing.T) {
+	key := newClientKey(t, "key-1")
+	o := newSigningServer(t, key)
+	for _, ago := range []time.Duration{0, time.Second, time.Minute, time.Hour} {
+		assertion, err := jwt.ParseSigned(key.assertion(t, signingClientID, "once",
+			map[string]any{"exp": time.Now().Add(-ago).Unix()}))
+		require.NoError(t, err)
+		claim, err := o.newClaim(t.Context(), assertion, fosite.ErrInvalidClient)
+		require.NoError(t, err)
+		require.Greater(t, claim.lasts, 10*time.Second, ago)
+		require.Less(t, claim.lasts, 5*time.Minute, ago)
+	}
+}
+
+// Anyone can publish a client, so an assertion that would have to be
+// remembered for long is refused.
+func TestLongAssertionIsRefused(t *testing.T) {
+	key := newClientKey(t, "key-1")
+	now := time.Now().Unix()
+	const limit = "must expire within 24h0m0s"
+	noClaim := func(t *testing.T, o *OAuthServer) {
+		t.Helper()
+		kv := o.storage.kv
+		t.Cleanup(func() { o.storage.kv = kv })
+		o.storage.kv = hookedStore{kv, func(op, key string, _ time.Duration) error {
+			require.False(t, strings.HasPrefix(key, "jti/"), op)
+			return nil
+		}}
+	}
+
+	for name, exp := range map[string]any{
+		"25 hours": now + 25*60*60, "a thousand years": now + 1000*365*24*60*60,
+		"huge": int64(1) << 62,
+		// fosite reads these as an assertion that never expires.
+		"zero": 0, "less than a second": 0.5,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newSigningServer(t, key)
+			form := newCodeForm(t, o, signingClientID)
+			client := key.assertion(t, signingClientID, "once", map[string]any{"exp": exp})
+			noClaim(t, o)
+			w := postToken(t, o, signedForm(form, client))
+			requireOAuthError(t, w, http.StatusUnauthorized, "invalid_client")
+			require.Contains(t, w.Body.String(), limit)
+			w = postPAR(t, o, signedForm(signingRequest(signingClientID), client))
+			requireOAuthError(t, w, http.StatusUnauthorized, "invalid_client")
+			require.Contains(t, w.Body.String(), limit)
+
+			// fosite measures a service's own from when it says it was issued,
+			// which may be in the future.
+			for _, claims := range []map[string]any{
+				{"sub": testService, "exp": exp}, {"sub": testService, "exp": exp, "iat": exp},
+			} {
+				w = postToken(t, o, bearerForm(key.assertion(t, signingClientID, "once", claims)))
+				requireOAuthError(t, w, http.StatusBadRequest, "invalid_grant")
+			}
+		})
+	}
+	t.Run("a bearer assertion from the future, with a client assertion", func(t *testing.T) {
+		o := newSigningServer(t, key)
+		client := key.assertion(t, signingClientID, "client", nil)
+		w := postToken(t, o, signedForm(bearerForm(key.assertion(t, signingClientID, "bearer",
+			map[string]any{"sub": testService, "iat": now + 24*60*60, "exp": now + 25*60*60},
+		)), client))
+		requireOAuthError(t, w, http.StatusBadRequest, "invalid_grant")
+		require.Contains(t, w.Body.String(), limit)
+		requestTokens(t, o, signedForm(newCodeForm(t, o, signingClientID), client))
+	})
+	t.Run("one limit for both", func(t *testing.T) {
+		o := newSigningServer(t, key)
+		o.config.GrantTypeJWTBearerMaxDuration = time.Hour
+		claims := map[string]any{"exp": now + 2*60*60}
+		requireOAuthError(t, postToken(t, o, signedForm(newCodeForm(t, o, signingClientID),
+			key.assertion(t, signingClientID, "client", claims),
+		)), http.StatusUnauthorized, "invalid_client")
+		claims["sub"] = testService
+		requireOAuthError(t, postToken(t, o, bearerForm(
+			key.assertion(t, signingClientID, "bearer", claims),
+		)), http.StatusBadRequest, "invalid_grant")
 	})
 }
 
@@ -605,6 +684,104 @@ func TestClientKeyChangesMeanwhile(t *testing.T) {
 		fetcher.sets, fetcher.fresh = []*jose.JSONWebKeySet{keySet(key), keySet(key)}, nil
 		requestTokens(t, o, once)
 	})
+}
+
+// Anyone can publish as many keys as fit in a document, and make pear check
+// signatures with them.
+func TestFewKeysAreTried(t *testing.T) {
+	signer := newClientKey(t, "key-1")
+	other := newClientKey(t, "")
+	otherRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	// among is a set of 1000 keys with name, in which signer comes after n.
+	among := func(name func(i int) string, n int) *jose.JSONWebKeySet {
+		keys := make([]clientKey, 1000)
+		for i := range keys {
+			keys[i] = other.as(name(i))
+		}
+		keys[n] = signer
+		return keySet(keys...)
+	}
+	sameName := func(int) string { return signer.id }
+	ownName := func(i int) string { return fmt.Sprint("other-", i) }
+	rsaFirst := keySet(signer)
+	encryptionFirst := keySet(signer)
+	for range 1000 {
+		rsaFirst.Keys = append(rsaFirst.Keys, jose.JSONWebKey{
+			Key: otherRSA.Public(), KeyID: signer.id, Use: "sig",
+		})
+		encryptionFirst.Keys = append(encryptionFirst.Keys, jose.JSONWebKey{
+			Key: other.key.Public(), KeyID: signer.id, Use: "enc",
+		})
+	}
+	slices.Reverse(rsaFirst.Keys)
+	slices.Reverse(encryptionFirst.Keys)
+
+	for name, tt := range map[string]struct {
+		unnamed bool // the assertion doesn't name its key
+		keys    *jose.JSONWebKeySet
+		want    bool
+	}{
+		"another name each":           {false, among(ownName, 999), true},
+		"the same name, last tried":   {false, among(sameName, maxKeysTried-1), true},
+		"the same name, too many":     {false, among(sameName, maxKeysTried), false},
+		"no name given, last tried":   {true, among(ownName, maxKeysTried-1), true},
+		"no name given, too many":     {true, among(ownName, maxKeysTried), false},
+		"RSA keys don't count":        {false, rsaFirst, true},
+		"encryption keys don't count": {false, encryptionFirst, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newTestServer(t)
+			doc := signingDocument(signingClientID)
+			delete(doc, "jwks")
+			doc["jwks_uri"] = signingKeysURI
+			publish(o, documents{signingClientID: doc})
+			// fosite itself tries one key, so it is asked before the others are
+			// there.
+			o.config.JWKSFetcherStrategy = &keySets{
+				sets: []*jose.JSONWebKeySet{keySet(signer), tt.keys, tt.keys},
+			}
+			by := signer
+			if tt.unnamed {
+				by = signer.as("")
+			}
+			w := postToken(t, o, by.signed(t, newCodeForm(t, o, signingClientID)))
+			if tt.want {
+				tokens := tokensOf(t, w)
+				require.Equal(
+					t,
+					signer.thumbprint(t),
+					storedRefresh(t, o, tokens.Refresh).ClientKey,
+				)
+				return
+			}
+			requireOAuthError(t, w, http.StatusUnauthorized, "invalid_client")
+		})
+	}
+}
+
+// Taking the client assertion out of a request must not hide that the request
+// can't be parsed.
+func TestUnparsableTokenRequest(t *testing.T) {
+	o := newTestServer(t)
+	clientID, tokens := signInTokens(t, o)
+	post := func(target string) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		for name, values := range refreshForm(clientID, tokens.Refresh) {
+			require.NoError(t, form.WriteField(name, values[0]))
+		}
+		require.NoError(t, form.Close())
+		r := httptest.NewRequest(http.MethodPost, target, &body)
+		r.Header.Set("Content-Type", form.FormDataContentType())
+		w := httptest.NewRecorder()
+		o.HandleToken(w, r)
+		return w
+	}
+	w := post("/oauth/token?x=%zz")
+	requireOAuthError(t, w, http.StatusBadRequest, "invalid_request")
+	require.Contains(t, w.Body.String(), "Unable to parse HTTP body")
+	tokensOf(t, post("/oauth/token"))
 }
 
 func TestAssertionsAreNotLoggedOrTraced(t *testing.T) {

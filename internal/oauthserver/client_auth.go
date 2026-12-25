@@ -3,6 +3,8 @@ package oauthserver
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -41,11 +43,15 @@ func (o *OAuthServer) authenticateClient(
 	if err != nil {
 		return nil, fosite.ErrInvalidClient.WithWrap(err).WithDebug(err.Error())
 	}
+	claim, err := o.newClaim(ctx, assertion, fosite.ErrInvalidClient)
+	if err != nil {
+		return nil, err
+	}
 	signed := *c.(*client) // GetClient returns no other type
 	if signed.key, err = o.signingKey(ctx, &signed, assertion); err != nil {
 		return nil, err
 	}
-	if err := o.claimAssertion(ctx, assertion); err != nil {
+	if err := o.claimAssertion(ctx, claim); err != nil {
 		return nil, err
 	}
 	return &signed, nil
@@ -54,7 +60,8 @@ func (o *OAuthServer) authenticateClient(
 // signingKey is the thumbprint of the key of c that signed assertion, which
 // fosite has accepted. fosite doesn't say which key that was, so the signature is
 // checked again: the key's name in the assertion proves nothing, and keys at a
-// URL may have changed since.
+// URL may have changed since. fosite's cache of those takes a moment to store
+// them, so this may fetch them again right after fosite did.
 func (o *OAuthServer) signingKey(
 	ctx context.Context, c *client, assertion *jwt.JSONWebToken,
 ) (string, error) {
@@ -75,15 +82,27 @@ func (o *OAuthServer) signingKey(
 	return verifyingKey(keys, assertion)
 }
 
+// maxKeysTried bounds the signatures checked against one set of keys. Anyone can
+// publish a client with thousands of them, also under one name.
+const maxKeysTried = 3
+
 // verifyingKey is the thumbprint of the one of keys that signed assertion.
 func verifyingKey(keys *jose.JSONWebKeySet, assertion *jwt.JSONWebToken) (string, error) {
+	tried := 0
 	for _, key := range keys.Keys {
+		if !maySign(key, assertion.Headers[0]) {
+			continue
+		}
+		if tried == maxKeysTried {
+			break
+		}
+		tried++
 		if assertion.Claims(key) != nil {
 			continue
 		}
 		sum, err := key.Thumbprint(crypto.SHA256)
 		if err != nil {
-			continue
+			return "", fosite.ErrInvalidClient.WithWrap(err).WithDebug(err.Error())
 		}
 		return base64.RawURLEncoding.EncodeToString(sum), nil
 	}
@@ -92,23 +111,66 @@ func verifyingKey(keys *jose.JSONWebKeySet, assertion *jwt.JSONWebToken) (string
 	)
 }
 
+// maySign reports whether fosite would consider key for an assertion with
+// header: it is for signing, of the right type, and has the name the header
+// gives, if any.
+func maySign(key jose.JSONWebKey, header jose.Header) bool {
+	if key.Use != "sig" || header.KeyID != "" && key.KeyID != header.KeyID {
+		return false
+	}
+	var ok bool
+	if strings.HasPrefix(header.Algorithm, "ES") {
+		_, ok = key.Key.(*ecdsa.PublicKey)
+	} else {
+		_, ok = key.Key.(*rsa.PublicKey)
+	}
+	return ok
+}
+
 // errNotClaimed means that the store couldn't record that an assertion was used.
 var errNotClaimed = errors.New("assertion not claimed")
 
-// claimAssertion uses assertion up. Everything about it must have been verified
-// before, or a forged one could use up the name of a good one.
-func (o *OAuthServer) claimAssertion(ctx context.Context, assertion *jwt.JSONWebToken) error {
+// claimSlack is how much longer a used assertion is remembered than it lasts,
+// since another server's clock may be a little behind.
+const claimSlack = time.Minute
+
+// assertionClaim is what the store needs to know of an assertion to use it up.
+type assertionClaim struct {
+	key   string
+	lasts time.Duration
+}
+
+// newClaim reads what claims assertion, which fosite must have accepted. One
+// that expires too far from now is refused with refusal: anyone can publish a
+// client, and used assertions are stored until they expire. fosite has the same
+// limit for a service's own, but counts from when it says it was issued.
+func (o *OAuthServer) newClaim(
+	ctx context.Context, assertion *jwt.JSONWebToken, refusal *fosite.RFC6749Error,
+) (assertionClaim, error) {
 	var claims struct {
 		Issuer string  `json:"iss"`
 		ID     string  `json:"jti"`
 		Expiry float64 `json:"exp"`
 	}
 	if err := assertion.UnsafeClaimsWithoutVerification(&claims); err != nil {
-		return fosite.ErrInvalidRequest.WithWrap(err).WithDebug(err.Error())
+		return assertionClaim{}, refusal.WithWrap(err).WithDebug(err.Error())
 	}
-	err := o.storage.kv.PutIfAbsent(
-		ctx, assertionKey(claims.Issuer, claims.ID), o.storage.now(), claimLifetime(claims.Expiry),
-	)
+	left := claims.Expiry - float64(time.Now().Unix())
+	longest := o.config.GetJWTMaxDuration(ctx)
+	// fosite takes an exp of 0 for an assertion that never expires.
+	if left > longest.Seconds() || math.Trunc(claims.Expiry) == 0 {
+		return assertionClaim{}, refusal.WithHintf("An assertion must expire within %s.", longest)
+	}
+	return assertionClaim{
+		key:   assertionKey(claims.Issuer, claims.ID),
+		lasts: time.Duration(max(left, 0))*time.Second + claimSlack,
+	}, nil
+}
+
+// claimAssertion uses an assertion up. Everything about it must have been
+// verified before, or a forged one could use up the name of a good one.
+func (o *OAuthServer) claimAssertion(ctx context.Context, claim assertionClaim) error {
+	err := o.storage.kv.PutIfAbsent(ctx, claim.key, o.storage.now(), claim.lasts)
 	if errors.Is(err, keyval.ErrAlreadyExists) {
 		return fosite.ErrJTIKnown.WithHint("Each request needs a new assertion.")
 	}
@@ -124,25 +186,6 @@ func notClaimed(err error) error {
 	return fosite.ErrServerError.WithWrap(err).WithDebug(err.Error())
 }
 
-const (
-	// claimSlack is how much longer a used assertion is remembered than it lasts,
-	// since another server's clock may be a little behind.
-	claimSlack = time.Minute
-	// longestClaim stands for ever. Much more doesn't fit in a time.Duration.
-	longestClaim = 100 * 365 * 24 * time.Hour
-)
-
-// claimLifetime is how long to remember a used assertion that expires at exp, in
-// seconds since 1970. fosite takes an exp of 0 for one that never does.
-func claimLifetime(exp float64) time.Duration {
-	left := exp - float64(time.Now().Unix())
-	if math.Trunc(exp) == 0 {
-		left = longestClaim.Seconds()
-	}
-	left = min(max(left, 0), longestClaim.Seconds())
-	return time.Duration(left)*time.Second + claimSlack
-}
-
 // isJWTBearer reports whether fosite takes form for a JWT bearer request.
 func isJWTBearer(form url.Values) bool {
 	types := fosite.RemoveEmpty(strings.Split(form.Get("grant_type"), " "))
@@ -153,16 +196,22 @@ func isJWTBearer(form url.Values) bool {
 // and returns the form it came in, or nil if there was none. This grant needs
 // none, so fosite would go on with the request when it is wrong, and use it up
 // when the bearer assertion is wrong. claimBearer checks it instead.
-func takeClientAssertion(r *http.Request) url.Values {
-	_ = r.ParseMultipartForm(1 << 20) // fosite does the same, and answers a failure
+func takeClientAssertion(r *http.Request) (url.Values, error) {
+	// As fosite does it, which wouldn't see an error a second time.
+	err := r.ParseMultipartForm(1 << 20)
+	if err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		return nil, fosite.ErrInvalidRequest.WithWrap(err).WithDebug(err.Error()).WithHint(
+			"Unable to parse HTTP body, make sure to send a properly formatted form request body.",
+		)
+	}
 	if !isJWTBearer(r.PostForm) ||
 		!r.PostForm.Has("client_assertion") && !r.PostForm.Has("client_assertion_type") {
-		return nil
+		return nil, nil
 	}
 	taken := maps.Clone(r.PostForm)
 	r.PostForm.Del("client_assertion")
 	r.PostForm.Del("client_assertion_type")
-	return taken
+	return taken, nil
 }
 
 // claimBearer uses up the assertion of a JWT bearer request that fosite has
@@ -171,16 +220,20 @@ func takeClientAssertion(r *http.Request) url.Values {
 func (o *OAuthServer) claimBearer(
 	ctx context.Context, r *http.Request, req fosite.AccessRequester, taken url.Values,
 ) error {
+	assertion, err := jwt.ParseSigned(req.GetRequestForm().Get("assertion"))
+	if err != nil {
+		return fosite.ErrInvalidGrant.WithWrap(err).WithDebug(err.Error())
+	}
+	claim, err := o.newClaim(ctx, assertion, fosite.ErrInvalidGrant)
+	if err != nil {
+		return err
+	}
 	if taken != nil {
 		if _, err := o.authenticateClient(ctx, r, taken); err != nil {
 			return err
 		}
 	}
-	assertion, err := jwt.ParseSigned(req.GetRequestForm().Get("assertion"))
-	if err != nil {
-		return fosite.ErrInvalidGrant.WithWrap(err).WithDebug(err.Error())
-	}
-	return o.claimAssertion(ctx, assertion)
+	return o.claimAssertion(ctx, claim)
 }
 
 // checkClientKey refuses a token request whose client signed in with another

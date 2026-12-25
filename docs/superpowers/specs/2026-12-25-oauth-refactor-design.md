@@ -488,6 +488,9 @@ Everything else should look the same to people and apps.
   that is only so after a minute; until then it is just refused.
 - An app that signs its requests needs a new assertion for each, and must keep the
   key it signed in with. When it changes keys, its people sign in again.
+- An assertion must expire within 24 hours, or it is refused.
+- A JWT bearer request that also carries a client assertion is refused if that one
+  is wrong or was used before.
 - Sign-ins in progress when stage 3 deploys must be started again.
 
 ## Stages

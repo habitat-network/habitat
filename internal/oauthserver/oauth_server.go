@@ -244,7 +244,12 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		// ParseMultipartForm call in there skip parsing the JSON body.
 		r.PostForm = body.formValues()
 	}
-	clientAssertion := takeClientAssertion(r)
+	clientAssertion, err := takeClientAssertion(r)
+	if err != nil {
+		logError(ctx, err)
+		o.provider.WriteAccessError(ctx, w, nil, err)
+		return
+	}
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {
 		err = correctReuseError(err)

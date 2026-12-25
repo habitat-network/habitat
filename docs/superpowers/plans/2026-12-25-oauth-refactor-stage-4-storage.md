@@ -31,7 +31,8 @@ Stage 3 must be on the branch this starts from (`internal/authorize/next.go` exi
 - An app that uses a refresh token a second time, more than a minute after the first, is signed out: every refresh token of that sign-in stops working. Within that minute it is only refused. The same happens when a code is used twice.
 - After that, an access token already issued still works until it expires, at most 15 minutes.
 - A client that signs its requests must keep signing with the key it signed in with. When it changes keys, its people sign in again.
-- A client assertion works once.
+- A client assertion works once, and so does the assertion of a JWT bearer request. Either may last 24 hours at most.
+- A JWT bearer request that also carries a wrong or used client assertion is refused. Until now that one was ignored.
 - A registered client that sends a client secret, which it was never given, is refused. Until now the secret was ignored.
 - Tokens for a client with a metadata document that signed in at the MCP endpoints are now `Bearer`, as registered clients' are.
 
@@ -233,8 +234,8 @@ func (o *OAuthServer) authenticateClient(ctx context.Context, r *http.Request, f
   - `TestJWTBearerAssertionWorksOnce`.
   - `TestSessionKeepsItsClientKey`: sign in with key 1; refreshing with key 2, also in the client's document, is `invalid_grant`, and afterwards key 1 still refreshes the same token; a different key under key 1's `kid` is refused; a session from before keys were recorded takes the first key it refreshes with; keys at a `jwks_uri` work the same.
 - [ ] **Step 2: Implement.**
-  - The key is the one of the client's published keys that verifies the assertion, from the document or through the configured JWKS fetcher, which is asked for a new copy once if none does. Its thumbprint is `jwk.Thumbprint(crypto.SHA256)`, base64url without padding.
-  - `authenticateClient` calls fosite's `DefaultClientAuthenticationStrategy`, then claims the verified assertion with `PutIfAbsent` until it expires, answering `fosite.ErrJTIKnown` when it is taken. The key is `jti/` and the hex SHA-256 of the client ID, a newline and the `jti`, since a `jti` can be any length. `HandleToken` claims a JWT bearer assertion the same way, under its issuer, between `NewAccessRequest` and `NewAccessResponse`. fosite ignores a failed client authentication in that grant, so `HandleToken` checks a client assertion sent along itself, once the bearer assertion is verified. The `jti` methods of the store stay permissive; their comments say where the check is.
+  - The key is the one of the client's published keys that verifies the assertion, from the document or through the configured JWKS fetcher, which is asked for a new copy once if none does. Only keys fosite could pick are tried, at most three of a set: those for signing, of the right type, and with the assertion's `kid` if it has one. Its thumbprint is `jwk.Thumbprint(crypto.SHA256)`, base64url without padding.
+  - `authenticateClient` calls fosite's `DefaultClientAuthenticationStrategy`, then claims the verified assertion with `PutIfAbsent` until a minute after it expires, answering `fosite.ErrJTIKnown` when it is taken. One that expires more than fosite's `GetJWTMaxDuration` (24 hours) from now, or never, is refused before that, as `invalid_client`, or as `invalid_grant` if it is a JWT bearer assertion. The key is `jti/` and the hex SHA-256 of the client ID, a newline and the `jti`, since a `jti` can be any length. `HandleToken` claims a JWT bearer assertion the same way, under its issuer, between `NewAccessRequest` and `NewAccessResponse`. fosite ignores a failed client authentication in that grant, so `HandleToken` checks a client assertion sent along itself, once the bearer assertion is verified. The `jti` methods of the store stay permissive; their comments say where the check is.
   - `HandleToken` compares the session's `ClientKey` with the client's after `NewAccessRequest`, which has used nothing up yet, except for the JWT bearer grant. An empty one is set.
 - [ ] **Step 3: Run everything, then commit** `[oauth]: accept a client assertion once and tie sessions to its key`
 

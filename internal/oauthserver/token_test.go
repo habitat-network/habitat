@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -447,6 +448,15 @@ func postWithHook(
 	t *testing.T, o *OAuthServer, form url.Values, n int, hook func() error,
 ) (w *httptest.ResponseRecorder, call string) {
 	t.Helper()
+	return postContextWithHook(t.Context(), t, o, form, n, hook)
+}
+
+// postContextWithHook is postWithHook for a request with ctx.
+func postContextWithHook(
+	ctx context.Context,
+	t *testing.T, o *OAuthServer, form url.Values, n int, hook func() error,
+) (w *httptest.ResponseRecorder, call string) {
+	t.Helper()
 	kv, seen := o.storage.kv, 0
 	defer func() { o.storage.kv = kv }()
 	o.storage.kv = hookedStore{kv, func(op, key string, _ time.Duration) error {
@@ -458,7 +468,13 @@ func postWithHook(
 		call = op + " " + kind
 		return hook()
 	}}
-	return postToken(t, o, form), call
+	r := httptest.NewRequestWithContext(
+		ctx, http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()),
+	)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	o.HandleToken(w, r)
+	return w, call
 }
 
 // requireRefused checks that w is a client's error with nothing in it that
@@ -902,42 +918,57 @@ func TestReuseIsLoggedWithoutSecrets(t *testing.T) {
 	}
 }
 
-// Whoever replays a token can't stop its session from being signed out by
-// hanging up.
+// Once pear has seen that a code or refresh token is used again, its client
+// can't stop the session from being signed out by hanging up. Before that,
+// nothing has happened, and the next try is seen.
 func TestReuseSignsOutWhenTheClientHangsUp(t *testing.T) {
-	for name, kind := range map[string]fosite.TokenType{
-		"code": fosite.AuthorizeCode, "refresh token": fosite.RefreshToken,
+	for name, tt := range map[string]struct {
+		kind   fosite.TokenType
+		before []string // the calls before it has seen it
+		after  []string
+	}{
+		"code": {
+			fosite.AuthorizeCode, []string{"Get code", "Get code-used"}, []string{"Put revoked"},
+		},
+		"refresh token": {
+			fosite.RefreshToken, []string{"Get refresh", "Get refresh-used"},
+			[]string{"Delete refresh", "Put revoked"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			o := newTestServer(t)
-			advance := moveClock(o)
-			params := newRequestForm()
-			clientID := params.Get("client_id")
-			form := codeForm(clientID, signIn(t, o, ATProto, params))
-			tokens := requestTokens(t, o, form)
-			if kind == fosite.RefreshToken {
-				form = refreshForm(clientID, tokens.Refresh)
-				tokens = requestTokens(t, o, form)
-				advance(pastGrace)
-			}
-
-			ctx, hangUp := context.WithCancel(t.Context())
-			kv := o.storage.kv
-			o.storage.kv = hookedStore{kv, func(op, key string, _ time.Duration) error {
-				if op == "Put" && strings.HasPrefix(key, "revoked/") {
-					hangUp()
+			var calls []string
+			for n := 0; ; n++ {
+				o := newTestServer(t)
+				advance := moveClock(o)
+				params := newRequestForm()
+				clientID := params.Get("client_id")
+				form := codeForm(clientID, signIn(t, o, ATProto, params))
+				tokens := requestTokens(t, o, form)
+				if tt.kind == fosite.RefreshToken {
+					form = refreshForm(clientID, tokens.Refresh)
+					tokens = requestTokens(t, o, form)
+					advance(pastGrace)
 				}
-				return nil
-			}}
-			r := httptest.NewRequestWithContext(
-				ctx, http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()),
-			)
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			o.HandleToken(httptest.NewRecorder(), r)
-			require.Error(t, ctx.Err())
 
-			o.storage.kv = kv
-			requireInvalidGrant(t, o, refreshForm(clientID, tokens.Refresh), refreshIsWrong)
+				ctx, hangUp := context.WithCancel(t.Context())
+				w, call := postContextWithHook(ctx, t, o, form, n, func() error {
+					hangUp()
+					return nil
+				})
+				hangUp()
+				require.NotContains(t, w.Body.String(), "access_token")
+				if call == "" {
+					break
+				}
+				t.Log("hanging up before", call)
+				if slices.Contains(tt.before, call) {
+					tokens = requestTokens(t, o, refreshForm(clientID, tokens.Refresh))
+					postToken(t, o, form)
+				}
+				requireInvalidGrant(t, o, refreshForm(clientID, tokens.Refresh), refreshIsWrong)
+				calls = append(calls, call)
+			}
+			require.Equal(t, append(tt.before, tt.after...), calls)
 		})
 	}
 }
