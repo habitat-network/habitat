@@ -169,12 +169,9 @@ func (ts *mcpTestServer) authorizeWith(t *testing.T, q url.Values) *url.URL {
 	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
 	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))
 	require.Equal(t, http.StatusSeeOther, toPDS.status)
-	toCallback := ts.browser.step(toPDS.header.Get("Location"))
-	require.Equal(t, http.StatusSeeOther, toCallback.status)
-	consent, err := url.Parse(toCallback.header.Get("Location"))
-	require.NoError(t, err)
-	require.Equal(t, consentPath, consent.Path)
-	return approveRequest(t, ts.browser, requestOf(t, consent))
+	consent := ts.browser.get(toPDS.header.Get("Location"))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	return approveRequest(t, ts.browser, requestOf(t, consent.url))
 }
 
 func (ts *mcpTestServer) token(t *testing.T, form url.Values) (int, map[string]any) {
@@ -481,9 +478,9 @@ func TestMCPPagesNameTheRedirect(t *testing.T) {
 	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
 	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))
 	require.Equal(t, http.StatusSeeOther, toPDS.status, toPDS.body)
-	toConsent := ts.browser.step(toPDS.header.Get("Location"))
-	require.Equal(t, http.StatusSeeOther, toConsent.status, toConsent.body)
-	ts.browser.visit(toConsent.header.Get("Location")).
+	consent := ts.browser.get(toPDS.header.Get("Location"))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	ts.browser.visit(consent.url.String()).
 		AssertInertia("login/consent").
 		AssertProp("redirectTarget", "127.0.0.1")
 }

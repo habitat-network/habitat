@@ -176,7 +176,7 @@ func TestCallbackAttemptExpiresMeanwhile(t *testing.T) {
 	attempt, callbackURL := f.start(t, b, didA, "/")
 	f.provider.onExchange = func() {
 		require.NoError(t,
-			f.attempts.Namespace("signin").Delete(t.Context(), "attempt:"+string(attempt)))
+			f.attempts.Namespace(attemptNamespace).Delete(t.Context(), attemptKey(attempt)))
 	}
 
 	requireUnknownState(t, finish(b, callbackURL))
@@ -188,19 +188,24 @@ func TestCallbackAttemptExpiresMeanwhile(t *testing.T) {
 func TestFailedSignInCompletesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		fail    func(p *testProvider)
+		fail    func(f *fixture)
 		status  int
 		message string // "" for a server error, whose message is hidden
 	}{
 		{
 			name:    "wrong account",
-			fail:    func(p *testProvider) { p.instead = didB },
+			fail:    func(f *fixture) { f.provider.instead = didB },
 			status:  http.StatusUnauthorized,
 			message: "signed in with a different account",
 		},
 		{
 			name:   "exchange fails",
-			fail:   func(p *testProvider) { p.exchangeErr = errors.New("denied") },
+			fail:   func(f *fixture) { f.provider.exchangeErr = errors.New("denied") },
+			status: http.StatusInternalServerError,
+		},
+		{
+			name:   "attempt not saved",
+			fail:   func(f *fixture) { *f.attempts.prefix = attemptKey("") },
 			status: http.StatusInternalServerError,
 		},
 	} {
@@ -208,7 +213,7 @@ func TestFailedSignInCompletesNothing(t *testing.T) {
 			f := newFixture(t)
 			b := f.newBrowser(t)
 			attempt, callbackURL := f.start(t, b, didA, "/")
-			tc.fail(f.provider)
+			tc.fail(f)
 
 			res := finish(b, callbackURL)
 
@@ -230,8 +235,8 @@ func TestStartFails(t *testing.T) {
 			fail: func(f *fixture) { f.provider.authorizeErr = errors.New("unreachable") },
 		},
 		{name: "no state", fail: func(f *fixture) { f.provider.noState = true }},
-		{name: "attempt not saved", fail: func(f *fixture) { *f.attempts.prefix = "attempt:" }},
-		{name: "state not saved", fail: func(f *fixture) { *f.attempts.prefix = "state:" }},
+		{name: "attempt not saved", fail: func(f *fixture) { *f.attempts.prefix = attemptKey("") }},
+		{name: "state not saved", fail: func(f *fixture) { *f.attempts.prefix = stateKey("") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)

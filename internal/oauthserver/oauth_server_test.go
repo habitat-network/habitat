@@ -1387,10 +1387,10 @@ func (p *statefulProvider) Exchange(
 }
 
 // TestHandleOpensocialSurvivesNestedFlow verifies the opensocial org flow is
-// still resumed at its own callback when another sign-in in the same browser
-// (e.g. the member's PDS login, which pear runs against itself) binds its own
-// request and hop while the provider hop is in flight. The callback must find
-// the right request by the `state` it echoes back.
+// still resumed when another sign-in in the same browser (e.g. the member's PDS
+// login, which pear runs against itself) binds its own request and saves its
+// own step while the member is at the provider. The callback must find the
+// right sign-in, and so request, by the `state` it echoes back.
 func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	db := dbtestutil.NewDB(t, Models())
 	secret, err := encrypt.GenerateKey()
@@ -1422,8 +1422,8 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	server := newOAuthTestServer(t, oauthServer, map[string]http.HandlerFunc{
 		"/provider": func(w http.ResponseWriter, r *http.Request) {
 			// Stand in for a nested sign-in in the same browser: it binds
-			// its own request and saves its own provider hop, then the
-			// outer provider hop returns to the callback.
+			// its own request and saves its own step, then the outer
+			// provider returns to the callback.
 			ctx := r.Context()
 			// The browser ID isn't visible to a client, so read it from the
 			// record binding the outer request.
@@ -1432,9 +1432,9 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 			require.NoError(t, oauthServer.flows.bind(ctx, "nested-request-key", outer.Browser))
 			require.NoError(
 				t,
-				oauthServer.flows.saveHop(ctx, "nested-state", outer.Browser, loginHop{
-					RequestKey: "nested-request-key", Subject: adminDID,
-				}),
+				oauthServer.flows.saveStep(
+					ctx, "nested-request-key", outer.Browser, signInStep{Subject: adminDID},
+				),
 			)
 			require.True(t, oauthServer.flows.owns(ctx, outerRequest, outer.Browser),
 				"the outer request stays bound to this browser")

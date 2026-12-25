@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/ory/fosite"
-	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -22,15 +22,13 @@ import (
 // Paths, relative to the origin, of the MCP-shaped endpoints OAuthServer
 // serves. They match the interface MCP clients expect — RFC 7591 dynamic
 // client registration, no PAR, and mandatory PKCE — but share the atproto
-// endpoints' fosite.OAuth2Provider, storage, sign-in (login.Router), and
-// callback (callback): once the client is identified and the user is prompted
-// for their handle (mcpAuthorize, mcpAuthorizeSubmit), the rest of the flow is
-// the same pipeline atproto clients go through, and PDS/Google logins both
-// endpoint sets initiate land back at the one /oauth-callback the login
-// providers are registered with. See issuerFor and OAuthServer.ValidateRaw for
-// how a single token type serves both. A client with a client-id metadata
-// document is accepted here too, though the metadata advertises only
-// registration.
+// endpoints' fosite.OAuth2Provider, storage and sign-in (package signin): once
+// the client is identified and the user is prompted for their handle
+// (mcpAuthorize, mcpAuthorizeSubmit), the rest of the flow is the same pipeline
+// atproto clients go through (see startSignIn and resume). See issuerFor and
+// OAuthServer.ValidateRaw for how a single token type serves both. A client
+// with a client-id metadata document is accepted here too, though the metadata
+// advertises only registration.
 const (
 	MCPMetadataPath  = "/.well-known/oauth-authorization-server/mcp"
 	MCPRegisterPath  = "/mcp/oauth/register"
@@ -146,9 +144,9 @@ func validateRedirectURI(raw string) error {
 // scope are enforced by the shared fosite config (see NewOAuthServer), only
 // the "resource" parameter (RFC 8707) is MCP-specific — and redirects the
 // browser to the pear-pages handle prompt (MCPAuthorizePagePath), binding the
-// pending request to this browser as authorize does so the shared callback
-// can pick it up once the user signs in. That page POSTs the entered handle
-// back to mcpAuthorizeSubmit.
+// pending request to this browser as authorize does so resume can pick it up
+// once the user signs in. That page POSTs the entered handle back to
+// mcpAuthorizeSubmit.
 func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	ctx := r.Context()
 	// There are no pushed requests here, and fosite would mix one with the
@@ -209,13 +207,10 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	return webui.SeeOther(pagePath(MCPAuthorizePagePath, requestKey))
 }
 
-// mcpAuthorizeSubmit resolves the handle submitted from
-// MCPAuthorizePagePath to a DID and starts that DID's sign-in through
-// o.loginRouter — the same routing authorize uses, so an MCP client
-// signs a user in exactly the way the org they belong to requires (PDS,
-// Google, or password). The pending request is the one the form's request
-// field names; the provider's opaque flow state is saved in the flow store
-// for the shared callback to pick up once the login completes.
+// mcpAuthorizeSubmit resolves the handle submitted from MCPAuthorizePagePath to
+// a DID and sends that person to sign in for the request the form names, as
+// authorize does, so an MCP client signs a user in exactly the way the org they
+// belong to requires (PDS, Google, or password).
 func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	ctx := r.Context()
 	form, err := r.Bind[handleForm]()
@@ -243,16 +238,13 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 		)
 	}
 
-	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
+	res, err := o.startSignIn(r, requestKey, signInStep{Subject: did})
 	if err != nil {
+		// Logged since it may be the store's rather than about the handle.
+		slog.WarnContext(ctx, "start sign-in for MCP client", "error", err)
 		return webui.FormError(page, "handle", msgMCPHandleFailed)
 	}
-	if err := o.flows.saveHop(ctx, state, signin.Browser(r), loginHop{
-		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
-	}); err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
-	}
-	return inertia.Location(redirect)
+	return res
 }
 
 // msgMCPHandleFailed is the MCP handle prompt's error for a handle pear can't

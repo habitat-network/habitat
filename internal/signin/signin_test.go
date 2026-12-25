@@ -92,8 +92,6 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, err)
 	f.handler = webuitest.New(t, f.sessions, func(rt *routing.Router) {
 		s.Routes(rt)
-		// Routes leaves this out while pear routes it to the OAuth server.
-		rt.Get(CallbackPath, s.callback)
 		rt.Get(startPath, func(r *web.Request) *web.Response {
 			query := r.URL.Query()
 			f.attempt, f.startRes, f.startErr = s.Start(
@@ -111,10 +109,10 @@ func newFixture(t *testing.T) *fixture {
 			)
 			return web.Text("ok")
 		})
-		// What the OAuth server does once a login provider says who someone is.
+		// What the callback does once a login provider says who someone is.
 		rt.Get(signInPath, func(r *web.Request) *web.Response {
 			did := syntax.DID(r.URL.Query().Get("did"))
-			s.SignIn(r, did)
+			s.signIn(r, did)
 			return web.Text("ok")
 		})
 		rt.Get(pickPath, func(r *web.Request) *web.Response {
@@ -186,10 +184,27 @@ type failingPuts struct {
 func (s *failingPuts) Put(
 	ctx context.Context, key string, value any, ttl time.Duration,
 ) error {
+	if err := s.failure(key); err != nil {
+		return err
+	}
+	return s.Store.Put(ctx, key, value, ttl)
+}
+
+func (s *failingPuts) PutIfPresent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) error {
+	if err := s.failure(key); err != nil {
+		return err
+	}
+	return s.Store.PutIfPresent(ctx, key, value, ttl)
+}
+
+// failure is what writing key fails with, if it does.
+func (s *failingPuts) failure(key string) error {
 	if *s.prefix != "" && strings.HasPrefix(key, *s.prefix) {
 		return errors.New("store is down")
 	}
-	return s.Store.Put(ctx, key, value, ttl)
+	return nil
 }
 
 func (s *failingPuts) Namespace(ns string) keyval.Store {

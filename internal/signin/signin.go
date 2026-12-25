@@ -1,10 +1,10 @@
-// Package signin keeps who is signed in to a browser. It owns the sign-in
-// page, the account chooser and sign-out, and knows nothing about OAuth or
+// Package signin signs people in with their login provider and keeps who is
+// signed in to a browser. It owns the sign-in page, the account chooser,
+// sign-out and the provider's callback, and knows nothing about OAuth or
 // groups.
 //
-// A sign-in starts with Start and ends at the login provider's callback. For
-// now oauthserver still starts its own and routes the callback to itself,
-// calling SignIn once someone has proved who they are.
+// A sign-in starts with Start and ends at the callback, which goes back to the
+// page Start was given. That page asks Completed how it went.
 package signin
 
 import (
@@ -186,14 +186,14 @@ func (s *Service) callback(r *web.Request) *web.Response {
 		s.metrics.callbackErr(ctx, err, "complete_login")
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
 	}
-	s.SignIn(r, a.Person)
+	s.signIn(r, a.Person)
 	s.metrics.callbackSuccess(ctx)
 	return webui.SeeOther(a.Return)
 }
 
-// SignIn records that person proved who they are in this browser and
+// signIn records that person proved who they are in this browser and
 // regenerates the session ID.
-func (s *Service) SignIn(r *web.Request, person syntax.DID) {
+func (s *Service) signIn(r *web.Request, person syntax.DID) {
 	r.Session().Put(accountsKey, addAccount(s.Accounts(r), person, s.now()))
 	// Whoever held the session ID before the sign-in, such as someone who
 	// planted it, doesn't get the sign-in.

@@ -11,20 +11,20 @@ import (
 )
 
 const (
-	// flowNamespace is the keyval namespace holding in-progress browser sign-in
-	// state.
+	// flowNamespace is the keyval namespace holding the state of authorization
+	// requests in the browser.
 	flowNamespace = "oauth_flows"
-	// flowTTL bounds how long a sign-in may take. Every record gets it, so an
-	// abandoned flow cleans itself up.
+	// flowTTL bounds how long a step may take. Every record gets it, so an
+	// abandoned request cleans itself up.
 	flowTTL = 10 * time.Minute
 )
 
-// flowStore keeps the state of browser sign-in flows in keyval, one record per
-// request rather than one blob per browser. A Laravel session is saved whole at
-// the end of each request, so two flows in one browser (two tabs, or
-// opensocial's nested PDS login) would overwrite each other's state there. Each
-// record carries the signin.BrowserID it belongs to, not the session ID, which
-// changes when someone signs in, so a request key or provider state copied into
+// flowStore keeps how far the browser is through each authorization request in
+// keyval, under the request's key rather than in one blob per browser. A Laravel
+// session is saved whole at the end of each request, so two flows in one browser
+// (two tabs, or opensocial's nested PDS login) would overwrite each other's
+// state there. Each record carries the signin.BrowserID it belongs to, not the
+// session ID, which changes when someone signs in, so a request key copied into
 // another browser is refused.
 type flowStore struct {
 	kv keyval.Store
@@ -40,7 +40,7 @@ type flowRecord[T any] struct {
 	Value   T                `json:"v"`
 }
 
-func hopKey(state string) string        { return "hop:" + state }
+func stepKey(requestKey string) string  { return "step:" + requestKey }
 func proofKey(requestKey string) string { return "proof:" + requestKey }
 func hintKey(requestKey string) string  { return "hint:" + requestKey }
 func bindKey(requestKey string) string  { return "bind:" + requestKey }
@@ -83,44 +83,39 @@ func (f *flowStore) owns(ctx context.Context, requestKey string, browser signin.
 	return ok
 }
 
-func (f *flowStore) saveHop(
-	ctx context.Context,
-	state string,
-	browser signin.BrowserID,
-	hop loginHop,
+// saveStep replaces the step of any earlier sign-in for requestKey.
+func (f *flowStore) saveStep(
+	ctx context.Context, requestKey string, browser signin.BrowserID, s signInStep,
 ) error {
-	if state == "" {
-		return errors.New("login provider returned no state")
-	}
-	return putFlow(ctx, f.kv, hopKey(state), browser, hop)
+	return putFlow(ctx, f.kv, stepKey(requestKey), browser, s)
 }
 
-// takeHop consumes the hop saved under state, which a provider redirect
-// returns exactly once.
-func (f *flowStore) takeHop(
-	ctx context.Context, state string, browser signin.BrowserID,
-) (loginHop, bool) {
-	if state == "" {
-		return loginHop{}, false
+// step returns what requestKey does once the person it sent to sign in is back,
+// if it is still waiting for that.
+func (f *flowStore) step(
+	ctx context.Context, requestKey string, browser signin.BrowserID,
+) (signInStep, bool) {
+	return getFlow[signInStep](ctx, f.kv, stepKey(requestKey), browser)
+}
+
+// takeStep is step for the one caller that goes on to do it: no other gets it
+// again.
+func (f *flowStore) takeStep(
+	ctx context.Context, requestKey string, browser signin.BrowserID,
+) (signInStep, bool) {
+	// Read first, so that another browser which learned the key can't use up the
+	// owner's step.
+	if _, ok := f.step(ctx, requestKey, browser); !ok {
+		return signInStep{}, false
 	}
-	var rec flowRecord[loginHop]
-	if err := f.kv.Consume(ctx, hopKey(state), &rec); err != nil {
-		return loginHop{}, false
-	}
-	if rec.Browser != browser {
-		// Consume already removed it. Put it back so a foreign tab that learned
-		// the state can't burn the owner's hop. The TTL restarts, which only
-		// lengthens a record the owner could already have used.
-		if err := f.kv.Put(ctx, hopKey(state), rec, flowTTL); err != nil {
-			// The owner's flow is lost; its next step reports an expired login.
-			slog.WarnContext(ctx, "restore login hop", "error", err)
+	var rec flowRecord[signInStep]
+	if err := f.kv.Consume(ctx, stepKey(requestKey), &rec); err != nil {
+		if !errors.Is(err, keyval.ErrNotFound) {
+			slog.WarnContext(ctx, "take sign-in step", "error", err)
 		}
-		return loginHop{}, false
+		return signInStep{}, false
 	}
-	if rec.Value.Subject == "" {
-		return loginHop{}, false
-	}
-	return rec.Value, true
+	return rec.Value, rec.Browser == browser
 }
 
 // saveProof is keyed by p.RequestKey.

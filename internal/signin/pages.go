@@ -1,6 +1,8 @@
 package signin
 
 import (
+	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -11,12 +13,13 @@ import (
 	"github.com/habitat-network/habitat/internal/webui"
 )
 
-// Routes registers the sign-in page, the account chooser and sign-out on rt, a
-// router whose routes run with sessions, CSRF protection and Inertia (see
-// webui.New). The caller registers the sign-in page's POST, at PagePath, since
-// it starts a sign-in with a login provider.
+// Routes registers the sign-in page, the account chooser, sign-out and the login
+// providers' callback on rt, a router whose routes run with sessions, CSRF
+// protection and Inertia (see webui.New).
 func (s *Service) Routes(rt *routing.Router) {
+	rt.Get(CallbackPath, s.callback)
 	rt.Get(PagePath, s.sessionSignInPage)
+	rt.Post(PagePath, s.sessionSignIn)
 	rt.Get(ChoosePath, s.sessionChoosePage)
 	rt.Post(SignOutPath, s.sessionSignOut)
 }
@@ -29,6 +32,44 @@ func (s *Service) sessionSignInPage(r *web.Request) *web.Response {
 		"return":    SafeReturn(query.Get("return")),
 		"loginHint": query.Get("login_hint"),
 	})
+}
+
+// signInForm is the sign-in page's form.
+type signInForm struct {
+	Return string `json:"return"`
+	Handle string `json:"handle"`
+}
+
+// sessionSignIn sends the person the form names to sign in with their login
+// provider. They come back to where it was asked for, acting as who signed in.
+func (s *Service) sessionSignIn(r *web.Request) *web.Response {
+	ctx := r.Context()
+	form, err := r.Bind[signInForm]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
+	returnPath := SafeReturn(form.Return)
+	// The form again, prefilled with what was typed.
+	page := PageURL(returnPath, handle)
+	did, err := s.Resolve(ctx, handle)
+	if err != nil || did == "" {
+		return webui.FormError(page, "handle", "We couldn't find that account.")
+	}
+	isOrganization, err := s.isOrganization(ctx, did)
+	if err != nil {
+		return web.Abortf(
+			http.StatusInternalServerError, "failed to check whose account it is: %w", err,
+		)
+	}
+	if isOrganization {
+		return webui.FormError(page, "handle", "Sign in as a person, not an organization.")
+	}
+	_, res, err := s.Start(r, did, WithLoginHint(returnPath, did))
+	if err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to begin login: %w", err)
+	}
+	return res
 }
 
 // chooserAccount is one signed-in person on the account chooser.

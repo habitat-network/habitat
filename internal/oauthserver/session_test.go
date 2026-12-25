@@ -60,6 +60,8 @@ type anyoneProvider struct {
 	*login_testutil.PassthroughProvider
 	// instead, when set, is who comes back from every sign-in.
 	instead *syntax.DID
+	// refusal, when set, is how every sign-in ends.
+	refusal *error
 }
 
 func (p anyoneProvider) Authorize(
@@ -72,6 +74,9 @@ func (p anyoneProvider) Authorize(
 func (p anyoneProvider) Exchange(
 	_ context.Context, _ url.Values, providerStateKey string,
 ) (string, login.Profile, error) {
+	if *p.refusal != nil {
+		return "", login.Profile{}, *p.refusal
+	}
 	if *p.instead != "" {
 		return p.instead.String(), login.Profile{}, nil
 	}
@@ -127,6 +132,8 @@ type sessionFixture struct {
 	// providerSignsIn, when set, is who the provider says signed in, whoever
 	// was asked for.
 	providerSignsIn syntax.DID
+	// providerErr, when set, is how the provider turns every sign-in down.
+	providerErr error
 
 	// What the probe route last saw.
 	signedIn   []syntax.DID
@@ -145,7 +152,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	f := &sessionFixture{now: signInStart}
 	o, err := NewOAuthServer(
 		encrypt.TestKey,
-		&login.Router{Pds: anyoneProvider{pds, &f.providerSignsIn}},
+		&login.Router{Pds: anyoneProvider{pds, &f.providerSignsIn, &f.providerErr}},
 		namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url")},
 		dbtestutil.NewDB(t, Models()),
 		keyval_testutil.New(t),
@@ -407,8 +414,7 @@ func TestSessionSignInRefuses(t *testing.T) {
 				"return": {"/"}, "handle": {tc.handle},
 			})
 
-			// Back to the form, not on to a provider, which is where a hop
-			// would have been saved.
+			// Back to the form, not on to a provider.
 			require.Equal(t, http.StatusFound, res.status, res.body)
 			require.Empty(t, res.header.Get("X-Inertia-Location"))
 			b.visit(res.header.Get("Location")).

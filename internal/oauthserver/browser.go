@@ -42,15 +42,14 @@ const (
 	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
 )
 
-// BrowserRoutes registers the browser half of pear's OAuth flows and the
-// sign-in pages on rt, a router whose routes run with sessions, CSRF
+// BrowserRoutes registers the browser half of pear's OAuth flows and package
+// signin's pages on rt, a router whose routes run with sessions, CSRF
 // protection and Inertia (see webui.New). Every handler that reads or writes
 // flow state is here, since only a Kernel route can reach the session.
 func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
 	// and the browser would leave the session cookie out of it.
 	rt.Get("/oauth/authorize", o.authorize)
-	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
 	rt.Post("/oauth/consent/deny", o.denyConsent)
 	rt.Post("/oauth/opensocial", o.opensocial)
@@ -60,6 +59,7 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(MCPAuthorizePath, o.mcpAuthorize)
 	rt.Post(MCPAuthorizeSubmitPath, o.mcpAuthorizeSubmit)
 
+	rt.Get(resumePath, o.resume)
 	rt.Get(consentPath, o.consentPage)
 	rt.Get(opensocialPath, o.opensocialPage)
 	rt.Get(createGroupPath, o.createGroupPage)
@@ -68,7 +68,6 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 
 	o.connections.Routes(rt)
 	o.signin.Routes(rt)
-	rt.Post(signin.PagePath, o.sessionSignIn)
 }
 
 // refuseInvalidClient is checkClientMetadata for an authorize request made in
