@@ -28,7 +28,6 @@ const (
 const (
 	connectionNameTries   = 9
 	credentialScopePrefix = "credential:"
-	msgBadForm            = "We couldn't read that form."
 	msgCredentialConnect  = "We couldn't connect this account. Try again."
 )
 
@@ -283,22 +282,30 @@ func TestCredentialCallbackAfterRequestExpired(t *testing.T) {
 	require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
 
 	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
-	require.Equal(t, http.StatusBadRequest, res.status, res.body)
-	require.Contains(t, res.body, "This sign-in request expired.")
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	require.Equal(t, pagePath(consentPath, c.request), res.header.Get("Location"))
 	require.Len(t, st.Completes, 1, "the connection is kept")
+	c.requireRequestExpired(t)
 
 	t.Run("not for a member who has since left the org", func(t *testing.T) {
 		st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 		c := newConnectConsent(t, true, st, redirectOption)
 		c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 		require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
-		c.f.o.groups = fakeGroups{member: "did:plc:someone-else", manage: true}
+		*c.groups = fakeGroups{member: "did:plc:someone-else", manage: true}
 
 		res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
-		require.Equal(t, http.StatusBadRequest, res.status, res.body)
-		require.Contains(t, res.body, "This sign-in request expired.")
+		require.Equal(t, http.StatusForbidden, res.status, res.body)
 		require.Empty(t, st.Completes)
 	})
+}
+
+// requireRequestExpired requires the consent page to say its request expired.
+func (c credentialConsent) requireRequestExpired(t *testing.T) {
+	t.Helper()
+	page := inertiaGet(c.b, pagePath(consentPath, c.request))
+	require.Equal(t, http.StatusBadRequest, page.status, page.body)
+	require.Contains(t, page.body, "This sign-in request expired.")
 }
 
 func TestCredentialConnectRedirectUsesAtprotoCallbackForMCPClient(t *testing.T) {
@@ -468,15 +475,13 @@ func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
 			c := newConnectConsent(t, true, st, redirectOption)
 			c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
 			c.expireSignIns()
-			want := http.StatusUnauthorized
 			if requestGone {
 				require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
-				want = http.StatusBadRequest
 			}
 
 			res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 
-			require.Equal(t, want, res.status, res.body)
+			require.Equal(t, http.StatusForbidden, res.status, res.body)
 			require.Empty(t, st.Completes)
 		})
 	}
@@ -488,8 +493,8 @@ func TestCallbackDoesNotRecheckScopes(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	// Still a member, whose roles no longer hold anything.
-	c.f.o.groups = fakeGroups{member: testCreator}
+	// Still manages the provider, but holds none of the scopes asked for.
+	*c.groups = fakeGroups{member: testCreator, manage: true}
 
 	back := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 
@@ -498,22 +503,21 @@ func TestCallbackDoesNotRecheckScopes(t *testing.T) {
 	require.Len(t, st.Completes, 1)
 }
 
-// While the request lasts, a member who may no longer act on it connects
-// nothing, unlike once it has expired.
+// Someone who left the organization connects nothing for it.
 func TestCredentialCallbackAfterLeavingOrg(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	c.f.o.groups = fakeGroups{member: "did:plc:someone-else", manage: true}
+	*c.groups = fakeGroups{member: "did:plc:someone-else", manage: true}
 
 	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 
-	require.Equal(t, http.StatusUnauthorized, res.status, res.body)
-	require.Contains(t, res.body, "not a member of this group")
+	require.Equal(t, http.StatusForbidden, res.status, res.body)
 	require.Empty(t, st.Completes)
 }
 
-// The person who signed in for the request must still be who it is for.
+// The connection is for the organization it was started for, whoever the
+// request is for since.
 func TestCredentialCallbackAfterSubjectChanged(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
@@ -524,16 +528,19 @@ func TestCredentialCallbackAfterSubjectChanged(t *testing.T) {
 
 	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 
-	require.Equal(t, http.StatusBadRequest, res.status, res.body)
-	require.Contains(t, res.body, "login no longer matches the authorization request")
-	require.Empty(t, st.Completes)
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	require.Equal(t, pagePath(consentPath, c.request), res.header.Get("Location"))
+	require.Len(t, st.Completes, 1)
+	require.Equal(t, testCreator, st.Completes[0].Caller)
+	require.Len(t, st.Added, 1)
+	require.Equal(t, testGroup, st.Added[0].Org)
 }
 
 func TestCredentialCallbackMembershipCheckFails(t *testing.T) {
 	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
 	c := newConnectConsent(t, true, st, redirectOption)
 	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
-	c.f.o.groups = fakeGroups{
+	*c.groups = fakeGroups{
 		member: testCreator, manage: true, memberErr: errors.New("db unreachable"),
 	}
 
@@ -558,11 +565,11 @@ func TestCredentialCallbackAfterRequestExpiredFails(t *testing.T) {
 
 	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
 
-	require.Equal(t, http.StatusBadRequest, res.status, res.body)
-	require.Contains(t, res.body, "This sign-in request expired.")
+	require.Equal(t, http.StatusSeeOther, res.status, res.body)
+	require.Equal(t, pagePath(consentPath, c.request), res.header.Get("Location"))
 	require.Len(t, st.Completes, 1)
-	require.Contains(t, logs.String(), "complete credential for expired request")
 	require.Contains(t, logs.String(), "access denied")
+	c.requireRequestExpired(t)
 
 	// A reload goes to the consent page even though the request is gone.
 	back := c.b.step("/oauth/credential-callback?state=s1&code=abc")

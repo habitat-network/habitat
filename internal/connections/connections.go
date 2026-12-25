@@ -1,7 +1,8 @@
 // Package connections offers, narrows and connects the credentials an app asks
-// for. It owns the form and provider callback that connect a credential during
-// consent, and knows nothing about OAuth requests: it reaches a consent request
-// through [Consents]. The credential store itself is internal/credentials.
+// for. A page starts a connection with [Service.Connect], and this package
+// serves the callback providers send the browser back to. It knows nothing
+// about OAuth requests, only which path to go back to. The credential store
+// itself is internal/credentials.
 package connections
 
 import (
@@ -10,14 +11,14 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.laravel.com/routing"
-	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
 )
 
-// Store is what consent needs from the credential store.
+// Store is what this package needs from the credential store.
 type Store interface {
 	ListConnections(ctx context.Context, org, member syntax.DID) ([]credentials.Connection, error)
 	ConnectOptionFor(
@@ -63,27 +64,11 @@ type Grantable struct {
 	Withheld []string
 }
 
-// Consent is a consent request a connection is being made for.
-type Consent struct {
-	// Return is the consent page's path, with its request.
-	Return string
-	// Org is the org the connection is for, and Member who is making it.
+// Target is what a connection is made for, and where the browser goes after.
+type Target struct {
 	Org, Member syntax.DID
-	// Requested is the scopes the app asks for.
-	Requested []string
-}
-
-// Consents looks up consent requests. Temporary: stage 3 of the OAuth refactor
-// replaces it with a return path.
-type Consents interface {
-	// Consent returns the request key names if this browser's person may act
-	// on it. A non-nil response means stop. When only the request itself has
-	// expired, Org and Member are still set beside the response, so a
-	// connection already made at the provider can be kept.
-	Consent(r *web.Request, key string) (Consent, *web.Response)
-	// Grantable splits the scopes c asks for by what its member's roles hold.
-	// A non-nil response means stop.
-	Grantable(ctx context.Context, c Consent) (Grantable, *web.Response)
+	// Return is a path on pear. Its page shows TakeFailure when connecting failed.
+	Return string
 }
 
 // Service offers an org's credentials to the apps its members sign in to, and
@@ -96,7 +81,8 @@ type Service struct {
 	// nil allows none.
 	providers Providers
 	roles     Roles
-	consents  Consents
+	// people says who is signed in to a browser.
+	people *signin.Service
 	// flows holds the connections started at a provider, by state.
 	flows keyval.Store
 	// issuer is pear's origin, which providers send the browser back to.
@@ -110,27 +96,26 @@ type Service struct {
 //   - providers: the providers an app may request credential scopes for; nil
 //     makes every credential scope invalid
 //   - roles: says which members manage a provider's credentials
-//   - consents: looks up the consent request a connection is made for
+//   - people: says who is signed in to the browser a provider sends back
 //   - kv: the store the OAuth server keeps its flow state in, before any
 //     namespace of its own
 //   - issuer: pear's origin
 func New(
-	store Store, providers Providers, roles Roles, consents Consents,
+	store Store, providers Providers, roles Roles, people *signin.Service,
 	kv keyval.Store, issuer string,
 ) *Service {
 	return &Service{
 		store:     store,
 		providers: providers,
 		roles:     roles,
-		consents:  consents,
+		people:    people,
 		flows:     kv.Namespace(flowNamespace),
 		issuer:    issuer,
 	}
 }
 
-// Routes registers connecting a credential during consent on rt, a router
-// whose routes run with sessions, CSRF protection and Inertia (see webui.New).
+// Routes registers the callback of providers on rt, a router whose routes run
+// with sessions, CSRF protection and Inertia (see webui.New).
 func (s *Service) Routes(rt *routing.Router) {
-	rt.Post("/oauth/consent/credential", s.connectCredential)
 	rt.Get(credentialCallbackPath, s.credentialCallback)
 }

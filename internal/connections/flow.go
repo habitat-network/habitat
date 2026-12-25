@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/url"
 	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"github.com/habitat-network/habitat/internal/signin"
 )
@@ -26,25 +27,16 @@ type flowRecord struct {
 
 func credentialStateKey(state string) string { return "cred:" + state }
 
-// credentialFlow is a credential connection a member started at a provider
-// during consent.
+// credentialFlow is a credential connection a member started at a provider.
 type credentialFlow struct {
-	RequestKey string `json:"r"`
-	Provider   string `json:"p"`
-	// Return is the consent page's path. It is empty in a record from before
-	// it was added; see returnPath.
-	Return string `json:"t,omitempty"`
+	Org      syntax.DID `json:"o"`
+	Member   syntax.DID `json:"m"`
+	Provider string     `json:"p"`
+	// Return is the path on pear to go back to.
+	Return string `json:"t"`
 	// Used is set once the provider's redirect has come back, so a reload of
 	// it is not taken for a new one.
 	Used bool `json:"u,omitempty"`
-}
-
-// returnPath is the consent page the connection was started from.
-func (f credentialFlow) returnPath() string {
-	if f.Return != "" {
-		return f.Return
-	}
-	return "/ui/login/consent?" + url.Values{"request": {f.RequestKey}}.Encode()
 }
 
 // saveCredentialState remembers that the browser started flow, which the
@@ -70,6 +62,10 @@ func (s *Service) credentialState(
 	}
 	var rec flowRecord
 	if err := s.flows.Consume(ctx, credentialStateKey(state), &rec); err != nil {
+		return credentialFlow{}, false
+	}
+	if rec.Value.Member == "" {
+		// From before records said who connects.
 		return credentialFlow{}, false
 	}
 	// Put it back: used if its owner is the one asking, so a reload finds it;

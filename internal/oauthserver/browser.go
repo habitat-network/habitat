@@ -49,6 +49,7 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get("/oauth/authorize", o.authorize)
 	rt.Post("/oauth/consent", o.consent)
 	rt.Post("/oauth/consent/deny", o.denyConsent)
+	rt.Post("/oauth/consent/credential", o.connectCredential)
 	rt.Post("/oauth/opensocial", o.opensocial)
 	if o.groupCreator != nil {
 		rt.Post("/oauth/create-group", o.createGroup)

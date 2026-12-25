@@ -206,7 +206,7 @@ func NewOAuthServer(
 		opt(o)
 	}
 	o.connections = connections.New(
-		o.credentials, o.credentialProviders, o.groups, consents{o}, kv, issuer,
+		o.credentials, o.credentialProviders, o.groups, o.signin, kv, issuer,
 	)
 	return o, nil
 }

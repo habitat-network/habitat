@@ -60,13 +60,13 @@ Tokens for MCP also carry an audience, `<origin>/mcp` or `<origin>/mcp/<org DID>
 The browser half of these flows (`/oauth/authorize`, `/oauth-callback`, `/ui/authorize`, and the `/ui/login/*` pages for consent, handle entry, disambiguation and group creation) and the session pages below are served by a standalone Laravel for Go `web.Kernel` built in `internal/webui`, with Inertia rendering the pear-pages React app. The Kernel is mounted on pear's router ahead of the `/mcp/` prefix, and the handlers are `web.Handler`s registered in `browser.go`, which also registers those of two other packages:
 
 - `internal/signin` signs people in and keeps who is signed in to a browser. It serves the sign-in, chooser and sign-out pages and `/oauth-callback`.
-- `internal/connections` offers, narrows and connects the credentials an app asks for, including the provider's redirect back to `/oauth/credential-callback`.
+- `internal/connections` offers, narrows and connects the credentials an app asks for. It serves the provider's redirect back to `/oauth/credential-callback`, and then returns to the path the connection was started with.
 
 For now `oauthserver` imports both, since the authorization flow is still here.
 
 - **Session**: the Kernel's session middleware keeps a server-side session in the `__Host-pear_session` cookie (`Path=/`, no `Domain`, `HttpOnly`, `Secure`, `SameSite=Lax` so the PDS and Google callbacks, which are top-level GET navigations from another site, carry it). Payloads live in the keyval namespace `ui_sessions` (`internal/webui/sessions.go`) and expire after 30 minutes idle. Every page sends `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: same-origin` (other sites get no referrer; pear's own forms keep theirs, which a validation error redirects back to). CSRF protection applies to every route. Another site's POST arrives without the session cookie, so it is refused before a session starts; answering it with a new session would sign the visitor out. `/oauth/authorize` is therefore GET only.
 - **Flow state**: a session is saved whole at the end of each request, so two sign-ins in one browser (two tabs, or opensocial's nested PDS login) would overwrite each other if their state lived there. In-progress state is therefore stored in two keyval namespaces, with a 10 minute TTL:
-  - `oauth_flows`, per authorization request, by the request itself (`flows.go`) and by credential connections (`internal/connections/flow.go`).
+  - `oauth_flows`, per authorization request (`flows.go`) and per credential connection (`internal/connections/flow.go`), which records who connects what and the path to go back to.
   - `signin`, per sign-in, by `internal/signin/attempts.go`: who is signing in, the path to go back to and whether they finished, plus a single-use record that leads from the provider's `state` to the sign-in.
 
   Each record is tied to the browser that owns it by an ID (a value in the session that outlasts the session ID changing at sign-in), so a request key or provider state copied into another browser is refused.

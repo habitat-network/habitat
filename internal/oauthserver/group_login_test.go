@@ -29,7 +29,7 @@ type fakeGroups struct {
 	narrowed map[string]string
 	member   syntax.DID
 	manage   bool
-	// memberErr is what checking membership fails with.
+	// memberErr is what checking membership, or what it allows, fails with.
 	memberErr error
 }
 
@@ -51,6 +51,9 @@ func (f fakeGroups) IsMember(_ context.Context, _, actor syntax.DID) (bool, erro
 func (f fakeGroups) AllowsCredential(
 	_ context.Context, _, actor syntax.DID, _, _ string, action scope.CredentialAction,
 ) (bool, error) {
+	if f.memberErr != nil {
+		return false, f.memberErr
+	}
 	return actor == f.memberDID() && (f.manage || action != scope.CredentialManage), nil
 }
 

@@ -21,11 +21,16 @@ const (
 // set.
 type fakeRoles struct {
 	manage bool
+	// err is what asking fails with.
+	err error
 }
 
 func (f fakeRoles) AllowsCredential(
 	_ context.Context, _, actor syntax.DID, _, _ string, action scope.CredentialAction,
 ) (bool, error) {
+	if f.err != nil {
+		return false, f.err
+	}
 	return actor == testMember && (f.manage || action != scope.CredentialManage), nil
 }
 

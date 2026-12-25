@@ -34,6 +34,9 @@ type credentialConsent struct {
 	b       *testBrowser
 	flow    pkceFlow
 	request string
+	// groups is what the server and its connections ask about members. A test
+	// may change it.
+	groups *fakeGroups
 }
 
 func newCredentialConsent(
@@ -41,11 +44,13 @@ func newCredentialConsent(
 ) credentialConsent {
 	t.Helper()
 	groups.member = testCreator
-	return startCredentialConsent(t, testGroup, []Option{
+	c := startCredentialConsent(t, testGroup, []Option{
 		WithCredentialProviders(fakeCredentialProviders{"openai.com": true}),
 		WithCredentials(creds),
-		func(o *OAuthServer) { o.groups = groups },
+		func(o *OAuthServer) { o.groups = &groups },
 	}, requested...)
+	c.groups = &groups
+	return c
 }
 
 // startCredentialConsent signs testCreator in to org on a server built with
