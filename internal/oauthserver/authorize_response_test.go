@@ -131,6 +131,24 @@ func requireSameAuthorizeResponse(t *testing.T, want, got *http.Response) {
 	}
 }
 
+// addToLocation adds a parameter to the redirect res where mode puts them.
+func addToLocation(
+	t *testing.T, res *http.Response, mode fosite.ResponseModeType, key, value string,
+) {
+	t.Helper()
+	param := url.Values{key: {value}}.Encode()
+	loc := res.Header.Get("Location")
+	require.Contains(t, loc, "error=")
+	if mode == fosite.ResponseModeFragment {
+		res.Header.Set("Location", loc+"&"+param)
+		return
+	}
+	u, err := url.Parse(loc)
+	require.NoError(t, err)
+	u.RawQuery += "&" + param
+	res.Header.Set("Location", u.String())
+}
+
 func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 	o := newParityServer(t)
 	modes := map[string]fosite.ResponseModeType{
@@ -216,7 +234,12 @@ func TestAuthorizeResponsesMatchFosite(t *testing.T) {
 								)
 							})
 						defer func() { _ = got.Body.Close() }()
-						requireSameAuthorizeResponse(t, rec.Result(), got)
+						want := rec.Result()
+						if valid {
+							// The one thing pear adds: fosite's errors don't name the issuer.
+							addToLocation(t, want, mode, "iss", o.issuer)
+						}
+						requireSameAuthorizeResponse(t, want, got)
 					})
 				}
 			}

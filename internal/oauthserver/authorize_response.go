@@ -79,6 +79,7 @@ func (o *OAuthServer) errorResponse(
 	redir.Fragment = ""
 	v := rfc.ToValues()
 	v.Set("state", ar.GetState())
+	v.Set("iss", o.issuerFor(ar.GetClient())) // RFC 9207, which fosite leaves out
 	var loc string
 	if ar.GetResponseMode() == fosite.ResponseModeFragment {
 		loc = redir.String() + "#" + v.Encode()

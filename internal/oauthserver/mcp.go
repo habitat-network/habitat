@@ -21,14 +21,14 @@ import (
 
 // Paths, relative to the origin, of the MCP-shaped endpoints OAuthServer
 // serves. They match the interface MCP clients expect — RFC 7591 dynamic
-// client registration, no PAR, and mandatory PKCE — but share the atproto endpoints' fosite.OAuth2Provider,
-// storage, sign-in (login.Router), and callback (callback): once the
-// client is identified and the user is prompted for their handle
-// (mcpAuthorize, mcpAuthorizeSubmit), the rest of the flow is the
-// same pipeline atproto clients go through, and PDS/Google logins both
+// client registration, no PAR, and mandatory PKCE — but share the atproto
+// endpoints' fosite.OAuth2Provider, storage, sign-in (login.Router), and
+// callback (callback): once the client is identified and the user is prompted
+// for their handle (mcpAuthorize, mcpAuthorizeSubmit), the rest of the flow is
+// the same pipeline atproto clients go through, and PDS/Google logins both
 // endpoint sets initiate land back at the one /oauth-callback the login
-// providers are registered with. See issuerFor and OAuthServer.ValidateRaw
-// for how a single token type serves both. A client with a client-id metadata
+// providers are registered with. See issuerFor and OAuthServer.ValidateRaw for
+// how a single token type serves both. A client with a client-id metadata
 // document is accepted here too, though the metadata advertises only
 // registration.
 const (

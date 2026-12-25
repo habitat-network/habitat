@@ -135,12 +135,47 @@ func TestSignInWithoutScopesNeedsConsent(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, f.app.redirectURI(), loc.Scheme+"://"+loc.Host+loc.Path)
 				require.Equal(t, "access_denied", loc.Query().Get("error"))
+				require.Equal(t, f.o.MCPIssuer(), loc.Query().Get("iss"))
 				require.Equal(t, flow.state, loc.Query().Get("state"))
 				require.Empty(t, loc.Query().Get("code"))
 
 				after := b.inertiaPostJSON("/oauth/consent", map[string]any{"request": request})
 				require.Equal(t, http.StatusBadRequest, after.status, "a denied request is over")
 			})
+		})
+	}
+}
+
+// Both doors' metadata says every answer names its issuer (RFC 9207).
+func TestErrorRedirectsNameTheIssuer(t *testing.T) {
+	f := newBrowserFixture(t)
+	document, registered := f.newFlow("client-state"), f.atMCPDoor(f.registerApp(t))
+
+	t.Run("denial of a client with a document", func(t *testing.T) {
+		b := newTestBrowser(t, f.srv)
+		consent := b.get(f.par(t, document))
+		require.Equal(t, consentPath, consent.url.Path, consent.body)
+		b.post("/oauth/consent/deny", url.Values{"request": {requestOf(t, consent.url)}})
+		require.Len(t, f.app.callbacks, 1)
+		require.Equal(t, "access_denied", f.app.callbacks[0].Get("error"))
+		require.Equal(t, []string{f.o.issuer}, f.app.callbacks[0]["iss"])
+	})
+
+	for name, tt := range map[string]struct {
+		flow   pkceFlow
+		issuer string
+	}{
+		"invalid scope at the atproto door": {document, f.o.issuer},
+		"invalid scope at the MCP door":     {registered, f.o.MCPIssuer()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.app.callbacks = nil
+			newTestBrowser(t, f.srv).get(
+				unpushedURL(t, tt.flow, url.Values{"scope": {"transition:generic"}}),
+			)
+			require.Len(t, f.app.callbacks, 1)
+			require.Equal(t, "invalid_scope", f.app.callbacks[0].Get("error"))
+			require.Equal(t, []string{tt.issuer}, f.app.callbacks[0]["iss"])
 		})
 	}
 }

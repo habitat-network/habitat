@@ -710,8 +710,10 @@ func TestBrowserRefusesOtherSitesPosts(t *testing.T) {
 	// without the session cookie.
 	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertStatus(http.StatusMethodNotAllowed)
 
-	// Approving access is pear's own form, which no other site may post.
+	// Approving and denying access are pear's own forms, which no other site may
+	// post.
 	crossSite.Post(f.srv.URL+"/oauth/consent", form).AssertForbidden()
+	crossSite.Post(f.srv.URL+"/oauth/consent/deny", form).AssertForbidden()
 }
 
 func TestInertiaFormsAcceptJSON(t *testing.T) {
