@@ -79,8 +79,18 @@ describe("sectionsFor an MCP scope", () => {
         kind: "mcp",
         title: "Tools",
         detail: "Search your organization's data and use its connected tools.",
+        raw: ["mcp"],
       },
     ]);
+  });
+
+  it("names every MCP scope asked for in one section", () => {
+    const sections = sectionsFor([
+      { scope: "mcp", resource: "mcp" },
+      { scope: "mcp_tool:github", resource: "mcp" },
+    ]);
+    expect(sections.map((s) => s.title)).toEqual(["Tools"]);
+    expect(sections[0].raw).toEqual(["mcp", "mcp_tool:github"]);
   });
 });
 

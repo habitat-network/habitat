@@ -49,7 +49,7 @@ export type ScopeSection = {
   // couldn't be resolved to a title.
   nsid?: string;
   permissions: Permission[];
-  // scopes the section lists only as raw strings (unparsed scopes).
+  // scopes the section lists only as raw strings (MCP and unparsed scopes).
   raw: string[];
 };
 
@@ -123,6 +123,8 @@ export function sectionsFor(scopes: DescribedScope[]): ScopeSection[] {
       plain.set(s.resource, section);
     }
     section.permissions.push(...(s.permissions ?? []));
+    // MCP scopes grant no permissions to list, so name the scope itself.
+    if (section.kind === "mcp") section.raw.push(s.scope);
   }
 
   const out = [...sets, ...plain.values()];
