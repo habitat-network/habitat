@@ -26,7 +26,7 @@ type Props = {
   clientUri: string;
   logoUri: string;
   // Who to prefill as the member signing in: the account the app said is
-  // signed in, or whoever last signed in through pear. Empty for no one.
+  // signed in. Empty for no one.
   member?: string;
   // Set when the app named the member: they can't change it, and pear
   // signs in that account.

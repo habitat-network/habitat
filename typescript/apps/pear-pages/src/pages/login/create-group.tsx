@@ -16,8 +16,8 @@ type Props = {
   clientName: string;
   clientUri: string;
   logoUri: string;
-  // Who to prefill as the creator: the account the app said is signed in,
-  // or whoever last signed in through pear. Empty when pear knows no one.
+  // Who to prefill as the creator: the account the app said is signed in.
+  // Empty for no one.
   creator?: string;
   // Set when the app named the creator: they can't change it, and pear
   // signs in that account.

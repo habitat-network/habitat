@@ -19,8 +19,7 @@ import { RedirectNote } from "@/components/RedirectNote";
 type Props = {
   request: string;
   clientName: string;
-  // Who to prefill: the request's login_hint, else whoever last signed in
-  // through pear. Empty for no one.
+  // Who to prefill: the request's login_hint. Empty for no one.
   loginHint: string;
   // Where the answer goes; see RedirectNote.
   redirectTarget?: string;
