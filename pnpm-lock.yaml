@@ -214,7 +214,22 @@ importers:
         specifier: ^4.151.0
         version: 4.170.0(@cloudflare/workers-types@5.20261201.1)(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@22.20.7)(jsdom@31.3.0(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@22.20.7)(typescript@7.0.2))(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0)))
 
-  e2e:
+  integration/playwright:
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.60.0
+        version: 1.65.2
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.7
+      testbed:
+        specifier: workspace:*
+        version: link:../testbed
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
+  integration/testbed:
     devDependencies:
       '@atproto/crypto':
         specifier: 'catalog:'
@@ -222,9 +237,6 @@ importers:
       '@atproto/lex-cbor':
         specifier: ^0.1.11
         version: 0.1.11
-      '@playwright/test':
-        specifier: ^1.60.0
-        version: 1.65.2
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7

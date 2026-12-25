@@ -57,9 +57,9 @@
     "APP_RUN_DOMAIN": "apps.habitat.network",
     // Set both to resolve identities like a plain atproto client does
     // (handles over this XRPC service, did:plc from this directory) instead
-    // of through APP_HABITAT_URL's identity resolver. Only the e2e test bed
-    // does (e2e/compose.yaml), so that sign-in goes straight to the members'
-    // PDS. Empty means the Habitat resolver.
+    // of through APP_HABITAT_URL's identity resolver. Only the integration
+    // test bed (integration/testbed) does, so that sign-in goes straight to
+    // the members' PDS. Empty means the Habitat resolver.
     "APP_HANDLE_RESOLVER": "",
     "APP_PLC_URL": "",
   },

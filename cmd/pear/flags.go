@@ -228,7 +228,7 @@ func getFlags() []cli.Flag {
 		},
 		&cli.BoolFlag{
 			Name:    fMCPTextOverrides,
-			Usage:   "Development only: let MCP requests reword the server instructions and search tool description with the " + mcpserver.TextOverridesHeader + " header, for integration/mcp-evals.",
+			Usage:   "Development only: let MCP requests reword the server instructions and search tool description with the " + mcpserver.TextOverridesHeader + " header, for integration/evals/mcp-evals.",
 			Sources: getSources(fMCPTextOverrides),
 		},
 		&cli.StringFlag{

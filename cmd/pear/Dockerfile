@@ -50,7 +50,7 @@ WORKDIR /app
 # Copy go module files first for better layer caching
 COPY --parents go.work go.work.sum \
 		 go.mod go.sum \
-		 */go.mod */go.sum \
+		 */go.mod */go.sum integration/*/go.mod integration/*/go.sum \
 		 cmd/*/go.mod cmd/*/go.sum ./
 
 

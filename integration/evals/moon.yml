@@ -1,0 +1,30 @@
+# Evals, run by hand rather than in `moon ci`: mcp-evals and ragbench.
+workspace:
+  inheritedTasks:
+    exclude:
+      - build
+      - test
+
+tasks:
+  # Measures whether agents call Habitat's search tool, by running headless
+  # Claude Code against an org you're signed in to; see mcp-evals/README.md.
+  #   moon run evals:mcp -- -runs 1 -scenario roadmap-cuts
+  mcp:
+    command: go run -C mcp-evals .
+    options:
+      cache: false
+      runInCI: false
+  # Fetches the benchmark dataset ragbench runs on (about 2 GB, once):
+  #   moon run evals:ragbench-dataset
+  ragbench-dataset:
+    command: bash ragbench/fetch-dataset.sh
+    options:
+      cache: false
+      runInCI: false
+  # Scores pear's get_context against the benchmark; see ragbench/README.md.
+  #   moon run evals:ragbench -- -match all
+  ragbench:
+    command: go run ./ragbench retrieval
+    options:
+      cache: false
+      runInCI: false

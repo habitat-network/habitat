@@ -13,7 +13,7 @@ import (
 
 // TextOverridesHeader, when the server is built WithTextOverrides, carries
 // TextOverrides as base64-encoded JSON, replacing the text agents see for that
-// MCP session. integration/mcp-evals uses it to compare wordings without
+// MCP session. integration/evals/mcp-evals uses it to compare wordings without
 // rebuilding pear.
 const TextOverridesHeader = "X-Habitat-Mcp-Text-Overrides"
 
