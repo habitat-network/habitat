@@ -369,10 +369,8 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if err != nil {
 			return nil, "", o.authorizeError(ctx, requester, err)
 		}
-		if err := checkClientMetadata(requester.GetClient()); err != nil {
-			slog.WarnContext(ctx, "refuse client with invalid metadata",
-				"client_id", requester.GetClient().GetID(), "err", err)
-			return nil, "", web.Abortf(http.StatusBadRequest, msgClientInvalid)
+		if stop := refuseInvalidClient(ctx, requester.GetClient()); stop != nil {
+			return nil, "", stop
 		}
 		if err := o.checkCredentialScopes(requester.GetRequestedScopes()); err != nil {
 			return nil, "", o.authorizeError(ctx, requester, err)
@@ -459,7 +457,7 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := checkClientMetadata(req.GetClient()); err != nil {
 		err := fosite.ErrInvalidClient.WithHint(err.Error())
-		logError(ctx, err)
+		logError(ctx, err, "client_id", req.GetClient().GetID())
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
@@ -882,19 +880,17 @@ func (o *OAuthServer) narrowedScopes(
 }
 
 // logError logs why a token or authorize request was refused, with the debug
-// text that clients aren't sent.
-func logError(ctx context.Context, err error) {
+// text that clients aren't sent. args are further slog attributes.
+func logError(ctx context.Context, err error, args ...any) {
+	args = append(args, "err", err)
 	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok {
-		slog.ErrorContext(
-			ctx, "oauth request error",
-			"err", err,
+		args = append(args,
 			"error_field", rfcErr.ErrorField,
 			"hint", rfcErr.HintField,
 			"debug", rfcErr.DebugField,
 		)
-	} else {
-		slog.ErrorContext(ctx, "oauth request error", "err", err)
 	}
+	slog.ErrorContext(ctx, "oauth request error", args...)
 }
 
 var _ authn.Verifier = (*OAuthServer)(nil)

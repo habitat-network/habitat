@@ -545,21 +545,29 @@ func TestInvalidClientMetadataRefused(t *testing.T) {
 		require.Contains(t, out.Description, "dpop_bound_access_tokens")
 	})
 
-	t.Run("authorize", func(t *testing.T) {
-		logs := captureLogs(t)
-		page := newTestBrowser(t, f.srv).get(flow.config.AuthCodeURL(
-			flow.state,
-			oauth2.S256ChallengeOption(flow.verifier),
-			oauth2.SetAuthURLParam("login_hint", testPerson),
-		))
-		page.res.
-			AssertBadRequest().
-			AssertInertia("Error").
-			AssertProp("error.message", msgClientInvalid)
-		require.Equal(t, "/oauth/authorize", page.url.Path)
-		require.Empty(t, f.app.callbacks, "the client hears nothing")
-		require.Contains(t, logs.String(), "dpop_bound_access_tokens")
-	})
+	for name, path := range map[string]string{
+		"authorize":     "/oauth/authorize",
+		"MCP authorize": MCPAuthorizePath,
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			config := *flow.config
+			config.Endpoint.AuthURL = f.srv.URL + path
+			page := newTestBrowser(t, f.srv).get(config.AuthCodeURL(
+				flow.state,
+				oauth2.S256ChallengeOption(flow.verifier),
+				oauth2.SetAuthURLParam("login_hint", testPerson),
+			))
+			page.res.
+				AssertBadRequest().
+				AssertInertia("Error").
+				AssertProp("error.message", msgClientInvalid)
+			require.Equal(t, path, page.url.Path)
+			require.Empty(t, f.app.callbacks, "the client hears nothing")
+			require.Equal(t, 1, strings.Count(logs.String(), "dpop_bound_access_tokens"))
+			require.Contains(t, logs.String(), "client_id="+f.app.clientID())
+		})
+	}
 
 	t.Run("refresh", func(t *testing.T) {
 		ctx := context.WithValue(t.Context(), oauth2.HTTPClient, f.srv.Client())
@@ -579,28 +587,27 @@ func TestPushedRequestRefusalsAreLogged(t *testing.T) {
 
 	for name, tt := range map[string]struct {
 		clientID, redirectURI, scope string
-		want                         string
-		// private is set when want is debug text, which the client isn't sent.
-		private bool
+		want                         []string
+		// private is debug text, which is logged but not sent to the client.
+		private string
 	}{
 		"client not found": {
 			clientID:    f.app.URL + "/missing.json",
 			redirectURI: f.app.redirectURI(),
 			scope:       "atproto",
-			want:        "failed to fetch client metadata: status 404",
-			private:     true,
+			private:     "failed to fetch client metadata: status 404",
 		},
 		"invalid metadata": {
 			clientID:    invalid.clientID(),
 			redirectURI: invalid.redirectURI(),
 			scope:       "atproto",
-			want:        "dpop_bound_access_tokens",
+			want:        []string{"dpop_bound_access_tokens", "client_id=" + invalid.clientID()},
 		},
 		"unrequestable credential": {
 			clientID:    unrequestable.clientID(),
 			redirectURI: unrequestable.redirectURI(),
 			scope:       "atproto credential:nosuch.example",
-			want:        "invalid_scope",
+			want:        []string{"invalid_scope"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -619,10 +626,13 @@ func TestPushedRequestRefusalsAreLogged(t *testing.T) {
 			body, err := io.ReadAll(res.Body)
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, res.StatusCode, http.StatusBadRequest)
-			if tt.private {
-				require.NotContains(t, string(body), tt.want)
+			if tt.private != "" {
+				require.NotContains(t, string(body), tt.private)
+				require.Contains(t, logs.String(), tt.private)
 			}
-			require.Contains(t, logs.String(), tt.want)
+			for _, want := range tt.want {
+				require.Contains(t, logs.String(), want)
+			}
 			require.Equal(t, 1, strings.Count(logs.String(), "oauth request error"))
 		})
 	}

@@ -165,6 +165,12 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	if err != nil {
 		return o.authorizeError(ctx, ar, err)
 	}
+	// A client named by its document's URL must follow atproto's rules here
+	// too, until MCP metadata documents get a rule of their own (stage 5 of the
+	// OAuth refactor design).
+	if stop := refuseInvalidClient(ctx, ar.GetClient()); stop != nil {
+		return stop
+	}
 	if err := o.checkCredentialScopes(ar.GetRequestedScopes()); err != nil {
 		return o.authorizeError(ctx, ar, err)
 	}

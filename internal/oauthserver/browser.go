@@ -1,6 +1,8 @@
 package oauthserver
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -62,6 +64,18 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Post(sessionSignInPath, o.sessionSignIn)
 	rt.Get(sessionChoosePath, o.sessionChoosePage)
 	rt.Post(sessionSignOutPath, o.sessionSignOut)
+}
+
+// refuseInvalidClient is checkClientMetadata for an authorize request made in
+// the browser. A non-nil response means stop: it is the Error page, since a
+// client whose document is wrong isn't one to redirect to.
+func refuseInvalidClient(ctx context.Context, c fosite.Client) *web.Response {
+	if err := checkClientMetadata(c); err != nil {
+		slog.WarnContext(ctx, "refuse client with invalid metadata",
+			"client_id", c.GetID(), "err", err)
+		return web.Abortf(http.StatusBadRequest, msgClientInvalid)
+	}
+	return nil
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey

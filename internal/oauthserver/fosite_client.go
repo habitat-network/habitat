@@ -34,9 +34,10 @@ var (
 )
 
 // checkClientMetadata checks the document c was read from against the rules
-// for atproto clients. Only a new authorization request is checked, so a fault
-// that appears later doesn't end the sessions the app already has. A client
-// registered with pear has no document to check.
+// for atproto clients. Every new authorization request is checked, whether
+// pushed, or started at the atproto or the MCP authorize endpoint. Nothing
+// after that is, so a fault that appears later doesn't end the sessions the
+// app already has. A client registered with pear has no document to check.
 func checkClientMetadata(c fosite.Client) error {
 	if atproto, ok := c.(*client); ok {
 		return atproto.Validate(c.GetID())
