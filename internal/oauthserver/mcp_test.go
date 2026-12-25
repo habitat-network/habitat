@@ -124,9 +124,13 @@ func mcpAuthorizeQuery(origin, clientID string) url.Values {
 
 func (ts *mcpTestServer) startAuthorize(t *testing.T, clientID string) {
 	t.Helper()
-	res := ts.browser.step(
-		MCPAuthorizePath + "?" + mcpAuthorizeQuery(mcpTestOrigin, clientID).Encode(),
-	)
+	ts.startAuthorizeWith(t, mcpAuthorizeQuery(mcpTestOrigin, clientID))
+}
+
+// startAuthorizeWith is startAuthorize for a request with the parameters q.
+func (ts *mcpTestServer) startAuthorizeWith(t *testing.T, q url.Values) {
+	t.Helper()
+	res := ts.browser.step(MCPAuthorizePath + "?" + q.Encode())
 	require.Equal(t, http.StatusSeeOther, res.status)
 	loc, err := url.Parse(res.header.Get("Location"))
 	require.NoError(t, err)
@@ -157,7 +161,13 @@ func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) landing {
 // the client and returns that redirect's location.
 func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
 	t.Helper()
-	ts.startAuthorize(t, clientID)
+	return ts.authorizeWith(t, mcpAuthorizeQuery(mcpTestOrigin, clientID))
+}
+
+// authorizeWith is authorize for a request with the parameters q.
+func (ts *mcpTestServer) authorizeWith(t *testing.T, q url.Values) *url.URL {
+	t.Helper()
+	ts.startAuthorizeWith(t, q)
 	submitted := ts.submitHandle(t, mcpTestDID)
 	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
 	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))

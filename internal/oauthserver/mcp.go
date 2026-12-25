@@ -49,12 +49,6 @@ func (o *OAuthServer) MCPIssuer() string { return o.issuer + MCPIssuerPath }
 
 func (o *OAuthServer) mcpResource() string { return o.issuer + MCPResourcePath }
 
-// isMCPResource reports whether resource identifies an MCP endpoint of this
-// server: the base resource or one of the per-org endpoints beneath it.
-func (o *OAuthServer) isMCPResource(resource string) bool {
-	return resource == o.mcpResource() || strings.HasPrefix(resource, o.mcpResource()+"/")
-}
-
 // HandleMCPMetadata serves RFC 8414 authorization server metadata for the MCP
 // endpoints.
 func (o *OAuthServer) HandleMCPMetadata(w http.ResponseWriter, r *http.Request) {
@@ -174,11 +168,19 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	if err := o.checkCredentialScopes(ar.GetRequestedScopes()); err != nil {
 		return o.authorizeError(ctx, ar, err)
 	}
-	if resource := r.Form.Get("resource"); resource != "" && !o.isMCPResource(resource) {
-		return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
-			"The 'resource' parameter does not identify this MCP server.",
-		))
+	var audience fosite.Arguments
+	if resource := r.Form.Get("resource"); resource != "" {
+		canonical, ok := o.canonicalResource(ctx, resource)
+		if !ok {
+			return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
+				"The 'resource' parameter does not identify this MCP server.",
+			))
+		}
+		audience = fosite.Arguments{canonical}
 	}
+	// Set even when empty, to replace what fosite read from its own audience
+	// parameter, which isn't checked as resource is.
+	ar.SetRequestedAudience(audience)
 	// fosite only validates PKCE when generating the authorize *response*
 	// (finishAuthorize, after the user signs in), which is too late to tell an
 	// MCP client its request was malformed. Check it eagerly here instead.

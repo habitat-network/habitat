@@ -168,12 +168,15 @@ func NewOAuthServer(
 	loginHintDomain CookieDomain,
 	opts ...Option,
 ) (*OAuthServer, error) {
+	mcpResource := issuer + MCPResourcePath
 	config := &fosite.Config{
 		GlobalSecret:        secret,
 		AccessTokenLifespan: accessTokenLifetime,
 		RefreshTokenScopes:  []string{},
 		ScopeStrategy:       scopeStrategy,
 		TokenURL:            issuer,
+		// Without it fosite refuses every refresh of a token with an audience.
+		AudienceMatchingStrategy: audienceStrategy(mcpResource),
 		// The JWT Bearer grant identifies the client solely via the "iss"
 		// claim of the assertion (checked against jwtBearerAllowedClients),
 		// so a separate client_id/secret on the token request isn't required.
@@ -196,6 +199,7 @@ func NewOAuthServer(
 	if err != nil {
 		return nil, fmt.Errorf("failed to create storage: %w", err)
 	}
+	storage.mcpResource = mcpResource
 
 	oauthMetrics, err := newMetrics(meter)
 	if err != nil {
@@ -375,6 +379,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if err := o.checkCredentialScopes(requester.GetRequestedScopes()); err != nil {
 			return nil, "", o.authorizeError(ctx, requester, err)
 		}
+		requester.SetRequestedAudience(nil) // see HandlePAR
 		sess := newSession()
 		sess.SetSubject(did.String())
 		requester.SetSession(sess)
@@ -466,6 +471,10 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
+	// Only the MCP door lets a client choose its audience, with resource. Here
+	// fosite's own audience parameter is ignored: a registered client would be
+	// granted what it named, unchecked.
+	req.SetRequestedAudience(nil)
 	resp, err := o.provider.NewPushedAuthorizeResponse(ctx, req, sess)
 	if err != nil {
 		logError(ctx, err)
@@ -824,6 +833,11 @@ func (o *OAuthServer) finishAuthorize(
 
 	for _, scope := range scopes {
 		requester.GrantScope(scope)
+	}
+	for _, audience := range grantedAudience(
+		requester.GetClient(), requester.GetRequestedAudience(), scopes, o.mcpResource(),
+	) {
+		requester.GrantAudience(audience)
 	}
 
 	resp, err := o.provider.NewAuthorizeResponse(ctx, requester, &session{

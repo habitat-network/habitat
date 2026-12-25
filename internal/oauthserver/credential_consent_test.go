@@ -488,15 +488,20 @@ func (c credentialConsent) approve(t *testing.T, chosen map[string][]string) lan
 	)
 }
 
-// grantedScope approves and returns the scope the app's token carries.
-func (c credentialConsent) grantedScope(t *testing.T, chosen map[string][]string) string {
+// token approves and returns the app's token.
+func (c credentialConsent) token(t *testing.T, chosen map[string][]string) *oauth2.Token {
 	t.Helper()
 	res := c.approve(t, chosen)
 	require.Equal(t, http.StatusConflict, res.status, res.body)
 	loc, err := url.Parse(res.header.Get("X-Inertia-Location"))
 	require.NoError(t, err)
-	tok := c.f.exchange(t, c.flow, loc.Query().Get("code"))
-	scope, _ := tok.Extra("scope").(string)
+	return c.f.exchange(t, c.flow, loc.Query().Get("code"))
+}
+
+// grantedScope approves and returns the scope the app's token carries.
+func (c credentialConsent) grantedScope(t *testing.T, chosen map[string][]string) string {
+	t.Helper()
+	scope, _ := c.token(t, chosen).Extra("scope").(string)
 	return scope
 }
 

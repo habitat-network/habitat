@@ -406,6 +406,12 @@ func (f browserFixture) newFlow(state string) pkceFlow {
 // starts it in a browser.
 func (f browserFixture) par(t *testing.T, flow pkceFlow) string {
 	t.Helper()
+	return f.parWith(t, flow, nil)
+}
+
+// parWith is par with the parameters in extra replacing its own.
+func (f browserFixture) parWith(t *testing.T, flow pkceFlow, extra url.Values) string {
+	t.Helper()
 	form := url.Values{
 		"client_id":             {f.app.clientID()},
 		"redirect_uri":          {f.app.redirectURI()},
@@ -416,6 +422,7 @@ func (f browserFixture) par(t *testing.T, flow pkceFlow) string {
 		"code_challenge_method": {"S256"},
 		"login_hint":            {"did:web:example.did.com"},
 	}
+	maps.Copy(form, extra)
 	res, err := f.srv.Client().PostForm(f.srv.URL+"/oauth/par", form)
 	require.NoError(t, err)
 	defer func() { _ = res.Body.Close() }()
@@ -426,7 +433,7 @@ func (f browserFixture) par(t *testing.T, flow pkceFlow) string {
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&out))
 	require.Equal(t, http.StatusCreated, res.StatusCode, out.Error)
 	return "/oauth/authorize?" + url.Values{
-		"client_id": {f.app.clientID()}, "request_uri": {out.RequestURI},
+		"client_id": {form.Get("client_id")}, "request_uri": {out.RequestURI},
 	}.Encode()
 }
 
@@ -435,6 +442,15 @@ func (f browserFixture) exchange(t *testing.T, flow pkceFlow, code string) *oaut
 	t.Helper()
 	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, f.srv.Client())
 	tok, err := flow.config.Exchange(ctx, code, oauth2.VerifierOption(flow.verifier))
+	require.NoError(t, err)
+	return tok
+}
+
+// refresh trades refreshToken for a new token as the flow's client.
+func (f browserFixture) refresh(t *testing.T, flow pkceFlow, refreshToken string) *oauth2.Token {
+	t.Helper()
+	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, f.srv.Client())
+	tok, err := flow.config.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	require.NoError(t, err)
 	return tok
 }
