@@ -334,6 +334,17 @@ func TestScopeNarrowingUsesCurrentRoleAndPolicy(t *testing.T) {
 	require.False(t, gotWrite)
 }
 
+func TestStoreAuthorizeGroupScopesKeepsMCP(t *testing.T) {
+	s, _ := testGroupStore(t)
+	admit(t, s, member)
+	got, err := s.AuthorizeGroupScopes(t.Context(), testGroup, member, []string{"atproto", "mcp"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"atproto", "mcp"}, got)
+	got, err = s.AuthorizeGroupScopes(t.Context(), testGroup, "did:plc:stranger", []string{"mcp"})
+	require.NoError(t, err)
+	require.Empty(t, got)
+}
+
 func TestStoreMemberSpacesListsConfirmedMemberships(t *testing.T) {
 	s, repo := testGroupStore(t)
 	ctx := t.Context()

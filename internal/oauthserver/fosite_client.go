@@ -6,6 +6,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/go-jose/go-jose/v3"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/ory/fosite"
 )
 
@@ -228,7 +229,7 @@ func (c *dynamicClient) GetResponseTypes() fosite.Arguments { return fosite.Argu
 
 // GetScopes implements fosite.Client. Dynamically registered clients may
 // request any scope this server's ScopeStrategy grants.
-func (c *dynamicClient) GetScopes() fosite.Arguments { return fosite.Arguments{scopeMCP} }
+func (c *dynamicClient) GetScopes() fosite.Arguments { return fosite.Arguments{scope.MCP} }
 
 // GetAudience implements fosite.Client.
 func (c *dynamicClient) GetAudience() fosite.Arguments { return fosite.Arguments{} }

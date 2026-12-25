@@ -72,6 +72,18 @@ describe("sectionsFor", () => {
   });
 });
 
+describe("sectionsFor an MCP scope", () => {
+  it("explains it as tools", () => {
+    expect(sectionsFor([{ scope: "mcp", resource: "mcp" }])).toMatchObject([
+      {
+        kind: "mcp",
+        title: "Tools",
+        detail: "Search your organization's data and use its connected tools.",
+      },
+    ]);
+  });
+});
+
 describe("methodsByAudience", () => {
   it("sorts methods per audience", () => {
     expect(

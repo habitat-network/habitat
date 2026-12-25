@@ -17,10 +17,6 @@ import (
 	"github.com/habitat-network/habitat/internal/utils"
 )
 
-// scopeMCP is the only scope MCP clients normally request; it carries no
-// meaning of its own to the shared ScopeStrategy.
-const scopeMCP = "mcp"
-
 // Paths, relative to the origin, of the MCP-shaped endpoints OAuthServer
 // serves. They match the interface MCP clients expect — RFC 7591 dynamic
 // client registration instead of client-id metadata documents, no PAR, and

@@ -17,6 +17,7 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -444,7 +445,7 @@ func TestRedirectTarget(t *testing.T) {
 func TestMCPPagesNameTheRedirect(t *testing.T) {
 	ts := setupMCPTest(t)
 	q := mcpAuthorizeQuery(mcpTestOrigin, ts.register(t))
-	q.Set("scope", scopeMCP)
+	q.Set("scope", scope.MCP)
 	res := ts.browser.step(MCPAuthorizePath + "?" + q.Encode())
 	require.Equal(t, http.StatusSeeOther, res.status, res.body)
 	page, err := url.Parse(res.header.Get("Location"))

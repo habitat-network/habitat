@@ -41,7 +41,7 @@ export type SpaceTypes = Record<
 // way the atproto consent screen gathers them.
 export type ScopeSection = {
   key: string;
-  kind: "set" | "space" | "rpc" | "blob" | "repo" | "other";
+  kind: "set" | "space" | "rpc" | "blob" | "repo" | "mcp" | "other";
   title: string;
   detail?: string;
   description?: string;
@@ -76,6 +76,11 @@ const PLAIN: Record<
     kind: "repo",
     title: "Repository",
     detail: "Publish changes to your public data.",
+  },
+  mcp: {
+    kind: "mcp",
+    title: "Tools",
+    detail: "Search your organization's data and use its connected tools.",
   },
 };
 
