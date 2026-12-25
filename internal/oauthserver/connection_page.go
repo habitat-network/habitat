@@ -31,7 +31,6 @@ const (
 	msgBadOwner         = "This link doesn't say who the connection is for."
 	msgNoSuchConnection = "We couldn't find that connection."
 	msgNoClient         = "This connector isn't set up for this organization yet."
-	msgBadForm          = "We couldn't read that form."
 )
 
 // How a visit with no app to return to ends. A connect that failed says
@@ -391,7 +390,8 @@ func (o *OAuthServer) connectPageSubmit(r *web.Request) *web.Response {
 	}
 	form, err := r.Bind[connectPageForm]()
 	if err != nil {
-		// Not web.Fail, which would flash the submitted secrets to the session.
+		// Not web.Fail: its errors are named after the form's fields, which this
+		// page doesn't show.
 		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	if form.Cancel {
@@ -462,17 +462,13 @@ func (o *OAuthServer) startPageRedirect(
 	values map[string]string,
 ) *web.Response {
 	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
 	authURL, err := o.credentials.StartConnection(ctx, in, o.issuer+credentialCallbackPath)
 	if err != nil {
 		slog.WarnContext(ctx, "start connection from connection page",
 			"provider", t.Provider.ID, "error", redact(err.Error(), values))
 		return o.finish(t.ReturnTo, credentials.Connection{}, returnFailed)
 	}
-	if err := o.flows.saveCredentialFlow(ctx, browser, stateOf(authURL), credentialFlow{
+	if err := o.flows.saveCredentialFlow(ctx, browserOf(r), stateOf(authURL), credentialFlow{
 		Provider: string(t.Provider.ID),
 		Page: &pageFlow{
 			Person: t.Person, Org: t.Org, Owner: t.Owner, ReturnTo: t.ReturnTo,
@@ -480,13 +476,13 @@ func (o *OAuthServer) startPageRedirect(
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
-	return leave(r, authURL, seeOther(authURL))
+	return inertia.Location(authURL)
 }
 
 // connectPageCallback finishes a connection started from the connection page,
 // as the person who started it, whoever else is signed in.
 func (o *OAuthServer) connectPageCallback(
-	r *web.Request, browser BrowserID, state string, flow credentialFlow,
+	r *web.Request, state string, flow credentialFlow,
 ) *web.Response {
 	page := flow.Page
 	if flow.Used {
@@ -501,7 +497,7 @@ func (o *OAuthServer) connectPageCallback(
 		}, page.Outcome.Code)
 	}
 	conn, code := o.completePageConnection(r, credentials.ProviderID(flow.Provider), *page, state)
-	if err := o.flows.setCredentialResult(r.Context(), browser, state, pageOutcome{
+	if err := o.flows.setCredentialResult(r.Context(), browserOf(r), state, pageOutcome{
 		Code: code, Connection: conn.ID, Provider: conn.Provider,
 	}); err != nil {
 		// Only a reload is the worse for it.

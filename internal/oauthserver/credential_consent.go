@@ -197,10 +197,27 @@ func credentialsByProvider(scopes []string) ([]string, map[string]*grantedCreden
 	return order, byProvider
 }
 
-// credentialEntries builds one entry per requested provider, sorted by
-// provider, for org's member authorizer to consent to.
+// credentialEntries is offeredEntries for org's member authorizer to consent
+// to, with how to connect each provider they manage.
 func (o *OAuthServer) credentialEntries(
 	ctx context.Context, org, authorizer syntax.DID, g grantable,
+) ([]credentialEntry, error) {
+	entries, err := o.offeredEntries(ctx, org, g)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		if err := o.offerConnect(ctx, org, authorizer, &entries[i]); err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
+}
+
+// offeredEntries builds one entry per requested provider, sorted by provider,
+// with the connections the member may choose among.
+func (o *OAuthServer) offeredEntries(
+	ctx context.Context, org syntax.DID, g grantable,
 ) ([]credentialEntry, error) {
 	entries := []credentialEntry{}
 	if o.credentials == nil {
@@ -222,11 +239,7 @@ func (o *OAuthServer) credentialEntries(
 			return nil, fmt.Errorf("list connections: %w", err)
 		}
 		for _, provider := range order {
-			entry, err := o.grantedEntry(ctx, org, authorizer, provider, granted[provider], conns)
-			if err != nil {
-				return nil, err
-			}
-			entries = append(entries, entry)
+			entries = append(entries, o.grantedEntry(provider, granted[provider], conns))
 		}
 	}
 	slices.SortFunc(entries, func(a, b credentialEntry) int {
@@ -238,12 +251,8 @@ func (o *OAuthServer) credentialEntries(
 // grantedEntry is the entry of a provider whose scopes the authorizer's roles
 // hold, from the org's connections.
 func (o *OAuthServer) grantedEntry(
-	ctx context.Context,
-	org, authorizer syntax.DID,
-	provider string,
-	g *grantedCredentials,
-	conns []credentials.Connection,
-) (credentialEntry, error) {
+	provider string, g *grantedCredentials, conns []credentials.Connection,
+) credentialEntry {
 	entry := credentialEntry{
 		Scope: g.raw, Provider: provider,
 		ProviderName: o.credentials.ProviderName(credentials.ProviderID(provider)),
@@ -265,7 +274,7 @@ func (o *OAuthServer) grantedEntry(
 	if len(actions) == 0 {
 		entry.State = entryUnavailable
 		entry.Note = noteProviderCannot
-		return entry, nil
+		return entry
 	}
 	for _, c := range conns {
 		if string(c.Provider) != provider || c.Status != credentials.StatusActive {
@@ -278,21 +287,30 @@ func (o *OAuthServer) grantedEntry(
 				credentialConnection{ID: string(c.ID), Name: c.Name, Account: c.Account})
 		}
 	}
-	ready := len(entry.Connections) > 0
 	entry.State = entryNeedsManager
-	if ready {
+	if len(entry.Connections) > 0 {
 		entry.State = entryReady
 	}
+	return entry
+}
+
+// offerConnect adds to entry how authorizer may connect its provider here, the
+// first connection or another one, if they manage it.
+func (o *OAuthServer) offerConnect(
+	ctx context.Context, org, authorizer syntax.DID, entry *credentialEntry,
+) error {
+	if entry.State == entryUnavailable {
+		return nil
+	}
+	provider, ready := entry.Provider, entry.State == entryReady
 	manage, err := o.groups.AllowsCredential(
 		ctx, org, authorizer, provider, "", scope.CredentialManage)
 	if err != nil {
-		return credentialEntry{}, fmt.Errorf("check manage on %s: %w", provider, err)
+		return fmt.Errorf("check manage on %s: %w", provider, err)
 	}
 	if !manage {
-		return entry, nil
+		return nil
 	}
-	// A member who manages the provider may connect it here: the first
-	// connection, or another one.
 	option, err := o.credentials.ConnectOptionFor(ctx, org, credentials.ProviderID(provider))
 	switch {
 	case err == nil:
@@ -311,9 +329,9 @@ func (o *OAuthServer) grantedEntry(
 		}
 	case errors.Is(err, credentials.ErrNotFound):
 	default:
-		return credentialEntry{}, fmt.Errorf("connect option for %s: %w", provider, err)
+		return fmt.Errorf("connect option for %s: %w", provider, err)
 	}
-	return entry, nil
+	return nil
 }
 
 // narrowCredentials rewrites granted's credential scopes from the member's

@@ -239,13 +239,22 @@ subdomains cannot read it. It is named `__Host-pear_session` so browsers
 also refuse one written by a subdomain; regeneration at sign-in is the
 required defence either way.
 
+### Posts from other sites
+
+`SameSite=Lax` keeps the cookie out of another site's POST, so answering one
+with a new session would replace the visitor's own and sign everyone out.
+Such a POST is refused before a session starts, and `/oauth/authorize` takes
+only GETs: atproto clients push their request (PAR) and then redirect, and
+accepting a POST there is optional (RFC 6749, section 3.1).
+
 ### Headers
 
 Every page the kernel serves, consent and sign-in included, sends
 `Content-Security-Policy: frame-ancestors 'none'` and
 `Referrer-Policy: same-origin`, so the pages cannot be framed and their URLs
-do not leak to vendors or apps. Pear's own forms still send a Referer, which
-a validation error redirects back to.
+do not leak to vendors or apps. A form's error redirects to that form's own
+URL, not to the Referer, which a browser may strip. The kernel keeps none of a
+refused form's input in the session, since it may hold secrets.
 
 ## The connection page
 

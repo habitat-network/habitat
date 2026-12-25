@@ -138,23 +138,9 @@ func (f *flowStore) proof(
 	return getFlow[loginProof](ctx, f.kv, proofKey(requestKey), browser)
 }
 
-// saveHint stores h, or removes the record when h is zero.
 func (f *flowStore) saveHint(
-	ctx context.Context,
-	requestKey string,
-	browser BrowserID,
-	h signInHint,
+	ctx context.Context, requestKey string, browser BrowserID, h signInHint,
 ) error {
-	if h == (signInHint{}) {
-		if err := f.kv.Delete(
-			ctx,
-			hintKey(requestKey),
-		); err != nil &&
-			!errors.Is(err, keyval.ErrNotFound) {
-			return err
-		}
-		return nil
-	}
 	return putFlow(ctx, f.kv, hintKey(requestKey), browser, h)
 }
 

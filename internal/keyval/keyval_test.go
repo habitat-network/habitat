@@ -149,6 +149,44 @@ func runStoreSuite(t *testing.T, open func(t *testing.T) (Store, *gorm.DB)) {
 		require.Equal(t, 1, wins)
 	})
 
+	t.Run("PutIfPresentReplacesALiveEntry", func(t *testing.T) {
+		s, _ := open(t)
+		require.NoError(t, s.Put(t.Context(), "key", payload{Name: "old", N: 1}, time.Minute))
+		require.NoError(t, s.Namespace("other").Put(t.Context(), "key", payload{N: 9}, time.Minute))
+
+		require.NoError(
+			t,
+			s.PutIfPresent(t.Context(), "key", payload{Name: "new", N: 2}, time.Minute),
+		)
+
+		var got payload
+		require.NoError(t, s.Get(t.Context(), "key", &got))
+		require.Equal(t, payload{Name: "new", N: 2}, got)
+		require.NoError(t, s.Namespace("other").Get(t.Context(), "key", &got))
+		require.Equal(t, payload{N: 9}, got)
+	})
+
+	t.Run("PutIfPresentRenewsTheExpiry", func(t *testing.T) {
+		s, _ := open(t)
+		require.NoError(t, s.Put(t.Context(), "key", payload{N: 1}, time.Minute))
+
+		require.NoError(t, s.PutIfPresent(t.Context(), "key", payload{N: 1}, -time.Second))
+
+		require.ErrorIs(t, s.Get(t.Context(), "key", &payload{}), ErrNotFound)
+	})
+
+	t.Run("PutIfPresentCreatesNothing", func(t *testing.T) {
+		s, _ := open(t)
+		require.NoError(t, s.Put(t.Context(), "expired", payload{N: 1}, -time.Second))
+
+		for _, key := range []string{"missing", "expired"} {
+			require.ErrorIs(
+				t, s.PutIfPresent(t.Context(), key, payload{N: 2}, time.Minute), ErrNotFound,
+			)
+			require.ErrorIs(t, s.Get(t.Context(), key, &payload{}), ErrNotFound)
+		}
+	})
+
 	t.Run("ConsumeReturnsAndRemoves", func(t *testing.T) {
 		s, _ := open(t)
 		want := payload{Name: "single-use", N: 1}

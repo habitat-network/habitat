@@ -159,7 +159,8 @@ func (o *OAuthServer) clientPageSubmit(r *web.Request) *web.Response {
 	}
 	form, err := r.Bind[clientPageForm]()
 	if err != nil {
-		// Not web.Fail, which would flash the submitted secrets to the session.
+		// Not web.Fail: its errors are named after the form's fields, which this
+		// page doesn't show.
 		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	if form.Cancel {

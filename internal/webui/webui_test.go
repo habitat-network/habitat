@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/inertia"
@@ -57,7 +56,7 @@ func builtPublicDir(t *testing.T) string {
 func newTestUI(t *testing.T, opts Options) *UI {
 	t.Helper()
 	if opts.Sessions == nil {
-		opts.Sessions = KeyvalSessions(keyval_testutil.New(t), 30*time.Minute)
+		opts.Sessions = KeyvalSessions(keyval_testutil.New(t))
 	}
 	if opts.Routes == nil {
 		opts.Routes = testRoutes
@@ -123,6 +122,28 @@ func TestKernelRejectsCrossSitePost(t *testing.T) {
 		WithHeader("Sec-Fetch-Site", "cross-site").
 		Post(base+"/ui/login/test", nil).
 		AssertForbidden()
+}
+
+// A browser leaves the session cookie out of another site's POST. Answering
+// with a new session would replace the visitor's own, signing them out.
+func TestKernelCrossSitePostKeepsSession(t *testing.T) {
+	for _, site := range []string{"cross-site", ""} {
+		res := webtest.New(t, newBuiltUI(t)).
+			WithHeader("Sec-Fetch-Site", site).
+			Post(base+"/ui/login/test", nil).
+			AssertForbidden().
+			AssertHeader("X-Csrf-Error", "token-mismatch")
+		require.Empty(t, res.Header.Values("Set-Cookie"))
+	}
+}
+
+// Pear's own form still submits after its session has expired.
+func TestKernelSameOriginPostWithoutSessionStartsOne(t *testing.T) {
+	res := webtest.New(t, newBuiltUI(t)).
+		WithHeader("Sec-Fetch-Site", "same-origin").
+		Post(base+"/ui/login/test", nil).
+		AssertOK()
+	require.NotNil(t, res.Cookie(SessionCookie))
 }
 
 func TestKernelGarbageSessionCookieStartsFresh(t *testing.T) {
@@ -206,7 +227,7 @@ func TestRootViewWritesManifestTags(t *testing.T) {
 func TestNewFailsWithoutManifest(t *testing.T) {
 	_, err := New(Options{
 		PublicDir: t.TempDir(),
-		Sessions:  KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Sessions:  KeyvalSessions(keyval_testutil.New(t)),
 		Routes:    testRoutes,
 	})
 
@@ -248,7 +269,7 @@ func TestDevModeProxiesUnroutedPaths(t *testing.T) {
 func TestNewRejectsInvalidDevServer(t *testing.T) {
 	_, err := New(Options{
 		DevServer: "://not a url",
-		Sessions:  KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Sessions:  KeyvalSessions(keyval_testutil.New(t)),
 		Routes:    testRoutes,
 	})
 
@@ -290,6 +311,34 @@ func TestKernelInvalidRedirectKeepsForwardedScheme(t *testing.T) {
 	loc := res.Header.Get("Location")
 	require.NotEmpty(t, loc)
 	require.False(t, strings.HasPrefix(loc, "http://"), "redirect %q left https", loc)
+}
+
+// A form sent back with an error isn't kept: it may hold secrets.
+func TestKernelDoesNotStoreRefusedInput(t *testing.T) {
+	sessions := keyval_testutil.New(t)
+	u := newTestUI(t, Options{
+		PublicDir: builtPublicDir(t),
+		Sessions:  KeyvalSessions(sessions),
+		Routes: func(rt *routing.Router) {
+			rt.Post("/ui/login/form", func(*web.Request) *web.Response {
+				return web.Invalid("key", "That key didn't work.")
+			})
+			rt.Get("/ui/login/form", func(r *web.Request) *web.Response {
+				old, _ := r.Session().Value[map[string]any]("_old_input")
+				return web.JSON(old)
+			})
+		},
+	})
+	client := webtest.New(t, u).WithHeader("Sec-Fetch-Site", "same-origin")
+	client.PostBody(
+		base+"/ui/login/form",
+		"application/json",
+		[]byte(`{"key":"s3cret","more":{"token":"s3cret"}}`),
+	).AssertInvalidMessage("key", "That key didn't work.")
+
+	res := client.Get(base + "/ui/login/form").AssertOK()
+
+	require.NotContains(t, res.Body, "s3cret")
 }
 
 func TestNewRequiresSessions(t *testing.T) {

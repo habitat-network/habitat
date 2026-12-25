@@ -6,7 +6,6 @@ import (
 
 	"github.com/ory/fosite"
 	"go.laravel.com/inertia"
-	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -36,10 +35,9 @@ const (
 // protection and Inertia (see webui.New). Every handler that reads or writes
 // flow state is here, since only a Kernel route can reach the session.
 func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
-	// RFC 6749 lets a client POST its authorization request, so the flow's
-	// entry point takes POSTs from other sites.
-	rt.Match([]string{http.MethodGet, http.MethodPost}, "/oauth/authorize", o.authorize).
-		Without(middleware.ValidateCSRFToken{})
+	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
+	// and the browser would leave the session cookie out of it.
+	rt.Get("/oauth/authorize", o.authorize)
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
 	rt.Post("/oauth/consent/credential", o.connectCredential)
@@ -78,10 +76,10 @@ func pagePath(path, requestKey string) string {
 // form, if this browser owns it and it hasn't expired. A non-nil response
 // means stop.
 func (o *OAuthServer) pageRequest(
-	r *web.Request, browser BrowserID, requestKey string,
+	r *web.Request, requestKey string,
 ) (fosite.AuthorizeRequester, *web.Response) {
 	ctx := r.Context()
-	if requestKey == "" || !o.flows.owns(ctx, requestKey, browser) {
+	if requestKey == "" || !o.flows.owns(ctx, requestKey, browserOf(r)) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	requester, err := o.storage.GetPARSession(ctx, requestKey)
@@ -94,11 +92,18 @@ func (o *OAuthServer) pageRequest(
 // pageRequestOf is pageRequest for a page, which names its request in the
 // URL's request parameter.
 func (o *OAuthServer) pageRequestOf(
-	r *web.Request, browser BrowserID,
+	r *web.Request,
 ) (string, fosite.AuthorizeRequester, *web.Response) {
 	requestKey := r.URL.Query().Get("request")
-	requester, stop := o.pageRequest(r, browser, requestKey)
+	requester, stop := o.pageRequest(r, requestKey)
 	return requestKey, requester, stop
+}
+
+// formError sends the person back to the form at page with message on field.
+// web.Invalid would go to the Referer, which a browser may strip, or else to
+// the last page loaded, which may be another tab's.
+func formError(page, field, message string) *web.Response {
+	return web.Redirect(page).WithError(field, message)
 }
 
 // The forms below are read with Bind, which takes Laravel's parsed input:
@@ -147,15 +152,8 @@ func (noDisplay) policyURI() string   { return "" }
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
 func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
-	requestKey, requester, stop := o.pageRequestOf(r, browser)
-	if stop != nil {
-		return stop
-	}
-	proof, stop := o.consentProof(r, browser, requestKey, requester)
+	requestKey := r.URL.Query().Get("request")
+	requester, proof, stop := o.consentRequest(r, requestKey)
 	if stop != nil {
 		return stop
 	}
@@ -195,20 +193,16 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 // for.
 func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
-	requestKey, requester, stop := o.pageRequestOf(r, browser)
+	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
-	profile, err := o.groups.About(ctx, groupOf(requester))
+	profile, err := o.groups.About(ctx, subjectOf(requester))
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
 	c := display(requester)
-	hint := o.flows.hint(ctx, requestKey, browser)
+	hint := o.flows.hint(ctx, requestKey, browserOf(r))
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
@@ -216,18 +210,14 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 		"clientUri":   c.displayURI(),
 		"logoUri":     c.logoURI(),
 		"member":      hint.Display,
-		"memberFixed": hint.Fixed,
+		"memberFixed": hint.fixed(),
 	})
 }
 
 // createGroupPage asks for the group a prompt=create request creates, and
 // who creates it.
 func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
-	requestKey, requester, stop := o.pageRequestOf(r, browser)
+	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
@@ -235,43 +225,35 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	c := display(requester)
-	hint := o.flows.hint(r.Context(), requestKey, browser)
+	hint := o.flows.hint(r.Context(), requestKey, browserOf(r))
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
 		"clientName":   c.displayName(),
 		"clientUri":    c.displayURI(),
 		"logoUri":      c.logoURI(),
 		"creator":      hint.Display,
-		"creatorFixed": hint.Fixed,
+		"creatorFixed": hint.fixed(),
 	})
 }
 
 // mcpPage asks an MCP client's user for their handle, prefilled with the
 // hint mcpAuthorize saved.
 func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
-	requestKey, requester, stop := o.pageRequestOf(r, browser)
+	requestKey, requester, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}
 	return inertia.Render("login/mcp", inertia.Props{
 		"request":    requestKey,
 		"clientName": display(requester).displayName(),
-		"loginHint":  o.flows.hint(r.Context(), requestKey, browser).Display,
+		"loginHint":  o.flows.hint(r.Context(), requestKey, browserOf(r)).Display,
 	})
 }
 
 // disambiguatePage asks who is signing in, for a request that didn't say. It
 // sends the answer back to /oauth/authorize as a GET form.
 func (o *OAuthServer) disambiguatePage(r *web.Request) *web.Response {
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
-	requestKey, _, stop := o.pageRequestOf(r, browser)
+	requestKey, _, stop := o.pageRequestOf(r)
 	if stop != nil {
 		return stop
 	}

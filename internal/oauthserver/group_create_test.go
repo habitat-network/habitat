@@ -35,6 +35,9 @@ const testCreator = syntax.DID("did:web:example.did.com")
 // takenLater is taken by the time CreateGroup runs, as if someone else took
 // it while the creator was signing in.
 type fakeCreator struct {
+	// signsInAs, if set, is the account the creator signs in with instead of
+	// the one they named.
+	signsInAs  syntax.DID
 	taken      string
 	takenLater string
 	created    []atgrp.CreateGroupInput
@@ -123,6 +126,7 @@ func (p signInRecorder) Authorize(
 ) (string, string, string, error) {
 	p.run.signedIn = true
 	p.run.groupsAtSignIn = len(p.creator.created)
+	p.LoginID = p.creator.signsInAs.String()
 	return p.PassthroughProvider.Authorize(ctx, loginHint)
 }
 
@@ -286,6 +290,15 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Len(t, creator.created, 1)
 	})
 
+	t.Run("refuses a creator who signs in with another account", func(t *testing.T) {
+		creator := &fakeCreator{signsInAs: "did:plc:someoneelse"}
+		run := runCreateGroup(t, creator, "", form)
+		require.Equal(t, http.StatusUnauthorized, run.status, run.body)
+		require.Contains(t, run.body, "signed in with a different account")
+		require.Empty(t, creator.created)
+		require.Empty(t, run.people)
+	})
+
 	t.Run("sends a taken handle back to the form before sign-in", func(t *testing.T) {
 		creator := &fakeCreator{taken: "gardeners"}
 		run := runCreateGroup(t, creator, "", form)
@@ -388,7 +401,7 @@ func TestSignInHintForGroupSignIn(t *testing.T) {
 
 	// The app connecting a group names the member signing in for it.
 	require.Equal(t, signInHint{
-		Display: "example.handle.com", DID: testCreator, Fixed: true,
+		Display: "example.handle.com", DID: testCreator,
 	}, hintFor(testCreator.String()))
 	// A hint naming the group itself says nothing about the member.
 	require.Equal(t, signInHint{}, hintFor(testGroup.String()))

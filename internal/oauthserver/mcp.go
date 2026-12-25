@@ -2,8 +2,6 @@ package oauthserver
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +14,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/httpx"
+	"github.com/habitat-network/habitat/internal/utils"
 )
 
 // scopeMCP is the only scope MCP clients normally request; it carries no
@@ -104,12 +103,7 @@ func (o *OAuthServer) HandleMCPRegister(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	clientID, err := randomToken(24)
-	if err != nil {
-		httpx.WriteServerError(ctx, w, fmt.Errorf("generate client id: %w", err))
-		return
-	}
-	clientID = "mcp-" + clientID
+	clientID := "mcp-" + utils.RandomNonce(24)
 	uris, _ := json.Marshal(req.RedirectURIs)
 	grants, _ := json.Marshal(grantTypes)
 	if err := o.storage.createRegisteredClient(ctx, &RegisteredClient{
@@ -159,43 +153,39 @@ func validateRedirectURI(raw string) error {
 // back to mcpAuthorizeSubmit.
 func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
+	// There are no pushed requests here, and fosite would mix one with the
+	// parameters of this one.
+	if r.FormValue("request_uri") != "" {
+		return o.authorizeError(ctx, nil, fosite.ErrInvalidRequest.WithHint(
+			"The 'request_uri' parameter is not supported.",
+		))
 	}
 	ar, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
 	if err != nil {
-		loc, res := o.authorizeError(ctx, ar, err)
-		return leave(r, loc, res)
+		return o.authorizeError(ctx, ar, err)
 	}
 	if err := o.checkCredentialScopes(ar.GetRequestedScopes()); err != nil {
-		loc, res := o.authorizeError(ctx, ar, err)
-		return leave(r, loc, res)
+		return o.authorizeError(ctx, ar, err)
 	}
 	if resource := r.Form.Get("resource"); resource != "" && !o.isMCPResource(resource) {
-		loc, res := o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
+		return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
 			"The 'resource' parameter does not identify this MCP server.",
 		))
-		return leave(r, loc, res)
 	}
 	// fosite only validates PKCE when generating the authorize *response*
 	// (finishAuthorize, after the user signs in), which is too late to tell an
 	// MCP client its request was malformed. Check it eagerly here instead.
 	if r.Form.Get("code_challenge") == "" || r.Form.Get("code_challenge_method") != "S256" {
-		loc, res := o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
+		return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
 			"PKCE with the S256 code challenge method is required.",
 		))
-		return leave(r, loc, res)
 	}
 	ar.SetSession(newSession())
-	requestKey, err := randomToken(24)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "generate request id: %w", err)
-	}
+	requestKey := utils.RandomNonce(24)
 	if err := o.storage.CreatePARSession(ctx, requestKey, ar); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save request: %w", err)
 	}
-	if err := o.flows.bind(ctx, requestKey, browser); err != nil {
+	if err := o.flows.bind(ctx, requestKey, browserOf(r)); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "bind request: %w", err)
 	}
 	// The stored request keeps no login_hint, so the page's prefill is saved
@@ -203,16 +193,10 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	loginHint := r.Form.Get("login_hint")
 	if remembered, ok := o.loginHint.read(r.Request); loginHint == "" && ok && !asksForAccount(ar) {
 		// Prefill the prompt with whoever last signed in through pear.
-		loginHint = remembered.Handle
-		if loginHint == "" {
-			loginHint = remembered.DID.String()
-		}
+		loginHint = remembered.display()
 	}
 	if err := o.flows.saveHint(
-		ctx,
-		requestKey,
-		browser,
-		signInHint{Display: loginHint},
+		ctx, requestKey, browserOf(r), signInHint{Display: loginHint},
 	); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save hint: %w", err)
 	}
@@ -228,25 +212,22 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 // for the shared callback to pick up once the login completes.
 func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
 	form, err := r.Bind[handleForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	requestKey := form.Request
-	if _, stop := o.pageRequest(r, browser, requestKey); stop != nil {
+	if _, stop := o.pageRequest(r, requestKey); stop != nil {
 		return stop
 	}
+	page := pagePath(MCPAuthorizePagePath, requestKey)
 	handle := strings.TrimPrefix(strings.TrimSpace(form.Handle), "@")
 	if handle == "" {
-		return web.Invalid("handle", "Enter your handle.")
+		return formError(page, "handle", "Enter your handle.")
 	}
 	did, err := o.resolveLoginHint(ctx, handle)
 	if err != nil || did == "" {
-		return web.Invalid("handle", msgMCPHandleFailed)
+		return formError(page, "handle", msgMCPHandleFailed)
 	}
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
 		return web.Abortf(
@@ -258,9 +239,9 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 
 	redirect, state, providerStateKey, err := o.loginRouter.Authorize(ctx, did)
 	if err != nil {
-		return web.Invalid("handle", msgMCPHandleFailed)
+		return formError(page, "handle", msgMCPHandleFailed)
 	}
-	if err := o.flows.saveHop(ctx, state, browser, loginHop{
+	if err := o.flows.saveHop(ctx, state, browserOf(r), loginHop{
 		RequestKey: requestKey, Subject: did, ProviderStateKey: providerStateKey,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save login: %w", err)
@@ -280,12 +261,4 @@ func writeMCPOAuthError(ctx context.Context, w http.ResponseWriter, code, descri
 		http.StatusBadRequest,
 		map[string]string{"error": code, "error_description": description},
 	)
-}
-
-func randomToken(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
 }
