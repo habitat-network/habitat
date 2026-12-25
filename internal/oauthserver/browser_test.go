@@ -618,6 +618,34 @@ func TestConsentPageProps(t *testing.T) {
 		AssertProp("clientId", f.app.clientID())
 }
 
+// The consent page only links to other sites, whatever the app's document says.
+func TestConsentPageLinks(t *testing.T) {
+	for uri, want := range map[string]string{
+		"https://client.example/terms": "https://client.example/terms",
+		"http://client.example/terms":  "http://client.example/terms",
+		"":                             "",
+		"/terms":                       "",
+		"https:/terms":                 "",
+		"about:terms":                  "",
+		"com.example.app:/terms":       "",
+	} {
+		t.Run(uri, func(t *testing.T) {
+			for link, prop := range map[string]string{
+				"tos_uri": "tosUri", "policy_uri": "policyUri",
+			} {
+				document := publicDocument(appURI)
+				document[link] = uri
+				f := newSigningServer(t, document, nil)
+				b := newTestBrowser(t, f.srv)
+				request := f.consentAt(t, b, "/oauth/authorize", f.redirectFlow(appURI))
+				b.visit(pagePath(consentPath, request)).
+					AssertInertia("login/consent").
+					AssertProp(prop, want)
+			}
+		})
+	}
+}
+
 func TestCallbackUnknownStateRendersErrorPage(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
