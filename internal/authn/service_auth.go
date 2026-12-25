@@ -9,6 +9,8 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-jose/go-jose/v3/jwt"
+
+	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
 // NewServiceAuthMethod accepts service auth addressed to this instance,
@@ -46,7 +48,7 @@ func (p *AtprotoServiceAuthMethod) CanHandle(r *http.Request) bool {
 	if !found {
 		return false
 	}
-	token, err := jwt.ParseSigned(tokenStr)
+	token, err := signedtoken.Parse(tokenStr)
 	if err != nil {
 		return false
 	}
@@ -93,7 +95,7 @@ func (p *AtprotoServiceAuthMethod) verify(r *http.Request) (syntax.DID, error) {
 	if err != nil {
 		return "", rejectNamed(errBadJwtLexiconMethod, "failed to parse nsid", err)
 	}
-	jwtToken, err := jwt.ParseSigned(token)
+	jwtToken, err := signedtoken.Parse(token)
 	if err != nil {
 		return "", rejectNamed(errBadJwt, "failed to parse token", err)
 	}

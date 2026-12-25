@@ -19,12 +19,12 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signedtoken"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -357,7 +357,7 @@ func logError(ctx context.Context, err error, args ...any) {
 var _ authn.Verifier = (*OAuthServer)(nil)
 
 func (o *OAuthServer) CanHandle(r *http.Request) bool {
-	token, err := jwt.ParseSigned(tokenFromRequest(r))
+	token, err := signedtoken.Parse(tokenFromRequest(r))
 	if err == nil && token.Headers[0].ExtraHeaders["typ"] == "oauth+JWT" {
 		return true
 	}
@@ -433,6 +433,10 @@ func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,
 ) (*authn.CredentialInfo, bool, error) {
+	// fosite parses it with go-jose.
+	if err := signedtoken.Check(token); err != nil {
+		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
+	}
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,
