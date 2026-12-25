@@ -3,8 +3,10 @@ package clientmetadata
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -188,6 +190,64 @@ func TestResolverCachesMetadata(t *testing.T) {
 			_, err = r.FetchMetadata(t.Context(), clientID)
 			require.NoError(t, err)
 			require.Equal(t, 2, host.fetches)
+		})
+	})
+}
+
+// Anyone can name a document for pear to fetch, so what the cache holds is
+// bounded in size as well as in number.
+func TestResolverBoundsItsCache(t *testing.T) {
+	const clientID = "https://client.example/client-metadata.json"
+
+	for name, tt := range map[string]struct {
+		padding int
+		fetches int
+	}{
+		"small document":  {100, 1},
+		"20 KiB document": {20 << 10, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := &fakeMetadataHost{
+				status: http.StatusOK,
+				metadata: oauth.ClientMetadata{
+					ClientID: clientID, Scope: strings.Repeat("a", tt.padding),
+				},
+			}
+			r := NewResolver(WithClient(&http.Client{Transport: host}))
+			for range 2 {
+				got, err := r.FetchMetadata(t.Context(), clientID)
+				require.NoError(t, err)
+				require.Equal(t, host.metadata.Scope, got.Scope)
+			}
+			require.Equal(t, tt.fetches, host.fetches)
+		})
+	}
+
+	t.Run("at most 200 documents", func(t *testing.T) {
+		host := &fakeMetadataHost{status: http.StatusOK}
+		r := NewResolver(WithClient(&http.Client{Transport: host}))
+		for i := range 201 {
+			host.metadata.ClientID = fmt.Sprintf("https://%d.example/client-metadata.json", i)
+			_, err := r.FetchMetadata(t.Context(), host.metadata.ClientID)
+			require.NoError(t, err)
+		}
+		require.Equal(t, 200, r.metadata.Len())
+	})
+
+	t.Run("expired documents are removed when looked up", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			host := &fakeMetadataHost{
+				status: http.StatusOK, metadata: oauth.ClientMetadata{ClientID: clientID},
+			}
+			r := NewResolver(WithClient(&http.Client{Transport: host}))
+			_, err := r.FetchMetadata(t.Context(), clientID)
+			require.NoError(t, err)
+
+			time.Sleep(5*time.Minute + time.Second)
+			host.status = http.StatusNotFound
+			_, err = r.FetchMetadata(t.Context(), clientID)
+			require.Error(t, err)
+			require.Zero(t, r.metadata.Len())
 		})
 	})
 }

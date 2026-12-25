@@ -6,10 +6,12 @@
 package clientmetadata
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -21,8 +23,13 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
+// Anyone can name a document for pear to fetch, so these bound the memory the
+// cache can take to about 3 MB.
 const (
-	metadataCacheSize = 1000
+	metadataCacheSize = 200
+	// maxCachedDocument is the largest document cached. A larger one is fetched
+	// each time.
+	maxCachedDocument = 16 << 10
 	metadataCacheTTL  = 5 * time.Minute
 )
 
@@ -35,7 +42,7 @@ var ErrKeyNotFound = errors.New("no matching key in client jwks")
 var ErrClientIDMismatch = errors.New("client metadata names a different client_id")
 
 // Resolver fetches client metadata documents and JWKS over HTTP. It remembers
-// each metadata document for metadataCacheTTL.
+// each metadata document of up to maxCachedDocument for metadataCacheTTL.
 type Resolver struct {
 	httpClient *http.Client
 	// metadata is by client_id. expirable.LRU would do the expiring, but starts
@@ -43,8 +50,10 @@ type Resolver struct {
 	metadata *lru.Cache[string, cachedMetadata]
 }
 
+// cachedMetadata holds the document as it was received: decoded, a small one
+// can take 30 times its size.
 type cachedMetadata struct {
-	metadata *oauth.ClientMetadata
+	document []byte
 	expires  time.Time
 }
 
@@ -71,8 +80,6 @@ func NewResolver(opts ...utils.Opt[Resolver]) *Resolver {
 // are the exception: nothing is fetched, the metadata is derived from the
 // client_id itself. See
 // https://atproto.com/specs/oauth#localhost-client-development.
-//
-// The result is cached and shared between callers, who must not modify it.
 func (r *Resolver) FetchMetadata(
 	ctx context.Context,
 	clientID string,
@@ -85,8 +92,11 @@ func (r *Resolver) FetchMetadata(
 		return localhostClientMetadata(clientID, parsed)
 	}
 
-	if cached, ok := r.metadata.Get(clientID); ok && time.Now().Before(cached.expires) {
-		return cached.metadata, nil
+	if cached, ok := r.metadata.Get(clientID); ok {
+		if time.Now().Before(cached.expires) {
+			return decodeMetadata(clientID, cached.document)
+		}
+		r.metadata.Remove(clientID)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, http.NoBody)
@@ -103,14 +113,34 @@ func (r *Resolver) FetchMetadata(
 		return nil, fmt.Errorf("failed to fetch client metadata: status %d", resp.StatusCode)
 	}
 
+	document, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read client metadata: %w", err)
+	}
+	metadata, err := decodeMetadata(clientID, document)
+	if err != nil {
+		return nil, err
+	}
+	if len(document) <= maxCachedDocument {
+		r.metadata.Add(clientID, cachedMetadata{
+			// A copy, since ReadAll's buffer can be larger than what it read.
+			document: bytes.Clone(document),
+			expires:  time.Now().Add(metadataCacheTTL),
+		})
+	}
+	return metadata, nil
+}
+
+// decodeMetadata decodes the document published at clientID.
+func decodeMetadata(clientID string, document []byte) (*oauth.ClientMetadata, error) {
 	var metadata oauth.ClientMetadata
-	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
+	// Not Unmarshal, which refuses a document with anything after it.
+	if err := json.NewDecoder(bytes.NewReader(document)).Decode(&metadata); err != nil {
 		return nil, fmt.Errorf("failed to decode client metadata: %w", err)
 	}
 	if metadata.ClientID != clientID {
 		return nil, ErrClientIDMismatch
 	}
-	r.metadata.Add(clientID, cachedMetadata{&metadata, time.Now().Add(metadataCacheTTL)})
 	return &metadata, nil
 }
 
