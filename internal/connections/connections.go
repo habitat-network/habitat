@@ -1,4 +1,7 @@
-// Package connections offers, narrows and connects the credentials an app asks for.
+// Package connections offers, narrows and connects the credentials an app asks
+// for. It owns the form and provider callback that connect a credential during
+// consent, and knows nothing about OAuth requests: it reaches a consent request
+// through [Consents]. The credential store itself is internal/credentials.
 package connections
 
 import (

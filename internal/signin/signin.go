@@ -1,4 +1,9 @@
-// Package signin keeps who is signed in to a browser.
+// Package signin keeps who is signed in to a browser. It owns the sign-in
+// page, the account chooser, sign-out and the login-hint cookie, and knows
+// nothing about OAuth or groups.
+//
+// For now the sign-in page's POST and the login provider's callback are in
+// oauthserver, which calls SignIn once someone has proved who they are.
 package signin
 
 import (
