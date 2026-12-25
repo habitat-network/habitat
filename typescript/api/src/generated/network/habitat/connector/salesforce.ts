@@ -7,6 +7,7 @@ export * as accountContactRelation from "./salesforce/accountContactRelation.js"
 export * as accountTeamMember from "./salesforce/accountTeamMember.js";
 export * as asset from "./salesforce/asset.js";
 export * as attachment from "./salesforce/attachment.js";
+export * as auth from "./salesforce/auth.js";
 export * as campaign from "./salesforce/campaign.js";
 export * as campaignMember from "./salesforce/campaignMember.js";
 export * as "case" from "./salesforce/case.js";

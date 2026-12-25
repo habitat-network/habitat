@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -444,4 +445,19 @@ func TestScopeHabitatPermissionSets(t *testing.T) {
 	require.False(t, member.AllowsRecord(doc, "network.habitat.docs.markdown", ActionUpdate))
 	require.False(t, member.AllowsRecord(drop, "network.habitat.drop.file", ActionCreate))
 	require.False(t, member.AllowsManage(doc, ActionCreate))
+}
+
+func TestScopeConnectorSetsStayInTheirNamespace(t *testing.T) {
+	for _, id := range []string{
+		"slack", "github", "drive", "notion", "gong", "salesforce", "reference",
+	} {
+		prefix := "network.habitat.connector." + id + "."
+		granted := Granted([]string{"include:" + prefix + "auth"}, group).Scopes()
+		require.NotEmpty(t, granted, id)
+		for _, s := range granted {
+			space, ok := s.(Space)
+			require.True(t, ok, "%s: %v", id, s)
+			require.True(t, strings.HasPrefix(string(space.Type), prefix), "%s: %s", id, space.Type)
+		}
+	}
 }

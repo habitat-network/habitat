@@ -30,9 +30,12 @@ export interface ConnectorSpec {
   // connections with a member), not one org connection. It runs once the
   // group's session grants its scope, with however many members shared.
   readonly memberConnections?: boolean;
+  // relations: the connector sets who is related to the group's spaces, so
+  // it asks for the relationship methods.
+  readonly relations?: boolean;
 }
 
-const CATALOG: readonly ConnectorSpec[] = [
+export const ALL_CONNECTORS: readonly ConnectorSpec[] = [
   {
     id: "slack",
     name: "Slack",
@@ -44,6 +47,7 @@ const CATALOG: readonly ConnectorSpec[] = [
     name: "GitHub",
     provider: "github.com",
     actions: ["proxy", "verify"],
+    relations: true,
   },
   {
     id: "drive",
@@ -51,6 +55,7 @@ const CATALOG: readonly ConnectorSpec[] = [
     provider: "drive.google.com",
     // Drive's changes are polled: no webhooks to verify.
     actions: ["proxy"],
+    relations: true,
   },
   {
     id: "notion",
@@ -60,6 +65,7 @@ const CATALOG: readonly ConnectorSpec[] = [
     // all pear lets an app do with a member's connection.
     actions: ["proxy"],
     memberConnections: true,
+    relations: true,
   },
   {
     id: "gong",
@@ -67,6 +73,7 @@ const CATALOG: readonly ConnectorSpec[] = [
     provider: "gong.io",
     // Polled: Gong sends the app no webhooks to verify.
     actions: ["proxy"],
+    relations: true,
   },
   {
     id: "salesforce",
@@ -85,7 +92,7 @@ const CATALOG: readonly ConnectorSpec[] = [
 ];
 
 export function connectorSpec(id: ConnectorId): ConnectorSpec {
-  const spec = CATALOG.find((c) => c.id === id);
+  const spec = ALL_CONNECTORS.find((c) => c.id === id);
   if (!spec) throw new Error(`unknown connector ${id}`);
   return spec;
 }
@@ -94,7 +101,7 @@ export function connectorSpec(id: ConnectorId): ConnectorSpec {
 // catalog's order. Unknown names are skipped.
 export function enabledConnectors(list: string): ConnectorSpec[] {
   const names = new Set(list.split(",").map((s) => s.trim()));
-  return CATALOG.filter((c) => names.has(c.id));
+  return ALL_CONNECTORS.filter((c) => names.has(c.id));
 }
 
 // connectorScope is the credential scope a connector asks for. It names no
@@ -105,6 +112,29 @@ export function connectorScope(spec: ConnectorSpec): string {
 
 export function connectorScopes(specs: readonly ConnectorSpec[]): string[] {
   return specs.map(connectorScope);
+}
+
+const RELATION_METHODS = [
+  "listRelations",
+  "setUserRelation",
+  "setSpaceRelation",
+  "deleteRelation",
+];
+
+// connectorClientScope is everything a connector's own OAuth client asks for:
+// its permission set, reading the members and their emails, the relationship
+// methods if it sets relations, and its credential.
+export function connectorClientScope(spec: ConnectorSpec): string {
+  return [
+    "atproto",
+    `include:network.habitat.connector.${spec.id}.auth`,
+    "space:org.atgrp.members?authority=*&action=read",
+    "space:network.habitat.metadata?authority=*&action=read",
+    ...(spec.relations ? RELATION_METHODS : []).map(
+      (m) => `rpc:network.habitat.relationship.${m}?aud=*`,
+    ),
+    connectorScope(spec),
+  ].join(" ");
 }
 
 const CREDENTIAL_PREFIX = "credential:";
@@ -139,6 +169,22 @@ export function covers(
 ): boolean {
   const held = grantedCredentials(scope).get(spec.provider);
   return !!held && spec.actions.every((a) => held.has(a));
+}
+
+// coversAll reports whether a session with scope granted holds everything
+// spec's client asks for. Pear leaves a scope it grants in full as written,
+// except a credential scope, which picking connections rewrites.
+export function coversAll(
+  granted: string | undefined,
+  spec: ConnectorSpec,
+): boolean {
+  const held = new Set((granted ?? "").split(" "));
+  return (
+    covers(granted, spec) &&
+    connectorClientScope(spec)
+      .split(" ")
+      .every((s) => s.startsWith(CREDENTIAL_PREFIX) || held.has(s))
+  );
 }
 
 // keepPrevious is the connectors the previous session runs that the next

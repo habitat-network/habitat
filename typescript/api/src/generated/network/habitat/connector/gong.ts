@@ -5,6 +5,7 @@
 export * as aggregateActivity from "./gong/aggregateActivity.js";
 export * as aiTracker from "./gong/aiTracker.js";
 export * as answeredScorecard from "./gong/answeredScorecard.js";
+export * as auth from "./gong/auth.js";
 export * as briefType from "./gong/briefType.js";
 export * as call from "./gong/call.js";
 export * as callAccess from "./gong/callAccess.js";
