@@ -49,10 +49,12 @@ type requestRecord struct {
 	Scopes              string `json:"scopes"` // space-separated
 	CodeChallenge       string `json:"code_challenge"`
 	CodeChallengeMethod string `json:"code_challenge_method"`
-	RedirectURI         string `json:"redirect_uri"`
-	State               string `json:"state"` // the client's own OAuth state param
-	ResponseType        string `json:"response_type"`
-	ResponseMode        string `json:"response_mode"`
+	// RedirectURI is where a pending request's answer goes, as validated. It is
+	// not kept for a code.
+	RedirectURI  string `json:"redirect_uri"`
+	State        string `json:"state"` // the client's own OAuth state param
+	ResponseType string `json:"response_type"`
+	ResponseMode string `json:"response_mode"`
 	// Prompt is the client's OIDC prompt param; prompt=login/select_account
 	// stops a remembered login from skipping the account prompt.
 	Prompt string `json:"prompt,omitempty"`
@@ -118,7 +120,6 @@ func requestRecordFrom(requester fosite.Requester, granted bool) requestRecord {
 		Scopes:              strings.Join(scopes, " "),
 		CodeChallenge:       form.Get("code_challenge"),
 		CodeChallengeMethod: form.Get("code_challenge_method"),
-		RedirectURI:         form.Get("redirect_uri"),
 		State:               form.Get("state"),
 		ResponseType:        form.Get("response_type"),
 		ResponseMode:        form.Get("response_mode"),
@@ -226,12 +227,12 @@ func (s *store) CreatePARSession(
 	requestURI string,
 	request fosite.AuthorizeRequester,
 ) error {
-	return s.kv.Put(
-		ctx,
-		requestEntryKey(requestURI),
-		requestRecordFrom(request, false),
-		parSessionTTL,
-	)
+	r := requestRecordFrom(request, false)
+	// The one that was validated, which the form's may not be.
+	if redirect := request.GetRedirectURI(); redirect != nil {
+		r.RedirectURI = redirect.String()
+	}
+	return s.kv.Put(ctx, requestEntryKey(requestURI), r, parSessionTTL)
 }
 
 // GetPARSession implements fosite.PARStorage.

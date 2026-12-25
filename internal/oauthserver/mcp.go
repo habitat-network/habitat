@@ -154,6 +154,13 @@ func validateRedirectURI(raw string) error {
 // back to mcpAuthorizeSubmit.
 func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	ctx := r.Context()
+	// There are no pushed requests here, and fosite would mix one with the
+	// parameters of this one.
+	if r.FormValue("request_uri") != "" {
+		return o.authorizeError(ctx, nil, fosite.ErrInvalidRequest.WithHint(
+			"The 'request_uri' parameter is not supported.",
+		))
+	}
 	ar, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
 	if err != nil {
 		return o.authorizeError(ctx, ar, err)

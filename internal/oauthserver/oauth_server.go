@@ -344,11 +344,15 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	r *web.Request,
 ) (fosite.AuthorizeRequester, string, *web.Response) {
 	ctx := r.Context()
-	var requestKey string
 	// nil until it is known without reading it back, which would fetch the
 	// client's metadata again.
 	var requester fosite.AuthorizeRequester
-	if r.FormValue("response_type") == "code" {
+	requestKey := r.FormValue("request_uri")
+	// A pushed request was validated when it was pushed. It is used as it is
+	// stored, and never given to fosite with the URL's parameters, which would
+	// mix the two. The URL may still name who is asked to sign in
+	// (disambiguation).
+	if requestKey == "" && r.FormValue("response_type") == "code" {
 		// non-par authorize requests start with /oauth/authorize with a "code" response_type
 		loginHint := r.URL.Query().Get("login_hint")
 		if loginHint == "" {
@@ -376,8 +380,6 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 				http.StatusInternalServerError, "failed to save request session: %w", err,
 			)
 		}
-	} else {
-		requestKey = r.URL.Query().Get("request_uri")
 	}
 	if requestKey == "" {
 		return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)

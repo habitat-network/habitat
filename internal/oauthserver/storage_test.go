@@ -87,8 +87,11 @@ func TestStorePARSessionRoundTrip(t *testing.T) {
 	clientID := "http://localhost/?redirect_uri=" + url.QueryEscape("http://127.0.0.1/callback")
 	client, err := store.GetClient(ctx, clientID)
 	require.NoError(t, err)
+	redirect, err := url.Parse("http://127.0.0.1:5173/callback")
+	require.NoError(t, err)
 	req := &fosite.AuthorizeRequest{
 		ResponseTypes: fosite.Arguments{"code"},
+		RedirectURI:   redirect,
 		Request: fosite.Request{
 			Client:         client,
 			RequestedScope: fosite.Arguments{"a", "b"},
@@ -96,7 +99,7 @@ func TestStorePARSessionRoundTrip(t *testing.T) {
 			Form: url.Values{
 				"code_challenge":        {"challenge"},
 				"code_challenge_method": {"S256"},
-				"redirect_uri":          {"http://127.0.0.1:5173/callback"},
+				"redirect_uri":          {"https://not-validated.example/callback"},
 				"state":                 {"st"},
 			},
 		},
@@ -111,6 +114,8 @@ func TestStorePARSessionRoundTrip(t *testing.T) {
 	require.Equal(t, "st", got.GetState())
 	require.Equal(t, "challenge", got.GetRequestForm().Get("code_challenge"))
 	require.Equal(t, "S256", got.GetRequestForm().Get("code_challenge_method"))
+	// The validated redirect URI is kept, not the form's.
+	require.Equal(t, redirect, got.GetRedirectURI())
 
 	require.NoError(t, store.DeletePARSession(ctx, "urn:req:1"))
 	_, err = store.GetPARSession(ctx, "urn:req:1")
