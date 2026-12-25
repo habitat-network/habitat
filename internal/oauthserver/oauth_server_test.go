@@ -27,6 +27,7 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/clientmetadata"
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -1471,4 +1472,54 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	result := b.get(toProvider.header.Get("X-Inertia-Location"))
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "outer flow should resume after the nested flow")
+}
+
+// jwksHost serves an empty JWKS for every URL and records which were asked for.
+type jwksHost struct {
+	requested []string
+}
+
+func (h *jwksHost) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.requested = append(h.requested, req.URL.String())
+	w := httptest.NewRecorder()
+	if _, err := w.WriteString(`{"keys":[]}`); err != nil {
+		return nil, err
+	}
+	return w.Result(), nil
+}
+
+func TestJWKSFetchedWithOutboundClient(t *testing.T) {
+	secretStr, err := encrypt.GenerateKey()
+	require.NoError(t, err)
+	secret, err := encrypt.ParseKey(secretStr)
+	require.NoError(t, err)
+	host := &jwksHost{}
+	o, err := NewOAuthServer(
+		secret,
+		&login.Router{},
+		pdsoauth.NewDummyDirectory("http://pds.url"),
+		dbtestutil.NewDB(t, Models()),
+		keyval_testutil.New(t),
+		noop.Meter{},
+		"https://habitat.example",
+		NewJWTBearerStore(),
+		fakeGroups{},
+		nil,
+		nil,
+		"",
+		WithOutboundClient(&http.Client{Transport: host}),
+	)
+	require.NoError(t, err)
+
+	const jwksURI = "https://client.example/jwks.json"
+	_, err = o.config.GetJWKSFetcherStrategy(t.Context()).Resolve(t.Context(), jwksURI, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{jwksURI}, host.requested)
+
+	// Client metadata goes through the same client; the host's answer to it
+	// names no client.
+	const clientID = "https://client.example/client-metadata.json"
+	_, err = o.storage.GetClient(t.Context(), clientID)
+	require.ErrorIs(t, err, clientmetadata.ErrClientIDMismatch)
+	require.Equal(t, []string{jwksURI, clientID}, host.requested)
 }

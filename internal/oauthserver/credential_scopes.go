@@ -2,11 +2,16 @@ package oauthserver
 
 import (
 	"fmt"
-	"github.com/ory/fosite"
+	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/go-retryablehttp"
+	"github.com/ory/fosite"
+
+	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/scope"
 )
 
@@ -25,6 +30,23 @@ type Option func(*OAuthServer)
 // scopes for. Without it every credential scope is invalid.
 func WithCredentialProviders(providers CredentialProviders) Option {
 	return func(o *OAuthServer) { o.credentialProviders = providers }
+}
+
+// WithOutboundClient sets the client that apps' metadata and keys are fetched
+// with. Apps choose those URLs, so c should only reach public addresses (see
+// [httpx.NewPublicClient]). Without it any address can be reached.
+func WithOutboundClient(c *http.Client) Option {
+	return func(o *OAuthServer) {
+		o.storage.clientMeta = clientmetadata.NewResolver(clientmetadata.WithClient(c))
+
+		rc := retryablehttp.NewClient()
+		rc.HTTPClient = httpx.NewDocumentClient(c)
+		rc.RetryMax = 1
+		rc.Logger = nil
+		o.config.JWKSFetcherStrategy = fosite.NewDefaultJWKSFetcherStrategy(
+			fosite.JWKSFetcherWithHTTPClient(rc),
+		)
+	}
 }
 
 // validateCredentialScopes returns an error naming the first requested

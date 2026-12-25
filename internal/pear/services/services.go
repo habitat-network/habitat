@@ -467,6 +467,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		oauthserver.CookieDomain(cfg.LoginHintCookieDomain),
 		oauthserver.WithCredentialProviders(credentialRegistry),
 		oauthserver.WithCredentials(s.Credentials),
+		oauthserver.WithOutboundClient(outbound),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup oauth server: %w", err)
@@ -491,7 +492,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	s.Delegations = authn.NewDelegationTokenVerifier(
 		s.HiveDir, s.HostKey, kv.Namespace("space_delegation_spent"),
 	)
-	s.ClientMetadata = clientmetadata.NewResolver()
+	s.ClientMetadata = clientmetadata.NewResolver(clientmetadata.WithClient(outbound))
 
 	// XRPC calls pear forwards go to a host named by a DID the caller chose
 	// (a repo's PDS, an Atproto-Proxy service).

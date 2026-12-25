@@ -42,11 +42,12 @@ func TestServer_GetClientMetadata(t *testing.T) {
 			require.NoError(t, json.NewEncoder(w).Encode(doc))
 		}))
 		defer server.Close()
+		doc.ClientID = server.URL + "/client-metadata.json"
 
 		var got oauth.ClientMetadata
 		code := client.Query(
 			ts.Handler(wellknownhandler.GetClientMetadata),
-			url.Values{"client_id": {server.URL + "/client-metadata.json"}},
+			url.Values{"client_id": {doc.ClientID}},
 			&got,
 		)
 		require.Equal(t, http.StatusOK, code)
