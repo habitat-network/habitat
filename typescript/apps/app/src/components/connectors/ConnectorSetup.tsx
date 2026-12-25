@@ -28,10 +28,11 @@ const PROBLEM_TEXT: Record<
     `${name} is authorized but couldn't be started. Try again.`,
 };
 
-// ConnectorSetup shows where one connector stands in the group and starts its
-// setup: a sign-in as the connector's own client, at whose consent page the
-// admin grants what it asks for and picks or connects its source. problem is
-// what went wrong with the setup the admin just came back from.
+// ConnectorSetup is the heading of one connector: its name, where it stands in
+// the group, and the button that starts its setup. That is a sign-in as the
+// connector's own client, at whose consent page the admin grants what it asks
+// for and picks or connects its source. problem is what went wrong with the
+// setup the admin just came back from.
 export function ConnectorSetup({
   org,
   connector: { id, name, status },
@@ -54,18 +55,12 @@ export function ConnectorSetup({
   const running = status === "running";
   return (
     <div className="flex flex-col gap-4" data-testid={`connector-${id}`}>
-      {problem && (
-        <p
-          role="status"
-          className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"
-          data-testid={`connector-${id}-problem`}
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-lg font-medium">{name}</h2>
+        <Badge
+          variant={running ? "default" : "outline"}
+          data-testid={`connector-${id}-status`}
         >
-          {PROBLEM_TEXT[problem](name)}
-        </p>
-      )}
-      <div className="flex items-center gap-2 text-sm">
-        <span className="font-medium">{name}</span>
-        <Badge variant={running ? "default" : "outline"}>
           {STATUS_LABEL[status]}
         </Badge>
         <Button
@@ -76,6 +71,15 @@ export function ConnectorSetup({
           {running ? `Authorize ${name} again` : `Set up ${name}`}
         </Button>
       </div>
+      {problem && (
+        <p
+          role="status"
+          className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"
+          data-testid={`connector-${id}-problem`}
+        >
+          {PROBLEM_TEXT[problem](name)}
+        </p>
+      )}
     </div>
   );
 }

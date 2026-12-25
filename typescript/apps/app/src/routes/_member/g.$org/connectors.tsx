@@ -4,7 +4,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Badge, toast } from "internal/components/ui";
+import { toast } from "internal/components/ui";
 import type { ReactNode } from "react";
 import { z } from "zod";
 import {
@@ -108,7 +108,7 @@ interface MemberProps {
   onReturnHandled: () => void;
 }
 
-// SECTIONS is what each connector shows below its setup.
+// SECTIONS is what each connector shows below its heading (ConnectorSetup).
 const SECTIONS: Record<ConnectorId, (props: MemberProps) => ReactNode> = {
   slack: ({ org }) => <SlackConnector org={org} />,
   github: ({ org }) => <GitHubConnector org={org} />,
@@ -176,16 +176,6 @@ function ReferenceConnector({ org }: { org: string }) {
   const { data } = useSuspenseQuery(referenceConnectorQuery({ org }));
   return (
     <section className="flex flex-col gap-6" data-testid="reference-connector">
-      <div className="flex items-center gap-2">
-        <h2 className="text-lg font-medium">Reference chat</h2>
-        {data.added ? (
-          <Badge data-testid="connector-status">Running</Badge>
-        ) : (
-          <Badge variant="outline" data-testid="connector-status">
-            Not running
-          </Badge>
-        )}
-      </div>
       {data.added ? (
         <AddedConnector org={org} view={data} />
       ) : (

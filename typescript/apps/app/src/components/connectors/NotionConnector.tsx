@@ -11,12 +11,11 @@ import {
   type NotionConnectorView,
 } from "@/server/fns/notionConnector";
 
-// The Notion connector. An admin starts it by authorizing the connectors
-// above; it reads with the members' own Notion connections. Every member
-// connects theirs on Habitat's connection page, picking there which Notion
-// pages Habitat reaches, and chooses whether the org's connectors may read
-// with it. A page is read in Habitat by the members whose shared
-// connections reach it.
+// The Notion connector. An admin starts it by setting it up above;
+// it reads with the members' own Notion connections. Every member connects
+// theirs on Habitat's connection page, picking there which Notion pages
+// Habitat reaches, and chooses whether the org's connectors may read with it.
+// A page is read in Habitat by the members whose shared connections reach it.
 export function NotionConnector({
   org,
   returned,
@@ -38,16 +37,18 @@ export function NotionConnector({
 
   return (
     <section className="flex flex-col gap-6" data-testid="notion-connector">
-      <div className="flex items-center gap-2">
-        <h2 className="text-lg font-medium">Notion</h2>
-        {data.connected ? (
-          <Badge data-testid="notion-status">Running</Badge>
-        ) : (
-          <Badge variant="outline" data-testid="notion-status">
-            Not running
+      {/* Whoever sets connectors up has ConnectorSetup's heading. */}
+      {!data.canSync && (
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-medium">Notion</h2>
+          <Badge
+            variant={data.connected ? "default" : "outline"}
+            data-testid="notion-status"
+          >
+            {data.connected ? "Running" : "Not running"}
           </Badge>
-        )}
-      </div>
+        </div>
+      )}
       {!data.connected && (
         <p
           className="text-muted-foreground text-sm"

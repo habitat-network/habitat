@@ -23,7 +23,6 @@ import {
 } from "@/server/fns/gongConnector";
 
 const LABELS: SourceConnectorLabels = {
-  title: "Gong",
   nextStep: {
     available:
       "Set up Gong above and sign in to Gong as a tech admin on Habitat's consent page.",

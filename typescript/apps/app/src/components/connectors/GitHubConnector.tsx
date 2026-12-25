@@ -7,7 +7,6 @@ import { githubConnectorQuery } from "@/lib/queries/connectors";
 import { linkGitHubIdentities } from "@/server/fns/githubConnector";
 
 const LABELS: SourceConnectorLabels = {
-  title: "GitHub",
   nextStep: {
     available:
       "Set up GitHub above and install the GitHub App on your organization on Habitat's consent page.",

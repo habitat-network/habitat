@@ -70,17 +70,20 @@ export function SalesforceConnector({
   const [picks, setPicks] = useState(0);
   return (
     <section className="flex flex-col gap-6" data-testid="salesforce-connector">
-      <div className="flex items-center gap-2">
-        <h2 className="text-lg font-medium">Salesforce</h2>
-        {!data.error && (
-          <Badge
-            variant={data.connected ? "default" : "outline"}
-            data-testid="salesforce-status"
-          >
-            {data.connected ? "Running" : "Not running"}
-          </Badge>
-        )}
-      </div>
+      {/* Whoever sets connectors up has ConnectorSetup's heading. */}
+      {!data.canConfigure && (
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-medium">Salesforce</h2>
+          {!data.error && (
+            <Badge
+              variant={data.connected ? "default" : "outline"}
+              data-testid="salesforce-status"
+            >
+              {data.connected ? "Running" : "Not running"}
+            </Badge>
+          )}
+        </div>
+      )}
       {data.error && (
         <p className="text-destructive text-sm" data-testid="salesforce-error">
           {data.error}

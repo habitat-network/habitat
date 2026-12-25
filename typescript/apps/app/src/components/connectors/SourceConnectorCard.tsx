@@ -1,11 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Badge, toast } from "internal/components/ui";
+import { toast } from "internal/components/ui";
 import type { ReactNode } from "react";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import type { SourceConnectorView } from "@/server/fns/connectorShared";
 
 export interface SourceConnectorLabels {
-  title: string;
   // Shown while the connector isn't running.
   nextStep: { available: string; unavailable: string };
   // For a source with webhooks: its own app's webhook URL (label, then
@@ -18,9 +17,9 @@ export interface SourceConnectorLabels {
   };
 }
 
-// SourceConnectorCard is a source connector's page: whether it runs, how
-// the source's events reach it, and the linking of the source's users to
-// members. actions show once it runs, above the users.
+// SourceConnectorCard is what a source connector shows below its heading
+// (ConnectorSetup): how the source's events reach it, and the linking of the
+// source's users to members. actions show once it runs, above the users.
 export function SourceConnectorCard({
   source,
   org,
@@ -62,18 +61,8 @@ export function SourceConnectorCard({
       className="flex flex-col gap-6"
       data-testid={`${source}-connector`}
     >
-      <div className="flex items-center gap-2">
-        <h2 className="text-lg font-medium">{labels.title}</h2>
-        {view.connected ? (
-          <Badge data-testid={`${source}-status`}>Running</Badge>
-        ) : (
-          <Badge variant="outline" data-testid={`${source}-status`}>
-            Not running
-          </Badge>
-        )}
-      </div>
       {webhook && (
-        <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
+        <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[max-content_1fr] text-sm">
           {view.sharedApp ? (
             <>
               <dt className="text-muted-foreground">Events</dt>

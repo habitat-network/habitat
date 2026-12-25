@@ -11,7 +11,6 @@ import {
 } from "@/server/fns/driveConnector";
 
 const LABELS: SourceConnectorLabels = {
-  title: "Google Drive",
   nextStep: {
     available:
       "Set up Google Drive above and sign in to Google as a Workspace admin on Habitat's consent page.",

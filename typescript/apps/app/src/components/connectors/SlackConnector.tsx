@@ -7,7 +7,6 @@ import { slackConnectorQuery } from "@/lib/queries/connectors";
 import { linkSlackIdentities } from "@/server/fns/slackConnector";
 
 const LABELS: SourceConnectorLabels = {
-  title: "Slack",
   nextStep: {
     available:
       "Set up Slack above and install the Slack app into your workspace on Habitat's consent page.",
