@@ -228,7 +228,9 @@ func TestTokenErrorsHoldNoDebugText(t *testing.T) {
 	ts := setupMCPTest(t)
 	clientID := ts.register(t)
 	status, body := ts.token(t, url.Values{
-		"grant_type": {"refresh_token"}, "refresh_token": {"unknown.token"}, "client_id": {clientID},
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {"unknown.token"},
+		"client_id":     {clientID},
 	})
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Equal(t, "invalid_grant", body["error"])
