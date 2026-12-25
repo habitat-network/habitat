@@ -362,9 +362,8 @@ func TestOAuthServerE2E(t *testing.T) {
 	)+"&handle=did:web:example.did.com", http.NoBody)
 	require.NoError(t, err)
 
-	// make authorize requests which will follow redirects all thw way to token response
-	result, err := server.Client().Do(authRequest)
-	require.NoError(t, err, "failed to make authorize request")
+	// approve the request, and follow redirects all the way to token response
+	result := approveConsent(t, server, authRequest)
 	respBytes, err := io.ReadAll(result.Body)
 	require.NoError(t, err, "failed to read response body")
 	require.NoError(t, result.Body.Close())
@@ -525,9 +524,8 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	)+"&handle="+member.Handle.String(), http.NoBody)
 	require.NoError(t, err)
 
-	// make authorize requests which will follow redirects all the way to token response
-	result, err := server.Client().Do(authRequest)
-	require.NoError(t, err, "failed to make authorize request")
+	// approve the request, and follow redirects all the way to token response
+	result := approveConsent(t, server, authRequest)
 	respBytes, err := io.ReadAll(result.Body)
 	require.NoError(t, err, "failed to read response body")
 	require.NoError(t, result.Body.Close())
@@ -557,6 +555,24 @@ func TestOAuthServerAuthenticatesHiveServedIdentity(t *testing.T) {
 	require.NoError(t, err, "failed to read response body")
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusOK, resp.StatusCode, "resource request failed: %s", respBytes)
+}
+
+// approveConsent sends authRequest with server's client, whose cookie jar makes
+// it one browser, approves the consent page it leads to, and follows the answer
+// to the client app.
+func approveConsent(
+	t *testing.T, server *httptest.Server, authRequest *http.Request,
+) *http.Response {
+	t.Helper()
+	page, err := server.Client().Do(authRequest)
+	require.NoError(t, err, "failed to make authorize request")
+	require.NoError(t, page.Body.Close())
+	require.Equal(t, consentPath, page.Request.URL.Path)
+	res, err := server.Client().PostForm(server.URL+"/oauth/consent", url.Values{
+		"request": {requestOf(t, page.Request.URL)},
+	})
+	require.NoError(t, err, "failed to approve")
+	return res
 }
 
 // acquireAccessToken drives the full authorization code flow and returns the
@@ -619,8 +635,7 @@ func acquireAccessToken(
 		oauth2.S256ChallengeOption(verifier),
 	)+"&handle=did:web:example.did.com", http.NoBody)
 	require.NoError(t, err)
-	resp, err := flowServer.Client().Do(authReq)
-	require.NoError(t, err)
+	resp := approveConsent(t, flowServer, authReq)
 	defer func() { _ = resp.Body.Close() }()
 	require.NotEmpty(t, capturedToken, "no access token captured during OAuth flow")
 	return capturedToken
@@ -1089,6 +1104,9 @@ func TestHandleAuthorizeDisambiguation(t *testing.T) {
 		"request_uri":    {page.Prop[string]("request")},
 		"disambiguation": {"did:web:example.did.com"},
 	}.Encode())
+	require.Equal(t, consentPath, result.url.Path, result.body)
+	require.Empty(t, capturedToken, "no token before consent")
+	result = b.post("/oauth/consent", url.Values{"request": {requestOf(t, result.url)}})
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "OAuth flow should complete after disambiguation")
 }
@@ -1493,6 +1511,8 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 	require.Equal(t, http.StatusConflict, toProvider.status, toProvider.body)
 
 	result := b.get(toProvider.header.Get("X-Inertia-Location"))
+	require.Equal(t, consentPath, result.url.Path, result.body)
+	result = b.post("/oauth/consent", url.Values{"request": {outerRequest}})
 	require.Equal(t, http.StatusOK, result.status, "authorize request failed: %s", result.body)
 	require.NotEmpty(t, capturedToken, "outer flow should resume after the nested flow")
 }

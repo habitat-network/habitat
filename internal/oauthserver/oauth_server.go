@@ -589,18 +589,14 @@ func (o *OAuthServer) completeLogin(r *web.Request, hop loginHop) *web.Response 
 	return nil
 }
 
-// continueToConsent sends the user on to approve requester, the request hop
-// signed in for, or finishes it at once when it asks for no scopes.
+// continueToConsent sends the user on to approve or deny requester, the request
+// hop signed in for. It does so also when the request asks for no scopes:
+// anyone can register a client under any name, and send someone a link that
+// signs them in to it, so they must see who is asking before it gets a code.
 func (o *OAuthServer) continueToConsent(
 	r *web.Request, hop loginHop, requester fosite.AuthorizeRequester,
 ) *web.Response {
 	ctx := r.Context()
-	// Nothing for the user to approve: finish the flow immediately instead of
-	// bouncing through the consent page.
-	if len(requester.GetRequestedScopes()) == 0 {
-		return o.finishAuthorize(r, hop.RequestKey, requester, hop.GroupAuthorizer, nil)
-	}
-
 	// Consent must use this request and the account just authenticated, not an
 	// account provided in the consent URL or a later parallel sign-in.
 	if err := o.flows.saveProof(ctx, signin.Browser(r), loginProof{
@@ -728,6 +724,28 @@ func (o *OAuthServer) consent(r *web.Request) *web.Response {
 		return stop
 	}
 	return o.finishAuthorize(r, form.Request, requester, proof.Authorizer, form.Credentials)
+}
+
+// denyConsent answers the client that the user denied its request, sent by the
+// consent page for the request its request field names. Unlike consent it
+// doesn't check who is signed in: a request may always be turned down in the
+// browser it belongs to.
+func (o *OAuthServer) denyConsent(r *web.Request) *web.Response {
+	ctx := r.Context()
+	form, err := r.Bind[requestForm]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	requester, stop := o.pageRequest(r, form.Request)
+	if stop != nil {
+		return stop
+	}
+	if err := o.storage.DeletePARSession(ctx, form.Request); err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)
+	}
+	return o.errorResponse(ctx, requester, fosite.ErrAccessDenied.WithHint(
+		"The user denied the request.",
+	))
 }
 
 // consentRequest is pageRequest for the consent page and its forms, which also

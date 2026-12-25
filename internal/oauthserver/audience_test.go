@@ -162,9 +162,7 @@ func TestTokenAudienceMetadataClientAtMCPDoor(t *testing.T) {
 	q.Set("scope", "atproto mcp")
 	q.Set("resource", org)
 
-	consent := ts.authorizeWith(t, q)
-	require.Equal(t, consentPath, consent.Path)
-	loc := approveRequest(t, ts.browser, requestOf(t, consent))
+	loc := ts.authorizeWith(t, q)
 
 	ts.requireTokenAudience(t, q, loc.Query().Get("code"), org)
 }
@@ -225,11 +223,12 @@ func TestTokenAudienceRegisteredClientAtAtprotoDoor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			flow := f.newFlow("client-state")
 			flow.config.ClientID = "registered"
-			f.app.callbacks = nil
-			landed := newTestBrowser(t, f.srv).get(start(t, flow))
-			require.Len(t, f.app.callbacks, 1, landed.body)
+			b := newTestBrowser(t, f.srv)
+			consent := b.get(start(t, flow))
+			require.Equal(t, consentPath, consent.url.Path, consent.body)
+			loc := approveRequest(t, b, requestOf(t, consent.url))
 
-			tok := f.exchange(t, flow, f.app.callbacks[0].Get("code"))
+			tok := f.exchange(t, flow, loc.Query().Get("code"))
 			require.Equal(t, []string{mcpTestBase}, f.o.TokenAudience(tok.AccessToken))
 		})
 	}

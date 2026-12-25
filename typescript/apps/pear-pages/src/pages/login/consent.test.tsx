@@ -12,6 +12,7 @@ vi.mock("@inertiajs/react", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.mocked(useForm).mockReset();
 });
 
 describe("login/consent", () => {
@@ -131,5 +132,82 @@ describe("login/consent", () => {
     expect(screen.queryByText(/^You'll be sent to/)?.textContent ?? null).toBe(
       line,
     );
+  });
+
+  // What scope.Describe returns for the MCP access of a registered client.
+  const tools = [{ scope: "mcp", resource: "mcp" }];
+
+  function renderWithoutScopes(
+    props: Partial<Parameters<typeof ConsentPage>[0]>,
+  ) {
+    mockInertia();
+    render(
+      <ConsentPage
+        request="req-1"
+        scopes={[]}
+        described={[]}
+        spaceTypes={{}}
+        credentials={[]}
+        clientId="https://app.example/client-metadata.json"
+        clientName="Claude"
+        clientUri=""
+        logoUri=""
+        tosUri=""
+        policyUri=""
+        {...props}
+      />,
+    );
+  }
+
+  it("says a client with a document that asks for no scopes signs you in", () => {
+    renderWithoutScopes({});
+
+    expect(screen.getByText("Claude")).toBeTruthy();
+    expect(screen.getByText("app.example")).toBeTruthy();
+    expect(
+      screen.getByText("Claude wants to sign you in with your account."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/asking for permission to/)).toBeNull();
+    expect(screen.queryByText("Tools")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Technical details" }));
+    expect(screen.getByText("None")).toBeTruthy();
+  });
+
+  it("shows a registered client that asks for no scopes its tools", () => {
+    renderWithoutScopes({
+      clientId: "mcp-1",
+      described: tools,
+      redirectTarget: "claude.ai",
+    });
+
+    expect(
+      screen.getByText("Claude is asking for permission to:"),
+    ).toBeTruthy();
+    expect(screen.getByText("Tools")).toBeTruthy();
+    expect(
+      screen.getByText("You'll be sent to claude.ai when you finish."),
+    ).toBeTruthy();
+    // The access is shown, but the scope wasn't requested.
+    fireEvent.click(screen.getByRole("button", { name: "Technical details" }));
+    expect(screen.getByText("None")).toBeTruthy();
+  });
+
+  it("answers the request without scopes", () => {
+    renderWithoutScopes({});
+    const posts = () =>
+      vi
+        .mocked(useForm)
+        .mock.results.flatMap(
+          (r) =>
+            (r.value as { post: ReturnType<typeof vi.fn> }).post.mock.calls,
+        );
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(posts()).toEqual([["/oauth/consent/deny"]]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Authorize" }));
+    expect(posts()).toContainEqual(["/oauth/consent"]);
+    expect(vi.mocked(useForm)).toHaveBeenLastCalledWith({ request: "req-1" });
   });
 });

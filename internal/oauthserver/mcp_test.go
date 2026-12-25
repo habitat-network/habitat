@@ -152,13 +152,11 @@ func (ts *mcpTestServer) submitHandle(t *testing.T, handle string) landing {
 }
 
 // authorize drives the flow from the client's initial authorize request
-// through the handle prompt and the (fake) PDS login, and returns the
-// response that redirects back to the MCP client with an authorization code.
+// through the handle prompt, the (fake) PDS login and consent, and returns the
+// location that leads back to the MCP client with an authorization code.
 // The location mcpAuthorizeSubmit returns points at the passthrough
 // login provider's own test server, which immediately redirects again to
 // this server's /oauth-callback — hence the two hops.
-// authorize runs the MCP authorize flow through to the final redirect back to
-// the client and returns that redirect's location.
 func (ts *mcpTestServer) authorize(t *testing.T, clientID string) *url.URL {
 	t.Helper()
 	return ts.authorizeWith(t, mcpAuthorizeQuery(mcpTestOrigin, clientID))
@@ -174,9 +172,10 @@ func (ts *mcpTestServer) authorizeWith(t *testing.T, q url.Values) *url.URL {
 	require.Equal(t, http.StatusSeeOther, toPDS.status)
 	toCallback := ts.browser.step(toPDS.header.Get("Location"))
 	require.Equal(t, http.StatusSeeOther, toCallback.status)
-	loc, err := url.Parse(toCallback.header.Get("Location"))
+	consent, err := url.Parse(toCallback.header.Get("Location"))
 	require.NoError(t, err)
-	return loc
+	require.Equal(t, consentPath, consent.Path)
+	return approveRequest(t, ts.browser, requestOf(t, consent))
 }
 
 func (ts *mcpTestServer) token(t *testing.T, form url.Values) (int, map[string]any) {
@@ -422,7 +421,7 @@ func TestRedirectTarget(t *testing.T) {
 		"loopback":        {registered, "http://127.0.0.1:9/callback", "127.0.0.1"},
 		"custom scheme":   {registered, "cursor://anysphere.mcp/cb", "cursor://anysphere.mcp"},
 		"scheme only":     {registered, "com.example.app:/cb", "com.example.app:"},
-		"metadata client": {&client{&oauth.ClientMetadata{}}, "https://app.example/cb", ""},
+		"metadata client": {&client{&oauth.ClientMetadata{}}, "https://app.example/cb", "app.example"},
 		"userinfo":        {registered, "https://claude.ai@evil.example/cb", "evil.example"},
 		"port":            {registered, "https://claude.ai:8443/cb", "claude.ai"},
 		"IPv6":            {registered, "https://[::1]:9/cb", "::1"},
@@ -450,6 +449,20 @@ func TestRedirectTarget(t *testing.T) {
 			require.Equal(t, tt.want, redirectTarget(requester))
 		})
 	}
+}
+
+// The page shows the name a client chose, whether it registered or has a
+// metadata document, so it also says where the answer goes.
+func TestMCPPageNamesADocumentClientsRedirect(t *testing.T) {
+	ts := setupMCPTest(t)
+	app := newTestClientApp(t, "atproto mcp")
+	q := mcpAuthorizeQuery(mcpTestOrigin, app.clientID())
+	q.Set("redirect_uri", app.redirectURI())
+	ts.startAuthorizeWith(t, q)
+
+	ts.browser.visit(pagePath(MCPAuthorizePagePath, ts.request)).
+		AssertInertia("login/mcp").
+		AssertProp("redirectTarget", "127.0.0.1")
 }
 
 func TestMCPPagesNameTheRedirect(t *testing.T) {

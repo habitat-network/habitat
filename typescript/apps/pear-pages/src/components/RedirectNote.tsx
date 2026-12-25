@@ -2,9 +2,9 @@
 // an http redirect.
 const loopback = ["127.0.0.1", "localhost", "::1"];
 
-// RedirectNote says where the answer to a sign-in goes. Anyone can register an
-// MCP client under any name, so this is what a person can check. target is
-// empty for a client that has a metadata document.
+// RedirectNote says where the answer to a sign-in goes. An app chooses its own
+// name, so this is what a person can check. target is empty where the page
+// shows the host of the app's metadata document instead.
 export function RedirectNote({ target }: { target?: string }) {
   if (!target) return null;
   return (

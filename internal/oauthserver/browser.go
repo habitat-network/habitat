@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -51,6 +52,7 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get("/oauth/authorize", o.authorize)
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
+	rt.Post("/oauth/consent/deny", o.denyConsent)
 	rt.Post("/oauth/opensocial", o.opensocial)
 	if o.groupCreator != nil {
 		rt.Post("/oauth/create-group", o.createGroup)
@@ -157,14 +159,10 @@ func (noDisplay) logoURI() string     { return "" }
 func (noDisplay) tosURI() string      { return "" }
 func (noDisplay) policyURI() string   { return "" }
 
-// redirectTarget is what a sign-in page names as where the answer goes, for a
-// client registered with pear: anyone can register one under any name. It is
-// the host of a web redirect, the scheme and host of a native app's, and empty
-// only for a client with a metadata document.
+// redirectTarget is what a sign-in page names as where the answer goes, since
+// a client chooses its own name. It is the host of a web redirect, and the
+// scheme and host of a native app's.
 func redirectTarget(requester fosite.AuthorizeRequester) string {
-	if _, ok := requester.GetClient().(*dynamicClient); !ok {
-		return ""
-	}
 	u := requester.GetRedirectURI()
 	switch {
 	case u.Scheme == "http" || u.Scheme == "https":
@@ -219,23 +217,37 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
 	}
-	scopes := grantable.Granted
-	c := display(requester)
-	described, spaceTypes := scope.Describe(scopes)
+	// Not nil, which the page would get as null.
+	scopes := append([]string{}, grantable.Granted...)
+	client, c := requester.GetClient(), display(requester)
+	shown := scopes
+	audience := grantedAudience(client, requester.GetRequestedAudience(), scopes, o.mcpResource())
+	if len(audience) > 0 && !scope.HasMCP(scopes) {
+		// A registered client's token works at /mcp without an MCP scope, so
+		// describe that access too.
+		shown = append(slices.Clone(scopes), scope.MCP)
+	}
+	described, spaceTypes := scope.Describe(shown)
+	target := ""
+	if _, registered := client.(*dynamicClient); registered {
+		// Any other client is known by the host of its client ID, which the page
+		// shows.
+		target = redirectTarget(requester)
+	}
 	props := inertia.Props{
 		"request":     requestKey,
 		"scopes":      scopes,
 		"described":   described,
 		"spaceTypes":  spaceTypes,
 		"credentials": entries,
-		"clientId":    requester.GetClient().GetID(),
+		"clientId":    client.GetID(),
 		"clientName":  c.displayName(),
 		"clientUri":   c.displayURI(),
 		"logoUri":     c.logoURI(),
 		"tosUri":      c.tosURI(),
 		"policyUri":   c.policyURI(),
 
-		"redirectTarget": redirectTarget(requester),
+		"redirectTarget": target,
 	}
 	if failed, ok := connections.TakeFailure(r); ok {
 		props["credentialError"] = failed
