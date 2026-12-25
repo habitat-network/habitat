@@ -754,7 +754,7 @@ func (o *OAuthServer) consentProof(
 	ctx := r.Context()
 	proof, ok := o.flows.proof(ctx, requestKey, browser)
 	// The proof outlasts their sign-in, so that is checked too.
-	if !ok || proof.Subject == "" || !o.stillSignedIn(r, proof.person()) {
+	if !ok || proof.Subject == "" || !o.isSignedIn(r, proof.person()) {
 		return loginProof{}, web.Abortf(
 			http.StatusUnauthorized,
 			"complete sign-in before approving access",

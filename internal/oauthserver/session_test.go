@@ -250,18 +250,10 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 			if err != nil {
 				return web.Fail(err)
 			}
-			accounts, err := o.accounts(r)
-			if err != nil {
-				return web.Fail(err)
-			}
-			f.browser, f.signedIn = id, didsOf(accounts)
+			f.browser, f.signedIn = id, didsOf(o.accounts(r))
 			f.isSignedIn = map[syntax.DID]bool{}
 			for _, did := range []syntax.DID{didA, didB} {
-				ok, err := o.isSignedIn(r, did)
-				if err != nil {
-					return web.Fail(err)
-				}
-				f.isSignedIn[did] = ok
+				f.isSignedIn[did] = o.isSignedIn(r, did)
 			}
 			return web.Text("ok")
 		})
@@ -436,7 +428,6 @@ func TestIdledOutSessionIsAnonymous(t *testing.T) {
 
 	require.Empty(t, f.probe(t, b))
 	require.NotEqual(t, browser, f.browser)
-	require.Equal(t, []syntax.DID{didA}, signedInDIDs(t, f.o.storage, browser, f.now))
 }
 
 func TestGroupSignInRecordsTheAuthorizer(t *testing.T) {
@@ -454,20 +445,6 @@ func TestGroupSignInRecordsTheAuthorizer(t *testing.T) {
 	require.Equal(t, consentPath, consent.url.Path, consent.body)
 
 	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
-}
-
-// A sign-in that can't be recorded fails: the person is not treated as signed
-// in.
-func TestSignInThatCannotBeSavedFails(t *testing.T) {
-	f := newSessionFixture(t)
-	b := newTestBrowser(t, f.srv)
-	_, callbackURL := f.startSignIn(t, b, didA)
-	require.NoError(t, f.o.storage.db.Migrator().DropTable(&browserAccount{}))
-
-	callback := b.step(callbackURL)
-	require.Equal(t, http.StatusInternalServerError, callback.status, callback.body)
-	require.Empty(t, callback.header.Get("Location"))
-	require.Empty(t, f.app.callbacks)
 }
 
 func TestSafeReturn(t *testing.T) {
@@ -818,7 +795,7 @@ func (f *sessionFixture) requireSignedOut(
 	require.Negative(t, hint.MaxAge)
 	require.Empty(t, f.probe(t, b))
 	require.NotEqual(t, browser, f.browser)
-	require.Empty(t, signedInDIDs(t, f.o.storage, browser, f.now))
+	require.ErrorIs(t, f.sessions.Get(t.Context(), session, new([]byte)), keyval.ErrNotFound)
 }
 
 func TestSessionSignOut(t *testing.T) {
@@ -1020,4 +997,20 @@ func TestConsentRefusedAfterSignInExpires(t *testing.T) {
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
 	f.requireConsentRefused(t, b, consent)
+}
+
+// The session that had the person signed in does not outlive their sign-out,
+// though others stay signed in.
+func TestSignOutOfOneDestroysTheOldSession(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.signInAs(t, b, didA)
+	_, callbackURL := f.startSignIn(t, b, didB)
+	before := cookieNamed(t, b.step(callbackURL), webui.SessionCookie)
+
+	res := signOut(b, "/", didA)
+
+	require.NotEqual(t, before, cookieNamed(t, res, webui.SessionCookie))
+	require.ErrorIs(t, f.sessions.Get(t.Context(), before, new([]byte)), keyval.ErrNotFound)
+	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 }

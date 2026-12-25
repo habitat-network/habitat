@@ -241,7 +241,7 @@ func (o *OAuthServer) credentialCallback(r *web.Request) *web.Response {
 		// The request is gone but the member did connect: keep the
 		// connection, which they will find on their next sign-in.
 		if proof, ok := o.flows.proof(ctx, requestKey, browser); ok &&
-			o.stillSignedIn(r, proof.person()) &&
+			o.isSignedIn(r, proof.person()) &&
 			o.requireGroupAuthorizer(ctx, proof.Subject, proof.Authorizer) == nil &&
 			o.requireManage(ctx, proof, provider) == nil {
 			if _, err := o.credentials.CompleteConnection(

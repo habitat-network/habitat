@@ -4,6 +4,10 @@
 
 **Goal:** Give pear a signed-in browser session, and two pages on it (connect an account, enter an org's own OAuth client) that apps link to with hints in the URL.
 
+> **Changed after implementation:** who is signed in is a list in the session
+> payload (`accounts.go`), not the `browser_accounts` table that Tasks 2 and 3
+> describe. There is no migration. The spec has the current design.
+
 **Architecture:** Three kinds of state are kept apart. The kernel session's payload holds one value, a stable `BrowserID`. Signed-in people (up to 5 per browser) are rows in a new `browser_accounts` table keyed by browser ID and DID, written (with session-ID regeneration) wherever a login provider exchange succeeds. Flow records stay in keyval and are stamped with the browser ID instead of the session ID, so they survive regeneration. Nobody signed in is "current": each page picks who it acts as from the link's `login_hint`, which can only select among people already signed in. The two pages are new Inertia routes on `OAuthServer.BrowserRoutes`; the vendor callback `/oauth/credential-callback` serves both consent and the page. Nothing in a link is trusted: every hint is re-checked against the session, live membership, role policy and the app-access record.
 
 **Tech Stack:** Go 1.26, `go.laravel.com` v0.4.0 (`web`, `session`, `inertia`, `routing`, `webtest`), keyval, `internal/credentials`, `internal/atgrp`, GORM with Atlas migrations (`moon run pear:migration-diff`); React + Inertia in `typescript/apps/pear-pages`; `typescript/internal`; vitest.

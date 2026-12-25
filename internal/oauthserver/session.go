@@ -3,10 +3,8 @@ package oauthserver
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -44,53 +42,26 @@ func browserOf(r *web.Request) (BrowserID, error) {
 // signIn records that did proved who they are in this browser and
 // regenerates the session ID.
 func (o *OAuthServer) signIn(r *web.Request, did syntax.DID) error {
-	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
+	if _, err := browserOf(r); err != nil {
 		return err
 	}
-	if err := o.storage.putAccount(ctx, browser, did, o.now()); err != nil {
-		return err
-	}
+	r.Session().Put(accountsKey, addAccount(o.accounts(r), did, o.now()))
 	// Whoever held the session ID before the sign-in, such as someone who
 	// planted it, doesn't get the sign-in.
 	r.Session().Regenerate()
-	o.metrics.sessionSignIn(ctx)
+	o.metrics.sessionSignIn(r.Context())
 	return nil
 }
 
 // accounts returns who is signed in to this browser, newest first.
-func (o *OAuthServer) accounts(r *web.Request) ([]browserAccount, error) {
-	browser, err := browserOf(r)
-	if err != nil {
-		return nil, err
-	}
-	return o.storage.listAccounts(r.Context(), browser, o.now())
+func (o *OAuthServer) accounts(r *web.Request) []account {
+	list, _ := r.Session().Value[[]account](accountsKey)
+	return unexpired(list, o.now())
 }
 
-// isSignedIn reports whether did is one of accounts.
-func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) (bool, error) {
-	accounts, err := o.accounts(r)
-	if err != nil {
-		return false, err
-	}
-	return hasAccount(accounts, did), nil
-}
-
-// stillSignedIn is isSignedIn for a step that refuses anyone it can't
-// vouch for.
-func (o *OAuthServer) stillSignedIn(r *web.Request, did syntax.DID) bool {
-	signedIn, err := o.isSignedIn(r, did)
-	if err != nil {
-		slog.WarnContext(r.Context(), "check sign-in", "error", err)
-		return false
-	}
-	return signedIn
-}
-
-// hasAccount reports whether did is one of accounts.
-func hasAccount(accounts []browserAccount, did syntax.DID) bool {
-	return slices.ContainsFunc(accounts, func(a browserAccount) bool { return a.DID == did })
+// isSignedIn reports whether did is signed in to this browser.
+func (o *OAuthServer) isSignedIn(r *web.Request, did syntax.DID) bool {
+	return hasAccount(o.accounts(r), did)
 }
 
 // safeReturn is raw, re-serialized, if it is a path on pear, else "/". Its
@@ -157,10 +128,7 @@ func withLoginHint(path string, did syntax.DID) string {
 // "Choosing who a page acts as". A non-nil response means stop and send
 // it: a redirect to sign-in or to the chooser, returning to r's URL.
 func (o *OAuthServer) pickAccount(r *web.Request) (syntax.DID, *web.Response) {
-	accounts, err := o.accounts(r)
-	if err != nil {
-		return "", web.Abortf(http.StatusInternalServerError, "failed to read sign-ins: %w", err)
-	}
+	accounts := o.accounts(r)
 	hint := r.URL.Query().Get("login_hint")
 	returnPath := safeReturn(r.URL.RequestURI())
 	if len(accounts) == 0 {
@@ -287,10 +255,7 @@ type chooserAccount struct {
 
 // sessionChoosePage lists who is signed in, to pick who a page acts as.
 func (o *OAuthServer) sessionChoosePage(r *web.Request) *web.Response {
-	signedIn, err := o.accounts(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to read sign-ins: %w", err)
-	}
+	signedIn := o.accounts(r)
 	returnPath := safeReturn(r.URL.Query().Get("return"))
 	another := signInURL(returnPath, "")
 	if len(signedIn) == 0 {
@@ -320,41 +285,29 @@ type signOutForm struct {
 // sessionSignOut ends one person's sign-in to this browser, or everyone's.
 // Ending the last one ends the session.
 func (o *OAuthServer) sessionSignOut(r *web.Request) *web.Response {
-	ctx := r.Context()
-	browser, err := browserOf(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to start session: %w", err)
-	}
 	form, err := r.Bind[signOutForm]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	did := syntax.DID(form.DID)
-	accounts, err := o.accounts(r)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to read sign-ins: %w", err)
-	}
+	accounts := o.accounts(r)
 	signedIn := hasAccount(accounts, did)
 	everyone := did == "" || (signedIn && len(accounts) == 1)
 	res := seeOther(safeReturn(form.Return))
 	if !everyone && !signedIn {
 		return res
 	}
-	target := did
 	if everyone {
-		target = ""
-	}
-	removed, err := o.storage.deleteAccount(ctx, browser, target)
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to sign out: %w", err)
-	}
-	if removed > 0 {
-		o.metrics.sessionSignOut(ctx)
-	}
-	if everyone {
+		if len(accounts) > 0 {
+			o.metrics.sessionSignOut(r.Context())
+		}
 		r.Session().Invalidate()
 		return res.WithCookie(o.loginHint.clear())
 	}
+	r.Session().Put(accountsKey, removeAccount(accounts, did))
+	// The session ID that had did signed in is destroyed.
+	r.Session().Regenerate()
+	o.metrics.sessionSignOut(r.Context())
 	if remembered, ok := o.loginHint.read(r.Request); ok && remembered.DID == did {
 		return res.WithCookie(o.loginHint.clear())
 	}

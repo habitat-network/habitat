@@ -107,6 +107,8 @@ type createGroupRun struct {
 	// sign in, if they were.
 	groupsAtSignIn int
 	signedIn       bool
+	// people is who the browser ends up signed in as.
+	people []syntax.DID
 }
 
 // signInRecorder notes how many groups existed when a sign-in started.
@@ -223,6 +225,12 @@ func runCreateGroup(
 	run.status = landed.status
 	run.body = landed.body
 	run.server = oauthServer
+	// The chooser lists who is signed in; with nobody it redirects instead.
+	if b.step(server.URL+sessionChoosePath).status == http.StatusOK {
+		for _, a := range b.visit(sessionChoosePath).Prop[[]chooserAccount]("accounts") {
+			run.people = append(run.people, a.DID)
+		}
+	}
 	return *run
 }
 
@@ -248,9 +256,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		}}, creator.created)
 		require.NotEmpty(t, run.token)
 		// The creator is who signed in, never the group.
-		var signedIn []browserAccount
-		require.NoError(t, run.server.storage.db.Find(&signedIn).Error)
-		require.Equal(t, []syntax.DID{testCreator}, didsOf(signedIn))
+		require.Equal(t, []syntax.DID{testCreator}, run.people)
 		credential, ok, err := run.server.ValidateRaw(t.Context(), run.token)
 		require.NoError(t, err)
 		require.True(t, ok)
@@ -299,9 +305,7 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Empty(t, creator.created)
 		require.Equal(t, map[string]string{"handle": errHandleTaken}, run.sentBack)
 		// No group was made, but the creator did sign in.
-		var signedIn []browserAccount
-		require.NoError(t, run.server.storage.db.Find(&signedIn).Error)
-		require.Equal(t, []syntax.DID{testCreator}, didsOf(signedIn))
+		require.Equal(t, []syntax.DID{testCreator}, run.people)
 	})
 
 	t.Run("sends an invalid handle back to the form", func(t *testing.T) {

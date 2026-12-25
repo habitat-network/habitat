@@ -83,12 +83,12 @@ session versus authentication session), not something particular to pear.
 | State | Where | Keyed by | Lives |
 | --- | --- | --- | --- |
 | The browser session | the session payload | the cookie's token | 30 minutes idle |
-| Signed-in accounts | a database table | browser ID + person | 12 hours each |
+| Signed-in accounts | the session payload | the cookie's token | 12 hours each |
 | Flows in progress | keyval, as today | the flow's own ID, stamped with the browser ID | 10 minutes |
 
 **The browser session.** The cookie holds an opaque random token and nothing
-else. The payload holds one value of pear's, beside the kernel's own CSRF
-token and flash data:
+else. The payload holds the browser's stable ID and who is signed in,
+beside the kernel's own CSRF token and flash data:
 
 ```go
 const browserKey = "browser" // the browser's stable ID
@@ -104,35 +104,32 @@ type BrowserID string
 - Read and written with the kernel's typed session API (`Value[T]`, `Put`;
   see <https://laravel.com/go/docs/session>).
 
-**Signed-in accounts.** One row per browser and person:
+**Signed-in accounts.** A list in the session payload, newest sign-in first:
 
 ```go
-// browserAccount is one person signed in to one browser.
-type browserAccount struct {
-	Browser         BrowserID  // primary key, with DID
-	DID             syntax.DID // the person, never a group
-	AuthenticatedAt time.Time  // when they proved it
-	ExpiresAt       time.Time  // 12 hours later
+// account is one person signed in to the browser.
+type account struct {
+	DID       syntax.DID // the person, never a group
+	ExpiresAt time.Time  // 12 hours after they proved who they are
 }
 ```
 
-- Rows, not a list in the session payload. The kernel saves the whole
-  payload after each request with no locking, so two tabs signing in
-  different people at once could lose one of them; a row per person cannot.
-  Rows can also be removed from the server side. **(call)**
-- A browser with no unexpired rows is anonymous, as every session is today.
+- In the payload, not a table of its own. Every change to the list
+  regenerates the session ID, so an ID never gains or keeps a sign-in: an
+  old one that is saved again by a request still in flight holds only what it
+  held then. **(call)**
+- The kernel saves the whole payload after each request with no locking, so
+  two tabs finishing sign-ins for different people at the same moment can
+  keep only one of them. Accepted; signing in again fixes it. **(call)**
+- A browser with no unexpired entries is anonymous, as every session is today.
 - At most 5 people per browser. **(call)** Signing in a sixth removes the
-  one whose `AuthenticatedAt` is oldest.
+  one who signed in longest ago.
 - Nobody is "current". Each page decides who it acts as (see "Choosing who a
   page acts as").
-- Expired rows are deleted when anyone signs in. A row whose browser session
-  has idled out is unreachable, since the browser ID went with the payload,
-  and is deleted the same way once it expires.
-- `AuthenticatedAt` is kept so a later page can ask for a recent sign-in,
-  and so authorization requests can one day answer `max_age`. Nothing reads
-  it yet.
-- The table is indexed by DID so that signing a person out of every browser
-  (when they leave an org, say) is one delete. Nothing does that yet either.
+- The list goes when the session does.
+- Signing a person out of every browser (when they leave an org, say) would
+  need more than this, such as a per-person "signed out before" time. Nothing
+  needs it yet.
 
 **Flows in progress.** Unchanged in shape: one keyval record per flow
 (`loginHop`, `loginProof`, `credentialFlow` and the rest), single-use where
@@ -144,8 +141,8 @@ browser ID, so records survive the token changing at sign-in.
 ### When it is set
 
 - Whenever a person completes a sign-in at pear through any login provider,
-  their row is written, or renewed if already there; everyone else signed
-  in to the browser stays:
+  they are added to the list, or renewed if already there; everyone else
+  signed in to the browser stays:
   in the provider callback, right after the login exchange succeeds and
   where the hint cookie is set today, so every path through it is covered
   (requests with no scopes and group creation included); and at the end of
@@ -189,7 +186,7 @@ is short enough that being signed in is recent. **(call)**
   - It then runs the same login providers the authorization flow uses. The
     record a provider redirect comes back to (`loginHop`) names either an
     authorization request, as today, or a `return` path.
-  - On success: write the person's row, regenerate, set the hint cookie
+  - On success: add the person to the list, regenerate, set the hint cookie
     as the authorization flow does, redirect to `return` with `login_hint`
     set to the person who signed in, so the page they return to acts as
     them.
@@ -426,7 +423,7 @@ pear session are counted in the OAuth server's metrics; no new audit table.
 
 Each step ships on its own.
 
-1. **The session.** The browser ID, the accounts table, regeneration, flow
+1. **The session.** The browser ID, the account list, regeneration, flow
    records stamped with the browser ID, the absolute lifetime, standalone
    sign-in, the account chooser and sign-out, headers. Nothing links to it
    yet; authorization flows behave as before.

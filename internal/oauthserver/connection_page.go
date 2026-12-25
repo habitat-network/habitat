@@ -518,7 +518,7 @@ func (o *OAuthServer) completePageConnection(
 ) (credentials.Connection, returnCode) {
 	ctx := r.Context()
 	person := page.Person
-	if !o.stillSignedIn(r, person) {
+	if !o.isSignedIn(r, person) {
 		return credentials.Connection{}, returnExpired
 	}
 	query := r.URL.Query()
