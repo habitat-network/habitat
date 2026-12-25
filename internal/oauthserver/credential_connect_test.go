@@ -513,6 +513,37 @@ func TestCredentialCallbackAfterLeavingOrg(t *testing.T) {
 	require.Empty(t, st.Completes)
 }
 
+// The person who signed in for the request must still be who it is for.
+func TestCredentialCallbackAfterSubjectChanged(t *testing.T) {
+	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+	require.NoError(t, c.f.o.storage.UpdatePARSessionSubject(
+		t.Context(), c.request, "did:plc:someone-else",
+	))
+
+	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+
+	require.Equal(t, http.StatusBadRequest, res.status, res.body)
+	require.Contains(t, res.body, "login no longer matches the authorization request")
+	require.Empty(t, st.Completes)
+}
+
+func TestCredentialCallbackMembershipCheckFails(t *testing.T) {
+	st := &testutil.ConnectState{StartURL: "https://idp.example/auth?state=s1"}
+	c := newConnectConsent(t, true, st, redirectOption)
+	c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+	c.f.o.groups = fakeGroups{
+		member: testCreator, manage: true, memberErr: errors.New("db unreachable"),
+	}
+
+	res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+
+	require.Equal(t, http.StatusInternalServerError, res.status, res.body)
+	require.NotContains(t, res.body, "db unreachable")
+	require.Empty(t, st.Completes)
+}
+
 func TestCredentialCallbackAfterRequestExpiredFails(t *testing.T) {
 	st := &testutil.ConnectState{
 		StartURL: "https://idp.example/auth?state=s1", CompleteErr: errors.New("access denied"),

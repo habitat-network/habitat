@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,8 +15,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
-	"go.laravel.com/routing"
-	"go.laravel.com/vite"
 	"go.laravel.com/webtest"
 	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/oauth2"
@@ -32,58 +28,14 @@ import (
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/signin"
-	"github.com/habitat-network/habitat/internal/webui"
+	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
-
-const testUIManifest = `{"src/main.tsx":{"file":"assets/main.js"}}`
-
-// browserHandler serves o's browser routes through a webui Kernel, as pear
-// mounts them.
-type browserHandler struct {
-	ui      *webui.UI
-	version string
-}
 
 // newBrowser returns o's browser routes served by a webui Kernel with keyval
 // sessions and a production build's manifest.
-func newBrowser(t *testing.T, o *OAuthServer) *browserHandler {
+func newBrowser(t *testing.T, o *OAuthServer) *webuitest.Handler {
 	t.Helper()
-	return newBrowserWith(t, keyval_testutil.New(t), o.BrowserRoutes)
-}
-
-// newBrowserWith is newBrowser with the session store and routes given, for a
-// test that reads the store or registers a route of its own.
-func newBrowserWith(
-	t *testing.T, sessions keyval.Store, routes func(*routing.Router),
-) *browserHandler {
-	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", ".vite"), 0o755))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
-	))
-	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(sessions),
-		Routes:    routes,
-		PublicDir: dir,
-	})
-	require.NoError(t, err)
-	version, err := (&vite.Vite{PublicDir: dir, BuildDir: "ui"}).ManifestHash()
-	require.NoError(t, err)
-	return &browserHandler{ui: ui, version: version}
-}
-
-// ServeHTTP adds what a browser and Inertia's client send that Go's HTTP
-// client doesn't: Sec-Fetch-Site on same-origin requests, which the CSRF
-// check reads, and the asset version on Inertia visits.
-func (b *browserHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Sec-Fetch-Site") == "" {
-		r.Header.Set("Sec-Fetch-Site", "same-origin")
-	}
-	if r.Header.Get("X-Inertia") != "" && r.Header.Get("X-Inertia-Version") == "" {
-		r.Header.Set("X-Inertia-Version", b.version)
-	}
-	b.ui.ServeHTTP(w, r)
+	return webuitest.New(t, keyval_testutil.New(t), o.BrowserRoutes)
 }
 
 // newOAuthTestServer serves o as cmd/pear mounts it: the browser routes
@@ -98,11 +50,11 @@ func newOAuthTestServer(
 
 // serveOAuth is newOAuthTestServer with the browser routes already built.
 func serveOAuth(
-	t *testing.T, o *OAuthServer, browser *browserHandler, extra map[string]http.HandlerFunc,
+	t *testing.T, o *OAuthServer, browser *webuitest.Handler, extra map[string]http.HandlerFunc,
 ) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
-	for _, path := range browser.ui.Paths() {
+	for _, path := range browser.Paths() {
 		mux.Handle(path, browser)
 	}
 	mux.HandleFunc("/oauth/par", o.HandlePAR)

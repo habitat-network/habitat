@@ -59,3 +59,22 @@ func TestValidateCredentialScopes(t *testing.T) {
 		})
 	}
 }
+
+func TestWithheld(t *testing.T) {
+	requested := []string{"atproto", "credential:openai.com?action=proxy", "credential:adp.com"}
+
+	require.Equal(t, []string{"credential:openai.com?action=proxy", "credential:adp.com"},
+		Withheld(requested, []string{"atproto"}))
+	require.Equal(t, []string{"credential:adp.com"}, Withheld(requested, []string{
+		"atproto", "credential:openai.com?action=proxy&connection=c1",
+	}), "a narrowed scope still names its provider")
+	require.Empty(t, Withheld(requested, requested))
+}
+
+func TestWithoutCredentials(t *testing.T) {
+	requested := []string{"atproto", "credential:openai.com?action=proxy", "rpc:a"}
+
+	require.Equal(t, []string{"atproto", "rpc:a"}, WithoutCredentials(requested))
+	require.Len(t, requested, 3, "the list is not changed")
+	require.Nil(t, WithoutCredentials(nil))
+}
