@@ -103,6 +103,9 @@ func (o *OAuthServer) pageRequest(
 	if err != nil {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
+	if stop := refuseRedirect(ctx, requester); stop != nil {
+		return nil, stop
+	}
 	return requester, nil
 }
 

@@ -340,9 +340,9 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, msgAccountNotFound)
 		}
-		requester, err = o.newAuthorizeRequest(ctx, r.Form)
-		if err != nil {
-			return nil, "", o.authorizeError(ctx, requester, err)
+		var stop *web.Response
+		if requester, stop = o.newAuthorizeRequest(ctx, r.Form); stop != nil {
+			return nil, "", stop
 		}
 		if stop := refuseInvalidClient(ctx, requester.GetClient()); stop != nil {
 			return nil, "", stop
@@ -382,6 +382,9 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if requester, err = o.storage.GetPARSession(ctx, requestKey); err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
 		}
+		if stop := refuseRedirect(ctx, requester); stop != nil {
+			return nil, "", stop
+		}
 	}
 	if r.FormValue("client_id") != "" {
 		if r.FormValue("client_id") != requester.GetClient().GetID() {
@@ -400,14 +403,23 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 
 // newAuthorizeRequest is fosite's NewAuthorizeRequest for a form whose request
 // object, if any, is fit to be parsed. fosite gets only the form, since it would
-// go on reading the body of the request it came with.
+// go on reading the body of the request it came with. A non-nil response means
+// stop.
 func (o *OAuthServer) newAuthorizeRequest(
 	ctx context.Context, form url.Values,
-) (fosite.AuthorizeRequester, error) {
+) (fosite.AuthorizeRequester, *web.Response) {
 	if err := checkToken(form.Get("request"), fosite.ErrInvalidRequestObject); err != nil {
-		return nil, err
+		return nil, o.authorizeError(ctx, nil, err)
 	}
-	return o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: form})
+	ar, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: form})
+	// Before err, which would be sent to the redirect URI.
+	if stop := refuseRedirect(ctx, ar); stop != nil {
+		return nil, stop
+	}
+	if err != nil {
+		return nil, o.authorizeError(ctx, ar, err)
+	}
+	return ar, nil
 }
 
 // HandlePAR processes RFC 9126 Pushed Authorization Requests. The client POSTs
@@ -453,6 +465,14 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := checkClientMetadata(req.GetClient()); err != nil {
 		err := fosite.ErrInvalidClient.WithHint(err.Error())
+		logError(ctx, err, "client_id", req.GetClient().GetID())
+		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
+		return
+	}
+	if isRefusedRedirect(req.GetRedirectURI().String()) {
+		err := fosite.ErrInvalidRequest.WithHint(
+			"The redirect URI must lead to another site, or to an app.",
+		)
 		logError(ctx, err, "client_id", req.GetClient().GetID())
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
@@ -508,6 +528,9 @@ func (o *OAuthServer) callback(r *web.Request) *web.Response {
 			http.StatusBadRequest,
 			"login no longer matches the authorization request",
 		)
+	}
+	if stop := refuseRedirect(ctx, requester); stop != nil {
+		return stop
 	}
 	if hop.Create != nil {
 		// The creator signed in: create their group, and authorize this
