@@ -182,11 +182,13 @@ const cookieCheck = "cookie_check"
 // request belongs to the browser that opens it, so the browser gets its cookie
 // first: if it drops this answer, nothing is lost.
 func giveCookie(r *web.Request) *web.Response {
+	// The ID the cookie is for. The page about cookies comes with one too, so
+	// that reloading it works once they are allowed.
+	signin.Browser(r)
 	params := r.URL.Query()
 	if params.Has(cookieCheck) {
 		return web.Abortf(http.StatusBadRequest, msgNeedsCookies)
 	}
-	signin.Browser(r) // creates the session the cookie is for
 	params.Set(cookieCheck, "1")
 	return webui.SeeOther(r.URL.Path + "?" + params.Encode())
 }

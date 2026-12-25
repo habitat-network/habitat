@@ -34,7 +34,10 @@ func (c claims) take(ctx context.Context, id string) (claim, error) {
 	taken := claim{
 		claims: c, id: id, mark: utils.RandomNonce(16), until: time.Now().Add(c.ttl * 4 / 5),
 	}
-	return taken, c.kv.PutIfAbsent(ctx, id, taken.mark, c.ttl)
+	if err := c.kv.PutIfAbsent(ctx, id, taken.mark, c.ttl); err != nil {
+		return claim{}, err
+	}
+	return taken, nil
 }
 
 // taken reports whether some load has id. It counts as taken if that can't be

@@ -471,12 +471,14 @@ func TestNewBrowserOpensAPushedRequest(t *testing.T) {
 		f, start := setup(t)
 		again := redirectOf(t, newTestBrowser(t, f.srv).step(start))
 
-		res := newTestBrowser(t, f.srv).step(again.String())
+		b := newTestBrowser(t, f.srv)
+		res := b.step(again.String())
 
 		require.Equal(t, http.StatusBadRequest, res.status, res.body)
 		require.Contains(t, res.body, msgNeedsCookies)
-		consent := newTestBrowser(t, f.srv).get(start)
-		require.Equal(t, consentPath, consent.url.Path, "one that accepts them can go on")
+		// From here on b keeps them, as if the person had allowed them.
+		consent := b.get(again.String())
+		require.Equal(t, consentPath, consent.url.Path, consent.body)
 	})
 
 	t.Run("not one that has a session", func(t *testing.T) {
