@@ -2,7 +2,9 @@ import type { DidString } from "@atproto/syntax";
 import { Effect } from "effect";
 import { deleteConnectedOrg, isConnectedOrg } from "@/db";
 import { OrgNotConnected } from "@/server/effect/errors";
-import { query, OAuth } from "@/server/effect/services";
+import { ALL_CONNECTORS } from "@/server/connectors/catalog";
+import { AppEnv, messageOf, query, OAuth } from "@/server/effect/services";
+import { connectorSessions, createConnectorOAuthClient } from "@/server/oauth";
 import { requireGroupAdmin } from "./access";
 
 // Whether the app holds a group's own OAuth session: an admin connects it,
@@ -17,11 +19,39 @@ export const requireConnected = Effect.fn("requireConnected")(function* (
   if (!connected) return yield* new OrgNotConnected({ org });
 });
 
+// endConnectors ends every connector's session for org, those the deployment no
+// longer runs among them, which stops the connectors. What they mirrored stays,
+// with its readers. A session that can't be revoked is forgotten all the same.
+const endConnectors = Effect.fn("endConnectors")(function* (org: DidString) {
+  const env = yield* AppEnv;
+  yield* Effect.forEach(
+    ALL_CONNECTORS,
+    ({ id }) =>
+      Effect.tryPromise(() =>
+        createConnectorOAuthClient(env, id).revoke(org),
+      ).pipe(
+        Effect.catch((e) =>
+          Effect.logWarning("revoking a connector's session failed", {
+            org,
+            connector: id,
+            error: messageOf(e.cause),
+          }),
+        ),
+      ),
+    { concurrency: "unbounded", discard: true },
+  );
+  yield* query(() =>
+    Promise.all(
+      ALL_CONNECTORS.map(({ id }) => connectorSessions(env, id).del(org)),
+    ),
+  );
+});
+
 // disconnectGroup takes org out of this app: it revokes the app's own session
-// for the group and forgets the group as connected. The connectors' sessions
-// (connectorSessions) are separate, and stay. Only an admin may, since the
-// connection serves every member; any admin may, so the group can be
-// reconnected when the one who connected it has left or lost the role.
+// for the group and each connector's, and forgets the group as connected. Only
+// an admin may, since the connection serves every member; any admin may, so the
+// group can be reconnected when the one who connected it has left or lost the
+// role.
 export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
   did: DidString,
   org: DidString,
@@ -36,6 +66,7 @@ export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
     // A session that's already gone is what was asked for.
     Effect.catch((e) => Effect.logWarning("revoking group session failed", e)),
   );
+  yield* endConnectors(org);
   yield* query((db) => deleteConnectedOrg(db, org));
   yield* Effect.logInfo("group disconnected", { org, by: did });
 });

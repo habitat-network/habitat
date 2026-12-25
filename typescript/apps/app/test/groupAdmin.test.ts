@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
 import { connectedOrgs } from "@/db/schema";
 import { Forbidden } from "@/server/effect/errors";
-import { Database, OAuth } from "@/server/effect/services";
+import { AppEnv, Database, OAuth } from "@/server/effect/services";
 import { requireGroupAdmin } from "@/server/group/access";
 import { disconnectGroup } from "@/server/group/connection";
 import { fakeGroupAccess } from "./fakeGroup";
@@ -59,6 +59,7 @@ function run<A, E>(effect: Effect.Effect<A, E, any>) {
   return Effect.runPromiseExit(
     effect.pipe(
       Effect.provide(layer),
+      Effect.provideService(AppEnv, env as unknown as Env),
       Effect.provideService(Database, getDb(env)),
       Effect.provideService(OAuth, oauth as never),
     ) as Effect.Effect<A, E, never>,
