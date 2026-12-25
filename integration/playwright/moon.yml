@@ -3,6 +3,12 @@
 layer: automation
 language: typescript
 
+# A reference to testbed would make its types come from a build, and it has
+# none: both are only ever run from source.
+toolchains:
+  typescript:
+    syncProjectReferences: false
+
 workspace:
   inheritedTasks:
     exclude:

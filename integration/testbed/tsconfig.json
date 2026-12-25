@@ -6,7 +6,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "types": ["node"],
-    "outDir": "../../.moon/cache/types/testbed"
+    "outDir": "../../.moon/cache/types/integration/testbed"
   },
   "include": ["**/*.ts"],
   "exclude": ["node_modules"]

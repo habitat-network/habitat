@@ -6,7 +6,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "types": ["node"],
-    "outDir": "../../.moon/cache/types/playwright"
+    "outDir": "../../.moon/cache/types/integration/playwright"
   },
   "include": ["**/*.ts"],
   "exclude": ["node_modules", "playwright-report", "test-results"]
