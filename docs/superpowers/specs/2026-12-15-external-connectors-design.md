@@ -224,9 +224,10 @@ credential:slack.com?action=proxy&action=verify
   admin through authorize again.
 - **The connector finds its connection by listing.** After consent it calls
   `network.habitat.credential.listConnections`, which returns the
-  connections its session may use. One connection: use it. Several: the
-  admin picks on the connector's settings page. The ID is stored in the
-  group's state, as before.
+  connections its session may use, and takes the one it already uses while
+  that still works, otherwise the first that does. With several, the admin
+  chooses at consent by unticking the others: the app's page does not offer a
+  choice yet. The ID is stored in the group's state, as before.
 - **The app registered at the source is not set at consent.** Consent uses
   the org's saved integration for the provider, or pear's preset. With
   neither, consent says "set this provider up in settings first". For Slack,

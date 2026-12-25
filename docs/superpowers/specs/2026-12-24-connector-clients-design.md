@@ -52,14 +52,18 @@ Back on the page, a notice says what went wrong, if anything did:
   previous session.
 - **It could not be started.** Its session is stored. If it already ran, it
   still runs. Otherwise its state depends on what failed: "No connection" when
-  the connections could not be listed, as none is chosen yet, and "Not started"
-  when it had its connection or needs none (Notion and Salesforce read with
+  the connections could not be listed and none had been chosen before, and "Not
+  started" when one had been, or it needs none (Notion and Salesforce read with
   members' connections). Setting it up again tries again.
 
-A connector is also "No connection" when it is authorized again and the new
-session covers it but can use none of the source's connections.
+A connector is also "No connection" when it is authorized and the new session
+covers it but can use no working connection of the source: one whose source has
+to be connected again does not count. A connector left without a connection
+stops until it is set up with one.
 
-Disconnecting the group from the app ends every connector's session. After the
+Disconnecting the group from the app ends every connector's session and stops
+the connectors: crons queue nothing for the group, and webhooks shared by many
+groups no longer reach it. What was mirrored stays, with its readers. After the
 group is connected again, each connector has to be set up again.
 
 Members connect and share their own Notion and Salesforce accounts as today.
@@ -119,6 +123,20 @@ sessions can read them too.
   another admin authorizes those again.
 - **Return from pear's connection page.** It still uses the app's own client,
   which the group has approved already.
+
+## Deploying
+
+- **Pear before the app.** The permission sets are built into pear. A pear
+  without a connector's set drops that scope from the grant, and the admin wrongly
+  reads that their roles do not cover everything.
+- **Pear must reach the app** at `/oauth/connectors/<id>/client-metadata.json`,
+  for each sign-in and each refresh.
+- **Groups connected from an earlier build of this branch must reconnect.** Their
+  own session holds credential scopes that the app no longer registers, so pear
+  refuses its refresh with `invalid_scope`.
+- **Taking a scope out of `connectorClientScope` ends that connector's
+  sessions** the same way, at their next refresh, and an admin has to set it up
+  again.
 
 ## Approaches
 
