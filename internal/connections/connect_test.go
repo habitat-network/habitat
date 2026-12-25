@@ -54,7 +54,7 @@ func newConnectFixture(t *testing.T, kind credentials.ConnectKind) *connectFixtu
 	t.Helper()
 	f := &connectFixture{
 		target: Target{Org: testGroup, Member: testMember, Return: returnPath},
-		roles:  &fakeRoles{manage: true},
+		roles:  &fakeRoles{manages: []string{"openai.com"}},
 		store:  &testutil.ConnectState{StartURL: "https://idp.example/auth?client_id=x&state=s1"},
 		logins: login_testutil.NewPassthroughProvider(t),
 	}
@@ -168,7 +168,7 @@ func TestConnectRefused(t *testing.T) {
 		want   int
 	}{
 		"a member who doesn't manage the provider": {
-			func(f *connectFixture) { f.roles.manage = false }, http.StatusForbidden,
+			func(f *connectFixture) { f.roles.manages = nil }, http.StatusForbidden,
 		},
 		"someone else": {
 			func(f *connectFixture) { f.target.Member = otherDID }, http.StatusForbidden,
@@ -288,7 +288,7 @@ func TestCallbackRefused(t *testing.T) {
 			http.StatusBadRequest,
 		},
 		"the member no longer manages the provider": {
-			func(_ *testing.T, f *connectFixture) { f.roles.manage = false },
+			func(_ *testing.T, f *connectFixture) { f.roles.manages = nil },
 			http.StatusForbidden,
 		},
 		"the role check fails": {

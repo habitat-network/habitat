@@ -94,7 +94,7 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	if !slices.ContainsFunc(entries, func(e connections.Entry) bool {
 		return e.Provider == form.Provider && e.Connect != nil
 	}) {
-		return web.Abortf(http.StatusForbidden, "this credential can't be connected here")
+		return web.Abortf(http.StatusForbidden, connections.MsgCannotConnect)
 	}
 	return o.connections.Connect(r, connections.Target{
 		Org: proof.Subject, Member: proof.Authorizer,

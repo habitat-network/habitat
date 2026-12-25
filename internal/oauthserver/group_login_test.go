@@ -21,7 +21,7 @@ const (
 )
 
 // fakeGroups is one group whose member (testMember, or member if set) may hold
-// only the scopes in held, and manage credentials if manage is set.
+// only the scopes in held, and manage openai.com credentials if manage is set.
 type fakeGroups struct {
 	held []string
 	// narrowed maps a requested scope to what the member's role policy
@@ -44,17 +44,20 @@ func (fakeGroups) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
 	return did == testGroup, nil
 }
 
-func (f fakeGroups) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
-	return f.memberErr == nil && actor == f.memberDID(), f.memberErr
+func (f fakeGroups) IsMember(_ context.Context, group, actor syntax.DID) (bool, error) {
+	return f.memberErr == nil && group == testGroup && actor == f.memberDID(), f.memberErr
 }
 
 func (f fakeGroups) AllowsCredential(
-	_ context.Context, _, actor syntax.DID, _, _ string, action scope.CredentialAction,
+	_ context.Context, group, actor syntax.DID, provider, _ string, action scope.CredentialAction,
 ) (bool, error) {
 	if f.memberErr != nil {
 		return false, f.memberErr
 	}
-	return actor == f.memberDID() && (f.manage || action != scope.CredentialManage), nil
+	if group != testGroup || actor != f.memberDID() || provider != "openai.com" {
+		return false, nil
+	}
+	return f.manage || action != scope.CredentialManage, nil
 }
 
 func (fakeGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
@@ -62,9 +65,9 @@ func (fakeGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, e
 }
 
 func (f fakeGroups) AuthorizeGroupScopes(
-	_ context.Context, _, actor syntax.DID, requested []string,
+	_ context.Context, group, actor syntax.DID, requested []string,
 ) ([]string, error) {
-	if actor != f.memberDID() {
+	if group != testGroup || actor != f.memberDID() {
 		return nil, nil
 	}
 	var granted []string

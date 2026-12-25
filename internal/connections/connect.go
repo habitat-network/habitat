@@ -42,8 +42,8 @@ const msgCredentialConnect = "We couldn't connect this account. Try again."
 // gone, or belongs to another browser.
 const msgRequestExpired = "This sign-in request expired. Go back to the app you came from and try again."
 
-// msgCannotConnect refuses someone who may not connect the provider.
-const msgCannotConnect = "this credential can't be connected here"
+// MsgCannotConnect refuses someone who may not connect the provider.
+const MsgCannotConnect = "this credential can't be connected here"
 
 // Failure is what a page shows of a connect that failed.
 type Failure struct {
@@ -105,7 +105,7 @@ func (s *Service) requireManager(
 	ctx context.Context, org, member syntax.DID, provider string,
 ) *web.Response {
 	if s.store == nil {
-		return web.Abortf(http.StatusForbidden, msgCannotConnect)
+		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
 	}
 	manages, err := s.roles.AllowsCredential(
 		ctx, org, member, provider, "", scope.CredentialManage)
@@ -114,7 +114,7 @@ func (s *Service) requireManager(
 			"failed to check manage on %s: %w", provider, err)
 	}
 	if !manages {
-		return web.Abortf(http.StatusForbidden, msgCannotConnect)
+		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
 	}
 	return nil
 }
@@ -200,7 +200,7 @@ func (s *Service) credentialCallback(r *web.Request) *web.Response {
 	}
 	// They may have signed out, or lost the role, while at the provider.
 	if !s.people.IsSignedIn(r, flow.Member) {
-		return web.Abortf(http.StatusForbidden, msgCannotConnect)
+		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
 	}
 	if stop := s.requireManager(ctx, flow.Org, flow.Member, flow.Provider); stop != nil {
 		return stop

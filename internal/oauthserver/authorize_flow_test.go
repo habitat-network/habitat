@@ -101,7 +101,9 @@ func TestDoubleSubmitOfCreateGroup(t *testing.T) {
 	require.Len(t, creator.created, 1)
 
 	// Nor does the first submit's sign-in, finished late, make another.
-	b.get(firstProvider)
+	late := b.get(firstProvider)
+	require.Equal(t, b.base, late.url.Scheme+"://"+late.url.Host)
+	require.Less(t, late.status, http.StatusInternalServerError, late.body)
 	require.Len(t, creator.created, 1)
 }
 
