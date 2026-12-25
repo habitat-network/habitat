@@ -15,16 +15,21 @@ const (
 	refusedURI = "about://client.example/callback"
 )
 
-// newRedirectServer is a server with one client, a native app that may be sent
-// to any of uris.
-func newRedirectServer(t *testing.T, uris ...string) browserFixture {
-	t.Helper()
+// publicDocument is the document of a native app that has no keys, and may be
+// sent to any of uris.
+func publicDocument(uris ...string) map[string]any {
 	document := signingDocument(jose.ES256)
 	delete(document, "jwks_uri")
 	delete(document, "token_endpoint_auth_signing_alg")
 	document["token_endpoint_auth_method"] = "none"
 	document["redirect_uris"] = uris
-	return newSigningServer(t, document, nil)
+	return document
+}
+
+// newRedirectServer is a server with one client, an app with publicDocument.
+func newRedirectServer(t *testing.T, uris ...string) browserFixture {
+	t.Helper()
+	return newSigningServer(t, publicDocument(uris...), nil)
 }
 
 // redirectFlow is a flow of the app that asks to be sent to uri.
