@@ -115,3 +115,17 @@ func TestLeaveUsesInertiaLocation(t *testing.T) {
 		require.Equal(t, loc, res.Header.Get("Location"))
 	})
 }
+
+func TestLeaveRefusesRedirects(t *testing.T) {
+	for _, loc := range []string{refusedURI, "\tABOUT:callback", "https:/callback"} {
+		for _, inertiaVisit := range []string{"", "true"} {
+			req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+			req.Header.Set("X-Inertia", inertiaVisit)
+			res := serveWeb(t, req, func(*web.Request) *web.Response { return leave(loc) })
+			require.NoError(t, res.Body.Close())
+			require.Equal(t, http.StatusBadRequest, res.StatusCode)
+			require.Empty(t, res.Header.Get("Location"))
+			require.Empty(t, res.Header.Get("X-Inertia-Location"))
+		}
+	}
+}

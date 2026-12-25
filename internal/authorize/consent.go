@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -105,8 +106,8 @@ func (s *Service) consentPage(r *web.Request) *web.Response {
 		"clientName":  client.Name,
 		"clientUri":   client.URI,
 		"logoUri":     client.LogoURI,
-		"tosUri":      client.TosURI,
-		"policyUri":   client.PolicyURI,
+		"tosUri":      webLink(client.TosURI),
+		"policyUri":   webLink(client.PolicyURI),
 
 		"redirectTarget": target,
 	}
@@ -114,6 +115,16 @@ func (s *Service) consentPage(r *web.Request) *web.Response {
 		props["credentialError"] = failed
 	}
 	return inertia.Render("authorize/consent", props)
+}
+
+// webLink is uri if a page can link to it as another site's, or else nothing.
+func webLink(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		oauthserver.IsRefusedRedirect(uri) {
+		return ""
+	}
+	return uri
 }
 
 // consent takes the user's approval, sent by the consent page's form. It ends

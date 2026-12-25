@@ -42,7 +42,15 @@ func TestParse(t *testing.T) {
 	long := sign(t, signer, padding((MaxLength-1000)*3/4))
 	require.Greater(t, len(long), MaxLength-1200)
 
-	for name, token := range map[string]string{"short": short, "long": long} {
+	header, rest, _ := strings.Cut(short, ".")
+
+	for name, token := range map[string]string{
+		"short": short, "long": long,
+		// go-jose takes these too.
+		"after a space": " " + short,
+		"wrapped":       header[:8] + "\r\n\t" + header[8:] + "\n ." + rest + "\n",
+		"padded":        header + "==." + rest,
+	} {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, Check(token))
 			parsed, err := Parse(token)

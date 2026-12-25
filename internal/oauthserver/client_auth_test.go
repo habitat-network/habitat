@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -789,28 +788,16 @@ func TestFewKeysAreTried(t *testing.T) {
 	}
 }
 
-// Taking the client assertion out of a request must not hide that the request
-// can't be parsed.
-func TestUnparsableTokenRequest(t *testing.T) {
+// fosite goes on without a query that can't be read. TestUnparsableForm has the
+// bodies that can't be.
+func TestTokenRequestWithUnreadableQuery(t *testing.T) {
 	o := newTestServer(t)
 	clientID, tokens := signInTokens(t, o)
-	post := func(target string) *httptest.ResponseRecorder {
-		var body bytes.Buffer
-		form := multipart.NewWriter(&body)
-		for name, values := range refreshForm(clientID, tokens.Refresh) {
-			require.NoError(t, form.WriteField(name, values[0]))
-		}
-		require.NoError(t, form.Close())
-		r := httptest.NewRequest(http.MethodPost, target, &body)
-		r.Header.Set("Content-Type", form.FormDataContentType())
-		w := httptest.NewRecorder()
-		o.HandleToken(w, r)
-		return w
+	for _, encode := range bodyEncodings {
+		tokens = tokensOf(t, postBody(
+			t, o.HandleToken, "/?x=%zz", encode, refreshForm(clientID, tokens.Refresh),
+		))
 	}
-	w := post("/oauth/token?x=%zz")
-	requireOAuthError(t, w, http.StatusBadRequest, "invalid_request")
-	require.Contains(t, w.Body.String(), "Unable to parse HTTP body")
-	tokensOf(t, post("/oauth/token"))
 }
 
 func TestAssertionsAreNotLoggedOrTraced(t *testing.T) {

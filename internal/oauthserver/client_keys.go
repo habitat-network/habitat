@@ -19,7 +19,7 @@ import (
 )
 
 // newKeyFetcher is what fosite and signingKey get the keys at a client's
-// jwks_uri from. It fetches them with c, and leaves out those that isAffordable
+// jwks_uri from. It fetches them with c, and leaves out those that isUsable
 // refuses.
 func newKeyFetcher(c *http.Client) fosite.JWKSFetcherStrategy {
 	documents := httpx.NewDocumentClient(c)
@@ -32,9 +32,9 @@ func newKeyFetcher(c *http.Client) fosite.JWKSFetcherStrategy {
 	return fosite.NewDefaultJWKSFetcherStrategy(fosite.JWKSFetcherWithHTTPClient(rc))
 }
 
-// keySetTransport leaves the keys that aren't affordable out of the key sets it
+// keySetTransport leaves the keys that aren't usable out of the key sets it
 // fetches. That is done here, not with the set fosite's fetcher returns, since
-// only decoding some keys is too much, and that set is shared between requests.
+// that one is decoded already, and shared between requests.
 type keySetTransport struct {
 	next http.RoundTripper
 }
@@ -46,7 +46,7 @@ func (t keySetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	document := resp.Body // not the one it is replaced with
 	defer func() { _ = document.Close() }()
-	set, err := affordableKeys(document)
+	set, err := usableKeys(document)
 	resp.Body = io.NopCloser(bytes.NewReader(set))
 	if err != nil {
 		// It is for whoever reads the body. Returned from here, it would make the
@@ -60,9 +60,8 @@ func (t keySetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// affordableKeys is the key set in document without the keys that aren't
-// affordable.
-func affordableKeys(document io.Reader) ([]byte, error) {
+// usableKeys is the key set in document without the keys that aren't usable.
+func usableKeys(document io.Reader) ([]byte, error) {
 	var set struct {
 		Keys []json.RawMessage `json:"keys"`
 	}
@@ -70,21 +69,18 @@ func affordableKeys(document io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	set.Keys = slices.DeleteFunc(set.Keys, func(key json.RawMessage) bool {
-		return !isAffordable(key)
+		return !isUsable(key)
 	})
 	return json.Marshal(set)
 }
 
 // maxRSABits is the size of the largest RSA key that signatures are checked
-// with. Anyone can publish a client, and a check takes about four times as long
-// with a key of twice the size: a millisecond with this one, and most of a
-// minute with one of 130 KB.
+// with.
 const maxRSABits = 8192
 
-// isAffordable reports whether key can be decoded and used at little cost. A
-// private key can't, since go-jose checks an RSA one while it decodes it, which
-// takes seconds for one of 10 KB. fosite never accepted private keys anyway.
-func isAffordable(key json.RawMessage) bool {
+// isUsable reports whether pear has a use for key: it isn't a private key, which
+// fosite never accepted, nor an RSA key over maxRSABits.
+func isUsable(key json.RawMessage) bool {
 	var jwk struct {
 		Type    string  `json:"kty"`
 		Modulus string  `json:"n"`

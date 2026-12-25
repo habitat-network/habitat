@@ -48,10 +48,9 @@ func asJWK(t *testing.T, key jose.JSONWebKey) map[string]any {
 	return jwk
 }
 
-// Checking one signature with a huge RSA key takes seconds, and so does only
-// decoding a private one, since go-jose checks it. Neither reaches fosite, nor
-// signingKey, which ask the same fetcher.
-func TestCostlyKeysAreLeftOut(t *testing.T) {
+// Neither RSA keys that are too large nor private keys reach fosite, nor
+// signingKey, which asks the same fetcher.
+func TestUnusableKeysAreLeftOut(t *testing.T) {
 	small, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	signer := newClientKey(t, "ec")
@@ -60,7 +59,7 @@ func TestCostlyKeysAreLeftOut(t *testing.T) {
 	padded := rsaJWK(t, "padded", 8192)
 	padded["n"] = padded["n"].(string) + "=="
 	document := map[string]any{"keys": []any{
-		rsaJWK(t, "largest", 8192), rsaJWK(t, "too-large", 8193), rsaJWK(t, "huge", 1<<17),
+		rsaJWK(t, "largest", 8192), rsaJWK(t, "too-large", 8193), rsaJWK(t, "larger", 16384),
 		zeros, padded,
 		asJWK(t, jose.JSONWebKey{Key: small.Public(), KeyID: "rsa", Use: "sig"}),
 		asJWK(t, jose.JSONWebKey{Key: small, KeyID: "rsa-private", Use: "sig"}),
@@ -193,12 +192,12 @@ func TestClientWithRSAKey(t *testing.T) {
 	o := newTestServer(t, WithOutboundClient(&http.Client{Transport: documents{
 		signingClientID: doc,
 		signingKeysURI: map[string]any{"keys": []any{
-			rsaJWK(t, "huge", 16384),
+			rsaJWK(t, "too-large", 16384),
 			asJWK(t, jose.JSONWebKey{Key: key.Public(), KeyID: "rsa", Use: "sig"}),
 		}},
 	}}))
 
-	w := postPAR(t, o, signedBy(t, signingRequest(signingClientID), key, jose.RS256, "huge"))
+	w := postPAR(t, o, signedBy(t, signingRequest(signingClientID), key, jose.RS256, "too-large"))
 	requireOAuthError(t, w, http.StatusUnauthorized, "invalid_client")
 	require.NotContains(t, w.Body.String(), "integrity", "a signature was checked")
 
@@ -211,9 +210,8 @@ func TestClientWithRSAKey(t *testing.T) {
 }
 
 // go-jose decodes a key in a token's header while it parses the token, before
-// anything is known about who sent it, and that is as costly as for a published
-// one. No client puts one there.
-func TestCostlyTokensAreNotParsed(t *testing.T) {
+// anything is known about who sent it. No client puts one there.
+func TestUnsuitableTokensAreRefused(t *testing.T) {
 	key := newClientKey(t, "key-1")
 	o := newSigningServer(t, key)
 	// Each is signed right, so that nothing else is wrong with it.
@@ -238,6 +236,16 @@ func TestCostlyTokensAreNotParsed(t *testing.T) {
 		return raw
 	}
 	service := map[string]any{"sub": testService}
+
+	for encoding, encode := range bodyEncodings {
+		t.Run("fine as "+encoding, func(t *testing.T) {
+			w := postBody(t, o.HandlePAR, "/", encode,
+				key.signed(t, signingRequest(signingClientID)))
+			require.Equal(t, http.StatusCreated, w.Code, w.Body)
+			tokensOf(t, postBody(t, o.HandleToken, "/", encode,
+				key.signed(t, newCodeForm(t, o, signingClientID))))
+		})
+	}
 
 	for name, make := range map[string]func(t *testing.T, claims map[string]any) string{
 		"a key in the header": func(t *testing.T, claims map[string]any) string {
@@ -269,19 +277,23 @@ func TestCostlyTokensAreNotParsed(t *testing.T) {
 			}
 			for encoding, encode := range bodyEncodings {
 				t.Run(encoding, func(t *testing.T) {
-					refused(t, postBody(t, o.HandleToken, encode, signedForm(
+					refused(t, postBody(t, o.HandleToken, "/", encode, signedForm(
 						newCodeForm(t, o, signingClientID), make(t, nil),
 					)), http.StatusUnauthorized, "invalid_client")
-					refused(t, postBody(t, o.HandlePAR, encode, signedForm(
+					refused(t, postBody(t, o.HandlePAR, "/", encode, signedForm(
 						signingRequest(signingClientID), make(t, nil),
 					)), http.StatusUnauthorized, "invalid_client")
 					if encoding == "JSON" {
 						return // which has no field for the others
 					}
 
-					refused(t, postBody(t, o.HandleToken, encode, bearerForm(make(t, service))),
-						http.StatusBadRequest, "invalid_grant")
-					refused(t, postBody(t, o.HandleToken, encode, signedForm(
+					refused(
+						t,
+						postBody(t, o.HandleToken, "/", encode, bearerForm(make(t, service))),
+						http.StatusBadRequest,
+						"invalid_grant",
+					)
+					refused(t, postBody(t, o.HandleToken, "/", encode, signedForm(
 						bearerForm(token(t, jose.SignerOptions{}, service)), make(t, nil),
 					)), http.StatusUnauthorized, "invalid_client")
 					// OpenID's request object. fosite reads it only at the scope openid,
@@ -289,8 +301,12 @@ func TestCostlyTokensAreNotParsed(t *testing.T) {
 					for _, scope := range []string{"atproto openid", "atproto"} {
 						params := signingRequest(signingClientID)
 						params.Set("scope", scope)
+						// fosite also reads it from the URL.
+						target := "/?" + url.Values{"request": {make(t, nil)}}.Encode()
+						refused(t, postBody(t, o.HandlePAR, target, encode, key.signed(t, params)),
+							http.StatusBadRequest, "invalid_request_object")
 						params.Set("request", make(t, nil))
-						refused(t, postBody(t, o.HandlePAR, encode, key.signed(t, params)),
+						refused(t, postBody(t, o.HandlePAR, "/", encode, key.signed(t, params)),
 							http.StatusBadRequest, "invalid_request_object")
 					}
 				})
@@ -301,8 +317,18 @@ func TestCostlyTokensAreNotParsed(t *testing.T) {
 			params.Set("request", make(t, nil))
 			for _, door := range []Door{ATProto, MCP} {
 				_, err := o.OpenRequest(t.Context(), door, params)
-				require.ErrorContains(t, err, "invalid_request_object")
+				requireUnsuitable(t, err)
+				// A saved one is no better.
+				_, err = o.ReplayRequest(t.Context(), door, params)
+				requireUnsuitable(t, err)
 			}
 		})
 	}
+}
+
+// requireUnsuitable checks that err is the answer to an unsuitable request object.
+func requireUnsuitable(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, fosite.ErrInvalidRequestObject)
+	require.Contains(t, fosite.ErrorToRFC6749Error(err).HintField, "must be a compact JWT")
 }

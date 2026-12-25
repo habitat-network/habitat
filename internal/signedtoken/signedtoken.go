@@ -1,8 +1,7 @@
 // Package signedtoken parses JWTs that anyone may have sent. go-jose decodes a
 // public or private key in a token's header along with the rest, before a
-// signature is checked, and how long that takes is up to whoever wrote the key.
-// None of the tokens pear accepts has one, so a token with one is refused before
-// go-jose sees it.
+// signature is checked. None of the tokens pear accepts has one, so a token with
+// one is refused before go-jose sees it.
 //
 // Nothing else in pear may call go-jose's own functions for that. Before a token
 // goes to a library that does, such as fosite, call [Check].
@@ -35,6 +34,8 @@ func Check(token string) error {
 		return fmt.Errorf("%w: it has %d", ErrRefused, len(token))
 	}
 	encoded, _, _ := strings.Cut(token, ".")
+	// go-jose skips whitespace anywhere in a token, and padding.
+	encoded = strings.TrimRight(strings.Join(strings.Fields(encoded), ""), "=")
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
 		return fmt.Errorf("%w: decode header: %w", ErrRefused, err)

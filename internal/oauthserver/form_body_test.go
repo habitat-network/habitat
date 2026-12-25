@@ -44,14 +44,14 @@ var bodyEncodings = map[string]func(t *testing.T, form url.Values) (io.Reader, s
 	},
 }
 
-// postBody sends form to handle, encoded by one of bodyEncodings.
+// postBody sends form to handle at target, encoded by one of bodyEncodings.
 func postBody(
-	t *testing.T, handle http.HandlerFunc,
+	t *testing.T, handle http.HandlerFunc, target string,
 	encode func(*testing.T, url.Values) (io.Reader, string), form url.Values,
 ) *httptest.ResponseRecorder {
 	t.Helper()
 	body, contentType := encode(t, form)
-	r := httptest.NewRequest(http.MethodPost, "/", body)
+	r := httptest.NewRequest(http.MethodPost, target, body)
 	r.Header.Set("Content-Type", contentType)
 	w := httptest.NewRecorder()
 	handle(w, r)
@@ -78,25 +78,33 @@ func TestPushedRequestBodies(t *testing.T) {
 			params.Del("scope") // it has none
 			// Rewritten to the address the client registered.
 			params.Set("redirect_uri", "http://localhost:4321/callback")
-
 			params.Set("login_hint", "person.example.com")
-			w := postBody(t, o.HandlePAR, encode, params)
-			require.Equal(t, http.StatusCreated, w.Code, w.Body)
-			require.Equal(t, "person.example.com", hint)
+			// The second has a query that can't be read, which doesn't matter.
+			for _, target := range []string{"/", "/?a;b"} {
+				w := postBody(t, o.HandlePAR, target, encode, params)
+				require.Equal(t, http.StatusCreated, w.Code, w.Body)
+				require.Equal(t, "person.example.com", hint)
+			}
 
 			params.Set("login_hint", "unknown.example.com")
-			w = postBody(t, o.HandlePAR, encode, params)
+			w := postBody(t, o.HandlePAR, "/", encode, params)
 			require.Equal(t, http.StatusBadRequest, w.Code, w.Body)
 			require.Contains(t, w.Body.String(), "failed to resolve login hint")
 		})
 	}
 }
 
-func TestUnparsablePushedRequest(t *testing.T) {
+func TestUnparsableForm(t *testing.T) {
 	o := newTestServer(t)
-	w := postBody(t, o.HandlePAR, func(*testing.T, url.Values) (io.Reader, string) {
-		return strings.NewReader("--x\r\ncut off"), "multipart/form-data; boundary=x"
-	}, nil)
-	requireOAuthError(t, w, http.StatusBadRequest, "invalid_request")
-	require.Contains(t, w.Body.String(), "Unable to parse HTTP body")
+	for name, handle := range map[string]http.HandlerFunc{
+		"PAR": o.HandlePAR, "token": o.HandleToken,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := postBody(t, handle, "/", func(*testing.T, url.Values) (io.Reader, string) {
+				return strings.NewReader("--x\r\ncut off"), "multipart/form-data; boundary=x"
+			}, nil)
+			requireOAuthError(t, w, http.StatusBadRequest, "invalid_request")
+			require.Contains(t, w.Body.String(), "Unable to parse HTTP body")
+		})
+	}
 }

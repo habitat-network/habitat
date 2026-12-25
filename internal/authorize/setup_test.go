@@ -2,6 +2,7 @@ package authorize
 
 import (
 	"context"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,7 +36,8 @@ type pearSetup struct {
 	// credentials and providers are nil by default, for no credentials.
 	credentials connections.Store
 	providers   connections.Providers
-	meter       metric.Meter // one that records nothing
+	meter       metric.Meter      // one that records nothing
+	outbound    http.RoundTripper // for clients' documents: one that reaches any address
 }
 
 // testGroups is the part of an atgrp.Store that authorize and connections use.
@@ -72,6 +74,10 @@ func newPear(t *testing.T, s pearSetup) *testPear {
 	if s.meter == nil {
 		s.meter = noop.Meter{}
 	}
+	var opts []oauthserver.Option
+	if s.outbound != nil {
+		opts = append(opts, oauthserver.WithOutboundClient(&http.Client{Transport: s.outbound}))
+	}
 	p := &testPear{issuer: mcpTestOrigin, now: time.Now}
 	var err error
 	p.signin, err = signin.New(
@@ -91,6 +97,7 @@ func newPear(t *testing.T, s pearSetup) *testPear {
 			},
 			CodeExchanged: RecordAppAccess(s.groups),
 		},
+		opts...,
 	)
 	require.NoError(t, err)
 	p.authorize, err = New(

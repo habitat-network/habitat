@@ -59,7 +59,8 @@ func (r *Request) Client() ClientInfo {
 }
 
 // ErrInvalidClient means the client's metadata document breaks the rules, so it
-// isn't one to redirect to.
+// isn't one to redirect to, or that the request's redirect URI isn't (see
+// IsRefusedRedirect).
 var ErrInvalidClient = errors.New("client metadata document breaks the rules")
 
 // ErrClientMismatch means a pushed request was opened with the client_id of
@@ -195,6 +196,11 @@ func (o *OAuthServer) ReplayRequest(
 	// fosite only reads the form.
 	ar, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: maps.Clone(form)})
 	req := &Request{AuthorizeRequester: ar, Door: doorOf(ar.GetClient(), door)}
+	// Before err, which would be sent to the redirect URI. Only the one the request
+	// uses matters, not the others its client may have.
+	if uri := ar.GetRedirectURI(); uri != nil && IsRefusedRedirect(uri.String()) {
+		return req, fmt.Errorf("%w: refused redirect uri, scheme %q", ErrInvalidClient, uri.Scheme)
+	}
 	if err != nil {
 		return req, err
 	}

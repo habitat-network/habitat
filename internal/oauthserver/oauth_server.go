@@ -212,6 +212,14 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
+	if IsRefusedRedirect(req.GetRedirectURI().String()) {
+		err := fosite.ErrInvalidRequest.WithHint(
+			"The redirect URI must lead to another site, or to an app.",
+		)
+		logError(ctx, err, "client_id", req.GetClient().GetID())
+		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
+		return
+	}
 	if err := o.checkScopes(req.GetRequestedScopes()); err != nil {
 		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
