@@ -98,7 +98,8 @@ type Services struct {
 	// /.well-known/did.json.
 	HostIdentity *identity.Identity
 	Hive         hive.Hive
-	// DefaultDir resolves identities over the network.
+	// DefaultDir resolves identities over the network, through the one cached
+	// directory New builds.
 	DefaultDir identity.Directory
 	// HiveDir resolves hive-hosted identities locally before falling back to
 	// DefaultDir. Only privileged services that do auth may use it.
@@ -268,9 +269,11 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// derived from the host key.
 	s.Hive = habitat_identity.NewTestHive(hv, s.HostKey)
 	s.KEMKeys = spacecommit.NewKEMKeys(hostKEMKey, s.Hive)
-	s.DefaultDir = habitat_identity.NewTestDirectory(
-		habitat_identity.NewDirectory(cfg.PLCURL), s.HostKey, cfg.Domain,
-	)
+	// One cached directory resolves every DID and handle, so all services
+	// share its cache. DID documents and handles name hosts anyone chooses,
+	// so it reaches the same addresses as outbound.
+	dir := habitat_identity.NewDirectory(cfg.PLCURL, outbound)
+	s.DefaultDir = habitat_identity.NewTestDirectory(dir, s.HostKey, cfg.Domain)
 	// The hive is tried first, since it resolves DIDs under our own domain
 	// locally; resolving them over the network would have this server call
 	// itself. Its handle lookups don't fall through for every miss, so .test
@@ -500,7 +503,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	)
 	s.Identity, err = habitat_identity.NewServer(
 		s.Hive, s.Authenticator, s.PDSForwarding, cfg.Domain, s.HostKey,
-		habitat_identity.NewDirectory(cfg.PLCURL),
+		dir,
 		habitat_identity.WithEmailResolver(s.EmailResolver),
 	)
 	if err != nil {
