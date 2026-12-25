@@ -56,6 +56,11 @@ func (s *Service) member(r *web.Request) *web.Response {
 	if message != "" {
 		return webui.FormError(pagePath(memberPath, i.ID), "handle", message)
 	}
+	// Checked before it is kept, or a wrong answer would be the one every page
+	// goes on with.
+	if stop := s.requireGroupAuthorizer(ctx, i.Account, member); stop != nil {
+		return stop
+	}
 	i.setActor(member)
 	if stop := s.save(ctx, i, nil); stop != nil {
 		return stop

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -180,6 +181,55 @@ func TestConsentIsForTheAccountThatWasChecked(t *testing.T) {
 	require.Equal(t, http.StatusConflict, other.status, other.body)
 	requireExpired(t, res)
 	require.Empty(t, f.app.callbacks)
+}
+
+// Turning a request down counts whatever another tab changed: the client hears
+// of it, once.
+func TestDenyingCountsWhateverChanged(t *testing.T) {
+	kv, hook := newHookedStore(t)
+	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
+	b := newTestBrowser(t, f.srv)
+	consent := b.get(f.par(t, f.newFlow("client-state")))
+	request := map[string]any{"request": requestOf(t, consent.url)}
+	var other landing
+	var changed atomic.Bool
+	hook.before = func(op, namespace string) {
+		if namespace == interactionNamespace && (op == "Consume" || op == "Delete") &&
+			changed.CompareAndSwap(false, true) {
+			other = submitAccount(b, requestOf(t, consent.url), testAnother)
+		}
+	}
+
+	res := b.inertiaPostJSON(denyPath, request)
+
+	require.Equal(t, http.StatusConflict, other.status, other.body)
+	require.Equal(t, http.StatusConflict, res.status, res.body)
+	require.Contains(t, res.header.Get("X-Inertia-Location"), "error=access_denied")
+	requireExpired(t, b.inertiaPostJSON(denyPath, request))
+}
+
+// An app whose document can't be fetched right now doesn't end the request.
+func TestUnreachableAppCanBeTriedAgain(t *testing.T) {
+	f := newBrowserFixture(t)
+	f.app.uncached = true
+	b := newTestBrowser(t, f.srv)
+	consent := b.get(f.par(t, f.newFlow("client-state")))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	request := map[string]any{"request": requestOf(t, consent.url)}
+
+	f.app.down = true
+	for _, res := range []landing{
+		inertiaGet(b, consent.url.String()),
+		b.inertiaPostJSON(consentPath, request),
+		b.inertiaPostJSON(denyPath, request),
+	} {
+		require.Equal(t, http.StatusBadRequest, res.status, res.body)
+		res.res.AssertInertia("Error").AssertProp("error.message", msgClientUnavailable)
+	}
+
+	f.app.down = false
+	done := b.inertiaPostJSON(consentPath, request)
+	require.Contains(t, done.header.Get("X-Inertia-Location"), "code=")
 }
 
 // Closing the tab can't leave a request that is over, but has no answer.

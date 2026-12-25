@@ -1,17 +1,21 @@
 package authorize
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 
 	"github.com/habitat-network/habitat/internal/oauthserver"
+	"github.com/habitat-network/habitat/internal/pdsoauth"
 )
 
 const (
@@ -229,34 +233,21 @@ func TestReloadingAPushedRequestCarriesOn(t *testing.T) {
 		require.NotEmpty(t, f.exchange(t, flow, answer.Get("code")).AccessToken)
 	}
 
-	t.Run("two at once, both open it", func(t *testing.T) {
+	// The first load is held for longer than a second, as slow lookups would.
+	t.Run("two at once, the second waits for the first", func(t *testing.T) {
 		f, b, hook, flow, start := setup(t)
-		var second landing
-		hook.once("Delete", "", func() { second = b.step(start) })
-
-		first := b.step(start)
-
-		finish(t, f, b, flow, start, first, second)
-	})
-
-	t.Run("two at once, the second finds it opened", func(t *testing.T) {
-		f, b, hook, flow, start := setup(t)
-		second, looked := make(chan landing, 1), make(chan struct{}, 2)
-		var opened atomic.Bool
+		second, looked := make(chan landing, 1), make(chan struct{}, 100)
+		var held atomic.Bool
 		hook.before = func(op, namespace string) {
 			switch {
 			case namespace != interactionNamespace:
-			case op == "PutIfAbsent" && opened.CompareAndSwap(false, true):
+			case op == "PutIfAbsent" && held.CompareAndSwap(false, true):
 				go func() { second <- b.step(start) }()
-				// The second load looks for the request before it tries to open
-				// it, and again after.
-				receive(t, looked)
-				receive(t, looked)
-			case op == "Get" && opened.Load():
-				select {
-				case looked <- struct{}{}:
-				default:
+				for looks := time.Duration(0); looks*pollInterval <= 3*time.Second/2; looks++ {
+					receive(t, looked)
 				}
+			case op == "Get" && held.Load():
+				looked <- struct{}{}
 			}
 		}
 
@@ -264,6 +255,154 @@ func TestReloadingAPushedRequestCarriesOn(t *testing.T) {
 
 		finish(t, f, b, flow, start, first, receive(t, second))
 	})
+
+	t.Run("another load opens it just before the claim", func(t *testing.T) {
+		f, b, hook, flow, start := setup(t)
+		var second landing
+		hook.once("PutIfAbsent", openingClaimNamespace, func() { second = b.step(start) })
+
+		first := b.step(start)
+
+		finish(t, f, b, flow, start, first, second)
+	})
+
+	t.Run("a load whose wait came to nothing opens it", func(t *testing.T) {
+		f, b, hook, flow, start := setup(t)
+		u, err := url.Parse(start)
+		require.NoError(t, err)
+		openings := f.o.authorize.interactions.openings
+		id := u.Query().Get("request_uri")
+		require.NoError(t, openings.take(t.Context(), id))
+		hook.once("Get", openingClaimNamespace, func() { openings.release(t.Context(), id) })
+
+		finish(t, f, b, flow, start, b.step(start), b.step(start))
+	})
+
+	t.Run("after the tab closed while it was opened", func(t *testing.T) {
+		f, b, hook, flow, start := setup(t)
+		ctx, closeTab := context.WithCancel(t.Context())
+		defer closeTab()
+		hook.after = func(namespace string) {
+			if namespace == "" { // fosite's, so the pushed request is gone
+				closeTab()
+			}
+		}
+
+		b.do(b.newRequest(http.MethodGet, start, nil).WithContext(ctx), false)
+
+		require.Error(t, ctx.Err())
+		finish(t, f, b, flow, start, b.step(start), b.step(start))
+	})
+}
+
+// Of two browsers that open a request at once, the first gets it.
+func TestTwoBrowsersOpenAPushedRequest(t *testing.T) {
+	kv, hook := newHookedStore(t)
+	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
+	owner, other := newTestBrowser(t, f.srv), newTestBrowser(t, f.srv)
+	start := f.par(t, f.newFlow("client-state"))
+	second, looked := make(chan landing, 1), make(chan struct{}, 100)
+	var held atomic.Bool
+	hook.before = func(op, namespace string) {
+		switch {
+		case namespace != interactionNamespace:
+		case op == "PutIfAbsent" && held.CompareAndSwap(false, true):
+			go func() { second <- other.step(start) }()
+			// Once to begin with, and once while it waits.
+			receive(t, looked)
+			receive(t, looked)
+		case op == "Get" && held.Load():
+			looked <- struct{}{}
+		}
+	}
+
+	provider := redirectOf(t, owner.step(start))
+
+	refused := receive(t, second)
+	require.Equal(t, http.StatusBadRequest, refused.status, refused.body)
+	require.Contains(t, refused.body, msgRequestExpired)
+	require.Equal(t, consentPath, owner.get(provider.String()).url.Path)
+}
+
+// A request that can't be opened isn't waited for.
+func TestExpiredRequestAnswersAtOnce(t *testing.T) {
+	for name, before := range map[string]func(t *testing.T, f browserFixture, start string){
+		"it expired": func(t *testing.T, f browserFixture, start string) {
+			f.redirectsToProvider(t, newTestBrowser(t, f.srv), start)
+			u, err := url.Parse(start)
+			require.NoError(t, err)
+			id := u.Query().Get("request_uri")
+			require.NoError(t, f.o.authorize.interactions.kv.Delete(t.Context(), id))
+		},
+		"another browser opened it": func(t *testing.T, f browserFixture, start string) {
+			f.redirectsToProvider(t, newTestBrowser(t, f.srv), start)
+		},
+		"opening it failed": func(t *testing.T, f browserFixture, start string) {
+			res := newTestBrowser(t, f.srv).step(authorizeURL(t, start, url.Values{
+				"client_id": {"https://another.example/client-metadata.json"},
+			}))
+			require.Contains(t, res.body, msgClientMismatch)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv, hook := newHookedStore(t)
+			f := newBrowserFixtureWith(t, pearSetup{kv: kv})
+			start := f.par(t, f.newFlow("client-state"))
+			before(t, f, start)
+			looks := 0
+			hook.before = func(op, namespace string) {
+				if op == "Get" && namespace == interactionNamespace {
+					looks++
+				}
+			}
+
+			res := newTestBrowser(t, f.srv).step(start)
+
+			require.Equal(t, http.StatusBadRequest, res.status, res.body)
+			require.Contains(t, res.body, msgRequestExpired)
+			// Once to begin with, and once when nothing else is opening it.
+			require.Equal(t, 2, looks)
+		})
+	}
+}
+
+// Opening ends before another load may open the request too.
+func TestOpeningEndsBeforeItsClaim(t *testing.T) {
+	directory := &deadlineDirectory{Directory: pdsoauth.NewDummyDirectory("http://pds.url")}
+	f := newBrowserFixtureWith(t, pearSetup{directory: directory})
+	start := f.par(t, f.newFlow("client-state"))
+	began := time.Now()
+
+	redirectOf(t, newTestBrowser(t, f.srv).step(start))
+
+	require.NotZero(t, directory.first)
+	require.Less(t, directory.first.Sub(began), openingClaimTTL)
+}
+
+// deadlineDirectory keeps the deadline of the first lookup that has one.
+type deadlineDirectory struct {
+	identity.Directory
+	first time.Time
+}
+
+func (d *deadlineDirectory) LookupDID(
+	ctx context.Context, did syntax.DID,
+) (*identity.Identity, error) {
+	d.see(ctx)
+	return d.Directory.LookupDID(ctx, did)
+}
+
+func (d *deadlineDirectory) Lookup(
+	ctx context.Context, atid syntax.AtIdentifier,
+) (*identity.Identity, error) {
+	d.see(ctx)
+	return d.Directory.Lookup(ctx, atid)
+}
+
+func (d *deadlineDirectory) see(ctx context.Context) {
+	if deadline, ok := ctx.Deadline(); ok && d.first.IsZero() {
+		d.first = deadline
+	}
 }
 
 func TestAuthorizeWithRequestURINeedsClientID(t *testing.T) {

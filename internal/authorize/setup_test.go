@@ -78,8 +78,11 @@ func newPear(t *testing.T, s pearSetup) *testPear {
 		encrypt.TestKey, s.directory, s.db, s.kv, noop.Meter{}, p.issuer,
 		oauthserver.NewJWTBearerStore(),
 		oauthserver.Hooks{
-			CheckScopes:   conns.CheckRequested,
-			ResolveHint:   p.signin.Resolve,
+			CheckScopes: conns.CheckRequested,
+			CheckHint: func(ctx context.Context, hint string) error {
+				_, err := p.signin.Resolve(ctx, hint)
+				return err
+			},
 			CodeExchanged: RecordAppAccess(s.groups),
 		},
 	)
@@ -101,15 +104,19 @@ type hookedStore struct {
 
 // storeHook is what a hookedStore calls, if set. Set it between requests only.
 type storeHook struct {
+	// store is the one below, which calls nothing.
+	store  keyval.Store
 	before func(op, namespace string)
+	// after is for Delete only.
+	after func(namespace string)
 }
 
 // newHookedStore returns a store and the hook of it and every store derived
 // from it.
 func newHookedStore(t *testing.T) (keyval.Store, *storeHook) {
 	t.Helper()
-	hook := &storeHook{}
-	return hookedStore{Store: keyval_testutil.New(t), hook: hook}, hook
+	hook := &storeHook{store: keyval_testutil.New(t)}
+	return hookedStore{Store: hook.store, hook: hook}, hook
 }
 
 // once makes the next op in namespace run do first. What do asks of the store
@@ -154,7 +161,11 @@ func (s hookedStore) PutIfPresent(
 
 func (s hookedStore) Delete(ctx context.Context, key string) error {
 	s.call("Delete")
-	return s.Store.Delete(ctx, key)
+	err := s.Store.Delete(ctx, key)
+	if s.hook.after != nil {
+		s.hook.after(s.namespace)
+	}
+	return err
 }
 
 func (s hookedStore) Consume(ctx context.Context, key string, dst any) error {

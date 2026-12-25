@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -177,30 +176,55 @@ func (s *Service) pushedInteraction(r *web.Request) (interaction, *web.Response)
 	return i, nil
 }
 
-// openWait is how long a load of a pushed request waits for another one that is
-// opening it. The request is gone a moment before its interaction is there.
-const openWait = time.Second
-
 // openPushed opens the request pushed as id, which has no interaction yet, or
-// finds the one another load just made of it. A non-nil response means stop.
+// waits for the one another load is making of it. A non-nil response means stop.
 func (s *Service) openPushed(
 	r *web.Request, id, clientID string,
 ) (interaction, *web.Response) {
-	ctx := r.Context()
+	// The pushed request is gone once it is opened, so opening it is finished
+	// even if the browser gives up on this load.
+	ctx := context.WithoutCancel(r.Context())
+	for {
+		err := s.interactions.openings.take(ctx, id)
+		if err == nil {
+			return s.openClaimed(ctx, r, id, clientID)
+		}
+		if !errors.Is(err, keyval.ErrAlreadyExists) {
+			return interaction{}, s.notCreated(ctx, err)
+		}
+		var i interaction
+		var ok bool
+		if !poll(r.Context(), openingClaimTTL, func() bool {
+			i, ok = s.interactions.load(r.Context(), id, signin.Browser(r))
+			return ok || !s.interactions.openings.taken(r.Context(), id)
+		}) {
+			return interaction{}, expired()
+		}
+		if ok {
+			return i, nil
+		}
+	}
+}
+
+// openClaimed is openPushed for the load that has the claim on opening id. It
+// gives the claim up, whatever came of it.
+func (s *Service) openClaimed(
+	ctx context.Context, r *web.Request, id, clientID string,
+) (interaction, *web.Response) {
+	defer s.interactions.openings.release(ctx, id)
 	browser := signin.Browser(r)
-	req, err := s.server.OpenRequest(ctx, oauthserver.ATProto, url.Values{
+	// Another load may have opened it since this one looked.
+	if i, ok := s.interactions.load(ctx, id, browser); ok {
+		return i, nil
+	}
+	opening, cancel := s.interactions.openings.limit(ctx)
+	defer cancel()
+	req, err := s.server.OpenRequest(opening, oauthserver.ATProto, url.Values{
 		"request_uri": {id}, "client_id": {clientID},
 	})
 	switch {
 	case errors.Is(err, fosite.ErrInvalidRequestURI):
-		var i interaction
-		if !poll(ctx, openWait, func() (ok bool) {
-			i, ok = s.interactions.load(ctx, id, browser)
-			return ok
-		}) {
-			return interaction{}, expired()
-		}
-		return i, nil
+		return interaction{}, expired()
 	case errors.Is(err, oauthserver.ErrClientMismatch):
 		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientMismatch)
 	case err != nil:
@@ -212,26 +236,19 @@ func (s *Service) openPushed(
 		ID: id, Browser: browser, Door: oauthserver.ATProto, Form: form,
 		Hint: cmp.Or(hint, urlHint, r.URL.Query().Get("handle")),
 	}
-	did, err := s.signin.Resolve(ctx, hint)
+	did, err := s.signin.Resolve(opening, hint)
 	if err != nil {
 		// It named someone when it was pushed, so it is still worth showing.
 		slog.WarnContext(ctx, "resolve pushed login hint", "error", err)
 	}
 	if s.asksToCreate(i) {
-		i.Named = s.namedBy(ctx, cmp.Or(urlHint, did.String(), hint))
+		i.Named = s.namedBy(opening, cmp.Or(urlHint, did.String(), hint))
 	} else {
-		i.Account, i.Named = did, s.namedBy(ctx, urlHint)
+		i.Account, i.Named = did, s.namedBy(opening, urlHint)
 	}
-	err = s.interactions.create(ctx, i)
-	if errors.Is(err, keyval.ErrAlreadyExists) {
-		// Another load opened it at the same time, and was first.
-		first, ok := s.interactions.load(ctx, id, browser)
-		if !ok {
-			return interaction{}, expired()
-		}
-		return first, nil
-	}
-	if err != nil {
+	// Not on opening: if the lookups took all its time, what they didn't find is
+	// asked for, but the request isn't lost.
+	if err := s.interactions.create(ctx, i); err != nil {
 		return interaction{}, s.notCreated(ctx, err)
 	}
 	return i, nil

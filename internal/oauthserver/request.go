@@ -287,9 +287,8 @@ func (o *OAuthServer) issuerAt(door Door) string {
 type Hooks struct {
 	// CheckScopes says why no app may be granted requested, or nil.
 	CheckScopes func(requested []string) error
-	// ResolveHint returns the account a login hint names, "" for none. A request
-	// can't be pushed with a hint it fails on.
-	ResolveHint func(ctx context.Context, hint string) (syntax.DID, error)
+	// CheckHint says why a request can't be pushed with a login hint, or nil.
+	CheckHint func(ctx context.Context, hint string) error
 	// CodeExchanged runs once a client's code is exchanged, before it gets its
 	// tokens. An error keeps them from it.
 	CodeExchanged func(

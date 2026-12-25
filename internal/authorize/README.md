@@ -50,8 +50,9 @@ Each authorization request is one record, the interaction (`interaction.go`): th
 Every page and form loads the interaction, changes it if it has something to add, saves it, and ends in `next`, which takes the browser to that step. So reloading, going back or changing an answer always leads somewhere sensible, and an answer that changes who signs in needs their sign-in.
 
 - The consent page and its forms go to `next` too, unless consent is all that is missing. They also check that a group's member still is one.
-- Approving or denying takes the interaction out of the store, which works once, before the App gets its answer. An approval only counts for the interaction as it was checked: if another tab changed it since, the request is over.
-- Of several loads that would create the group, one does, and the others wait for it and use the same group. A record beside the interaction keeps which group that was.
+- Approving or denying takes the interaction out of the store, which works once, before the App gets its answer. An approval only counts for the interaction as it was checked: if another tab changed it since, the request is over. A denial counts either way.
+- Opening a pushed request uses it up, and creating a group can't be undone. So of several loads that would do either, one claims it (`claim.go`) and finishes it even if its tab closes, while the others wait and go on with what came of it. A claim runs out, after 10 seconds for opening and a minute for a group, and the work it is for has to end before that.
+- A record beside the interaction keeps which group was made for it. Giving up a claim never touches it.
 - An interaction lasts 10 minutes from its last change.
 
 ## Browser sessions and flow state
@@ -63,7 +64,7 @@ The browser half of these flows (`/oauth/authorize`, `/oauth-callback`, `/ui/aut
 
 - **Session**: the Kernel's session middleware keeps a server-side session in the `__Host-pear_session` cookie (`Path=/`, no `Domain`, `HttpOnly`, `Secure`, `SameSite=Lax` so the PDS and Google callbacks, which are top-level GET navigations from another site, carry it). Payloads live in the keyval namespace `ui_sessions` (`internal/webui/sessions.go`) and expire after 30 minutes idle. Every page sends `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: same-origin` (other sites get no referrer; pear's own forms keep theirs, which a validation error redirects back to). CSRF protection applies to every route. Another site's POST arrives without the session cookie, so it is refused before a session starts; answering it with a new session would sign the visitor out. `/oauth/authorize` is therefore GET only.
 - **Flow state**: a session is saved whole at the end of each request, so two sign-ins in one browser (two tabs, or a member's own PDS login, nested in a group's) would overwrite each other if their state lived there. In-progress state is therefore stored in keyval namespaces of its own, with a 10 minute TTL:
-  - `interactions`, per authorization request (see above), with the groups made for them in `interaction_groups`.
+  - `interactions`, per authorization request (see above), with the groups made for them in `interaction_groups`, and the claims in `interaction_opening_claims` and `interaction_group_claims`.
   - `oauth_flows`, per credential connection (`internal/connections/flow.go`), which records who connects what and the path to go back to.
   - `signin`, per sign-in, by `internal/signin/attempts.go`: who is signing in, the path to go back to and whether they finished, plus a single-use record that leads from the provider's `state` to the sign-in.
 

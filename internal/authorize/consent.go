@@ -128,7 +128,7 @@ func (s *Service) consent(r *web.Request) *web.Response {
 	// Once the request is over there is no trying again, so a tab that closes
 	// now changes nothing.
 	ctx := context.WithoutCancel(r.Context())
-	if stop := s.finish(ctx, i); stop != nil {
+	if stop := s.ended(ctx, s.interactions.finish(ctx, i)); stop != nil {
 		return stop
 	}
 	answer, err := s.server.Approve(ctx, req, oauthserver.Approval{
@@ -159,7 +159,8 @@ func (s *Service) denyConsent(r *web.Request) *web.Response {
 		return stop
 	}
 	ctx := context.WithoutCancel(r.Context())
-	if stop := s.finish(ctx, i); stop != nil {
+	// What another tab changed meanwhile makes no difference to a refusal.
+	if stop := s.ended(ctx, s.interactions.end(ctx, i)); stop != nil {
 		return stop
 	}
 	return respond(s.server.Refuse(ctx, req, fosite.ErrAccessDenied.WithHint(
@@ -167,10 +168,9 @@ func (s *Service) denyConsent(r *web.Request) *web.Response {
 	)))
 }
 
-// finish ends i. Only the caller that gets no response back may answer the
-// client.
-func (s *Service) finish(ctx context.Context, i interaction) *web.Response {
-	err := s.interactions.finish(ctx, i)
+// ended turns what came of ending an interaction into a response. Only a caller
+// that gets none back may answer the client.
+func (s *Service) ended(ctx context.Context, err error) *web.Response {
 	if errors.Is(err, keyval.ErrNotFound) {
 		return expired()
 	}

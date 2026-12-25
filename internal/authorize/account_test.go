@@ -334,6 +334,24 @@ func TestChangingTheMemberNeedsANewSignIn(t *testing.T) {
 	require.Equal(t, didB, token.Authorizer)
 }
 
+// Naming someone who isn't a member changes nothing, so the next answer is asked
+// for as before.
+func TestNamingANonMemberCanBeCorrected(t *testing.T) {
+	f := newSessionFixture(t)
+	f.o.authorize.groups = anyMember{}
+	b := newTestBrowser(t, f.srv)
+	page := b.get(f.authorizeURL(f.newFlow("client-state"), testGroup))
+	request := requestOf(t, page.url)
+
+	res := b.inertiaPost(memberPath, url.Values{
+		"request": {request}, "handle": {didC.String()},
+	})
+
+	require.Equal(t, http.StatusUnauthorized, res.status, res.body)
+	resume := b.step(pagePath(resumePath, request))
+	require.Equal(t, pagePath(memberPath, request), redirectOf(t, resume).String())
+}
+
 // Someone who left the group since they signed in for it approves nothing.
 func TestConsentNeedsAMember(t *testing.T) {
 	f := newSessionFixture(t)
@@ -344,11 +362,15 @@ func TestConsentNeedsAMember(t *testing.T) {
 	alice := b.inertiaPost(memberPath, url.Values{
 		"request": {request}, "handle": {didA.String()},
 	})
+	f.o.authorize.groups = formerMember{}
+	res := b.step(pagePath(resumePath, request))
+	require.Equal(t, http.StatusUnauthorized, res.status, "before signing in: %s", res.body)
+	f.o.authorize.groups = anyMember{}
 	requireAtConsent(t, b, alice.header.Get("X-Inertia-Location"), request)
 
 	f.o.authorize.groups = formerMember{}
 
-	res := b.step(pagePath(consentPath, request))
+	res = b.step(pagePath(consentPath, request))
 	require.Equal(t, http.StatusUnauthorized, res.status, res.body)
 	res = b.inertiaPost(consentPath, url.Values{"request": {request}})
 	require.Equal(t, http.StatusUnauthorized, res.status, res.body)

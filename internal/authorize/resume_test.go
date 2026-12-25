@@ -246,8 +246,9 @@ func TestResumeLeavesANewerSignIn(t *testing.T) {
 		newer = submitAccount(b, requestKey, handleB.String())
 	}}
 
-	b.step(resume)
+	older := b.step(resume)
 
+	require.Equal(t, pagePath(consentPath, requestKey), redirectOf(t, older).String())
 	require.Equal(t, http.StatusConflict, newer.status, newer.body)
 	f.redirectsToProvider(t, b, pagePath(consentPath, requestKey))
 	requireAtConsent(t, b, newer.header.Get("X-Inertia-Location"), requestKey)

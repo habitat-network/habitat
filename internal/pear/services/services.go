@@ -477,8 +477,11 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		cfg.Origin(),
 		oauthserver.NewJWTBearerStore(cfg.BuiltinApps...),
 		oauthserver.Hooks{
-			CheckScopes:   conns.CheckRequested,
-			ResolveHint:   people.Resolve,
+			CheckScopes: conns.CheckRequested,
+			CheckHint: func(ctx context.Context, hint string) error {
+				_, err := people.Resolve(ctx, hint)
+				return err
+			},
 			CodeExchanged: authorize.RecordAppAccess(s.Groups),
 		},
 		oauthserver.WithOutboundClient(outbound),

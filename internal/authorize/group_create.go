@@ -152,17 +152,28 @@ const groupWait = 10 * time.Second
 // them as its admin. People can load the page that leads here more than once,
 // so one load creates the group and the others wait for it.
 func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
-	err := s.interactions.claimGroup(r.Context(), i.ID)
+	// Finished even if the browser gives up on this load, or there would be a
+	// group that no request points at.
+	ctx := context.WithoutCancel(r.Context())
+	err := s.interactions.creations.take(ctx, i.ID)
 	if errors.Is(err, keyval.ErrAlreadyExists) {
 		return s.awaitGroup(r, i)
 	}
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "claim group: %w", err)
 	}
-	// Finished even if the browser gives up on this load, or there would be a
-	// group that no request points at.
-	ctx := context.WithoutCancel(r.Context())
-	group, err := s.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
+	// The claim is only given up if there is no group.
+	made, err := s.interactions.group(ctx, i.ID)
+	if err == nil {
+		return s.useGroup(r, i, made)
+	}
+	if !errors.Is(err, keyval.ErrNotFound) {
+		s.interactions.creations.release(ctx, i.ID)
+		return web.Abortf(http.StatusInternalServerError, "read created group: %w", err)
+	}
+	creating, cancel := s.interactions.creations.limit(ctx)
+	defer cancel()
+	group, err := s.groupCreator.CreateGroup(creating, atgrp.CreateGroupInput{
 		Handle:  i.NewGroup.Handle,
 		Creator: i.Actor,
 		About: atgrp_api.OrgAtgrpAbout{
@@ -171,10 +182,10 @@ func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
 		},
 	})
 	if err != nil {
-		defer s.interactions.releaseGroup(ctx, i.ID)
+		defer s.interactions.creations.release(ctx, i.ID)
 		return s.groupNotMade(ctx, i, err)
 	}
-	made := madeGroup{Group: group, Creator: i.Actor}
+	made = madeGroup{Group: group, Creator: i.Actor}
 	if err := s.interactions.saveGroup(ctx, i.ID, made); err != nil {
 		// The interaction still gets the group. This only guards against another
 		// tab undoing that.
@@ -188,10 +199,17 @@ func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
 func (s *Service) awaitGroup(r *web.Request, i interaction) *web.Response {
 	ctx := r.Context()
 	var made madeGroup
-	poll(ctx, groupWait, func() (done bool) {
-		var claimed bool
-		made, claimed = s.interactions.group(ctx, i.ID)
-		return made.Group != "" || !claimed
+	poll(ctx, groupWait, func() bool {
+		// The claim is read first, so that once it is gone, so is any chance of
+		// a group this doesn't find.
+		taken := s.interactions.creations.taken(ctx, i.ID)
+		var err error
+		made, err = s.interactions.group(ctx, i.ID)
+		if err != nil && !errors.Is(err, keyval.ErrNotFound) {
+			slog.WarnContext(ctx, "read created group", "error", err)
+			return false
+		}
+		return err == nil || !taken
 	})
 	if made.Group == "" {
 		return webui.SeeOther(pagePath(resumePath, i.ID))

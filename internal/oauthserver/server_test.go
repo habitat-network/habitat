@@ -31,7 +31,7 @@ func newTestServer(t *testing.T, opts ...Option) *OAuthServer {
 		NewJWTBearerStore(),
 		Hooks{
 			CheckScopes: func([]string) error { return nil },
-			ResolveHint: func(context.Context, string) (syntax.DID, error) { return "", nil },
+			CheckHint:   func(context.Context, string) error { return nil },
 			CodeExchanged: func(context.Context, syntax.DID, string, []string) error {
 				return nil
 			},

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -18,6 +19,7 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
+	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/oauthserver"
@@ -45,7 +47,9 @@ type fakeCreator struct {
 	// the one they named.
 	signsInAs syntax.DID
 	// createErr, if set, is how creating a group fails.
-	createErr  error
+	createErr error
+	// deadline is when the last creation had to be done.
+	deadline   time.Time
 	taken      string
 	takenLater string
 	mu         sync.Mutex // guards created
@@ -69,6 +73,7 @@ func (f *fakeCreator) GroupHandleAvailable(_ context.Context, handle string) (bo
 func (f *fakeCreator) CreateGroup(
 	ctx context.Context, in atgrp.CreateGroupInput,
 ) (syntax.DID, error) {
+	f.deadline, _ = ctx.Deadline()
 	if run := f.meanwhile; run != nil {
 		f.meanwhile = nil
 		run()
@@ -540,6 +545,49 @@ func TestGroupIsCreatedOnce(t *testing.T) {
 		require.Len(t, creator.created, 1)
 	})
 
+	t.Run("the tab closes as the load starts to create it", func(t *testing.T) {
+		creator := &fakeCreator{}
+		b, hook, request, resume := start(t, creator)
+		ctx, closeTab := context.WithCancel(t.Context())
+		hook.once("PutIfAbsent", groupClaimNamespace, closeTab)
+
+		b.do(b.newRequest(http.MethodGet, resume, nil).WithContext(ctx), false)
+
+		require.Error(t, ctx.Err())
+		require.True(t, creator.hasCreated())
+		requireAtConsent(t, b, resume, request)
+		require.Len(t, creator.created, 1)
+	})
+
+	t.Run("creating ends before another load may try", func(t *testing.T) {
+		creator := &fakeCreator{}
+		b, _, request, resume := start(t, creator)
+		began := time.Now()
+
+		requireAtConsent(t, b, resume, request)
+
+		require.NotZero(t, creator.deadline)
+		require.Less(t, creator.deadline.Sub(began), groupClaimTTL)
+	})
+
+	t.Run("a late failure doesn't forget the group", func(t *testing.T) {
+		creator := &fakeCreator{}
+		b, hook, request, resume := start(t, creator)
+		creator.meanwhile = func() {
+			// The claim runs out, and another load creates the group.
+			claims := hook.store.Namespace(groupClaimNamespace)
+			require.NoError(t, claims.Delete(t.Context(), request))
+			require.Equal(t, pagePath(consentPath, request), redirectOf(t, b.step(resume)).String())
+			creator.takenLater = "gardeners"
+		}
+		b.step(resume)
+
+		again := submitGroup(b, request, "growers")
+
+		requireAtConsent(t, b, redirectOf(t, again).String(), request)
+		require.Len(t, creator.created, 1)
+	})
+
 	t.Run("the form sent again goes on with the first group", func(t *testing.T) {
 		creator := &fakeCreator{}
 		b, _, request, resume := start(t, creator)
@@ -606,9 +654,12 @@ func TestTakenHandleKeepsTheSignIn(t *testing.T) {
 // A failure that isn't about the form can be tried again.
 func TestGroupCreationCanBeRetried(t *testing.T) {
 	creator := &fakeCreator{createErr: errors.New("database is down")}
-	b, request, provider := startGroupCreate(t, creator)
+	kv := keyval_testutil.New(t)
+	b, request, provider := startGroupCreateOn(t, creator, pearSetup{kv: kv})
 	failed := b.get(provider)
 	require.Equal(t, http.StatusInternalServerError, failed.status, failed.body)
+	// At once, rather than when the claim runs out.
+	require.False(t, newInteractionStore(kv).creations.taken(t.Context(), request))
 
 	creator.createErr = nil
 

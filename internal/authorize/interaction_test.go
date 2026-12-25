@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -77,6 +78,47 @@ func TestInteractionStore(t *testing.T) {
 		require.NoError(t, s.save(t.Context(), changed))
 		require.ErrorIs(t, s.finish(t.Context(), i), keyval.ErrNotFound)
 	})
+
+	t.Run("the group made for it outlasts the claim", func(t *testing.T) {
+		s, i := setup(t)
+		_, err := s.group(t.Context(), i.ID)
+		require.ErrorIs(t, err, keyval.ErrNotFound)
+		made := madeGroup{Group: testGroup, Creator: didA}
+		require.NoError(t, s.creations.take(t.Context(), i.ID))
+		require.NoError(t, s.saveGroup(t.Context(), i.ID, made))
+
+		s.creations.release(t.Context(), i.ID)
+
+		got, err := s.group(t.Context(), i.ID)
+		require.NoError(t, err)
+		require.Equal(t, made, got)
+	})
+
+	t.Run("end succeeds once", func(t *testing.T) {
+		s, i := setup(t)
+		require.NoError(t, s.end(t.Context(), i))
+		require.ErrorIs(t, s.end(t.Context(), i), keyval.ErrNotFound)
+	})
+}
+
+func TestClaims(t *testing.T) {
+	kv := keyval_testutil.New(t)
+	c := claims{kv: kv, ttl: time.Minute}
+	require.False(t, c.taken(t.Context(), "request"))
+	require.NoError(t, c.take(t.Context(), "request"))
+	require.ErrorIs(t, c.take(t.Context(), "request"), keyval.ErrAlreadyExists)
+	require.True(t, c.taken(t.Context(), "request"))
+
+	c.release(t.Context(), "request")
+	require.False(t, c.taken(t.Context(), "request"))
+	require.NoError(t, c.take(t.Context(), "request"))
+
+	unread := claims{kv: brokenStore{kv}, ttl: time.Minute}
+	require.True(t, unread.taken(t.Context(), "request"), "it may be")
+
+	abandoned := claims{kv: kv, ttl: -1}
+	require.NoError(t, abandoned.take(t.Context(), "another"))
+	require.NoError(t, c.take(t.Context(), "another"), "the first one ran out")
 }
 
 // A sign-in only ever counts for whoever it was started for.

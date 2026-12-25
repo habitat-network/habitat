@@ -32,6 +32,9 @@ const (
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
+	// msgClientUnavailable is shown when the app of a request that was opened
+	// can't be looked up any more, which may be only for now.
+	msgClientUnavailable = "pear couldn't load this app's details. Reload this page in a moment to try again."
 )
 
 // Routes registers the authorization endpoints and pages, and those of signin
@@ -107,6 +110,11 @@ func (s *Service) replay(
 	if err != nil {
 		slog.WarnContext(ctx, "replay authorization request",
 			"client_id", i.Form.Get("client_id"), "error", err)
+		if errors.Is(err, fosite.ErrInvalidClient) {
+			// The interaction is as it was. This is a 400 since the Error page
+			// shows no message for a 5xx.
+			return nil, web.Abortf(http.StatusBadRequest, msgClientUnavailable)
+		}
 		return nil, expired()
 	}
 	return req, nil

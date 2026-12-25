@@ -96,8 +96,13 @@ const (
 	groupNamespace = "interaction_groups"
 	// interactionTTL is how long an interaction lasts from its last change.
 	interactionTTL = 10 * time.Minute
-	// groupClaimTTL is how long creating a group may take.
-	groupClaimTTL = time.Minute
+
+	// The claims on opening a pushed request and on creating a group have
+	// namespaces of their own, so that giving one up can't delete a record.
+	openingClaimNamespace = "interaction_opening_claims"
+	groupClaimNamespace   = "interaction_group_claims"
+	openingClaimTTL       = 10 * time.Second
+	groupClaimTTL         = time.Minute
 )
 
 // interactionStore keeps interactions apart from the browser's Laravel session.
@@ -105,11 +110,16 @@ const (
 // other's there.
 type interactionStore struct {
 	kv, groups keyval.Store
+	// openings are claims on opening a pushed request, creations on creating a
+	// group.
+	openings, creations claims
 }
 
 func newInteractionStore(kv keyval.Store) *interactionStore {
 	return &interactionStore{
 		kv: kv.Namespace(interactionNamespace), groups: kv.Namespace(groupNamespace),
+		openings:  claims{kv.Namespace(openingClaimNamespace), openingClaimTTL},
+		creations: claims{kv.Namespace(groupClaimNamespace), groupClaimTTL},
 	}
 }
 
@@ -146,6 +156,12 @@ func (s *interactionStore) save(ctx context.Context, i interaction) error {
 	return s.kv.PutIfPresent(ctx, i.ID, i, interactionTTL)
 }
 
+// end ends i whatever another tab changed, for the one caller that goes on to
+// answer the client. It fails with keyval.ErrNotFound for any other.
+func (s *interactionStore) end(ctx context.Context, i interaction) error {
+	return s.kv.Delete(ctx, i.ID)
+}
+
 // finish ends i, for the one caller that goes on to answer the client. It fails
 // with keyval.ErrNotFound for any other, and also if i isn't what is kept any
 // more: another tab may have changed who the request is for since i was checked.
@@ -160,42 +176,20 @@ func (s *interactionStore) finish(ctx context.Context, i interaction) error {
 	return nil
 }
 
-// madeGroup is the group made for an interaction, or the zero madeGroup while it
-// is being made.
+// madeGroup is the group made for an interaction.
 type madeGroup struct {
-	Group   syntax.DID `json:",omitempty"`
-	Creator syntax.DID `json:",omitempty"`
+	Group, Creator syntax.DID
 }
 
-// claimGroup lets one caller at a time make the group for the interaction id
-// names. It fails with keyval.ErrAlreadyExists for the others, and for all once
-// there is a group.
-func (s *interactionStore) claimGroup(ctx context.Context, id string) error {
-	return s.groups.PutIfAbsent(ctx, id, madeGroup{}, groupClaimTTL)
-}
-
-// saveGroup replaces the claim with what came of it.
+// saveGroup keeps the group made for the interaction id names.
 func (s *interactionStore) saveGroup(ctx context.Context, id string, made madeGroup) error {
 	return s.groups.Put(ctx, id, made, interactionTTL)
 }
 
-// releaseGroup gives up the claim, so that a group can be tried again.
-func (s *interactionStore) releaseGroup(ctx context.Context, id string) {
-	if err := s.groups.Delete(ctx, id); err != nil && !errors.Is(err, keyval.ErrNotFound) {
-		slog.WarnContext(ctx, "release claim on a group", "error", err)
-	}
-}
-
-// group returns what became of the claim on making a group. claimed is false
-// once it was given up.
-func (s *interactionStore) group(ctx context.Context, id string) (made madeGroup, claimed bool) {
+// group returns the group made for the interaction id names. It fails with
+// keyval.ErrNotFound if there is none.
+func (s *interactionStore) group(ctx context.Context, id string) (madeGroup, error) {
+	var made madeGroup
 	err := s.groups.Get(ctx, id, &made)
-	if errors.Is(err, keyval.ErrNotFound) {
-		return madeGroup{}, false
-	}
-	if err != nil {
-		slog.WarnContext(ctx, "read claim on a group", "error", err)
-		return madeGroup{}, true
-	}
-	return made, true
+	return made, err
 }

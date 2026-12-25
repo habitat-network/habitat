@@ -258,6 +258,9 @@ type testClientApp struct {
 	callbacks []url.Values
 	// invalid makes its metadata break a rule every atproto client must follow.
 	invalid bool
+	// uncached makes its metadata too long for pear to cache, and down makes it
+	// unavailable.
+	uncached, down bool
 }
 
 // testAppName is what a testClientApp calls itself.
@@ -272,6 +275,10 @@ func newTestClientApp(t *testing.T, scope string) *testClientApp {
 	app.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/client-metadata.json":
+			if app.down {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			require.NoError(t, json.NewEncoder(w).Encode(&oauth.ClientMetadata{
 				ClientID:                "http://" + r.Host + "/client-metadata.json",
@@ -283,6 +290,9 @@ func newTestClientApp(t *testing.T, scope string) *testClientApp {
 				TokenEndpointAuthMethod: "none",
 				DPoPBoundAccessTokens:   !app.invalid,
 			}))
+			if app.uncached {
+				_, _ = io.WriteString(w, strings.Repeat(" ", 16<<10))
+			}
 		case "/oauth-callback":
 			app.callbacks = append(app.callbacks, r.URL.Query())
 		default:

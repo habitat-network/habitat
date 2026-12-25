@@ -174,7 +174,7 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	}
 	// Checked now, while the client can still be told. Who it names is worked out
 	// when the request is opened.
-	if _, err := o.hooks.ResolveHint(ctx, r.FormValue("login_hint")); err != nil {
+	if err := o.hooks.CheckHint(ctx, r.FormValue("login_hint")); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 		return
 	}
