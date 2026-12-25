@@ -236,6 +236,8 @@ const startConnector = Effect.fn("startConnector")(function* (
         (c) =>
           c.provider === spec.provider &&
           !c.member &&
+          // One whose source has to be connected again stays listed.
+          (c.status ?? "active") === "active" &&
           spec.actions.every((a) => c.actions?.includes(a)),
       )
       .map((c) => c.id);

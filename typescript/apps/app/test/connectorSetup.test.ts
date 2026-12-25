@@ -18,8 +18,9 @@ import {
   connectorStates,
   startSetup,
 } from "@/server/connectors/setup";
-import { AppEnv, CurrentSession } from "@/server/effect/services";
+import { AppEnv, CurrentSession, Database } from "@/server/effect/services";
 import type { GroupAccess } from "@/server/group/access";
+import { endConnectors } from "@/server/group/connection";
 import { connectorSessions } from "@/server/oauth";
 import { storeConnectorSession } from "./connectorSession";
 import { ADMIN_ROLE, fakeGroupAccess, MEMBER_ROLE } from "./fakeGroup";
@@ -42,6 +43,7 @@ interface Connection {
   provider: string;
   actions: string[];
   member?: string;
+  status?: string;
 }
 const connection = (id: string, connector: ConnectorId): Connection => {
   const { provider, actions } = connectorSpec(connector);
@@ -184,11 +186,12 @@ interface As {
 
 // run runs an effect for the signed-in member.
 function run<A, E>(
-  effect: Effect.Effect<A, E, AppEnv | CurrentSession | GroupAccess>,
+  effect: Effect.Effect<A, E, AppEnv | CurrentSession | GroupAccess | Database>,
   { did = ADMIN, roles = ["admin"], connectors }: As = {},
 ) {
   const layer = Layer.mergeAll(
     Layer.succeed(AppEnv, appEnv(connectors)),
+    Layer.succeed(Database, getDb(env)),
     Layer.succeed(CurrentSession, {
       data: { did },
       update: () => Effect.void,
@@ -446,6 +449,52 @@ describe("coming back from a setup", () => {
     expect(await started()).toEqual({ slack: "s2" });
     await setUp("slack", "third", { connections: [s1] });
     expect(await started()).toEqual({ slack: "s1" });
+  });
+
+  // Reconnecting the source makes a new connection; the old one stays listed.
+  it("leaves a connection that needs to be reconnected for a working one", async () => {
+    const old = connection("s1", "slack");
+    await setUp("slack", "first", { connections: [old] });
+    const connections = [
+      { ...old, status: "needs_reauth" },
+      { ...connection("s2", "slack"), status: "active" },
+    ];
+    expect(await setUp("slack", "second", { connections })).toEqual(page({}));
+    expect(await started()).toEqual({ slack: "s2" });
+  });
+
+  it("starts nothing on a connection that needs to be reconnected", async () => {
+    const next = await setUp("slack", "new", {
+      connections: [{ ...connection("s1", "slack"), status: "needs_reauth" }],
+    });
+    expect(next).toEqual(page({ connector: "slack", problem: "noConnection" }));
+    expect(await started()).toEqual({});
+    expect(await status("slack")).toBe("noConnection");
+  });
+
+  // Its crons would queue work that fails, and its webhooks be answered 503.
+  it("takes a connector left without a connection out of its registry until it has one", async () => {
+    const connections = [connection("s1", "slack")];
+    await setUp("slack", "first", { connections });
+    await setUp("slack", "second");
+    expect(await started()).toEqual({});
+    expect(await status("slack")).toBe("noConnection");
+    expect(await setUp("slack", "third", { connections })).toEqual(page({}));
+    expect(await started()).toEqual({ slack: "s1" });
+    expect(await status("slack")).toBe("running");
+  });
+
+  it("runs a connector again after its group was disconnected", async () => {
+    const connections = [connection("s1", "slack")];
+    await setUp("slack", "first", { connections });
+    await run(endConnectors(org));
+    expect(await started()).toEqual({});
+    expect(await status("slack")).toBe("notSetUp");
+    queued = [];
+    expect(await setUp("slack", "second", { connections })).toEqual(page({}));
+    expect(await started()).toEqual({ slack: "s1" });
+    expect(await status("slack")).toBe("running");
+    expect(queued.length).toBeGreaterThan(0);
   });
 
   it("says so when the connections can't be listed, and leaves what runs", async () => {
