@@ -305,10 +305,12 @@ chosen, moves here from `credential_consent.go`. `authorize` calls it.
 One stored shape, `grant`, covers codes and refresh tokens: request ID, client,
 door, subject, authorizer, granted scopes and audience, when the session began,
 the DPoP key thumbprint, and the client's authentication key. A code also holds
-its PKCE challenge and the redirect URI exactly as requested.
+its PKCE challenge and the redirect URI, with a `localhost` that the client
+didn't register rewritten to `127.0.0.1`.
 
-- **The redirect URI** goes back into the request fosite reads at the token
-  endpoint. Today it is left out there, so fosite skips comparing it.
+- **The redirect URI** is compared by the server itself, and only when the token
+  request names one. fosite would refuse a request without it, but OAuth 2.1,
+  which MCP follows, has no such parameter there.
 - **Codes** are marked used with `PutIfAbsent`, not deleted, until they expire. Of
   two exchanges at once, one fails. A later replay makes fosite call the
   revocation methods.

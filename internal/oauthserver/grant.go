@@ -32,7 +32,8 @@ type grant struct {
 
 	// The rest is for codes only.
 
-	// RedirectURI is as the client sent it, or "" if it sent none.
+	// RedirectURI is the client's, after loopbackRedirect, or "" if it sent
+	// none.
 	RedirectURI         string `json:"redirect_uri,omitempty"`
 	CodeChallenge       string `json:"code_challenge,omitempty"`
 	CodeChallengeMethod string `json:"code_challenge_method,omitempty"`

@@ -13,7 +13,8 @@ import (
 // with loopbackRedirect.
 func (o *OAuthServer) normalizeLoopbackRedirect(ctx context.Context, form url.Values) {
 	clientID, raw := form.Get("client_id"), form.Get("redirect_uri")
-	if clientID == "" || raw == "" {
+	// Most requests name another host, and need no lookup of their client here.
+	if _, ok := parseLocalhost(raw); clientID == "" || !ok {
 		return
 	}
 	if c, err := o.storage.GetClient(ctx, clientID); err == nil {
@@ -28,9 +29,8 @@ func (o *OAuthServer) normalizeLoopbackRedirect(ctx context.Context, form url.Va
 // Claude Code register http://localhost/callback and http://127.0.0.1/callback
 // and then request localhost with an ephemeral port.
 func loopbackRedirect(c fosite.Client, raw string) string {
-	redirect, err := url.Parse(raw)
-	if err != nil || redirect.Scheme != "http" || redirect.Hostname() != "localhost" ||
-		slices.Contains(c.GetRedirectURIs(), raw) {
+	redirect, ok := parseLocalhost(raw)
+	if !ok || slices.Contains(c.GetRedirectURIs(), raw) {
 		return raw
 	}
 	if port := redirect.Port(); port != "" {
@@ -39,6 +39,15 @@ func loopbackRedirect(c fosite.Client, raw string) string {
 		redirect.Host = "127.0.0.1"
 	}
 	return redirect.String()
+}
+
+// parseLocalhost returns raw parsed, if it is at http://localhost[:port].
+func parseLocalhost(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "localhost" {
+		return nil, false
+	}
+	return u, true
 }
 
 // checkRedirectURI refuses a token request that names another redirect URI

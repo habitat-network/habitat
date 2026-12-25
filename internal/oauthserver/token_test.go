@@ -84,41 +84,48 @@ func TestRedirectURIAtTheTokenEndpoint(t *testing.T) {
 		door             Door
 		clientID, signIn string // signIn is the URI the authorize request names
 		right, wrong     []string
+		pushed           bool // it goes through /oauth/par
 	}{
 		"client with a document": {
-			ATProto, metadata, callback,
-			[]string{callback, ""},
-			[]string{
+			door: ATProto, clientID: metadata, signIn: callback,
+			right: []string{callback, ""},
+			wrong: []string{
 				"http://127.0.0.1:5174/callback", "http://127.0.0.1:5173/callback/",
 				"http://127.0.0.1:5173/other", "https://another.example/callback", "x",
 			},
 		},
 		"client with a document, at the MCP door": {
-			MCP, metadata, callback,
-			[]string{callback, ""}, []string{"http://127.0.0.1:5174/callback"},
+			door: MCP, clientID: metadata, signIn: callback,
+			right: []string{callback, ""}, wrong: []string{"http://127.0.0.1:5174/callback"},
 		},
 		// It registered both names, without a port.
 		"native client as localhost": {
-			ATProto, "native", "http://localhost:5173/callback",
-			[]string{"http://localhost:5173/callback", callback},
-			[]string{"http://localhost:5174/callback", "http://localhost:5173/other"},
+			door: ATProto, clientID: "native", signIn: "http://localhost:5173/callback",
+			right: []string{"http://localhost:5173/callback", callback},
+			wrong: []string{"http://localhost:5174/callback", "http://localhost:5173/other"},
+		},
+		"native client as localhost, pushed": {
+			door: ATProto, clientID: "native", signIn: "http://localhost:5173/callback",
+			right:  []string{"http://localhost:5173/callback", callback},
+			wrong:  []string{"http://localhost:5174/callback"},
+			pushed: true,
 		},
 		"native client as 127.0.0.1": {
-			ATProto, "native", callback,
-			[]string{callback, "http://localhost:5173/callback"},
-			[]string{"http://127.0.0.1:5174/callback"},
+			door: ATProto, clientID: "native", signIn: callback,
+			right: []string{callback, "http://localhost:5173/callback"},
+			wrong: []string{"http://127.0.0.1:5174/callback"},
 		},
 		// localhost with this very port is what it registered, so it isn't
 		// another name for 127.0.0.1.
 		"client that registered its port": {
-			MCP, "exact", "http://localhost:3000/callback",
-			[]string{"http://localhost:3000/callback"},
-			[]string{"http://127.0.0.1:3000/callback"},
+			door: MCP, clientID: "exact", signIn: "http://localhost:3000/callback",
+			right: []string{"http://localhost:3000/callback"},
+			wrong: []string{"http://127.0.0.1:3000/callback"},
 		},
 		// There is nothing to compare with.
 		"client that named none": {
-			MCP, "exact", "",
-			[]string{"http://localhost:3000/callback", ""}, nil,
+			door: MCP, clientID: "exact",
+			right: []string{"http://localhost:3000/callback", ""},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -138,7 +145,14 @@ func TestRedirectURIAtTheTokenEndpoint(t *testing.T) {
 				params.Set("scope", "mcp")
 			}
 			for _, right := range tt.right {
-				form := codeForm(tt.clientID, signIn(t, o, tt.door, params))
+				request := params
+				if tt.pushed {
+					request = url.Values{
+						"client_id":   {tt.clientID},
+						"request_uri": {pushRequest(t, o, params)},
+					}
+				}
+				form := codeForm(tt.clientID, signIn(t, o, tt.door, request))
 				// None of the wrong ones uses up the code.
 				for _, wrong := range tt.wrong {
 					form.Set("redirect_uri", wrong)

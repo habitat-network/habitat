@@ -89,20 +89,24 @@ func TestFormHasNoCredentials(t *testing.T) {
 	require.Equal(t, newRequestForm(), req.Form())
 }
 
+// pushRequest pushes the request params describe, and returns its name.
+func pushRequest(t *testing.T, o *OAuthServer, params url.Values) (requestURI string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/oauth/par", strings.NewReader(params.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	o.HandlePAR(w, r)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body)
+	_, after, ok := strings.Cut(w.Body.String(), `"request_uri":"`)
+	require.True(t, ok, w.Body)
+	requestURI, _, _ = strings.Cut(after, `"`)
+	return requestURI
+}
+
 func TestOpenPushedRequest(t *testing.T) {
 	push := func(t *testing.T, o *OAuthServer) (requestURI string) {
 		t.Helper()
-		r := httptest.NewRequest(
-			http.MethodPost, "/oauth/par", strings.NewReader(newRequestForm().Encode()),
-		)
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		w := httptest.NewRecorder()
-		o.HandlePAR(w, r)
-		require.Equal(t, http.StatusCreated, w.Code, w.Body)
-		_, after, ok := strings.Cut(w.Body.String(), `"request_uri":"`)
-		require.True(t, ok, w.Body)
-		requestURI, _, _ = strings.Cut(after, `"`)
-		return requestURI
+		return pushRequest(t, o, newRequestForm())
 	}
 	open := func(o *OAuthServer, requestURI, clientID string) (*Request, error) {
 		return o.OpenRequest(t.Context(), ATProto, url.Values{
