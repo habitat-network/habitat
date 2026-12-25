@@ -254,15 +254,15 @@ Both authorize endpoints call the same handler with a `Door`:
 | --- | --- | --- |
 | Issuer | the origin | the origin + `/mcp` |
 | Pushed requests | accepted | refused |
-| Clients | metadata documents | registered, and metadata documents (stage 5) |
+| Clients | metadata documents | registered, and metadata documents (advertised from stage 5) |
 | `resource` | ignored | must name this MCP server |
 | Token type | `DPoP` | `Bearer` |
 | Always ask for the account | no; a hint or the remembered person skips it | yes, prefilled |
 
 The door is stored in the interaction and then in the grant, so the token
-endpoint reads it instead of switching on the client's Go type. A client may use
-only the door it belongs to: today that is registered clients for MCP and
-metadata documents for atproto.
+endpoint reads it instead of switching on the client's Go type. A registered
+client belongs to the MCP door. One with a metadata document may use either: the
+MCP door already accepts it, though pear doesn't advertise that.
 
 ## Connections
 
@@ -391,6 +391,9 @@ changes one place. Which tools a scope then reveals is PR 1816's subject.
 - `AuthorizeGroupScopes` drops everything but `atproto` and role permissions, so
   a group session would lose `mcp`. It must keep MCP scopes for a member.
 - `scope.Describe` gets an entry for `mcp`, so consent explains it.
+- An approved JWT bearer service gets the audience its signed assertion names. It
+  can hold `/mcp` without an MCP scope, so the check at `/mcp` compares audiences
+  and assumes nothing about scopes.
 
 **Brain must change first.** It calls `/mcp/<org>` with a member's ordinary
 atproto token and doesn't request `mcp`. Add the scope to Brain, let people sign
@@ -454,7 +457,7 @@ Found by reading the code against
 | Client assertions can be replayed | Record `jti` with `PutIfAbsent` until it expires | 4 |
 | A confidential client's session isn't tied to its key | Store the key in the grant and require it on refresh | 4 |
 | Public clients' sessions have no overall limit | [Open question](#open-question) | 4 |
-| MCP clients can't use a metadata document | Accept a URL `client_id` at the MCP door; advertise it | 5 |
+| MCP clients aren't told they can use a metadata document, and the MCP door holds theirs to atproto's rules | Give them the check below; advertise it | 5 |
 | atproto requests are accepted without PAR | Log, then refuse in the atproto door. fosite's own setting would also refuse MCP requests and the replay at finish | 5 |
 | DPoP is advertised but never checked | [DPoP](#dpop) | 5 |
 
