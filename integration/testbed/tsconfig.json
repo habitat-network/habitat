@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.options.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "incremental": false,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "outDir": "../../.moon/cache/types/testbed"
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules"]
+}

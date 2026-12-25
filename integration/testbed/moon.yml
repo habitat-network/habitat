@@ -1,0 +1,33 @@
+# The docker compose test bed the integration tests run against (compose.yaml).
+layer: tool
+language: typescript
+
+workspace:
+  inheritedTasks:
+    exclude:
+      - build
+      - test
+
+tasks:
+  # Starts the test bed and leaves it running, so test runs reuse it. Run it
+  # again to rebuild it from the working tree; its data stays until `down`.
+  up:
+    command: node cli.ts up
+    options:
+      runInCI: false
+      cache: false
+  # Stops the test bed and deletes its data.
+  down:
+    command: node cli.ts down
+    options:
+      runInCI: false
+      cache: false
+  typecheck:
+    command: pnpm
+    args:
+      - exec
+      - tsc
+      - --noEmit
+    inputs:
+      - "**/*.ts"
+      - tsconfig.json

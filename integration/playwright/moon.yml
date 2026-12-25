@@ -1,0 +1,54 @@
+# Playwright end-to-end tests against the test bed (see ../testbed/pear.ts).
+# Not part of `moon ci`: they need Docker (compose builds the pear and app images).
+layer: automation
+language: typescript
+
+workspace:
+  inheritedTasks:
+    exclude:
+      - build
+
+tasks:
+  # Runs the suite against the test bed `moon run testbed:up` keeps running, or
+  # starts one for the run. Pass Playwright args after `--`, e.g.
+  #   moon run playwright:test -- tests/admin-login.spec.ts --headed
+  test:
+    command: pnpm
+    args:
+      - exec
+      - playwright
+      - test
+    inputs:
+      - /pnpm-lock.yaml
+      - "**/*"
+    options:
+      # Drops the inherited `test` argument, which Playwright took as a filter.
+      mergeArgs: replace
+      runInCI: false
+      cache: false
+  # Interactive Playwright UI mode (opens a server at http://localhost:9323).
+  # Uses the same compose test bed as `test`. Pass filters after `--`, e.g.
+  #   moon run playwright:test-ui -- tests/health.spec.ts
+  test-ui:
+    command: pnpm
+    args:
+      - exec
+      - playwright
+      - test
+      - --ui
+    inputs:
+      - /pnpm-lock.yaml
+      - "**/*"
+    options:
+      runInCI: false
+      cache: false
+      persistent: true
+  typecheck:
+    command: pnpm
+    args:
+      - exec
+      - tsc
+      - --noEmit
+    inputs:
+      - "**/*.ts"
+      - tsconfig.json

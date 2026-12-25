@@ -7,7 +7,8 @@ ignoredBuiltDependencies:
   - core-js
 
 packages:
-  - e2e
+  - integration/playwright
+  - integration/testbed
   - camera
   - typescript/internal
   - typescript/apps/*

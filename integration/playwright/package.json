@@ -1,0 +1,16 @@
+{
+  "name": "playwright-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:ui": "playwright test --ui",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "@types/node": "catalog:",
+    "testbed": "workspace:*",
+    "typescript": "catalog:"
+  }
+}
