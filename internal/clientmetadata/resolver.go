@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -24,7 +25,8 @@ import (
 )
 
 // Anyone can name a document for pear to fetch, so these bound the memory the
-// cache can take to about 3 MB.
+// cache can take to a few MB. That includes the keys, since a document repeats
+// its own.
 const (
 	metadataCacheSize = 200
 	// maxCachedDocument is the largest document cached. A larger one is fetched
@@ -84,6 +86,9 @@ func (r *Resolver) FetchMetadata(
 	ctx context.Context,
 	clientID string,
 ) (*oauth.ClientMetadata, error) {
+	// clientID can be a slice of a whole request body, which would stay alive for
+	// as long as the cache keeps the client ID or an idle connection its host.
+	clientID = strings.Clone(clientID)
 	parsed, err := url.Parse(clientID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse client id: %w", err)

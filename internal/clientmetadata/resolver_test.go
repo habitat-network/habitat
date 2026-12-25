@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
@@ -135,10 +136,13 @@ type fakeMetadataHost struct {
 	status   int
 	metadata oauth.ClientMetadata
 	fetches  int
+	// host is the last host asked for.
+	host string
 }
 
-func (h *fakeMetadataHost) RoundTrip(*http.Request) (*http.Response, error) {
+func (h *fakeMetadataHost) RoundTrip(req *http.Request) (*http.Response, error) {
 	h.fetches++
+	h.host = req.URL.Host
 	w := httptest.NewRecorder()
 	w.WriteHeader(h.status)
 	if h.status == http.StatusOK {
@@ -222,6 +226,31 @@ func TestResolverBoundsItsCache(t *testing.T) {
 			require.Equal(t, tt.fetches, host.fetches)
 		})
 	}
+
+	t.Run("without the request that named the client", func(t *testing.T) {
+		// A form's values are slices of its body, so keeping one keeps it all.
+		body := "client_id=" + clientID + "&junk=" + strings.Repeat("a", 1<<10)
+		named := body[len("client_id="):][:len(clientID)]
+		host := &fakeMetadataHost{
+			status: http.StatusOK, metadata: oauth.ClientMetadata{ClientID: clientID},
+		}
+		r := NewResolver(WithClient(&http.Client{Transport: host}))
+		_, err := r.FetchMetadata(t.Context(), named)
+		require.NoError(t, err)
+
+		keys := r.metadata.Keys()
+		require.Equal(t, []string{clientID}, keys)
+		require.False(
+			t, unsafe.StringData(named) == unsafe.StringData(keys[0]),
+			"the cache holds on to the request's body",
+		)
+		// A transport keeps the host for as long as its connection is idle.
+		require.Equal(t, "client.example", host.host)
+		require.False(
+			t, unsafe.StringData(named[len("https://"):]) == unsafe.StringData(host.host),
+			"an idle connection holds on to the request's body",
+		)
+	})
 
 	t.Run("at most 200 documents", func(t *testing.T) {
 		host := &fakeMetadataHost{status: http.StatusOK}
