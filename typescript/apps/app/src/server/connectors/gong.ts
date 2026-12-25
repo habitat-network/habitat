@@ -40,7 +40,7 @@ import {
 import type { SourceUserView } from "@/server/fns/connectors";
 import { orgCanConnect } from "@/server/fns/orgClient";
 import { requireCan } from "@/server/group/access";
-import { groupPearFetch, hostConnector } from "./host";
+import { connectorPearFetch, hostConnector } from "./host";
 
 // The Gong connector (typescript/connectors/gong), hosted in this Worker
 // (./host.ts): the company's Gong token, which a tech admin approved, stays
@@ -49,8 +49,14 @@ import { groupPearFetch, hostConnector } from "./host";
 // See docs/superpowers/specs/2026-12-22-gong-connector-design.md.
 
 export class GongConnectorGroup extends GongGroupBase<Env> {
+  private fetchAsConnector: FetchHandler | undefined;
+
   protected pearFetch(): FetchHandler {
-    return groupPearFetch(this.env, this.did);
+    return (this.fetchAsConnector ??= connectorPearFetch(
+      this.env,
+      "gong",
+      this.did,
+    ));
   }
 }
 

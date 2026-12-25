@@ -64,7 +64,7 @@ import {
   requireCan,
 } from "@/server/group/access";
 import { enabledConnectors } from "./catalog";
-import { groupPearFetch, hostConnector } from "./host";
+import { connectorPearFetch, hostConnector } from "./host";
 import { memberConnectUrl } from "./memberConnect";
 
 // The Salesforce connector (typescript/connectors/salesforce), hosted in
@@ -75,8 +75,14 @@ import { memberConnectUrl } from "./memberConnect";
 // See docs/superpowers/specs/2026-12-22-salesforce-connector-design.md.
 
 export class SalesforceConnectorGroup extends SalesforceGroupBase<Env> {
+  private fetchAsConnector: FetchHandler | undefined;
+
   protected pearFetch(): FetchHandler {
-    return groupPearFetch(this.env, this.did);
+    return (this.fetchAsConnector ??= connectorPearFetch(
+      this.env,
+      "salesforce",
+      this.did,
+    ));
   }
 }
 

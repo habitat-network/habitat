@@ -31,6 +31,7 @@ import { Route as MemberGOrgMembersRouteImport } from './routes/_member/g.$org/m
 import { Route as MemberGOrgRolesRouteImport } from './routes/_member/g.$org/roles'
 import { Route as MemberGOrgSearchRouteImport } from './routes/_member/g.$org/search'
 import { Route as MemberGOrgSettingsRouteImport } from './routes/_member/g.$org/settings'
+import { Route as OauthConnectorsIdClientMetadataDotjsonRouteImport } from './routes/oauth.connectors.$id.client-metadata[.]json'
 import { Route as MemberGOrgDocsDocIdRouteImport } from './routes/_member/g.$org/docs.$docId'
 import { Route as MemberGOrgExplorerIndexRouteImport } from './routes/_member/g.$org/explorer/index'
 import { Route as MemberGOrgMcpIndexRouteImport } from './routes/_member/g.$org/mcp.index'
@@ -152,6 +153,12 @@ const MemberGOrgSettingsRoute = MemberGOrgSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
+const OauthConnectorsIdClientMetadataDotjsonRoute =
+  OauthConnectorsIdClientMetadataDotjsonRouteImport.update({
+    id: '/oauth/connectors/$id/client-metadata.json',
+    path: '/oauth/connectors/$id/client-metadata.json',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const MemberGOrgDocsDocIdRoute = MemberGOrgDocsDocIdRouteImport.update({
   id: '/docs/$docId',
   path: '/docs/$docId',
@@ -229,6 +236,7 @@ export interface FileRoutesByFullPath {
   '/g/$org/roles': typeof MemberGOrgRolesRoute
   '/g/$org/search': typeof MemberGOrgSearchRoute
   '/g/$org/settings': typeof MemberGOrgSettingsRoute
+  '/oauth/connectors/$id/client-metadata.json': typeof OauthConnectorsIdClientMetadataDotjsonRoute
   '/g/$org/': typeof MemberGOrgIndexRoute
   '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
   '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
@@ -260,6 +268,7 @@ export interface FileRoutesByTo {
   '/g/$org/roles': typeof MemberGOrgRolesRoute
   '/g/$org/search': typeof MemberGOrgSearchRoute
   '/g/$org/settings': typeof MemberGOrgSettingsRoute
+  '/oauth/connectors/$id/client-metadata.json': typeof OauthConnectorsIdClientMetadataDotjsonRoute
   '/g/$org': typeof MemberGOrgIndexRoute
   '/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
   '/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
@@ -295,6 +304,7 @@ export interface FileRoutesById {
   '/_member/g/$org/roles': typeof MemberGOrgRolesRoute
   '/_member/g/$org/search': typeof MemberGOrgSearchRoute
   '/_member/g/$org/settings': typeof MemberGOrgSettingsRoute
+  '/oauth/connectors/$id/client-metadata.json': typeof OauthConnectorsIdClientMetadataDotjsonRoute
   '/_member/g/$org/': typeof MemberGOrgIndexRoute
   '/_member/g/$org/docs/$docId': typeof MemberGOrgDocsDocIdRoute
   '/_member/g/$org/mcp/$serverId': typeof MemberGOrgMcpServerIdRoute
@@ -330,6 +340,7 @@ export interface FileRouteTypes {
     | '/g/$org/roles'
     | '/g/$org/search'
     | '/g/$org/settings'
+    | '/oauth/connectors/$id/client-metadata.json'
     | '/g/$org/'
     | '/g/$org/docs/$docId'
     | '/g/$org/mcp/$serverId'
@@ -361,6 +372,7 @@ export interface FileRouteTypes {
     | '/g/$org/roles'
     | '/g/$org/search'
     | '/g/$org/settings'
+    | '/oauth/connectors/$id/client-metadata.json'
     | '/g/$org'
     | '/g/$org/docs/$docId'
     | '/g/$org/mcp/$serverId'
@@ -395,6 +407,7 @@ export interface FileRouteTypes {
     | '/_member/g/$org/roles'
     | '/_member/g/$org/search'
     | '/_member/g/$org/settings'
+    | '/oauth/connectors/$id/client-metadata.json'
     | '/_member/g/$org/'
     | '/_member/g/$org/docs/$docId'
     | '/_member/g/$org/mcp/$serverId'
@@ -419,6 +432,7 @@ export interface RootRouteChildren {
   OauthClientMetadataDotjsonRoute: typeof OauthClientMetadataDotjsonRoute
   Relay7f3aSplatRoute: typeof Relay7f3aSplatRoute
   WsDocIdRoute: typeof WsDocIdRoute
+  OauthConnectorsIdClientMetadataDotjsonRoute: typeof OauthConnectorsIdClientMetadataDotjsonRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -576,6 +590,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/g/$org/settings'
       preLoaderRoute: typeof MemberGOrgSettingsRouteImport
       parentRoute: typeof MemberGOrgRoute
+    }
+    '/oauth/connectors/$id/client-metadata.json': {
+      id: '/oauth/connectors/$id/client-metadata.json'
+      path: '/oauth/connectors/$id/client-metadata.json'
+      fullPath: '/oauth/connectors/$id/client-metadata.json'
+      preLoaderRoute: typeof OauthConnectorsIdClientMetadataDotjsonRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_member/g/$org/docs/$docId': {
       id: '/_member/g/$org/docs/$docId'
@@ -741,6 +762,8 @@ const rootRouteChildren: RootRouteChildren = {
   OauthClientMetadataDotjsonRoute: OauthClientMetadataDotjsonRoute,
   Relay7f3aSplatRoute: Relay7f3aSplatRoute,
   WsDocIdRoute: WsDocIdRoute,
+  OauthConnectorsIdClientMetadataDotjsonRoute:
+    OauthConnectorsIdClientMetadataDotjsonRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

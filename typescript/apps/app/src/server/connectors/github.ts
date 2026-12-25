@@ -31,7 +31,9 @@ export { identitiesSet as githubIdentitiesSet } from "@habitat-network/connector
 // doesn't retry a failed delivery on its own; the periodic crawl picks up
 // what one missed.
 
-export class GitHubConnectorGroup extends AppConnectorGroup {}
+export class GitHubConnectorGroup extends AppConnectorGroup {
+  protected readonly connectorId = "github";
+}
 
 export class GitHubConnectorRegistry extends ConnectorRegistry<Env> {}
 

@@ -19,12 +19,14 @@ import {
   type Lane,
   type SourceFetch,
 } from "@habitat-network/connector-sdk";
-import { sessionHosts } from "@/server/xrpc/transport";
+import { PdsSession } from "@/server/hosts/pdsSession";
+import { hostRequest } from "@/server/xrpc/transport";
 import type { ConnectorId } from "./catalog";
 
-// How this Worker hosts a connector (typescript/connectors/*): its group
-// objects reach pear with the session the app already holds for the group
-// (its GroupHost), so the source's credentials stay in pear. Each connector
+// How this Worker hosts a connector (typescript/connectors/*): each
+// connector's group object holds the connector's own session for the group
+// (see PdsSession), and reaches pear with it, so the source's credentials
+// stay in pear. Each connector
 // module describes itself with a HostDef; hostConnector turns that into its
 // queue consumer, webhook route, cron work and start, which setup.ts and
 // entry.ts reach through HOSTED.
@@ -32,16 +34,33 @@ import type { ConnectorId } from "./catalog";
 /** One piece of queue work for a group. */
 export type Work<B> = { lane: Lane; body: B };
 
-/** Sends to pear as the group, through the app's GroupHost for it. */
-export function groupPearFetch(env: Env, did: string): FetchHandler {
-  const host = sessionHosts(env).group(did as DidString);
-  return (path, init) => host.fetch(path as `/${string}`, init);
+/**
+ * Sends to pear as the group, with the connector's session for it. It holds
+ * the session, so a group object builds it once.
+ */
+export function connectorPearFetch(
+  env: Env,
+  id: ConnectorId,
+  did: string,
+): FetchHandler {
+  // A connector's session is only its credential: forgetting it leaves the
+  // group as it is.
+  const session = new PdsSession(env, did, async () => {}, id);
+  return async (path, init) =>
+    session.send(await hostRequest(path as `/${string}`, init));
 }
 
-/** A connector's group object, reaching pear through the app's GroupHost. */
+/** A connector's group object, reaching pear with the connector's session. */
 export abstract class AppConnectorGroup extends ConnectorGroup<Env> {
+  protected abstract readonly connectorId: ConnectorId;
+  private fetchAsConnector: FetchHandler | undefined;
+
   protected pearFetch(): FetchHandler {
-    return groupPearFetch(this.env, this.did);
+    return (this.fetchAsConnector ??= connectorPearFetch(
+      this.env,
+      this.connectorId,
+      this.did,
+    ));
   }
 }
 

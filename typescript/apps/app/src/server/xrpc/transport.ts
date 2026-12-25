@@ -55,8 +55,8 @@ function objectHost(did: DidString, stub: () => SessionObject): PdsHost {
   };
 }
 
-// hostRequest is a call as the plain data a host takes over RPC.
-async function hostRequest(
+// hostRequest is a call as the plain data a PdsSession sends.
+export async function hostRequest(
   path: `/${string}`,
   init: RequestInit,
 ): Promise<HostRequest> {

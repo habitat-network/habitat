@@ -20,19 +20,20 @@ export {
 
 // The reference connector (typescript/connectors/reference), hosted in this
 // Worker (./host.ts): it mirrors the fake chat source's channels into the
-// group's spaces. Hosting it here, rather than as a Worker with its own
-// OAuth client, means it reaches pear with the session the app already
-// holds for the group (its GroupHost), and its consumer is the app's
-// client_id in pear's credential store. The source's API token and webhook
-// secret stay in pear: the connector sends every source request through
-// network.habitat.credential.proxy and checks webhooks with
-// network.habitat.credential.verifyWebhook.
+// group's spaces. Hosted here, it needs no deployment of its own: it is an
+// OAuth client of its own, whose session for each group its group object
+// holds, and its client_id is its consumer in pear's credential store. The
+// source's API token and webhook secret stay in pear: the connector sends
+// every source request through network.habitat.credential.proxy and checks
+// webhooks with network.habitat.credential.verifyWebhook.
 //
 // Its webhooks come only to each group's own route,
 // /connectors/reference/webhook/<group DID>; the cron trigger enqueues each
 // group's periodic crawl, which reconciles what webhooks missed.
 
-export class ReferenceConnectorGroup extends AppConnectorGroup {}
+export class ReferenceConnectorGroup extends AppConnectorGroup {
+  protected readonly connectorId = "reference";
+}
 
 export class ReferenceConnectorRegistry extends ConnectorRegistry<Env> {}
 

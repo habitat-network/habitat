@@ -17,7 +17,7 @@ import {
   NotionConnectorGroup as NotionGroupBase,
   workerSources,
 } from "@habitat-network/connector-notion/worker";
-import { groupPearFetch, hostConnector } from "./host";
+import { connectorPearFetch, hostConnector } from "./host";
 
 export { syncStart as notionSyncStart } from "@habitat-network/connector-notion";
 
@@ -31,8 +31,14 @@ export { syncStart as notionSyncStart } from "@habitat-network/connector-notion"
 // See docs/superpowers/specs/2026-12-18-notion-connector-design.md.
 
 export class NotionConnectorGroup extends NotionGroupBase<Env> {
+  private fetchAsConnector: FetchHandler | undefined;
+
   protected pearFetch(): FetchHandler {
-    return groupPearFetch(this.env, this.did);
+    return (this.fetchAsConnector ??= connectorPearFetch(
+      this.env,
+      "notion",
+      this.did,
+    ));
   }
 }
 

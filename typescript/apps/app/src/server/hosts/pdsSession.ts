@@ -2,6 +2,7 @@ import type { OAuthClient, OAuthSession } from "@atproto/oauth-client";
 import { Effect, Schema } from "effect";
 import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb } from "@/db";
+import type { ConnectorId } from "@/server/connectors/catalog";
 import { objectRuntime, type ObjectRuntime } from "@/server/effect/layers";
 import { messageOf } from "@/server/xrpc/errors";
 
@@ -12,6 +13,10 @@ import { messageOf } from "@/server/xrpc/errors";
 // dedupes concurrent restores into one refresh. Signing in (authorize,
 // callback) and out (revoke) stay with the request's own client, which
 // writes the same D1 rows this one reads.
+//
+// A connector's session for a group is one too, held by the connector's own
+// group object (see connectors/host.ts): it is of the connector's OAuth
+// client, and stored apart from the group's.
 
 // HostRequest is one call the Worker side asks a host to make: a path on
 // the DID's PDS, never an absolute URL, so the session's token only ever
@@ -63,16 +68,35 @@ const unavailable = (message: string) =>
 interface State {
   readonly env: Env;
   readonly did: string;
+  // Set for a connector's session.
+  readonly connector: ConnectorId | undefined;
   readonly onForget: () => Promise<void>;
   client: Promise<OAuthClient>;
 }
 
-// newClient builds the session's OAuth client. The module is imported here
-// rather than at the top so the Worker entry (which exports the hosts)
-// doesn't evaluate it until a session is used.
-async function newClient(env: Env): Promise<OAuthClient> {
-  const { createOAuthClient } = await import("../oauth");
-  return createOAuthClient(env);
+// oauthModule is imported here rather than at the top so the Worker entry
+// (which exports the hosts) doesn't evaluate it until a session is used.
+const oauthModule = () => import("../oauth");
+
+// newClient builds the session's OAuth client.
+async function newClient(
+  env: Env,
+  connector: ConnectorId | undefined,
+): Promise<OAuthClient> {
+  const oauth = await oauthModule();
+  return connector
+    ? oauth.createConnectorOAuthClient(env, connector)
+    : oauth.createOAuthClient(env);
+}
+
+// deleteCredential deletes the session's stored credential.
+async function deleteCredential({ env, did, connector }: State) {
+  if (connector) {
+    const { connectorSessions } = await oauthModule();
+    await connectorSessions(env, connector).del(did);
+    return;
+  }
+  await new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY).del(did);
 }
 
 // forget deletes the session's credential, then whatever else the host
@@ -80,10 +104,7 @@ async function newClient(env: Env): Promise<OAuthClient> {
 const forget = Effect.fn("PdsSession.forget")(function* (s: State) {
   yield* Effect.tryPromise({
     try: async () => {
-      await new DrizzleSessionStore(
-        getDb(s.env),
-        s.env.APP_CREDENTIALS_KEY,
-      ).del(s.did);
+      await deleteCredential(s);
       await s.onForget();
     },
     catch: (cause) =>
@@ -104,7 +125,7 @@ const restore = Effect.fn("PdsSession.restore")(function* (s: State) {
   }).pipe(
     Effect.tapError((error) =>
       Effect.gen(function* () {
-        s.client = newClient(s.env);
+        s.client = newClient(s.env, s.connector);
         yield* Effect.logWarning(
           "forgetting a session that failed to restore",
         ).pipe(Effect.annotateLogs({ did: s.did, reason: error.message }));
@@ -157,8 +178,14 @@ export class PdsSession {
   // The host's runtime for this session's Effects.
   private readonly run: ObjectRuntime;
 
-  constructor(env: Env, did: string, onForget: () => Promise<void>) {
-    this.state = { env, did, onForget, client: newClient(env) };
+  constructor(
+    env: Env,
+    did: string,
+    onForget: () => Promise<void>,
+    connector?: ConnectorId,
+  ) {
+    const client = newClient(env, connector);
+    this.state = { env, did, connector, onForget, client };
     this.run = objectRuntime(env);
   }
 

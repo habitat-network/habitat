@@ -24,7 +24,9 @@ export {
 // renewing a watch channel each week, so the connector polls Drive's
 // changes feed on a short cron, and crawls everything on the long one.
 
-export class DriveConnectorGroup extends AppConnectorGroup {}
+export class DriveConnectorGroup extends AppConnectorGroup {
+  protected readonly connectorId = "drive";
+}
 
 export class DriveConnectorRegistry extends ConnectorRegistry<Env> {}
 

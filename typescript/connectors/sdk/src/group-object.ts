@@ -100,8 +100,8 @@ export function fromRpcError(err: unknown): unknown {
 
 /**
  * One group's state and pear calls. pearFetch says how to reach pear as the
- * group: a connector hosted in an app that already holds the group's session
- * (typescript/apps/app's GroupHost) sends through that.
+ * group: a connector hosted in typescript/apps/app sends with the session of
+ * its own that the group object holds.
  */
 export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
   protected readonly did: Did;

@@ -32,7 +32,9 @@ export { identitiesSet as slackIdentitiesSet } from "@habitat-network/connector-
 // request not answered in 3 s, and work is idempotent, so a retry costs
 // only a repeat read.
 
-export class SlackConnectorGroup extends AppConnectorGroup {}
+export class SlackConnectorGroup extends AppConnectorGroup {
+  protected readonly connectorId = "slack";
+}
 
 export class SlackConnectorRegistry extends ConnectorRegistry<Env> {}
 

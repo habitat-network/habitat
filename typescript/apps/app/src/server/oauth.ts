@@ -4,11 +4,18 @@ import {
   clientMetadata as buildClientMetadata,
   createOAuthClient as buildOAuthClient,
 } from "internal/oauthClient";
+import type {
+  OAuthClientMetadataInput,
+  SessionStore,
+} from "@atproto/oauth-client";
 import type { DidString } from "@atproto/syntax";
 import { getDb } from "@/db";
 import {
+  connectorClientScope,
   connectorScopes,
+  connectorSpec,
   enabledConnectors,
+  type ConnectorId,
 } from "@/server/connectors/catalog";
 
 // The app is a plain atproto OAuth client of the Habitat instance. Members
@@ -171,16 +178,65 @@ export function clientMetadata(env: ConnectorEnv) {
   });
 }
 
+// connectorClientMetadata describes a connector's own OAuth client, apart
+// from the app's: one per connector, whether or not the deployment runs it,
+// since pear reads it again to refresh a session of the connector's.
+export function connectorClientMetadata(
+  env: ConnectorEnv,
+  id: ConnectorId,
+): OAuthClientMetadataInput {
+  const spec = connectorSpec(id);
+  return buildClientMetadata({
+    baseUrl: env.APP_BASE_URL,
+    name: `Habitat ${spec.name} connector`,
+    scope: connectorClientScope(spec),
+    path: `/oauth/connectors/${id}/client-metadata.json`,
+  });
+}
+
+// connectorSessions holds a connector's sessions, one per group, apart from
+// the app's and every other connector's.
+export function connectorSessions(
+  env: Env,
+  id: ConnectorId,
+): DrizzleSessionStore {
+  return new DrizzleSessionStore(
+    getDb(env),
+    env.APP_CREDENTIALS_KEY,
+    `connector:${id}`,
+  );
+}
+
 // createOAuthClient is the app's OAuth client. Its sessions are members'
 // own and each group's one session, which an admin connected (pear limits
 // it to that admin's roles) and the app uses on every member's behalf after
 // checking their roles itself (see requireCan).
 export function createOAuthClient(env: Env) {
-  const db = getDb(env);
+  return oauthClient(
+    env,
+    clientMetadata(env),
+    new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY),
+  );
+}
+
+// createConnectorOAuthClient is a connector's OAuth client.
+export function createConnectorOAuthClient(
+  env: Env,
+  id: ConnectorId,
+  sessionStore: SessionStore = connectorSessions(env, id),
+) {
+  return oauthClient(env, connectorClientMetadata(env, id), sessionStore);
+}
+
+function oauthClient(
+  env: Env,
+  metadata: OAuthClientMetadataInput,
+  sessionStore: SessionStore,
+) {
   return buildOAuthClient({
-    clientMetadata: clientMetadata(env),
-    stateStore: new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY),
-    sessionStore: new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY),
+    clientMetadata: metadata,
+    stateStore: new DrizzleStateStore(getDb(env), env.APP_CREDENTIALS_KEY),
+    sessionStore,
     habitatUrl: env.APP_HABITAT_URL,
     directIdentity: env.APP_HANDLE_RESOLVER
       ? {

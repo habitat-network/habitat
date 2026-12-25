@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { JoseKey } from "@atproto/jwk-jose";
 import type { Session } from "@atproto/oauth-client";
@@ -9,8 +10,12 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, beforeAll, beforeEach } from "vitest";
 import { DrizzleSessionStore } from "internal/oauthClient";
+import { PearError } from "@habitat-network/connector-sdk";
+import { fromRpcError } from "@habitat-network/connector-sdk/worker";
 import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
 import { connectedOrgs, oauthSessions } from "@/db/schema";
+import type { ConnectorId } from "@/server/connectors/catalog";
+import { connectorPearFetch } from "@/server/connectors/host";
 import { AppEnv } from "@/server/effect/services";
 import { PdsSession, type HostRequest } from "@/server/hosts/pdsSession";
 import { Xrpc } from "@/server/xrpc/client";
@@ -20,6 +25,9 @@ import { Xrpc } from "@/server/xrpc/client";
 // endpoint that rotates refresh tokens the way pear does, and a few XRPC
 // methods. A second authorization server (ELSEWHERE) stands in for a
 // member's own PDS that isn't the Habitat instance.
+//
+// A connector's session for a group is stored beside the group's own, under
+// the connector's namespace, and used by the connector's group object.
 
 const PEAR = env.APP_HABITAT_URL;
 const ELSEWHERE = "https://pds.elsewhere.test";
@@ -34,6 +42,10 @@ let issued: number;
 let refusal: { status: number; error: string } | undefined;
 // The Atproto-Proxy header of each call that reached an upstream.
 let proxies: (string | null)[];
+// The Authorization header of each of those calls.
+let authorizations: (string | null)[];
+// The client_id of each refresh.
+let refreshedBy: string[];
 
 const authServer = (origin: string) => [
   http.get(`${origin}/.well-known/oauth-protected-resource`, () =>
@@ -79,8 +91,10 @@ const server = setupServer(
     }),
   ),
   http.post(`${PEAR}/oauth/token`, async ({ request }) => {
-    const token = String((await request.formData()).get("refresh_token"));
+    const form = await request.formData();
+    const token = String(form.get("refresh_token"));
     refreshes.push(token);
+    refreshedBy.push(String(form.get("client_id")));
     if (refusal) {
       return HttpResponse.json(
         { error: refusal.error, error_description: "refused" },
@@ -127,6 +141,7 @@ const server = setupServer(
       (nsid) =>
         http.get(`${origin}/xrpc/${nsid}`, ({ request }) => {
           proxies.push(request.headers.get("atproto-proxy"));
+          authorizations.push(request.headers.get("authorization"));
           return HttpResponse.json({ spaces: [] });
         }),
     ),
@@ -137,12 +152,21 @@ beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterAll(() => server.close());
 
 // storeSession saves did's session as if it had signed in at `at`, with an
-// access token that expires in `expiresIn` milliseconds.
+// access token that expires in `expiresIn` milliseconds. With connector it is
+// that connector's session, with an access token of its own.
 async function storeSession(
   did: string,
-  { expiresIn, at = PEAR }: { expiresIn: number; at?: string },
+  {
+    expiresIn,
+    at = PEAR,
+    connector,
+  }: { expiresIn: number; at?: string; connector?: ConnectorId },
 ) {
-  await new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY).set(did, {
+  await new DrizzleSessionStore(
+    getDb(env),
+    env.APP_CREDENTIALS_KEY,
+    connector && `connector:${connector}`,
+  ).set(did, {
     dpopKey: await JoseKey.generate(["ES256"]),
     authMethod: { method: "none" },
     tokenSet: {
@@ -150,7 +174,7 @@ async function storeSession(
       sub: did,
       aud: at,
       scope: "atproto",
-      access_token: "access-0",
+      access_token: connector ? `access-${connector}` : "access-0",
       refresh_token: "refresh-0",
       token_type: "DPoP",
       expires_at: new Date(Date.now() + expiresIn).toISOString(),
@@ -169,6 +193,8 @@ beforeEach(async () => {
   issued = 0;
   refusal = undefined;
   proxies = [];
+  authorizations = [];
+  refreshedBy = [];
   const db = getDb(env);
   await db.delete(oauthSessions);
   await db.delete(connectedOrgs);
@@ -360,6 +386,82 @@ describe("GroupHost", () => {
     assert.strictEqual((await groupHost().status())._tag, "Unavailable");
     assert.deepStrictEqual(await sessionRows(), []);
     assert.isFalse(await isConnectedOrg(db, DID));
+  });
+});
+
+describe("a connector's session", () => {
+  const slackGroup = () =>
+    env.SLACK_CONNECTOR.get(env.SLACK_CONNECTOR.idFromName(DID));
+  // A call the Slack group object makes to pear. It runs inside the object:
+  // an RPC rejection would also be logged as uncaught.
+  const listSpaces = () =>
+    runInDurableObject(slackGroup(), (group) => group.listSpaces("x.y.type"));
+  // The PearError a failing one of those calls sends over RPC.
+  const failure = async () => {
+    try {
+      await listSpaces();
+    } catch (err) {
+      return fromRpcError(err) as PearError;
+    }
+    return assert.fail("the call succeeded");
+  };
+
+  it("is what the connector's group object sends with, not the group's own", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    await storeSession(DID, { expiresIn: FRESH, connector: "slack" });
+    assert.deepStrictEqual(await listSpaces(), []);
+    assert.deepStrictEqual(authorizations, ["DPoP access-slack"]);
+  });
+
+  it("is refreshed as the connector's own client", async () => {
+    await storeSession(DID, { expiresIn: EXPIRING, connector: "slack" });
+    await listSpaces();
+    assert.deepStrictEqual(refreshedBy, [
+      `${env.APP_BASE_URL}/oauth/connectors/slack/client-metadata.json`,
+    ]);
+  });
+
+  it("is required: the group's own session doesn't stand in for it", async () => {
+    await storeSession(DID, { expiresIn: FRESH });
+    const error = await failure();
+    assert.instanceOf(error, PearError);
+    assert.strictEqual(error.status, 401);
+    assert.strictEqual(error.error, "SessionUnavailable");
+    assert.deepStrictEqual(authorizations, []);
+  });
+
+  it("is all that is forgotten when it cannot be restored", async () => {
+    const db = getDb(env);
+    await upsertConnectedOrg(db, {
+      orgDid: DID,
+      name: "group",
+      connectedBy: "did:web:admin.test",
+    });
+    await storeSession(DID, { expiresIn: FRESH });
+    await storeSession(DID, { expiresIn: FRESH, connector: "gong" });
+    const others = await sessionRows();
+    await storeSession(DID, { expiresIn: EXPIRING, connector: "slack" });
+    refusal = { status: 400, error: "invalid_grant" };
+
+    const error = await failure();
+
+    assert.strictEqual(error.error, "SessionUnavailable");
+    assert.deepStrictEqual(refreshes, ["refresh-0"]);
+    assert.sameDeepMembers(await sessionRows(), others);
+    assert.isTrue(await isConnectedOrg(db, DID));
+  });
+
+  it("only reaches XRPC paths on its server", async () => {
+    await storeSession(DID, { expiresIn: FRESH, connector: "slack" });
+    const fetchHandler = connectorPearFetch(env, "slack", DID);
+    for (const target of [`${ELSEWHERE}/xrpc/x.y.z`, "/oauth/token"]) {
+      // An unhandled request would fail the test, so nothing was sent.
+      const error = await fetchHandler(target, {}).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      assert.instanceOf(error, Error);
+    }
   });
 });
 
