@@ -120,7 +120,8 @@ func validateRedirectURI(raw string) error {
 			return nil
 		}
 		return fmt.Errorf("http redirect uris must be loopback: %q", raw)
-	case "javascript", "data", "file", "ftp", "blob", "about":
+	}
+	if IsRefusedRedirect(raw) {
 		return fmt.Errorf("unsupported redirect uri scheme %q", u.Scheme)
 	}
 	return nil

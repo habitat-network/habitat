@@ -19,12 +19,12 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/habitat-network/habitat/internal/authn"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/httpx"
 	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signedtoken"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/oauth2"
@@ -149,6 +149,11 @@ func NewOAuthServer(
 	for _, opt := range opts {
 		opt(o)
 	}
+	config.ClientAuthenticationStrategy = o.authenticateClient
+	if config.JWKSFetcherStrategy == nil {
+		// fosite's own would take keys of any size.
+		config.JWKSFetcherStrategy = newKeyFetcher(httpx.NewClient())
+	}
 	return o, nil
 }
 
@@ -169,13 +174,21 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		// ParseMultipartForm call in there skip parsing the JSON body.
 		r.Form = body.formValues()
 	}
-	if err := r.ParseForm(); err == nil {
-		o.normalizeLoopbackRedirect(ctx, r.Form)
+	if err := parseForm(r); err != nil {
+		logError(ctx, err)
+		o.provider.WritePushedAuthorizeError(ctx, w, nil, err)
+		return
 	}
+	o.normalizeLoopbackRedirect(ctx, r.Form)
 	// Checked now, while the client can still be told. Who it names is worked out
 	// when the request is opened.
 	if err := o.hooks.CheckHint(ctx, r.FormValue("login_hint")); err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
+		return
+	}
+	if err := checkToken(r.FormValue("request"), fosite.ErrInvalidRequestObject); err != nil {
+		logError(ctx, err)
+		o.provider.WritePushedAuthorizeError(ctx, w, nil, err)
 		return
 	}
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
@@ -186,6 +199,14 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := checkClientMetadata(req.GetClient()); err != nil {
 		err := fosite.ErrInvalidClient.WithHint(err.Error())
+		logError(ctx, err, "client_id", req.GetClient().GetID())
+		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
+		return
+	}
+	if IsRefusedRedirect(req.GetRedirectURI().String()) {
+		err := fosite.ErrInvalidRequest.WithHint(
+			"The redirect URI must lead to another site, or to an app.",
+		)
 		logError(ctx, err, "client_id", req.GetClient().GetID())
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
@@ -234,8 +255,18 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		// r.Form from it plus the URL query, rather than parsing the body.
 		r.PostForm = body.formValues()
 	}
-	if err := r.ParseForm(); err == nil {
-		o.normalizeLoopbackRedirect(ctx, r.PostForm)
+	if err := parseForm(r); err != nil {
+		logError(ctx, err)
+		o.provider.WriteAccessError(ctx, w, nil, err)
+		return
+	}
+	o.normalizeLoopbackRedirect(ctx, r.PostForm)
+	if isJWTBearer(r.PostForm) {
+		if err := checkToken(r.PostForm.Get("assertion"), fosite.ErrInvalidGrant); err != nil {
+			logError(ctx, err)
+			o.provider.WriteAccessError(ctx, w, nil, err)
+			return
+		}
 	}
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {
@@ -280,7 +311,9 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // logError logs why a token or authorize request was refused, with the debug
-// text that clients aren't sent. args are further slog attributes.
+// text that clients aren't sent. fosite may answer with an error of its own around
+// the one that says why, so the innermost is logged too. args are further slog
+// attributes.
 func logError(ctx context.Context, err error, args ...any) {
 	args = append(args, "err", err)
 	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok {
@@ -289,6 +322,20 @@ func logError(ctx context.Context, err error, args ...any) {
 			"hint", rfcErr.HintField,
 			"debug", rfcErr.DebugField,
 		)
+		cause := rfcErr
+		for {
+			next, ok := errors.AsType[*fosite.RFC6749Error](cause.Cause())
+			if !ok {
+				break
+			}
+			cause = next
+		}
+		if cause.HintField != "" && cause.HintField != rfcErr.HintField {
+			args = append(args, "cause_hint", cause.HintField)
+		}
+		if cause.DebugField != "" && cause.DebugField != rfcErr.DebugField {
+			args = append(args, "cause_debug", cause.DebugField)
+		}
 	}
 	slog.ErrorContext(ctx, "oauth request error", args...)
 }
@@ -296,7 +343,7 @@ func logError(ctx context.Context, err error, args ...any) {
 var _ authn.Verifier = (*OAuthServer)(nil)
 
 func (o *OAuthServer) CanHandle(r *http.Request) bool {
-	token, err := jwt.ParseSigned(tokenFromRequest(r))
+	token, err := signedtoken.Parse(tokenFromRequest(r))
 	if err == nil && token.Headers[0].ExtraHeaders["typ"] == "oauth+JWT" {
 		return true
 	}
@@ -364,7 +411,7 @@ func tokenFromRequest(r *http.Request) string {
 	tokenStr := r.Header.Get("Authorization")
 	tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
 	tokenStr = strings.TrimPrefix(tokenStr, "DPoP ")
-	return tokenStr
+	return strings.TrimLeft(tokenStr, " ") // RFC 7235 allows more than one
 }
 
 // ValidateRaw validates the given token and returns what it carries.
@@ -372,6 +419,10 @@ func (o *OAuthServer) ValidateRaw(
 	ctx context.Context,
 	token string,
 ) (*authn.CredentialInfo, bool, error) {
+	// fosite parses it with go-jose.
+	if err := signedtoken.Check(token); err != nil {
+		return nil, false, fmt.Errorf("invalid or expired token: %w", err)
+	}
 	_, ar, err := o.provider.IntrospectToken(
 		ctx,
 		token,
