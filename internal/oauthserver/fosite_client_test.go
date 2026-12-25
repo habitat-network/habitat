@@ -73,7 +73,6 @@ func TestClientFromMetadata(t *testing.T) {
 	converted.Use = "sig"
 
 	const id = "https://client.example/client-metadata.json"
-	str := func(s string) *string { return &s }
 
 	for name, tt := range map[string]struct {
 		metadata oauth.ClientMetadata
@@ -87,14 +86,14 @@ func TestClientFromMetadata(t *testing.T) {
 				ResponseTypes:               []string{"code"},
 				Scope:                       "atproto transition:generic",
 				TokenEndpointAuthMethod:     "private_key_jwt",
-				TokenEndpointAuthSigningAlg: str("ES256"),
+				TokenEndpointAuthSigningAlg: new("ES256"),
 				JWKS:                        &oauth.JWKS{Keys: []atcrypto.JWK{nameless, otherCurve, named}},
-				JWKSURI:                     str("https://client.example/jwks.json"),
-				ClientName:                  str("Client"),
-				ClientURI:                   str("https://client.example"),
-				LogoURI:                     str("https://client.example/logo.png"),
-				TosURI:                      str("https://client.example/tos"),
-				PolicyURI:                   str("https://client.example/policy"),
+				JWKSURI:                     new("https://client.example/jwks.json"),
+				ClientName:                  new("Client"),
+				ClientURI:                   new("https://client.example"),
+				LogoURI:                     new("https://client.example/logo.png"),
+				TosURI:                      new("https://client.example/tos"),
+				PolicyURI:                   new("https://client.example/policy"),
 			},
 			clientAnswers{
 				id:            id,
