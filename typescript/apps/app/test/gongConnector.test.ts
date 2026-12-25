@@ -21,6 +21,7 @@ import {
 } from "@/server/connectors/gong";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
+import { storeConnectorSession } from "./connectorSession";
 import { ADMIN_ROLE, fakeGroupAccess, MEMBER_ROLE } from "./fakeGroup";
 import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
@@ -342,13 +343,14 @@ describe("how far back calls are mirrored", () => {
 const ADMIN = "did:plc:admin" as DidString;
 const MEMBER = "did:plc:member" as DidString;
 
-// The server functions' bodies, over the connector's own Durable Objects. The
-// group has no session, so any request to Gong would fail.
+// The server functions' bodies, over the connector's own Durable Objects. No
+// pear answers here, so any request to Gong would fail.
 describe("the Gong connector's server functions", () => {
   let groups = 0;
   async function setup({ running = true } = {}) {
     const org = `did:plc:gong${++groups}` as DidString;
     if (running) {
+      await storeConnectorSession("gong", org);
       await gong
         .groupOf(env as Env, org)
         .setSetting("source", { connection: "conn-1" });

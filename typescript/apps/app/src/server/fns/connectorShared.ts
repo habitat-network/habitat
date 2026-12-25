@@ -2,6 +2,7 @@ import type { DidString } from "@atproto/syntax";
 import { network } from "api";
 import { Effect } from "effect";
 import type { Hosted, Work } from "@/server/connectors/host";
+import { connectorStatus } from "@/server/connectors/setup";
 import { BadRequest } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
 import type { SourceUserView } from "@/server/fns/connectors";
@@ -24,7 +25,7 @@ export const reach = <A>(what: string, call: () => Promise<A>) =>
 export interface SourceConnectorView {
   // Whether pear has an app or OAuth client to connect the org with.
   available: boolean;
-  // Whether the connector runs with a connection.
+  // Whether the connector runs (connectorStatus).
   connected: boolean;
   connection: string | null;
   // Where the source's own app sends the org's events. Only for a source
@@ -60,12 +61,10 @@ export const connectorView = <B>(
   Effect.gen(function* () {
     const env = yield* AppEnv;
     const group = hosted.groupOf(env, org);
-    const connection = yield* reach("reading the connector", async () =>
-      (await hosted.running(env, org))
-        ? await hosted.connection(env, org)
-        : undefined,
-    );
-    const connected = connection !== undefined;
+    const connected = (yield* connectorStatus(org, hosted)) === "running";
+    const connection = connected
+      ? yield* reach("reading the connector", () => hosted.connection(env, org))
+      : undefined;
     const view: SourceConnectorView = {
       available: opts.available,
       connected,

@@ -52,7 +52,9 @@ import {
 export const Route = createFileRoute("/_member/g/$org/connectors")({
   validateSearch: z.object({
     connector: z.custom<ConnectorId>().optional(),
-    problem: z.enum(["kept", "notGranted", "noConnection"]).optional(),
+    problem: z
+      .enum(["kept", "notGranted", "noConnection", "notStarted"])
+      .optional(),
     connection: z.string().optional(),
     provider: z.string().optional(),
     error: z.string().optional(),

@@ -68,6 +68,9 @@ const registry = {
     calls.push("addGroup");
     registered.add(did);
   },
+  async removeGroup(did: string) {
+    registered.delete(did);
+  },
   async hasGroup(did: string) {
     return registered.has(did);
   },
@@ -229,6 +232,24 @@ describe("start", () => {
       "enqueue access crawl",
     ]);
   });
+
+  it.each([false, true])(
+    "leaves the group running or not, as it was, when it fails (was: %s)",
+    async (was) => {
+      if (was) registered.add(ORG);
+      const hosted = hostConnector(
+        def({
+          crawlStart: () => {
+            throw new Error("the queue is down");
+          },
+        }),
+      );
+      await expect(hosted.start(env, ORG, "conn1")).rejects.toThrow(
+        "the queue is down",
+      );
+      expect(await hosted.running(env, ORG)).toBe(was);
+    },
+  );
 
   it("reads back the connection it started with", async () => {
     const hosted = hostConnector(def());

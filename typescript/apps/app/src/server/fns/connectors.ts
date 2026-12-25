@@ -5,7 +5,7 @@ import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { AppEnv } from "@/server/effect/services";
 import { requireCan } from "@/server/group/access";
-import { connectorStates } from "@/server/connectors/setup";
+import { connectorStates, connectorStatus } from "@/server/connectors/setup";
 
 // Connectors the app hosts, which mirror an outside source into the group's
 // spaces: Slack (./slackConnector.ts) and the reference connector over the
@@ -38,7 +38,7 @@ export interface SourceUserView {
 }
 
 export interface ReferenceConnectorView {
-  // added: the connector runs in the group with a connection.
+  // added: the connector runs in the group (connectorStatus).
   added: boolean;
   connection: string | null;
   // Where the source should send its webhooks.
@@ -76,12 +76,12 @@ export const getReferenceConnector = createServerFn({ method: "GET" })
       yield* requireCan(did, org, "configureConnectors");
       const { env, mod } = yield* connectorObjects();
       const group = mod.referenceGroup(env, org);
-      const connection = yield* reach("reading the connector", async () =>
-        (await mod.reference.running(env, org))
-          ? await mod.reference.connection(env, org)
-          : undefined,
-      );
-      const added = connection !== undefined;
+      const added = (yield* connectorStatus(org, mod.reference)) === "running";
+      const connection = added
+        ? yield* reach("reading the connector", () =>
+            mod.reference.connection(env, org),
+          )
+        : undefined;
       const view: ReferenceConnectorView = {
         added,
         connection: connection ?? null,

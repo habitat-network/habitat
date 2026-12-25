@@ -1,12 +1,16 @@
 import type { DidString } from "@atproto/syntax";
+import { env as testEnv } from "cloudflare:workers";
 import { Effect, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { getDb } from "@/db";
+import { oauthSessions } from "@/db/schema";
 import type { Hosted } from "@/server/connectors/host";
 import { connectorView, linkIdentities } from "@/server/fns/connectorShared";
 import { AppEnv } from "@/server/effect/services";
+import { storeConnectorSession } from "./connectorSession";
 
 const ORG = "did:web:org.example" as DidString;
-const env = { APP_BASE_URL: "https://app.example" } as Env;
+const env = { ...testEnv, APP_BASE_URL: "https://app.example" } as Env;
 
 interface Fake {
   // What the connector reads with, when it is set.
@@ -50,6 +54,8 @@ const options = (webhook: boolean) => ({
 });
 
 describe("connectorView", () => {
+  beforeEach(() => storeConnectorSession("slack", ORG));
+
   const fake = (over: Partial<Fake> = {}): Fake => ({
     connected: true,
     source: { connection: "conn-1" },
@@ -89,6 +95,19 @@ describe("connectorView", () => {
     );
     expect(view.connected).toBe(false);
     expect(view.users).toEqual([]);
+  });
+
+  it("is not connected without its session, though it once started", async () => {
+    await getDb(testEnv).delete(oauthSessions);
+    const view = await run(
+      connectorView(fakeHosted(fake()), ORG, options(true)),
+    );
+    expect(view).toMatchObject({
+      connected: false,
+      connection: null,
+      users: [],
+      identities: {},
+    });
   });
 
   it("is not shared when the account can't be read", async () => {

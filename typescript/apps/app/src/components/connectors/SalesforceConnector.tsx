@@ -43,8 +43,8 @@ import {
   syncSalesforceConnector,
 } from "@/server/fns/salesforceConnector";
 
-// The Salesforce connector. An admin starts it by authorizing the
-// connectors above, then picks the Salesforce org and the objects to mirror.
+// The Salesforce connector. An admin starts it by setting it up
+// above, then picks the Salesforce org and the objects to mirror.
 // Like Notion's it reads with the members' own connections: every member
 // connects theirs on Habitat's connection page, and reads in Habitat what
 // Salesforce shows them. The server sends the lists only to admins.

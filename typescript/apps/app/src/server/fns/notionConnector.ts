@@ -10,6 +10,7 @@ import {
 } from "@/server/group/access";
 import { memberCanConnect } from "@/server/fns/orgClient";
 import { enabledConnectors } from "@/server/connectors/catalog";
+import { connectorStatus } from "@/server/connectors/setup";
 import { memberConnectUrl } from "@/server/connectors/memberConnect";
 import {
   myConnections,
@@ -111,9 +112,7 @@ export const getNotionConnector = createServerFn({ method: "GET" })
       view.available = yield* memberCanConnect(did, org, PROVIDER).pipe(
         Effect.orElseSucceed(() => false),
       );
-      view.connected = yield* reach("reading the connector", () =>
-        mod.notionRegistry(env).hasGroup(org),
-      );
+      view.connected = (yield* connectorStatus(org, mod.notion)) === "running";
       yield* myConnections(did, org, PROVIDER).pipe(
         Effect.map((mine) => {
           view.myConnection =

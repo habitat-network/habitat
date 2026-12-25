@@ -143,7 +143,8 @@ export interface Hosted<B> {
   running(env: Env, org: DidString): Promise<boolean>;
   /**
    * Starts the connector for the group with connection, then its first
-   * crawl. connection is undefined for a connector that reads with
+   * crawl. If that fails, a connector that wasn't running still isn't.
+   * connection is undefined for a connector that reads with
    * members' connections (ConnectorSpec.memberConnections).
    */
   start(
@@ -290,9 +291,16 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
       if (connection !== undefined) {
         await groupOf(env, org).setSetting("source", { connection });
       }
-      await registryOf(env).addGroup(org);
-      await refreshWebhookAccount(env, org);
-      await enqueue(env, org, (def.onStart ?? def.crawlStart)());
+      const registry = registryOf(env);
+      const wasRunning = await registry.hasGroup(org);
+      await registry.addGroup(org);
+      try {
+        await refreshWebhookAccount(env, org);
+        await enqueue(env, org, (def.onStart ?? def.crawlStart)());
+      } catch (err) {
+        if (!wasRunning) await registry.removeGroup(org);
+        throw err;
+      }
     },
 
     isWebhook(url) {

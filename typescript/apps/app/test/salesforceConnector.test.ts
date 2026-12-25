@@ -36,6 +36,7 @@ import {
 } from "@/server/connectors/salesforce";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
+import { storeConnectorSession } from "./connectorSession";
 import { ADMIN_ROLE, fakeGroupAccess, MEMBER_ROLE } from "./fakeGroup";
 import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
@@ -527,11 +528,15 @@ describe("the Salesforce connector's server functions", () => {
   let groups = 0;
   async function setup({
     running = true,
+    session = true,
     mine = [] as object[],
     broken = undefined as string | undefined,
   } = {}) {
     const org = `did:plc:salesforce${++groups}` as DidString;
-    if (running) await salesforce.registryOf(env as Env).addGroup(org);
+    if (running) {
+      if (session) await storeConnectorSession("salesforce", org);
+      await salesforce.registryOf(env as Env).addGroup(org);
+    }
     const sf = new FakeSalesforce({ org: { name: "Acme" } });
     sf.addUser({ name: "admin", email: "admin@acme.example" });
     sf.usage.limit = 100_000;
@@ -835,6 +840,17 @@ describe("the Salesforce connector's server functions", () => {
     const { org, value } = await setup({ running: false });
     const view = await value(salesforceView(ADMIN, org));
     expect(view).toMatchObject({ connected: false, own: null, admin: null });
+  });
+
+  it("show it as not running without its session, though it once started", async () => {
+    const { org, value } = await setup({ session: false });
+    const view = await value(salesforceView(ADMIN, org));
+    expect(view).toMatchObject({
+      connected: false,
+      own: null,
+      admin: null,
+      error: null,
+    });
   });
 
   it("refuse who may not configure connectors, changing nothing", async () => {

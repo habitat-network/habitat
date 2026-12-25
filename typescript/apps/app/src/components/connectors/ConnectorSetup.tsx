@@ -10,6 +10,7 @@ import type {
 const STATUS_LABEL: Record<ConnectorStatus, string> = {
   running: "Running",
   noConnection: "No connection",
+  notStarted: "Not started",
   notSetUp: "Not set up",
 };
 
@@ -23,6 +24,8 @@ const PROBLEM_TEXT: Record<
     `${name} isn't running: your roles don't let you grant everything it needs. Ask an admin who can to set it up.`,
   noConnection: (name) =>
     `${name} isn't running: no connection was picked for it. Set it up again and connect it.`,
+  notStarted: (name) =>
+    `${name} is authorized but couldn't be started. Try again.`,
 };
 
 // ConnectorSetup shows where one connector stands in the group and starts its

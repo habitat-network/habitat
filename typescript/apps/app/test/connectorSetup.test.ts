@@ -1,6 +1,4 @@
 import { env } from "cloudflare:workers";
-import { JoseKey } from "@atproto/jwk-jose";
-import type { Session } from "@atproto/oauth-client";
 import type { DidString } from "@atproto/syntax";
 import { Effect, Layer } from "effect";
 import { http, HttpResponse } from "msw";
@@ -23,6 +21,7 @@ import {
 import { AppEnv, CurrentSession } from "@/server/effect/services";
 import type { GroupAccess } from "@/server/group/access";
 import { connectorSessions } from "@/server/oauth";
+import { storeConnectorSession } from "./connectorSession";
 import { ADMIN_ROLE, fakeGroupAccess, MEMBER_ROLE } from "./fakeGroup";
 
 // An admin sets up one connector at a time: the real OAuth client, stores and
@@ -57,6 +56,8 @@ let grants: Map<string, { scope: string; sub: string }>;
 let usable: Map<string, Connection[]>;
 // Whether pear answers listUsable.
 let listing: boolean;
+// Whether work can be queued.
+let queueing: boolean;
 // The work queued for each connector.
 let queued: { queue: string; group: string }[];
 
@@ -146,6 +147,7 @@ beforeEach(async () => {
   grants = new Map();
   usable = new Map();
   listing = true;
+  queueing = true;
   queued = [];
   const db = getDb(env);
   await db.delete(oauthSessions);
@@ -162,6 +164,7 @@ function appEnv(connectors = "slack,gong,notion,salesforce"): Env {
         queue,
         {
           sendBatch: async (messages: { body: { group: string } }[]) => {
+            if (!queueing) throw new Error("the queue is down");
             for (const { body } of messages) {
               queued.push({ queue, group: body.group });
             }
@@ -355,7 +358,10 @@ describe("coming back from a setup", () => {
   });
 
   it("leaves a previous session that isn't enough either as it was", async () => {
-    await storeNarrow("slack", "old");
+    await storeConnectorSession("slack", org, {
+      scope: withoutCredential("slack"),
+      access: "old",
+    });
     const next = await setUp("slack", "narrow", {
       scope: withoutCredential("slack"),
     });
@@ -409,16 +415,36 @@ describe("coming back from a setup", () => {
     expect(await started()).toEqual({ slack: "s1" });
   });
 
-  it("changes nothing that runs when the connections can't be listed", async () => {
+  it("says so when the connections can't be listed, and leaves what runs", async () => {
     await setUp("slack", "first", { connections: [connection("s1", "slack")] });
     listing = false;
-    expect(await setUp("slack", "second")).toEqual(page({}));
+    expect(await setUp("slack", "second")).toEqual(
+      page({ connector: "slack", problem: "notStarted" }),
+    );
     expect(await stored("slack")).toBe("second");
     expect(await started()).toEqual({ slack: "s1" });
     expect(await setUp("gong", "gong")).toEqual(
-      page({ connector: "gong", problem: "noConnection" }),
+      page({ connector: "gong", problem: "notStarted" }),
     );
+    expect(await stored("gong")).toBe("gong");
+    expect(await status("gong")).toBe("noConnection");
   });
+
+  it.each(["slack", "notion"] as const)(
+    "says so when %s can't be started, and starts it the next time",
+    async (id) => {
+      queueing = false;
+      const connections = [connection("c1", id)];
+      expect(await setUp(id, "first", { connections })).toEqual(
+        page({ connector: id, problem: "notStarted" }),
+      );
+      expect(await stored(id)).toBe("first");
+      expect(await status(id)).toBe("notStarted");
+      queueing = true;
+      expect(await setUp(id, "second", { connections })).toEqual(page({}));
+      expect(await status(id)).toBe("running");
+    },
+  );
 
   it("stores each session under its own connector, whichever ends first", async () => {
     const slack = await start("slack");
@@ -506,19 +532,3 @@ const failureOf = (what: Promise<unknown>) =>
     () => expect.fail("it succeeded"),
     (error: unknown) => error,
   );
-
-// storeNarrow stores a session of a connector that lacks its credential.
-async function storeNarrow(id: ConnectorId, access: string) {
-  await connectorSessions(env, id).set(org, {
-    dpopKey: await JoseKey.generate(["ES256"]),
-    authMethod: { method: "none" },
-    tokenSet: {
-      iss: PEAR,
-      sub: org,
-      aud: PEAR,
-      scope: withoutCredential(id),
-      access_token: access,
-      token_type: "DPoP",
-    },
-  } as Session);
-}

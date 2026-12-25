@@ -62,6 +62,7 @@ import {
 } from "@/server/group/access";
 import { enabledConnectors } from "./catalog";
 import { hostConnector, withConnectorSession } from "./host";
+import { connectorStatus } from "./setup";
 import { memberConnectUrl } from "./memberConnect";
 
 // The Salesforce connector (typescript/connectors/salesforce), hosted in
@@ -246,9 +247,7 @@ export const salesforceView = Effect.fn("salesforceView")(function* (
   // Members see this beside Notion's: it is not to take the page down, nor
   // to tell them what is wrong inside.
   yield* Effect.gen(function* () {
-    view.connected = yield* reach("reading the connector", () =>
-      salesforce.running(env, org),
-    );
+    view.connected = (yield* connectorStatus(org, salesforce)) === "running";
     if (!view.connected) return;
     const status = yield* readingStatus(env, org);
     view.own = ownConnection(status.connections, did);

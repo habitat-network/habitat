@@ -14,12 +14,13 @@ import {
 } from "@/server/oauth";
 import {
   connectorClientScope,
+  connectorSpec,
   coversAll,
   enabledConnectors,
   type ConnectorId,
   type ConnectorSpec,
 } from "./catalog";
-import { HOSTED } from "./host";
+import { HOSTED, type Hosted } from "./host";
 
 // How an admin sets up a connector for a group, one at a time, and where each
 // connector stands.
@@ -60,8 +61,10 @@ const enabledSpec = Effect.fn("enabledSpec")(function* (id: string) {
 //     members' connections runs once set up, with however many shared);
 //   - "noConnection": it has a session, but no connection to read with (the
 //     admin skipped connecting it at consent);
+//   - "notStarted": it has all it needs, but starting it failed;
 //   - "notSetUp": it has no session that holds everything it asks for.
-export type ConnectorStatus = "running" | "noConnection" | "notSetUp";
+export type ConnectorStatus =
+  "running" | "noConnection" | "notStarted" | "notSetUp";
 
 export interface ConnectorState {
   id: ConnectorId;
@@ -73,10 +76,11 @@ export interface ConnectorState {
 // setting up a connector, if anything went wrong:
 //   - "kept": the new session can't run it, and it keeps its previous one;
 //   - "notGranted": the new session can't run it, and it has none that can;
-//   - "noConnection": it has its session, but no connection to read with.
+//   - "noConnection": it has its session, but no connection to read with;
+//   - "notStarted": it has its session, but starting it failed.
 export interface ConnectorsNotice {
   connector?: ConnectorId;
-  problem?: "kept" | "notGranted" | "noConnection";
+  problem?: "kept" | "notGranted" | "noConnection" | "notStarted";
 }
 
 // startSetup begins the setup of a connector by did, and answers the URL the
@@ -195,23 +199,21 @@ const adoptSession = Effect.fn("adoptSession")(function* (
   );
   // The session is stored either way: a connector that didn't start says so,
   // and can be set up again.
-  yield* startConnector(org, spec).pipe(
+  return yield* startConnector(org, spec).pipe(
     Effect.catch((e) =>
       Effect.logError("starting a connector failed", {
         org,
         connector: spec.id,
         error: e.message,
-      }),
+      }).pipe(Effect.as("notStarted" as const)),
     ),
   );
-  const { status } = yield* connectorState(org, spec);
-  return status === "running" ? undefined : "noConnection";
 });
 
 // startConnector starts a connector that has its session, with a connection
 // the session may use for everything the connector does. It keeps the one the
 // connector already uses if that is one of them. With none, the connector is
-// left without a connection.
+// left without a connection, and the answer is "noConnection".
 const startConnector = Effect.fn("startConnector")(function* (
   org: DidString,
   spec: ConnectorSpec,
@@ -241,7 +243,7 @@ const startConnector = Effect.fn("startConnector")(function* (
       yield* reach("clearing the connection", () =>
         hosted.clearConnection(env, org),
       );
-      return;
+      return "noConnection" as const;
     }
   }
   yield* reach(`starting ${spec.name}`, () =>
@@ -249,29 +251,27 @@ const startConnector = Effect.fn("startConnector")(function* (
   );
 });
 
-// connectorState is where one connector stands, without changing anything.
-const connectorState = Effect.fn("connectorState")(function* (
+// connectorStatus is where one connector stands, without changing anything.
+export const connectorStatus = Effect.fn("connectorStatus")(function* <B>(
   org: DidString,
-  spec: ConnectorSpec,
+  hosted: Hosted<B>,
 ) {
   const env = yield* AppEnv;
-  const state = (status: ConnectorStatus): ConnectorState => ({
-    id: spec.id,
-    name: spec.name,
-    status,
-  });
+  const spec = connectorSpec(hosted.id);
   const session = yield* reach("reading the connector's session", () =>
     connectorSessions(env, spec.id).get(org),
   );
-  if (!coversAll(session?.tokenSet.scope, spec)) return state("notSetUp");
-  const hosted = yield* hostedOf(spec.id);
-  const runs = yield* reach(
-    "reading the connector",
-    async () =>
-      (await hosted.running(env, org)) &&
-      (spec.memberConnections || !!(await hosted.connection(env, org))),
+  if (!coversAll(session?.tokenSet.scope, spec)) return "notSetUp" as const;
+  if (!spec.memberConnections) {
+    const connection = yield* reach("reading the connector", () =>
+      hosted.connection(env, org),
+    );
+    if (!connection) return "noConnection" as const;
+  }
+  const running = yield* reach("reading the connector", () =>
+    hosted.running(env, org),
   );
-  return state(runs ? "running" : "noConnection");
+  return running ? ("running" as const) : ("notStarted" as const);
 });
 
 // connectorStates is where each connector of the deployment stands.
@@ -279,7 +279,12 @@ export const connectorStates = Effect.fn("connectorStates")(function* (
   org: DidString,
 ) {
   const specs = connectorsOf(yield* AppEnv);
-  return yield* Effect.forEach(specs, (spec) => connectorState(org, spec), {
-    concurrency: "unbounded",
-  });
+  return yield* Effect.forEach(
+    specs,
+    Effect.fnUntraced(function* ({ id, name }) {
+      const status = yield* connectorStatus(org, yield* hostedOf(id));
+      return { id, name, status } satisfies ConnectorState;
+    }),
+    { concurrency: "unbounded" },
+  );
 });
