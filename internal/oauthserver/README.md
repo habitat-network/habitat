@@ -24,10 +24,11 @@ An app identified by a client metadata document has it checked against the atpro
 
 ### 2. Habitat begins PDS OAuth Flow
 
+Habitat first shows a page of its own when the app asks to create a group (`prompt=create`), when it doesn't know who is signing in, or when that account is a group.
 If the request is valid, Habitat will initiate the PDS OAuth Flow (or the flow of whichever other login provider the user's org uses).
 It calls `Authorize` on its login router (`internal/login`), which returns a url where the User can enter their credentials.
 The `/oauth/authorize` response redirects the User to this url.
-Before redirecting, Habitat saves what it needs to continue both flows in its flow state (see below), not in a cookie.
+The app's request is saved as a pushed request, the flow state (see below) records which browser owns it and which provider `state` leads back to it, and the login provider keeps what its own flow needs. None of this goes in a cookie.
 
 ### 3. User authenticates with PDS
 
@@ -36,7 +37,7 @@ The `/oauth-callback` request includes information needed to complete the PDS OA
 
 ### 4. Habitat completes the PDS OAuth Flow
 
-Habitat looks up the saved flow state by the callback's `state` and calls `Exchange` on the login router, which retrieves and keeps the PDS Token.
+Habitat looks up the saved flow state by the callback's `state` and calls `Exchange` on the login router, which keeps whatever the provider issues: a PDS Token for a PDS sign-in, Google credentials for Google, nothing for passthrough.
 If the request asks for scopes, the user then approves them on the consent page.
 Habitat then continues the Habitat OAuth Flow and redirects to the App with an authorization code.
 
@@ -44,12 +45,11 @@ Habitat then continues the Habitat OAuth Flow and redirects to the App with an a
 
 The App now calls the `/oauth/token` endpoint to receive a Habitat Token.
 Habitat looks up the request the authorization code stands for and responds with an access token, which lasts 15 minutes, and a refresh token.
-The PDS Token stays with Habitat.
 
 ### 6. App can now make authenticated resource requests to Habitat
 
 Whenever Habitat receives a request for some resource, it can validate the attached Habitat Token to learn who it is for.
-Habitat can then use the PDS Token it keeps for that user to make authenticated requests to the PDS.
+For someone who signed in through their PDS, Habitat can then use the PDS Token it keeps to make authenticated requests to the PDS.
 
 Tokens for MCP also carry an audience, `<origin>/mcp` or `<origin>/mcp/<org DID>`.
 `/mcp` logs, but doesn't yet refuse, tokens without a matching one.
@@ -70,7 +70,7 @@ For now `oauthserver` imports both, since the authorization flow, the sign-in pa
 
 ## Signed-in people
 
-- **Signed-in people**: the browser's session holds who is signed in (`internal/signin/accounts.go`): up to 5 people, each for 12 hours from when they last proved who they are. Completing any sign-in adds the person, and every change to the list regenerates the session ID, so an old ID never gains or keeps a sign-in. No one is "current": a page picks who it acts as with `Require` (`internal/signin/signin.go`), which takes its `login_hint`, only selecting among people already signed in, else the only person signed in, else it asks. No page calls it yet.
+- **Signed-in people**: the browser's session holds who is signed in (`internal/signin/accounts.go`): up to 5 people, each for 12 hours from when they last proved who they are. Completing any sign-in adds the person, and every change to the list regenerates the session ID, so an old ID never gains or keeps a sign-in. No one is "current". A page picks who it acts as with `Require` (`internal/signin/signin.go`): a `login_hint` picks that person, or sends the browser to sign in if they aren't signed in. With no hint it is the only person signed in; if several are, the chooser, and if none, sign-in. No page calls it yet.
 - **Session pages**: `/ui/session/sign-in` signs a person in outside an app's authorization request, `/ui/session/choose` picks who a page acts as, and `POST /ui/session/sign-out` signs one person or everyone out of this browser. The sign-in page's form posts to `oauthserver` (`session.go`), which starts the sign-in with the login provider. Tokens already issued to apps are untouched.
 
 ## Remembered login (login-hint cookie)
