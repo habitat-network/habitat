@@ -1,6 +1,7 @@
 package oauthserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,6 +65,9 @@ type requestRecord struct {
 	// Audience is what the token is meant for. Like Scopes, it is the one
 	// requested, or for a code the one granted.
 	Audience []string `json:"audience,omitempty"`
+	// Door is the door a pending request came through. It is empty for a pushed
+	// request, and in a record from before doors were stored.
+	Door Door `json:"door,omitempty"`
 }
 
 // toAuthorizeRequest rebuilds the fosite.AuthorizeRequest this row was stored
@@ -71,7 +75,7 @@ type requestRecord struct {
 // WriteAuthorizeResponse reads the struct field, not the form.
 //
 // A pushed request has been granted nothing yet: its stored scopes are the
-// ones requested, and finishAuthorize grants the narrowed set. An issued
+// ones requested, and Approve grants the narrowed set. An issued
 // authorization code stores the scopes granted, so granted is true for it. The
 // audience is stored the same way.
 func (r *requestRecord) toAuthorizeRequest(
@@ -242,7 +246,14 @@ func (s *store) CreatePARSession(
 	requestURI string,
 	request fosite.AuthorizeRequester,
 ) error {
+	return s.saveRequest(ctx, requestURI, request, "")
+}
+
+func (s *store) saveRequest(
+	ctx context.Context, requestURI string, request fosite.AuthorizeRequester, door Door,
+) error {
 	r := requestRecordFrom(request, false)
+	r.Door = door
 	// The one that was validated, which the form's may not be.
 	if redirect := request.GetRedirectURI(); redirect != nil {
 		r.RedirectURI = redirect.String()
@@ -258,6 +269,18 @@ func (s *store) GetPARSession(
 	return s.getAuthorizeRequest(ctx, requestEntryKey(requestURI), false)
 }
 
+// loadRequest is GetPARSession with the request's door.
+func (s *store) loadRequest(ctx context.Context, requestURI string) (*Request, error) {
+	r, client, err := s.getRequestRecord(ctx, requestEntryKey(requestURI))
+	if err != nil {
+		return nil, err
+	}
+	return &Request{
+		AuthorizeRequester: r.toAuthorizeRequest(client, false),
+		Door:               doorOf(client, cmp.Or(r.Door, ATProto)),
+	}, nil
+}
+
 // getAuthorizeRequest rebuilds the AuthorizeRequest stored under key, as a
 // PAR session or (granted) an authorization code.
 func (s *store) getAuthorizeRequest(
@@ -265,15 +288,26 @@ func (s *store) getAuthorizeRequest(
 	key string,
 	granted bool,
 ) (*fosite.AuthorizeRequest, error) {
+	r, client, err := s.getRequestRecord(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return r.toAuthorizeRequest(client, granted), nil
+}
+
+// getRequestRecord returns the record stored under key, and its client.
+func (s *store) getRequestRecord(
+	ctx context.Context, key string,
+) (requestRecord, fosite.Client, error) {
 	var r requestRecord
 	if err := s.kv.Get(ctx, key, &r); err != nil {
-		return nil, errors.Join(fosite.ErrNotFound, err)
+		return requestRecord{}, nil, errors.Join(fosite.ErrNotFound, err)
 	}
 	client, err := s.GetClient(ctx, r.ClientID)
 	if err != nil {
-		return nil, errors.Join(fosite.ErrNotFound, err)
+		return requestRecord{}, nil, errors.Join(fosite.ErrNotFound, err)
 	}
-	return r.toAuthorizeRequest(client, granted), nil
+	return r, client, nil
 }
 
 // UpdatePARSessionSubject rewrites the subject on a stored PAR session. A

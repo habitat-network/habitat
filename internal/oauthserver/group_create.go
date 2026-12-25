@@ -106,7 +106,7 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	}
 	// Until the group exists the request is the creator's, which also binds
 	// the creator's sign-in to it.
-	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, creator); err != nil {
+	if err := o.SetRequestSubject(ctx, requestKey, creator); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
 	}
 	res, err := o.startSignIn(r, requestKey, signInStep{
@@ -189,7 +189,7 @@ func validGroupHandle(handle string) bool {
 // signing in, the create-group page again.
 func (o *OAuthServer) completeGroupCreate(
 	ctx context.Context, requestKey string, step signInStep,
-) (fosite.AuthorizeRequester, *web.Response) {
+) (*Request, *web.Response) {
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  step.Create.Handle,
 		Creator: step.Authorizer,
@@ -214,14 +214,14 @@ func (o *OAuthServer) completeGroupCreate(
 	case err != nil:
 		return nil, web.Abortf(http.StatusInternalServerError, "create group: %w", err)
 	}
-	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, group); err != nil {
+	if err := o.SetRequestSubject(ctx, requestKey, group); err != nil {
 		return nil, web.Abortf(
 			http.StatusInternalServerError,
 			"failed to update PAR subject: %w",
 			err,
 		)
 	}
-	requester, err := o.storage.GetPARSession(ctx, requestKey)
+	requester, err := o.LoadRequest(ctx, requestKey)
 	if err != nil {
 		return nil, web.Abortf(http.StatusInternalServerError, "failed to get request: %w", err)
 	}

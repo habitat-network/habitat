@@ -14,6 +14,8 @@ import (
 	"github.com/ory/fosite/token/hmac"
 	"github.com/stretchr/testify/require"
 	xoauth2 "golang.org/x/oauth2"
+
+	"github.com/habitat-network/habitat/internal/scope"
 )
 
 const mcpTestBase = mcpTestOrigin + MCPResourcePath
@@ -165,6 +167,35 @@ func TestTokenAudienceMetadataClientAtMCPDoor(t *testing.T) {
 	loc := ts.authorizeWith(t, q)
 
 	ts.requireTokenAudience(t, q, loc.Query().Get("code"), org)
+}
+
+// The MCP door names its own issuer to every client, and its tokens are for
+// /mcp also when no scope is. Consent says so.
+func TestMetadataClientAtMCPDoorIsAnsweredByIt(t *testing.T) {
+	ts := setupMCPTest(t)
+	app := newTestClientApp(t, "atproto")
+	q := mcpAuthorizeQuery(mcpTestOrigin, app.clientID())
+	q.Set("redirect_uri", app.redirectURI())
+	q.Set("scope", "atproto")
+	q.Del("resource")
+
+	ts.startAuthorizeWith(t, q)
+	consent := ts.browser.get(
+		ts.submitHandle(t, mcpTestDID).header.Get("X-Inertia-Location"),
+	)
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	ts.browser.visit(consent.url.String()).AssertProp("described", []scope.Description{
+		{Scope: "atproto", Resource: "atproto"}, {Scope: scope.MCP, Resource: "mcp"},
+	})
+	loc := approveRequest(t, ts.browser, requestOf(t, consent.url))
+	require.Equal(t, ts.MCPIssuer(), loc.Query().Get("iss"))
+	ts.requireTokenAudience(t, q, loc.Query().Get("code"), mcpTestBase)
+
+	q.Set("scope", "transition:generic")
+	ts.browser.get(MCPAuthorizePath + "?" + q.Encode())
+	refused := app.callbacks[len(app.callbacks)-1]
+	require.Equal(t, "invalid_scope", refused.Get("error"))
+	require.Equal(t, ts.MCPIssuer(), refused.Get("iss"))
 }
 
 // At the atproto door the scope decides, and naming an audience changes

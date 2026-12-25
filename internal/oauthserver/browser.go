@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -68,16 +69,15 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	o.signin.Routes(rt)
 }
 
-// refuseInvalidClient is checkClientMetadata for an authorize request made in
-// the browser. A non-nil response means stop: it is the Error page, since a
-// client whose document is wrong isn't one to redirect to.
-func refuseInvalidClient(ctx context.Context, c fosite.Client) *web.Response {
-	if err := checkClientMetadata(c); err != nil {
+// refuseUnopened answers a request OpenRequest failed on with err. A client
+// whose document is wrong isn't one to redirect to, so that is the Error page.
+func (o *OAuthServer) refuseUnopened(ctx context.Context, req *Request, err error) *web.Response {
+	if errors.Is(err, ErrInvalidClient) {
 		slog.WarnContext(ctx, "refuse client with invalid metadata",
-			"client_id", c.GetID(), "err", err)
+			"client_id", req.Client().ID, "err", err)
 		return web.Abortf(http.StatusBadRequest, msgClientInvalid)
 	}
-	return nil
+	return respond(o.Refuse(ctx, req, err))
 }
 
 // pagePath is the URL of the sign-in page at path for the request requestKey
@@ -91,12 +91,12 @@ func pagePath(path, requestKey string) string {
 // means stop.
 func (o *OAuthServer) pageRequest(
 	r *web.Request, requestKey string,
-) (fosite.AuthorizeRequester, *web.Response) {
+) (*Request, *web.Response) {
 	ctx := r.Context()
 	if requestKey == "" || !o.flows.owns(ctx, requestKey, signin.Browser(r)) {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
-	requester, err := o.storage.GetPARSession(ctx, requestKey)
+	requester, err := o.LoadRequest(ctx, requestKey)
 	if err != nil {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
@@ -107,7 +107,7 @@ func (o *OAuthServer) pageRequest(
 // URL's request parameter.
 func (o *OAuthServer) pageRequestOf(
 	r *web.Request,
-) (string, fosite.AuthorizeRequester, *web.Response) {
+) (string, *Request, *web.Response) {
 	requestKey := r.URL.Query().Get("request")
 	requester, stop := o.pageRequest(r, requestKey)
 	return requestKey, requester, stop
@@ -138,23 +138,6 @@ type groupForm struct {
 	Description string `json:"description"`
 	Creator     string `json:"creator"`
 }
-
-// display returns how the requester's client presents itself, or nothing for
-// a client that has no presentation fields.
-func display(requester fosite.AuthorizeRequester) clientDisplay {
-	if c, ok := requester.GetClient().(clientDisplay); ok {
-		return c
-	}
-	return noDisplay{}
-}
-
-type noDisplay struct{}
-
-func (noDisplay) displayName() string { return "" }
-func (noDisplay) displayURI() string  { return "" }
-func (noDisplay) logoURI() string     { return "" }
-func (noDisplay) tosURI() string      { return "" }
-func (noDisplay) policyURI() string   { return "" }
 
 // redirectTarget is what a sign-in page names as where the answer goes, since
 // a client chooses its own name. It is the host of a web redirect, and the
@@ -216,17 +199,16 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 	}
 	// Not nil, which the page would get as null.
 	scopes := append([]string{}, grantable.Granted...)
-	client, c := requester.GetClient(), display(requester)
+	client := requester.Client()
 	shown := scopes
-	audience := grantedAudience(client, requester.GetRequestedAudience(), scopes, o.mcpResource())
-	if len(audience) > 0 && !scope.HasMCP(scopes) {
-		// A registered client's token works at /mcp without an MCP scope, so
+	if len(o.Audience(requester, scopes)) > 0 && !scope.HasMCP(scopes) {
+		// A token from the MCP endpoint works at /mcp without an MCP scope, so
 		// describe that access too.
 		shown = append(slices.Clone(scopes), scope.MCP)
 	}
 	described, spaceTypes := scope.Describe(shown)
 	target := ""
-	if _, registered := client.(*dynamicClient); registered {
+	if client.Registered {
 		// Any other client is known by the host of its client ID, which the page
 		// shows.
 		target = redirectTarget(requester)
@@ -237,12 +219,12 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 		"described":   described,
 		"spaceTypes":  spaceTypes,
 		"credentials": entries,
-		"clientId":    client.GetID(),
-		"clientName":  c.displayName(),
-		"clientUri":   c.displayURI(),
-		"logoUri":     c.logoURI(),
-		"tosUri":      c.tosURI(),
-		"policyUri":   c.policyURI(),
+		"clientId":    client.ID,
+		"clientName":  client.Name,
+		"clientUri":   client.URI,
+		"logoUri":     client.LogoURI,
+		"tosUri":      client.TosURI,
+		"policyUri":   client.PolicyURI,
 
 		"redirectTarget": target,
 	}
@@ -264,14 +246,14 @@ func (o *OAuthServer) opensocialPage(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to get profile: %w", err)
 	}
-	c := display(requester)
+	c := requester.Client()
 	hint := o.flows.hint(ctx, requestKey, signin.Browser(r))
 	return inertia.Render("login/opensocial", inertia.Props{
 		"request":     requestKey,
 		"orgProfile":  profile,
-		"clientName":  c.displayName(),
-		"clientUri":   c.displayURI(),
-		"logoUri":     c.logoURI(),
+		"clientName":  c.Name,
+		"clientUri":   c.URI,
+		"logoUri":     c.LogoURI,
 		"member":      hint.Display,
 		"memberFixed": hint.fixed(),
 	})
@@ -287,13 +269,13 @@ func (o *OAuthServer) createGroupPage(r *web.Request) *web.Response {
 	if o.groupCreator == nil || !asksToCreate(requester) {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
-	c := display(requester)
+	c := requester.Client()
 	hint := o.flows.hint(r.Context(), requestKey, signin.Browser(r))
 	return inertia.Render("login/create-group", inertia.Props{
 		"request":      requestKey,
-		"clientName":   c.displayName(),
-		"clientUri":    c.displayURI(),
-		"logoUri":      c.logoURI(),
+		"clientName":   c.Name,
+		"clientUri":    c.URI,
+		"logoUri":      c.LogoURI,
 		"creator":      hint.Display,
 		"creatorFixed": hint.fixed(),
 	})
@@ -308,7 +290,7 @@ func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
 	}
 	return inertia.Render("login/mcp", inertia.Props{
 		"request":        requestKey,
-		"clientName":     display(requester).displayName(),
+		"clientName":     requester.Client().Name,
 		"loginHint":      o.flows.hint(r.Context(), requestKey, signin.Browser(r)).Display,
 		"redirectTarget": redirectTarget(requester),
 	})

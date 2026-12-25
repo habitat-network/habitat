@@ -46,15 +46,6 @@ func WithOutboundClient(c *http.Client) Option {
 	}
 }
 
-// checkCredentialScopes is [connections.Service.CheckRequested] for an
-// authorization request, as the OAuth error to answer it with.
-func (o *OAuthServer) checkCredentialScopes(requested []string) error {
-	if err := o.connections.CheckRequested(requested); err != nil {
-		return fosite.ErrInvalidScope.WithHint(err.Error())
-	}
-	return nil
-}
-
 // msgBadForm is shown for a form of secrets that can't be read.
 const msgBadForm = "We couldn't read that form."
 

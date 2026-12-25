@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -46,6 +47,23 @@ type Groups interface {
 // its members rather than directly.
 func (o *OAuthServer) isGroupAccount(ctx context.Context, did syntax.DID) (bool, error) {
 	return o.groups.IsGroup(ctx, did)
+}
+
+// recordAppAccess notes, for a session for a group, that clientID may act as it.
+func (o *OAuthServer) recordAppAccess(
+	ctx context.Context, subject syntax.DID, clientID string, scopes []string,
+) error {
+	isGroup, err := o.isGroupAccount(ctx, subject)
+	if err != nil {
+		return fmt.Errorf("failed to check group: %w", err)
+	}
+	if !isGroup {
+		return nil
+	}
+	if err := o.groups.RecordAppAccess(ctx, subject, clientID, scopes); err != nil {
+		return fmt.Errorf("failed to grant app access: %w", err)
+	}
+	return nil
 }
 
 // grantableScopes returns the scopes a session for subject may carry. A group

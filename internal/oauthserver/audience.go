@@ -49,8 +49,12 @@ func (o *OAuthServer) canonicalResource(ctx context.Context, resource string) (s
 // all, when it named none. Any other client gets no audience, whatever it
 // requested.
 func grantedAudience(client fosite.Client, requested, scopes []string, base string) []string {
-	_, registered := client.(*dynamicClient)
-	if !registered && !scope.HasMCP(scopes) {
+	return audienceAt(doorOf(client, ATProto), requested, scopes, base)
+}
+
+// audienceAt is grantedAudience for a request that came through door.
+func audienceAt(door Door, requested, scopes []string, base string) []string {
+	if door != MCP && !scope.HasMCP(scopes) {
 		return nil
 	}
 	if len(requested) > 0 {

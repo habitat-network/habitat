@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/ory/fosite"
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/httpx"
@@ -138,59 +137,19 @@ func validateRedirectURI(raw string) error {
 	return nil
 }
 
-// mcpAuthorize validates the client's authorization request — PKCE and
-// scope are enforced by the shared fosite config (see NewOAuthServer), only
-// the "resource" parameter (RFC 8707) is MCP-specific — and redirects the
+// mcpAuthorize validates the client's authorization request and redirects the
 // browser to the pear-pages handle prompt (MCPAuthorizePagePath), binding the
 // pending request to this browser as authorize does so resume can pick it up
 // once the user signs in. That page POSTs the entered handle back to
 // mcpAuthorizeSubmit.
 func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	ctx := r.Context()
-	// There are no pushed requests here, and fosite would mix one with the
-	// parameters of this one.
-	if r.FormValue("request_uri") != "" {
-		return o.authorizeError(ctx, nil, fosite.ErrInvalidRequest.WithHint(
-			"The 'request_uri' parameter is not supported.",
-		))
-	}
-	ar, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
+	req, err := o.OpenRequest(ctx, MCP, r.URL.Query())
 	if err != nil {
-		return o.authorizeError(ctx, ar, err)
+		return o.refuseUnopened(ctx, req, err)
 	}
-	// A client named by its document's URL must follow atproto's rules here
-	// too, until MCP metadata documents get a rule of their own (stage 5 of the
-	// OAuth refactor design).
-	if stop := refuseInvalidClient(ctx, ar.GetClient()); stop != nil {
-		return stop
-	}
-	if err := o.checkCredentialScopes(ar.GetRequestedScopes()); err != nil {
-		return o.authorizeError(ctx, ar, err)
-	}
-	var audience fosite.Arguments
-	if resource := r.Form.Get("resource"); resource != "" {
-		canonical, ok := o.canonicalResource(ctx, resource)
-		if !ok {
-			return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
-				"The 'resource' parameter does not identify this MCP server.",
-			))
-		}
-		audience = fosite.Arguments{canonical}
-	}
-	// Set even when empty, to replace what fosite read from its own audience
-	// parameter, which isn't checked as resource is.
-	ar.SetRequestedAudience(audience)
-	// fosite only validates PKCE when generating the authorize *response*
-	// (finishAuthorize, after the user signs in), which is too late to tell an
-	// MCP client its request was malformed. Check it eagerly here instead.
-	if r.Form.Get("code_challenge") == "" || r.Form.Get("code_challenge_method") != "S256" {
-		return o.authorizeError(ctx, ar, fosite.ErrInvalidRequest.WithHint(
-			"PKCE with the S256 code challenge method is required.",
-		))
-	}
-	ar.SetSession(newSession())
 	requestKey := utils.RandomNonce(24)
-	if err := o.storage.CreatePARSession(ctx, requestKey, ar); err != nil {
+	if err := o.SaveRequest(ctx, requestKey, req); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save request: %w", err)
 	}
 	if err := o.flows.bind(ctx, requestKey, signin.Browser(r)); err != nil {
@@ -198,7 +157,7 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 	}
 	// The stored request keeps no login_hint, so the page's prefill is saved
 	// alongside it.
-	hint := signInHint{Display: r.Form.Get("login_hint")}
+	hint := signInHint{Display: req.GetRequestForm().Get("login_hint")}
 	if err := o.flows.saveHint(ctx, requestKey, signin.Browser(r), hint); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "save hint: %w", err)
 	}
@@ -224,7 +183,7 @@ func (o *OAuthServer) mcpAuthorizeSubmit(r *web.Request) *web.Response {
 	if message != "" {
 		return webui.FormError(page, "handle", message)
 	}
-	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
+	if err := o.SetRequestSubject(ctx, requestKey, did); err != nil {
 		return web.Abortf(
 			http.StatusInternalServerError,
 			"failed to update request subject: %w",

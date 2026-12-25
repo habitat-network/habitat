@@ -1,0 +1,247 @@
+package oauthserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/ory/fosite"
+)
+
+// Door is which set of authorization endpoints a request came through.
+type Door string
+
+const (
+	ATProto Door = "atproto"
+	MCP     Door = "mcp"
+)
+
+// doorOf is the door of a request from client that came through door. A client
+// registered with pear is an MCP client, whichever endpoint it used.
+func doorOf(client fosite.Client, door Door) Door {
+	if _, registered := client.(*dynamicClient); registered {
+		return MCP
+	}
+	return door
+}
+
+// Request is an authorization request. Its Door is MCP for a client registered
+// with pear, whichever endpoint it used.
+type Request struct {
+	fosite.AuthorizeRequester
+	Door Door
+}
+
+// ClientInfo is how a client presents itself. Only ID is always set.
+type ClientInfo struct {
+	ID, Name, URI, LogoURI, TosURI, PolicyURI string
+	// Registered is set for a client registered with pear. Any other is known by
+	// the host of its ID, the URL of its metadata document.
+	Registered bool
+}
+
+// Client is how the request's client presents itself.
+func (r *Request) Client() ClientInfo {
+	client := r.GetClient()
+	info := ClientInfo{ID: client.GetID()}
+	_, info.Registered = client.(*dynamicClient)
+	if c, ok := client.(clientDisplay); ok {
+		info.Name, info.URI, info.LogoURI = c.displayName(), c.displayURI(), c.logoURI()
+		info.TosURI, info.PolicyURI = c.tosURI(), c.policyURI()
+	}
+	return info
+}
+
+// ErrInvalidClient means the client's metadata document breaks the rules, so it
+// isn't one to redirect to.
+var ErrInvalidClient = errors.New("client metadata document breaks the rules")
+
+// OpenRequest validates the authorization request params describe. On an error
+// it may still return the request, for Refuse. With ErrInvalidClient it always
+// does, to say which client it was.
+func (o *OAuthServer) OpenRequest(
+	ctx context.Context, door Door, params url.Values,
+) (*Request, error) {
+	switch door {
+	case MCP:
+		// There are no pushed requests here, and fosite would mix one with the
+		// parameters of this one.
+		if params.Get("request_uri") != "" {
+			return nil, fosite.ErrInvalidRequest.WithHint(
+				"The 'request_uri' parameter is not supported.",
+			)
+		}
+	case ATProto:
+		params = maps.Clone(params)
+		o.normalizeLoopbackRedirect(ctx, params)
+	}
+	// fosite only reads the form.
+	ar, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: params})
+	req := &Request{AuthorizeRequester: ar, Door: doorOf(ar.GetClient(), door)}
+	if err != nil {
+		return req, err
+	}
+	// At the MCP endpoint too, a client named by its document's URL must follow
+	// atproto's rules, until MCP metadata documents get a rule of their own
+	// (stage 5 of the OAuth refactor design).
+	if err := checkClientMetadata(req.GetClient()); err != nil {
+		return req, fmt.Errorf("%w: %w", ErrInvalidClient, err)
+	}
+	if err := o.checkScopes(req.GetRequestedScopes()); err != nil {
+		return req, err
+	}
+	var audience fosite.Arguments
+	if door == MCP {
+		if audience, err = o.checkMCPRequest(ctx, req.GetRequestForm()); err != nil {
+			return req, err
+		}
+	}
+	// Set even when empty, to replace what fosite read from its own audience
+	// parameter, which isn't checked as resource is (see HandlePAR).
+	req.SetRequestedAudience(audience)
+	req.SetSession(newSession())
+	return req, nil
+}
+
+// checkMCPRequest checks what only the MCP endpoint asks of a request, and
+// returns the audience it names.
+func (o *OAuthServer) checkMCPRequest(
+	ctx context.Context, form url.Values,
+) (fosite.Arguments, error) {
+	var audience fosite.Arguments
+	if resource := form.Get("resource"); resource != "" {
+		canonical, ok := o.canonicalResource(ctx, resource)
+		if !ok {
+			return nil, fosite.ErrInvalidRequest.WithHint(
+				"The 'resource' parameter does not identify this MCP server.",
+			)
+		}
+		audience = fosite.Arguments{canonical}
+	}
+	// fosite only validates PKCE when generating the authorize *response*
+	// (Approve, after the user signs in), which is too late to tell an MCP
+	// client its request was malformed. Check it eagerly here instead.
+	if form.Get("code_challenge") == "" || form.Get("code_challenge_method") != "S256" {
+		return nil, fosite.ErrInvalidRequest.WithHint(
+			"PKCE with the S256 code challenge method is required.",
+		)
+	}
+	return audience, nil
+}
+
+// checkScopes is Hooks.CheckScopes, as the OAuth error to answer a request with.
+func (o *OAuthServer) checkScopes(requested []string) error {
+	if err := o.hooks.CheckScopes(requested); err != nil {
+		return fosite.ErrInvalidScope.WithHint(err.Error())
+	}
+	return nil
+}
+
+// Approval is what a person approved.
+type Approval struct {
+	// Subject is who the session is for. Authorizer is the member who approved
+	// it for a group, or "".
+	Subject, Authorizer syntax.DID
+	Scopes              []string
+}
+
+// Answer ends an authorization request.
+type Answer struct {
+	// Location is where the browser goes next. It is empty when the client's
+	// redirect URI can't be trusted, and Error is shown instead.
+	Location string
+	Error    *fosite.RFC6749Error
+}
+
+// Approve issues a code for a, and answers the client with it.
+func (o *OAuthServer) Approve(ctx context.Context, req *Request, a Approval) (Answer, error) {
+	for _, scope := range a.Scopes {
+		req.GrantScope(scope)
+	}
+	for _, audience := range o.Audience(req, a.Scopes) {
+		req.GrantAudience(audience)
+	}
+	resp, err := o.provider.NewAuthorizeResponse(ctx, req, &session{
+		Subject:    a.Subject.String(),
+		Authorizer: a.Authorizer.String(),
+		ClientID:   req.GetClient().GetID(),
+		Scopes:     a.Scopes,
+	})
+	if err != nil {
+		return Answer{}, err
+	}
+	resp.AddParameter("iss", o.issuerAt(req.Door)) // RFC 9207
+	return Answer{Location: successLocation(req, resp)}, nil
+}
+
+// Refuse answers the client that its request ends in err. req is nil when it
+// couldn't be read. It logs err, whose debug text the client isn't sent, so
+// callers don't. A person's no is an answer rather than a failure, so
+// fosite.ErrAccessDenied isn't logged.
+func (o *OAuthServer) Refuse(ctx context.Context, req *Request, err error) Answer {
+	if !errors.Is(err, fosite.ErrAccessDenied) {
+		logError(ctx, err)
+	}
+	rfc := fosite.ErrorToRFC6749Error(err).
+		WithLegacyFormat(o.config.GetUseLegacyErrorFormat(ctx)).
+		WithExposeDebug(o.config.GetSendDebugMessagesToClients(ctx))
+	if req == nil || !req.IsRedirectURIValid() {
+		return Answer{Error: rfc}
+	}
+	return Answer{Location: errorLocation(req, rfc, o.issuerAt(req.Door))}
+}
+
+// Audience is what a token for req would be meant for if scopes were granted.
+func (o *OAuthServer) Audience(req *Request, scopes []string) []string {
+	return audienceAt(req.Door, req.GetRequestedAudience(), scopes, o.mcpResource())
+}
+
+// issuerAt is the "iss" this server identifies itself as at door: each door's
+// metadata document names its own issuer.
+func (o *OAuthServer) issuerAt(door Door) string {
+	if door == MCP {
+		return o.MCPIssuer()
+	}
+	return o.issuer
+}
+
+// Hooks is what the server asks of the rest of pear.
+type Hooks struct {
+	// CheckScopes says why no app may be granted requested, or nil.
+	CheckScopes func(requested []string) error
+	// ResolveHint returns the account a pushed request's login hint names, "" for
+	// none.
+	ResolveHint func(ctx context.Context, hint string) (syntax.DID, error)
+	// CodeExchanged runs once a client's code is exchanged, before it gets its
+	// tokens. An error keeps them from it.
+	CodeExchanged func(
+		ctx context.Context, subject syntax.DID, clientID string, scopes []string,
+	) error
+}
+
+// The functions below are temporary. They keep a request between the pages a
+// person goes through, and go once the pages' own record does.
+
+// SaveRequest keeps req under key.
+func (o *OAuthServer) SaveRequest(ctx context.Context, key string, req *Request) error {
+	return o.storage.saveRequest(ctx, key, req, req.Door)
+}
+
+// LoadRequest returns the request kept under key, or the one pushed as key.
+func (o *OAuthServer) LoadRequest(ctx context.Context, key string) (*Request, error) {
+	return o.storage.loadRequest(ctx, key)
+}
+
+// SetRequestSubject changes who the request under key is for.
+func (o *OAuthServer) SetRequestSubject(ctx context.Context, key string, did syntax.DID) error {
+	return o.storage.UpdatePARSessionSubject(ctx, key, did)
+}
+
+// DropRequest forgets the request under key.
+func (o *OAuthServer) DropRequest(ctx context.Context, key string) error {
+	return o.storage.DeletePARSession(ctx, key)
+}

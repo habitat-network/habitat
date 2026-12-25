@@ -90,6 +90,9 @@ type OAuthServer struct {
 	// connections offers, narrows and connects those credentials.
 	connections *connections.Service
 
+	// hooks is what the endpoints programs call ask of the packages above.
+	hooks Hooks
+
 	// now is the clock sign-ins are recorded and expire by.
 	now func() time.Time
 }
@@ -208,6 +211,11 @@ func NewOAuthServer(
 	o.connections = connections.New(
 		o.credentials, o.credentialProviders, o.groups, o.signin, kv, issuer,
 	)
+	o.hooks = Hooks{
+		CheckScopes:   o.connections.CheckRequested,
+		ResolveHint:   o.signin.Resolve,
+		CodeExchanged: o.recordAppAccess,
+	}
 	return o, nil
 }
 
@@ -273,11 +281,11 @@ func (o *OAuthServer) authorize(r *web.Request) *web.Response {
 // means stop.
 func (o *OAuthServer) retrieveAuthorizeRequest(
 	r *web.Request,
-) (fosite.AuthorizeRequester, string, *web.Response) {
+) (*Request, string, *web.Response) {
 	ctx := r.Context()
 	// nil until it is known without reading it back, which would fetch the
 	// client's metadata again.
-	var requester fosite.AuthorizeRequester
+	var requester *Request
 	requestKey := r.FormValue("request_uri")
 	// A pushed request was validated when it was pushed. It is used as it is
 	// stored, and never given to fosite with the URL's parameters, which would
@@ -289,28 +297,18 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if loginHint == "" {
 			loginHint = r.URL.Query().Get("handle")
 		}
-		o.normalizeLoopbackRedirect(ctx, r.Form)
 		did, err := o.signin.Resolve(ctx, loginHint)
 		if err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
 		}
-		requester, err = o.provider.NewAuthorizeRequest(ctx, r.Request)
+		requester, err = o.OpenRequest(ctx, ATProto, r.Form)
 		if err != nil {
-			return nil, "", o.authorizeError(ctx, requester, err)
+			return nil, "", o.refuseUnopened(ctx, requester, err)
 		}
-		if stop := refuseInvalidClient(ctx, requester.GetClient()); stop != nil {
-			return nil, "", stop
-		}
-		if err := o.checkCredentialScopes(requester.GetRequestedScopes()); err != nil {
-			return nil, "", o.authorizeError(ctx, requester, err)
-		}
-		requester.SetRequestedAudience(nil) // see HandlePAR
-		sess := newSession()
-		sess.SetSubject(did.String())
-		requester.SetSession(sess)
+		requester.SetSession(&fosite.DefaultSession{Subject: did.String()})
 		// for non-par, create a fake PAR session to persist it
 		requestKey = requester.GetID()
-		if err := o.storage.CreatePARSession(ctx, requestKey, requester); err != nil {
+		if err := o.SaveRequest(ctx, requestKey, requester); err != nil {
 			return nil, "", web.Abortf(
 				http.StatusInternalServerError, "failed to save request session: %w", err,
 			)
@@ -324,7 +322,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 		if err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
 		}
-		if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, did); err != nil {
+		if err := o.SetRequestSubject(ctx, requestKey, did); err != nil {
 			return nil, "", web.Abortf(
 				http.StatusInternalServerError, "failed to update PAR subject: %w", err,
 			)
@@ -333,7 +331,7 @@ func (o *OAuthServer) retrieveAuthorizeRequest(
 	}
 	if requester == nil {
 		var err error
-		if requester, err = o.storage.GetPARSession(ctx, requestKey); err != nil {
+		if requester, err = o.LoadRequest(ctx, requestKey); err != nil {
 			return nil, "", web.Abortf(http.StatusBadRequest, msgRequestExpired)
 		}
 	}
@@ -373,7 +371,7 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err == nil {
 		o.normalizeLoopbackRedirect(ctx, r.Form)
 	}
-	did, err := o.signin.Resolve(ctx, r.FormValue("login_hint"))
+	did, err := o.hooks.ResolveHint(ctx, r.FormValue("login_hint"))
 	if err != nil {
 		httpx.WriteInvalidRequest(ctx, w, "failed to resolve login hint", err)
 		return
@@ -391,7 +389,7 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
 	}
-	if err := o.checkCredentialScopes(req.GetRequestedScopes()); err != nil {
+	if err := o.checkScopes(req.GetRequestedScopes()); err != nil {
 		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
@@ -417,10 +415,7 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 // one. The two endpoint sets otherwise share this exact same authorize/token
 // pipeline — see finishAuthorize and HandleToken.
 func (o *OAuthServer) issuerFor(client fosite.Client) string {
-	if _, ok := client.(*dynamicClient); ok {
-		return o.MCPIssuer()
-	}
-	return o.issuer
+	return o.issuerAt(doorOf(client, ATProto))
 }
 
 // HandleToken processes OAuth 2.0 token requests from the client.
@@ -472,23 +467,15 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.GetGrantTypes().ExactOne("authorization_code") {
-		subjectDID := syntax.DID(req.GetSession().GetSubject())
-		isGroup, err := o.isGroupAccount(ctx, subjectDID)
-		if err != nil {
+		if err := o.hooks.CodeExchanged(
+			ctx,
+			syntax.DID(req.GetSession().GetSubject()),
+			req.GetClient().GetID(),
+			req.GetGrantedScopes(),
+		); err != nil {
 			logError(ctx, err)
-			httpx.WriteServerError(ctx, w, fmt.Errorf("failed to check group: %w", err))
+			httpx.WriteServerError(ctx, w, err)
 			return
-		}
-		if isGroup {
-			clientID := req.GetClient().GetID()
-			grantedScopes := []string(req.GetGrantedScopes())
-			if err := o.groups.RecordAppAccess(
-				ctx, subjectDID, clientID, grantedScopes,
-			); err != nil {
-				logError(ctx, err)
-				httpx.WriteServerError(ctx, w, fmt.Errorf("failed to grant app access: %w", err))
-				return
-			}
 		}
 	}
 	resp.SetExtra("sub", req.GetSession().GetSubject())
@@ -537,19 +524,19 @@ func (o *OAuthServer) denyConsent(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	if err := o.storage.DeletePARSession(ctx, form.Request); err != nil {
+	if err := o.DropRequest(ctx, form.Request); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)
 	}
-	return o.errorResponse(ctx, requester, fosite.ErrAccessDenied.WithHint(
+	return respond(o.Refuse(ctx, requester, fosite.ErrAccessDenied.WithHint(
 		"The user denied the request.",
-	))
+	)))
 }
 
 // consentRequest is pageRequest for the consent page and its forms, which also
 // need who signed in for the request (see consentProof).
 func (o *OAuthServer) consentRequest(
 	r *web.Request, requestKey string,
-) (fosite.AuthorizeRequester, loginProof, *web.Response) {
+) (*Request, loginProof, *web.Response) {
 	requester, stop := o.pageRequest(r, requestKey)
 	if stop != nil {
 		return nil, loginProof{}, stop
@@ -561,7 +548,7 @@ func (o *OAuthServer) consentRequest(
 // consentProof returns who signed in for requestKey in this browser, if they
 // are still signed in and may approve it. A non-nil response means stop.
 func (o *OAuthServer) consentProof(
-	r *web.Request, requestKey string, requester fosite.AuthorizeRequester,
+	r *web.Request, requestKey string, requester *Request,
 ) (loginProof, *web.Response) {
 	ctx := r.Context()
 	proof, ok := o.flows.proof(ctx, requestKey, signin.Browser(r))
@@ -592,7 +579,7 @@ func (o *OAuthServer) consentProof(
 func (o *OAuthServer) finishAuthorize(
 	r *web.Request,
 	requestKey string,
-	requester fosite.AuthorizeRequester,
+	requester *Request,
 	authorizer syntax.DID,
 	chosen map[string][]string,
 ) *web.Response {
@@ -612,33 +599,20 @@ func (o *OAuthServer) finishAuthorize(
 	if stop != nil {
 		return stop
 	}
-	if err := o.storage.DeletePARSession(ctx, requestKey); err != nil {
+	if err := o.DropRequest(ctx, requestKey); err != nil {
 		o.metrics.callbackErr(ctx, err, "delete_request")
 		return web.Abortf(http.StatusInternalServerError, "failed to delete request: %w", err)
 	}
 
-	for _, scope := range scopes {
-		requester.GrantScope(scope)
-	}
-	for _, audience := range grantedAudience(
-		requester.GetClient(), requester.GetRequestedAudience(), scopes, o.mcpResource(),
-	) {
-		requester.GrantAudience(audience)
-	}
-
-	resp, err := o.provider.NewAuthorizeResponse(ctx, requester, &session{
-		Subject:    subject.String(),
-		Authorizer: authorizer.String(),
-		ClientID:   requester.GetClient().GetID(),
-		Scopes:     scopes,
+	answer, err := o.Approve(ctx, requester, Approval{
+		Subject: subject, Authorizer: authorizer, Scopes: scopes,
 	})
 	if err != nil {
 		o.metrics.callbackErr(ctx, err, fositeErrReason(err))
 		return web.Abortf(http.StatusInternalServerError, "failed to create response: %w", err)
 	}
-	resp.AddParameter("iss", o.issuerFor(requester.GetClient())) // RFC 9207
 	o.metrics.callbackSuccess()
-	return authorizeRedirect(requester, resp)
+	return respond(answer)
 }
 
 // narrowedScopes is the scopes a session carries once the member's choice of
