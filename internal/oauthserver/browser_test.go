@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/identity"
@@ -62,7 +61,7 @@ func newBrowserWith(
 		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
 	))
 	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(sessions, 30*time.Minute),
+		Sessions:  webui.KeyvalSessions(sessions),
 		Routes:    routes,
 		PublicDir: dir,
 	})
@@ -584,14 +583,15 @@ func TestLoginHintCookieSetOnCallback(t *testing.T) {
 	require.Equal(t, http.SameSiteLaxMode, hint.SameSite)
 }
 
-func TestBrowserCSRFSkipsOnlyAuthorize(t *testing.T) {
+func TestBrowserRefusesOtherSitesPosts(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
 	crossSite := b.client.WithHeader("Sec-Fetch-Site", "cross-site").WithoutRedirects()
 	form := url.Values{"request": {"anything"}}
 
-	// A client may POST its authorization request from its own site.
-	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertBadRequest()
+	// A client redirects to its authorization request: a POST would arrive
+	// without the session cookie.
+	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertStatus(http.StatusMethodNotAllowed)
 
 	// Approving access is pear's own form, which no other site may post.
 	crossSite.Post(f.srv.URL+"/oauth/consent", form).AssertForbidden()

@@ -6,7 +6,6 @@ import (
 
 	"github.com/ory/fosite"
 	"go.laravel.com/inertia"
-	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -36,10 +35,9 @@ const (
 // protection and Inertia (see webui.New). Every handler that reads or writes
 // flow state is here, since only a Kernel route can reach the session.
 func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
-	// RFC 6749 lets a client POST its authorization request, so the flow's
-	// entry point takes POSTs from other sites.
-	rt.Match([]string{http.MethodGet, http.MethodPost}, "/oauth/authorize", o.authorize).
-		Without(middleware.ValidateCSRFToken{})
+	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
+	// and the browser would leave the session cookie out of it.
+	rt.Get("/oauth/authorize", o.authorize)
 	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
 	rt.Post("/oauth/consent/credential", o.connectCredential)

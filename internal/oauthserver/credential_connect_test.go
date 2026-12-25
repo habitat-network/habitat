@@ -397,6 +397,26 @@ func TestCredentialCallbackReloadReturnsToConsent(t *testing.T) {
 	require.Len(t, st.completes, 1)
 }
 
+func TestCredentialConnectUnreadableForm(t *testing.T) {
+	st := &fakeConnectState{}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+
+	res := c.connect(t, c.b, map[string]any{
+		"request": c.request, "provider": "openai.com",
+		"values": map[string]any{"apiKey": "sk-secret", "other": 123456},
+	})
+
+	// Not sent back with its input flashed, which would store the secret.
+	res.res.AssertStatus(http.StatusBadRequest).AssertProp("error.message", msgBadForm)
+	next := inertiaGet(c.b, pagePath(consentPath, c.request))
+	next.res.AssertOK()
+	for _, body := range []string{res.body, next.body} {
+		require.NotContains(t, body, "sk-secret")
+		require.NotContains(t, body, "123456")
+	}
+	require.Empty(t, st.forms)
+}
+
 // expireSignIns moves c's clock past every sign-in's limit, leaving the
 // request and its flows.
 func (c credentialConsent) expireSignIns() {

@@ -41,6 +41,9 @@ type credentialError struct {
 	Message  string `json:"message"`
 }
 
+// msgBadForm is shown for a form of secrets that can't be read.
+const msgBadForm = "We couldn't read that form."
+
 // connectForm is the form that connects a missing credential during consent.
 type connectForm struct {
 	Request  string `json:"request"`
@@ -60,7 +63,8 @@ func (o *OAuthServer) connectCredential(r *web.Request) *web.Response {
 	}
 	form, err := r.Bind[connectForm]()
 	if err != nil {
-		return web.Fail(err)
+		// Not web.Fail, which would flash the submitted secrets to the session.
+		return web.Abortf(http.StatusBadRequest, msgBadForm)
 	}
 	ctx := r.Context()
 	requester, stop := o.pageRequest(r, browser, form.Request)

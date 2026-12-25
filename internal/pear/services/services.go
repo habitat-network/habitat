@@ -596,7 +596,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		mcpOpts...,
 	)
 
-	s.UISessions = webui.KeyvalSessions(kv.Namespace("ui_sessions"), 30*time.Minute)
+	s.UISessions = webui.KeyvalSessions(kv.Namespace("ui_sessions"))
 
 	// Job workers, now that what they use is built. Webhook endpoints,
 	// external writers' PDSes and remote space authorities are all reached

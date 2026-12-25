@@ -239,6 +239,14 @@ subdomains cannot read it. It is named `__Host-pear_session` so browsers
 also refuse one written by a subdomain; regeneration at sign-in is the
 required defence either way.
 
+### Posts from other sites
+
+`SameSite=Lax` keeps the cookie out of another site's POST, so answering one
+with a new session would replace the visitor's own and sign everyone out.
+Such a POST is refused before a session starts, and `/oauth/authorize` takes
+only GETs: atproto clients push their request (PAR) and then redirect, and
+accepting a POST there is optional (RFC 6749, section 3.1).
+
 ### Headers
 
 Every page the kernel serves, consent and sign-in included, sends

@@ -60,8 +60,8 @@ type Options struct {
 	// Sessions stores session payloads; see KeyvalSessions.
 	Sessions session.Store
 	// Routes registers the Kernel's handlers. Every route it registers runs
-	// with sessions, CSRF protection and Inertia; a route that other sites
-	// may POST to opts out with Without(middleware.ValidateCSRFToken{}).
+	// with sessions, CSRF protection and Inertia. None can take another
+	// site's POST: see refuseForeignPosts.
 	Routes func(rt *routing.Router)
 	// Proxies lists the reverse proxies trusted for X-Forwarded-* headers.
 	// Behind a TLS-terminating proxy the Kernel otherwise sees plain HTTP, so
@@ -107,6 +107,7 @@ func New(opts Options) (*UI, error) {
 
 	rt := routing.New()
 	group := rt.Middleware(
+		refuseForeignPosts{},
 		middleware.StartSession{Store: opts.Sessions},
 		middleware.ValidateCSRFToken{},
 		inertia.Middleware{
@@ -159,6 +160,25 @@ func kernelConfig() *config.Config {
 	// navigations from another site and must carry the session.
 	cfg.Session.SameSite = http.SameSiteLaxMode
 	return cfg
+}
+
+// refuseForeignPosts refuses a POST that carries no session cookie and that the
+// browser doesn't say is from pear's own page, as another site's is: SameSite=Lax
+// keeps the cookie out of it. ValidateCSRFToken would refuse it as well, but only
+// after StartSession had answered with a new session, whose cookie would replace
+// the visitor's own and sign them out. It must run outside StartSession.
+type refuseForeignPosts struct{}
+
+func (refuseForeignPosts) Handle(r *web.Request, next web.Next) *web.Response {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return next(r)
+	}
+	if _, err := r.Cookie(SessionCookie); err == nil ||
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+		return next(r)
+	}
+	return web.Fail(middleware.ErrCSRFTokenMismatch)
 }
 
 // ServeHTTP sends the Kernel's routes to the Kernel and every other path to

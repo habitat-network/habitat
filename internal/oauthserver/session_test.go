@@ -60,7 +60,7 @@ func newBrowserIDRecorder(t *testing.T) *browserIDRecorder {
 		}
 	}
 	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t)),
 		PublicDir: dir,
 		Routes: func(rt *routing.Router) {
 			rt.Get("/ui/id", route(func(*web.Request) {}))
@@ -1029,4 +1029,18 @@ func requireError(b *testBrowser, u string, status int, message string) {
 	inertiaGet(b, u).res.AssertStatus(status).
 		AssertInertia("Error").
 		AssertProp("error.message", message)
+}
+
+// Another site's POST arrives without the session cookie, so authorize takes
+// only GETs, and refusing one leaves the browser's sign-ins alone.
+func TestAuthorizePostRefusedKeepsSignIns(t *testing.T) {
+	f := newSessionFixture(t)
+	b := newTestBrowser(t, f.srv)
+	f.signInAs(t, b, didA)
+
+	res := newTestBrowser(t, f.srv).post("/oauth/authorize", url.Values{"client_id": {"x"}})
+
+	require.Equal(t, http.StatusMethodNotAllowed, res.status, res.body)
+	require.Empty(t, res.cookies)
+	require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
 }

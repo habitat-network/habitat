@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/inertia"
@@ -57,7 +56,7 @@ func builtPublicDir(t *testing.T) string {
 func newTestUI(t *testing.T, opts Options) *UI {
 	t.Helper()
 	if opts.Sessions == nil {
-		opts.Sessions = KeyvalSessions(keyval_testutil.New(t), 30*time.Minute)
+		opts.Sessions = KeyvalSessions(keyval_testutil.New(t))
 	}
 	if opts.Routes == nil {
 		opts.Routes = testRoutes
@@ -123,6 +122,28 @@ func TestKernelRejectsCrossSitePost(t *testing.T) {
 		WithHeader("Sec-Fetch-Site", "cross-site").
 		Post(base+"/ui/login/test", nil).
 		AssertForbidden()
+}
+
+// A browser leaves the session cookie out of another site's POST. Answering
+// with a new session would replace the visitor's own, signing them out.
+func TestKernelCrossSitePostKeepsSession(t *testing.T) {
+	for _, site := range []string{"cross-site", ""} {
+		res := webtest.New(t, newBuiltUI(t)).
+			WithHeader("Sec-Fetch-Site", site).
+			Post(base+"/ui/login/test", nil).
+			AssertForbidden().
+			AssertHeader("X-Csrf-Error", "token-mismatch")
+		require.Empty(t, res.Header.Values("Set-Cookie"))
+	}
+}
+
+// Pear's own form still submits after its session has expired.
+func TestKernelSameOriginPostWithoutSessionStartsOne(t *testing.T) {
+	res := webtest.New(t, newBuiltUI(t)).
+		WithHeader("Sec-Fetch-Site", "same-origin").
+		Post(base+"/ui/login/test", nil).
+		AssertOK()
+	require.NotNil(t, res.Cookie(SessionCookie))
 }
 
 func TestKernelGarbageSessionCookieStartsFresh(t *testing.T) {
@@ -206,7 +227,7 @@ func TestRootViewWritesManifestTags(t *testing.T) {
 func TestNewFailsWithoutManifest(t *testing.T) {
 	_, err := New(Options{
 		PublicDir: t.TempDir(),
-		Sessions:  KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Sessions:  KeyvalSessions(keyval_testutil.New(t)),
 		Routes:    testRoutes,
 	})
 
@@ -248,7 +269,7 @@ func TestDevModeProxiesUnroutedPaths(t *testing.T) {
 func TestNewRejectsInvalidDevServer(t *testing.T) {
 	_, err := New(Options{
 		DevServer: "://not a url",
-		Sessions:  KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
+		Sessions:  KeyvalSessions(keyval_testutil.New(t)),
 		Routes:    testRoutes,
 	})
 
