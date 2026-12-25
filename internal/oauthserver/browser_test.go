@@ -12,12 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"go.laravel.com/routing"
 	"go.laravel.com/vite"
 	"go.laravel.com/webtest"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -25,6 +25,7 @@ import (
 
 	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
 	"github.com/habitat-network/habitat/internal/encrypt"
+	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
@@ -45,14 +46,23 @@ type browserHandler struct {
 // sessions and a production build's manifest.
 func newBrowser(t *testing.T, o *OAuthServer) *browserHandler {
 	t.Helper()
+	return newBrowserWith(t, keyval_testutil.New(t), o.BrowserRoutes)
+}
+
+// newBrowserWith is newBrowser with the session store and routes given, for a
+// test that reads the store or registers a route of its own.
+func newBrowserWith(
+	t *testing.T, sessions keyval.Store, routes func(*routing.Router),
+) *browserHandler {
+	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "ui", ".vite"), 0o755))
 	require.NoError(t, os.WriteFile(
 		filepath.Join(dir, "ui", ".vite", "manifest.json"), []byte(testUIManifest), 0o644,
 	))
 	ui, err := webui.New(webui.Options{
-		Sessions:  webui.KeyvalSessions(keyval_testutil.New(t), 30*time.Minute),
-		Routes:    o.BrowserRoutes,
+		Sessions:  webui.KeyvalSessions(sessions),
+		Routes:    routes,
 		PublicDir: dir,
 	})
 	require.NoError(t, err)
@@ -81,8 +91,15 @@ func newOAuthTestServer(
 	t *testing.T, o *OAuthServer, extra map[string]http.HandlerFunc,
 ) *httptest.Server {
 	t.Helper()
+	return serveOAuth(t, o, newBrowser(t, o), extra)
+}
+
+// serveOAuth is newOAuthTestServer with the browser routes already built.
+func serveOAuth(
+	t *testing.T, o *OAuthServer, browser *browserHandler, extra map[string]http.HandlerFunc,
+) *httptest.Server {
+	t.Helper()
 	mux := http.NewServeMux()
-	browser := newBrowser(t, o)
 	for _, path := range browser.ui.Paths() {
 		mux.Handle(path, browser)
 	}
@@ -566,14 +583,15 @@ func TestLoginHintCookieSetOnCallback(t *testing.T) {
 	require.Equal(t, http.SameSiteLaxMode, hint.SameSite)
 }
 
-func TestBrowserCSRFSkipsOnlyAuthorize(t *testing.T) {
+func TestBrowserRefusesOtherSitesPosts(t *testing.T) {
 	f := newBrowserFixture(t)
 	b := newTestBrowser(t, f.srv)
 	crossSite := b.client.WithHeader("Sec-Fetch-Site", "cross-site").WithoutRedirects()
 	form := url.Values{"request": {"anything"}}
 
-	// A client may POST its authorization request from its own site.
-	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertBadRequest()
+	// A client redirects to its authorization request: a POST would arrive
+	// without the session cookie.
+	crossSite.Post(f.srv.URL+"/oauth/authorize", form).AssertStatus(http.StatusMethodNotAllowed)
 
 	// Approving access is pear's own form, which no other site may post.
 	crossSite.Post(f.srv.URL+"/oauth/consent", form).AssertForbidden()

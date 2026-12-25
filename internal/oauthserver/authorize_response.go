@@ -19,11 +19,11 @@ import (
 // when fosite is upgraded.
 
 // authorizeRedirect returns the redirect that sends the browser back to the
-// client with resp, and the URL it goes to.
+// client with resp.
 func authorizeRedirect(
 	ar fosite.AuthorizeRequester,
 	resp fosite.AuthorizeResponder,
-) (string, *web.Response) {
+) *web.Response {
 	// fosite changes the request's own URL in place; a copy leaves it alone.
 	redir := *ar.GetRedirectURI()
 	params := resp.GetParameters()
@@ -45,25 +45,24 @@ func authorizeRedirect(
 		redir.RawQuery = q.Encode()
 		loc = redir.String()
 	}
-	res := web.Redirect(loc).WithStatus(http.StatusSeeOther)
+	res := leave(loc)
 	for k := range resp.GetHeader() {
 		res.WithHeader(k, resp.GetHeader().Get(k))
 	}
-	return loc, noStore(res)
+	return noStore(res)
 }
 
 // authorizeError returns fosite's answer to a failed authorize request: a
-// redirect back to the client with the error, and the URL it goes to, or,
-// when the client's redirect URI can't be trusted, the error as JSON and an
-// empty URL.
+// redirect back to the client with the error, or, when the client's redirect
+// URI can't be trusted, the error as JSON.
 func (o *OAuthServer) authorizeError(
 	ctx context.Context, ar fosite.AuthorizeRequester, err error,
-) (string, *web.Response) {
+) *web.Response {
 	rfc := fosite.ErrorToRFC6749Error(err).
 		WithLegacyFormat(o.config.GetUseLegacyErrorFormat(ctx)).
 		WithExposeDebug(o.config.GetSendDebugMessagesToClients(ctx))
 	if ar == nil || !ar.IsRedirectURIValid() {
-		return "", noStore(web.JSON(rfc).WithStatus(rfc.CodeField))
+		return noStore(web.JSON(rfc).WithStatus(rfc.CodeField))
 	}
 
 	redir := *ar.GetRedirectURI()
@@ -85,19 +84,21 @@ func (o *OAuthServer) authorizeError(
 		redir.RawQuery = v.Encode()
 		loc = redir.String()
 	}
-	return loc, noStore(web.Redirect(loc).WithStatus(http.StatusSeeOther))
+	return noStore(leave(loc))
 }
 
 func noStore(res *web.Response) *web.Response {
 	return res.WithHeader("Cache-Control", "no-store").WithHeader("Pragma", "no-cache")
 }
 
-// leave sends the browser on to loc. A request from Inertia's client gets
-// inertia.Location, since the XHR would otherwise follow the redirect across
-// origins itself; any other request gets res.
-func leave(r *web.Request, loc string, res *web.Response) *web.Response {
-	if r.Header.Get("X-Inertia") != "" && loc != "" {
-		return inertia.Location(loc)
-	}
-	return res
+// leave sends the browser on to loc, another site. It is inertia.Location,
+// which keeps an XHR of Inertia's from following the redirect across origins
+// itself, but answers any other request with a 303 as fosite does.
+func leave(loc string) *web.Response {
+	return inertia.Location(loc).Then(func(_ *web.Request, res *web.Response) error {
+		if res.Status == http.StatusFound {
+			res.Status = http.StatusSeeOther
+		}
+		return nil
+	})
 }

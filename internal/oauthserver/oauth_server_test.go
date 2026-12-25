@@ -1397,17 +1397,19 @@ func TestHandleOpensocialSurvivesNestedFlow(t *testing.T) {
 			// Stand in for a nested sign-in in the same browser: it binds
 			// its own request and saves its own provider hop, then the
 			// outer provider hop returns to the callback.
-			session, err := r.Cookie("pear_session")
-			require.NoError(t, err)
 			ctx := r.Context()
-			require.NoError(t, oauthServer.flows.bind(ctx, "nested-request-key", session.Value))
+			// The browser ID isn't visible to a client, so read it from the
+			// record binding the outer request.
+			var outer flowRecord[struct{}]
+			require.NoError(t, oauthServer.flows.kv.Get(ctx, bindKey(outerRequest), &outer))
+			require.NoError(t, oauthServer.flows.bind(ctx, "nested-request-key", outer.Browser))
 			require.NoError(
 				t,
-				oauthServer.flows.saveHop(ctx, "nested-state", session.Value, loginHop{
+				oauthServer.flows.saveHop(ctx, "nested-state", outer.Browser, loginHop{
 					RequestKey: "nested-request-key", Subject: adminDID,
 				}),
 			)
-			require.True(t, oauthServer.flows.owns(ctx, outerRequest, session.Value),
+			require.True(t, oauthServer.flows.owns(ctx, outerRequest, outer.Browser),
 				"the outer request stays bound to this browser")
 			http.Redirect(
 				w, r, pds.redirectURI+"?code=dummy&state=outer-state", http.StatusSeeOther,

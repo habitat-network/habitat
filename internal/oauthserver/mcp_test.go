@@ -324,6 +324,22 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 	}
 }
 
+// The session remembers the last prompt loaded, which is the other tab's, and
+// this submit has no Referer to say otherwise.
+func TestMCPOAuthHandlePromptErrorStaysInItsTab(t *testing.T) {
+	ts := setupMCPTest(t)
+	clientID := ts.register(t)
+	ts.startAuthorize(t, clientID)
+	first := ts.request
+	ts.startAuthorize(t, clientID)
+	require.NotEqual(t, first, ts.request)
+
+	ts.request = first
+	submitted := ts.submitHandle(t, "")
+
+	require.Equal(t, pagePath(MCPAuthorizePagePath, first), submitted.header.Get("Location"))
+}
+
 func TestMCPOAuthRegisterValidation(t *testing.T) {
 	ts := setupMCPTest(t)
 	for name, body := range map[string]map[string]any{

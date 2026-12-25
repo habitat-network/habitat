@@ -35,6 +35,9 @@ const testCreator = syntax.DID("did:web:example.did.com")
 // takenLater is taken by the time CreateGroup runs, as if someone else took
 // it while the creator was signing in.
 type fakeCreator struct {
+	// signsInAs, if set, is the account the creator signs in with instead of
+	// the one they named.
+	signsInAs  syntax.DID
 	taken      string
 	takenLater string
 	created    []atgrp.CreateGroupInput
@@ -85,6 +88,10 @@ func (*fakeCreator) RecordAppAccess(context.Context, syntax.DID, string, []strin
 	return nil
 }
 
+func (*fakeCreator) HasAppAccess(context.Context, syntax.DID, string) (bool, error) {
+	return false, nil
+}
+
 // createGroupRun is how a prompt=create authorization request ended.
 type createGroupRun struct {
 	status int
@@ -103,6 +110,8 @@ type createGroupRun struct {
 	// sign in, if they were.
 	groupsAtSignIn int
 	signedIn       bool
+	// people is who the browser ends up signed in as.
+	people []syntax.DID
 }
 
 // signInRecorder notes how many groups existed when a sign-in started.
@@ -117,6 +126,7 @@ func (p signInRecorder) Authorize(
 ) (string, string, string, error) {
 	p.run.signedIn = true
 	p.run.groupsAtSignIn = len(p.creator.created)
+	p.LoginID = p.creator.signsInAs.String()
 	return p.PassthroughProvider.Authorize(ctx, loginHint)
 }
 
@@ -219,6 +229,12 @@ func runCreateGroup(
 	run.status = landed.status
 	run.body = landed.body
 	run.server = oauthServer
+	// The chooser lists who is signed in; with nobody it redirects instead.
+	if b.step(server.URL+sessionChoosePath).status == http.StatusOK {
+		for _, a := range b.visit(sessionChoosePath).Prop[[]chooserAccount]("accounts") {
+			run.people = append(run.people, a.DID)
+		}
+	}
 	return *run
 }
 
@@ -243,6 +259,8 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 			},
 		}}, creator.created)
 		require.NotEmpty(t, run.token)
+		// The creator is who signed in, never the group.
+		require.Equal(t, []syntax.DID{testCreator}, run.people)
 		credential, ok, err := run.server.ValidateRaw(t.Context(), run.token)
 		require.NoError(t, err)
 		require.True(t, ok)
@@ -272,6 +290,15 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Len(t, creator.created, 1)
 	})
 
+	t.Run("refuses a creator who signs in with another account", func(t *testing.T) {
+		creator := &fakeCreator{signsInAs: "did:plc:someoneelse"}
+		run := runCreateGroup(t, creator, "", form)
+		require.Equal(t, http.StatusUnauthorized, run.status, run.body)
+		require.Contains(t, run.body, "signed in with a different account")
+		require.Empty(t, creator.created)
+		require.Empty(t, run.people)
+	})
+
 	t.Run("sends a taken handle back to the form before sign-in", func(t *testing.T) {
 		creator := &fakeCreator{taken: "gardeners"}
 		run := runCreateGroup(t, creator, "", form)
@@ -290,6 +317,8 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.Empty(t, run.token)
 		require.Empty(t, creator.created)
 		require.Equal(t, map[string]string{"handle": errHandleTaken}, run.sentBack)
+		// No group was made, but the creator did sign in.
+		require.Equal(t, []syntax.DID{testCreator}, run.people)
 	})
 
 	t.Run("sends an invalid handle back to the form", func(t *testing.T) {
@@ -372,7 +401,7 @@ func TestSignInHintForGroupSignIn(t *testing.T) {
 
 	// The app connecting a group names the member signing in for it.
 	require.Equal(t, signInHint{
-		Display: "example.handle.com", DID: testCreator, Fixed: true,
+		Display: "example.handle.com", DID: testCreator,
 	}, hintFor(testCreator.String()))
 	// A hint naming the group itself says nothing about the member.
 	require.Equal(t, signInHint{}, hintFor(testGroup.String()))

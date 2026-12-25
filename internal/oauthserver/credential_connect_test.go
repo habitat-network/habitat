@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -394,4 +395,79 @@ func TestCredentialCallbackReloadReturnsToConsent(t *testing.T) {
 		require.Equal(t, pagePath(consentPath, c.request), back.header.Get("Location"))
 	}
 	require.Len(t, st.completes, 1)
+}
+
+func TestCredentialConnectUnreadableForm(t *testing.T) {
+	st := &fakeConnectState{}
+	c := newConnectConsent(t, true, st, apiKeyOption)
+
+	res := c.connect(t, c.b, map[string]any{
+		"request": c.request, "provider": "openai.com",
+		"values": map[string]any{"apiKey": "sk-secret", "other": 123456},
+	})
+
+	// Not sent back with its input flashed, which would store the secret.
+	res.res.AssertStatus(http.StatusBadRequest).AssertProp("error.message", msgBadForm)
+	next := inertiaGet(c.b, pagePath(consentPath, c.request))
+	next.res.AssertOK()
+	for _, body := range []string{res.body, next.body} {
+		require.NotContains(t, body, "sk-secret")
+		require.NotContains(t, body, "123456")
+	}
+	require.Empty(t, st.forms)
+}
+
+// expireSignIns moves c's clock past every sign-in's limit, leaving the
+// request and its flows.
+func (c credentialConsent) expireSignIns() {
+	c.f.o.now = func() time.Time { return time.Now().Add(signedInLifetime + time.Second) }
+}
+
+// A group's consent is proven by the member who signed in for it, so it ends
+// with their sign-in.
+func TestGroupConsentNeedsAuthorizerSignedIn(t *testing.T) {
+	t.Run("approve", func(t *testing.T) {
+		c := newConnectConsent(t, true, &fakeConnectState{}, apiKeyOption)
+		c.expireSignIns()
+
+		done := c.b.post("/oauth/consent", url.Values{"request": {c.request}})
+
+		require.Equal(t, http.StatusUnauthorized, done.status, done.body)
+		require.Empty(t, c.f.app.callbacks)
+	})
+
+	t.Run("connect", func(t *testing.T) {
+		st := &fakeConnectState{}
+		c := newConnectConsent(t, true, st, apiKeyOption)
+		c.expireSignIns()
+
+		res := c.connect(t, c.b, map[string]any{
+			"request": c.request, "provider": "openai.com",
+			"values": map[string]string{"apiKey": "sk-secret"},
+		})
+
+		require.Equal(t, http.StatusUnauthorized, res.status, res.body)
+		require.Empty(t, st.forms)
+	})
+
+	for name, requestGone := range map[string]bool{"callback": false, "expired request": true} {
+		t.Run(name, func(t *testing.T) {
+			st := &fakeConnectState{
+				startURL: "https://slack.example/authorize?client_id=x&state=s1",
+			}
+			c := newConnectConsent(t, true, st, redirectOption)
+			c.connect(t, c.b, map[string]any{"request": c.request, "provider": "openai.com"})
+			c.expireSignIns()
+			want := http.StatusUnauthorized
+			if requestGone {
+				require.NoError(t, c.f.o.storage.DeletePARSession(t.Context(), c.request))
+				want = http.StatusBadRequest
+			}
+
+			res := c.b.step("/oauth/credential-callback?state=s1&code=abc")
+
+			require.Equal(t, want, res.status, res.body)
+			require.Empty(t, st.completes)
+		})
+	}
 }
