@@ -24,6 +24,7 @@ export const reach = <A>(what: string, call: () => Promise<A>) =>
 export interface SourceConnectorView {
   // Whether pear has an app or OAuth client to connect the org with.
   available: boolean;
+  // Whether the connector runs with a connection.
   connected: boolean;
   connection: string | null;
   // Where the source's own app sends the org's events. Only for a source
@@ -59,18 +60,16 @@ export const connectorView = <B>(
   Effect.gen(function* () {
     const env = yield* AppEnv;
     const group = hosted.groupOf(env, org);
-    const connected = yield* reach("reading the connector", () =>
-      hosted.registryOf(env).hasGroup(org),
+    const connection = yield* reach("reading the connector", async () =>
+      (await hosted.running(env, org))
+        ? await hosted.connection(env, org)
+        : undefined,
     );
-    const source = connected
-      ? ((yield* reach("reading the connector", () =>
-          group.getSetting("source"),
-        )) as { connection?: string } | undefined)
-      : undefined;
+    const connected = connection !== undefined;
     const view: SourceConnectorView = {
       available: opts.available,
       connected,
-      connection: source?.connection ?? null,
+      connection: connection ?? null,
       users: [],
       usersError: null,
       identities: connected

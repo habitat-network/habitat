@@ -7,8 +7,8 @@ import { getSalesforceConnector } from "@/server/fns/salesforceConnector";
 import { getSlackConnector } from "@/server/fns/slackConnector";
 import { serverFnQueryOptions } from "./serverFn";
 
-// Each connector's state in a group: running, granted with no connection,
-// or not authorized.
+// Each connector's state in a group: running, set up with no connection, or
+// not set up.
 export const connectorsQuery = serverFnQueryOptions(getConnectors, {
   queryKey: ({ org }) => ["connectors", "list", org],
 });

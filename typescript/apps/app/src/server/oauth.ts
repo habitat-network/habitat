@@ -12,9 +12,7 @@ import type { DidString } from "@atproto/syntax";
 import { getDb } from "@/db";
 import {
   connectorClientScope,
-  connectorScopes,
   connectorSpec,
-  enabledConnectors,
   type ConnectorId,
 } from "@/server/connectors/catalog";
 
@@ -49,7 +47,7 @@ import {
 // ("Unable to retrieve space declarations"). Pear, the host of a group's
 // account, expands the sets from the copies bundled with it (lexicons/).
 //
-// The registered client metadata lists the union (clientScope): pear refuses
+// The registered client metadata lists the union (CLIENT_SCOPE): pear refuses
 // a request, or a refresh of a session, outside what the client registered.
 const READ_SPACES = "space:*?authority=*&action=read";
 
@@ -120,61 +118,46 @@ export const GROUP_SCOPE = [
   ...ATGRP_WRITE_SCOPES,
 ].join(" ");
 
-// ConnectorEnv is the configuration the connector scopes come from.
-export type ConnectorEnv = Pick<Env, "APP_BASE_URL"> & {
-  readonly APP_CONNECTORS: string;
-};
-
-// groupScope is GROUP_SCOPE with the credential scopes of the connectors the
-// deployment runs (src/server/connectors/catalog.ts): they ride on the
-// group's one session, so the admin who authorizes it also grants the
-// connectors their sources, narrowed by pear to what that admin may grant.
-export function groupScope(env: ConnectorEnv): string {
-  return [
-    GROUP_SCOPE,
-    ...connectorScopes(enabledConnectors(env.APP_CONNECTORS)),
-  ].join(" ");
-}
-
-// clientScope is every scope the client may ask for, which its registered
-// metadata lists.
-export function clientScope(env: ConnectorEnv): string {
-  return [
-    ...new Set([...MEMBER_SCOPE.split(" "), ...groupScope(env).split(" ")]),
-  ].join(" ");
-}
+// CLIENT_SCOPE is every scope the client may ask for, which its registered
+// metadata lists. Nothing of the connectors is in it: each is a client of its
+// own (connectorClientMetadata).
+const CLIENT_SCOPE = [
+  ...new Set([...MEMBER_SCOPE.split(" "), ...GROUP_SCOPE.split(" ")]),
+].join(" ");
 
 // OAuthAppState rides through the OAuth round-trip in the `state` param and
 // tells /oauth/callback which flow just finished: a member signing in, or
-// an admin connecting a group (see startGroupConnect in fns/auth.ts), which
-// may return to the connectors page (returnTo). "create" is a member
-// creating an org.atgrp group (prompt=create), whose session the app keeps
-// as the group's own.
+// an admin connecting a group (see startGroupConnect in fns/auth.ts).
+// "create" is a member creating an org.atgrp group (prompt=create), whose
+// session the app keeps as the group's own. "connector" is an admin setting
+// up one connector for a group, as the connector's own client (see
+// connectors/setup.ts).
 export type OAuthAppState =
   | { kind: "member" }
+  | { kind: "org"; orgDid: string; memberDid: DidString }
+  | { kind: "create"; memberDid: DidString }
   | {
-      kind: "org";
+      kind: "connector";
+      connector: ConnectorId;
       orgDid: string;
       memberDid: DidString;
-      returnTo?: "connectors";
-    }
-  | { kind: "create"; memberDid: DidString };
+    };
 
-// scopeFor is the scope a sign-in flow asks for. A group create asks for no
-// connector scopes: a new group has no connections to grant.
-export function scopeFor(
-  kind: "member" | "org" | "create",
-  env: ConnectorEnv,
-): string {
-  if (kind === "member") return MEMBER_SCOPE;
-  return kind === "org" ? groupScope(env) : GROUP_SCOPE;
+// AppFlow is a flow of the app's own client.
+export type AppFlow = Exclude<OAuthAppState, { kind: "connector" }>;
+
+// scopeFor is the scope a flow of the app's own client asks for.
+export function scopeFor(kind: AppFlow["kind"]): string {
+  return kind === "member" ? MEMBER_SCOPE : GROUP_SCOPE;
 }
 
-export function clientMetadata(env: ConnectorEnv) {
+type BaseUrl = Pick<Env, "APP_BASE_URL">;
+
+export function clientMetadata(env: BaseUrl) {
   return buildClientMetadata({
     baseUrl: env.APP_BASE_URL,
     name: "Habitat",
-    scope: clientScope(env),
+    scope: CLIENT_SCOPE,
   });
 }
 
@@ -182,7 +165,7 @@ export function clientMetadata(env: ConnectorEnv) {
 // from the app's: one per connector, whether or not the deployment runs it,
 // since pear reads it again to refresh a session of the connector's.
 export function connectorClientMetadata(
-  env: ConnectorEnv,
+  env: BaseUrl,
   id: ConnectorId,
 ): OAuthClientMetadataInput {
   const spec = connectorSpec(id);
@@ -228,6 +211,19 @@ export function createConnectorOAuthClient(
   sessionStore: SessionStore = connectorSessions(env, id),
 ) {
   return oauthClient(env, connectorClientMetadata(env, id), sessionStore);
+}
+
+// withLoginHint names the signed-in member on the authorize URL, so pear's
+// create-group and group sign-in pages fill them in as the one signing in
+// instead of asking for their handle again. The OAuth client can't put it
+// in the pushed request: it sets login_hint only from the account it
+// resolved, which is the group for a connect, and a group create starts
+// from pear's URL because the group doesn't exist yet. pear still signs the
+// member in as themselves.
+export function withLoginHint(redirectUrl: string, did: string): string {
+  const url = new URL(redirectUrl);
+  url.searchParams.set("login_hint", did);
+  return url.toString();
 }
 
 function oauthClient(

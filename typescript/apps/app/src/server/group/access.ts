@@ -113,10 +113,9 @@ export interface GroupCapabilities extends atgrp.Capabilities {
   // Add, update and remove the group's MCP servers: the role grants rpc:
   // permission for Habitat's MCP configuration methods.
   configureMcp: boolean;
-  // configureConnectors: turn the group's connectors on and link the
-  // source's users to members. Connectors run on the group's one session,
-  // which only an admin authorizes (requireGroupAdmin), and pear narrows
-  // its connector scopes to what that admin's roles may grant.
+  // configureConnectors: set up the group's connectors and link the source's
+  // users to members. Only an admin may: each connector's session serves the
+  // whole group, and pear narrows it to what that admin's roles may grant.
   configureConnectors: boolean;
 }
 

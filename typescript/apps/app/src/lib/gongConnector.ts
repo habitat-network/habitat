@@ -163,7 +163,7 @@ function problemsOf(status: GongStatus, now: number): string[] {
   const refused = passes.some((p) => p.refused);
   if (refused) {
     lines.push(
-      "Habitat can no longer use the Gong connection. Authorize the connectors above again.",
+      "Habitat can no longer use the Gong connection. Authorize Gong above again.",
     );
   }
   // The same failure often stops several kinds of data, and one kind can
@@ -178,7 +178,7 @@ function problemsOf(status: GongStatus, now: number): string[] {
   const unauthorized = [...errors].some((e) => /^gong \S+: HTTP 401/.test(e));
   if (unauthorized && !refused) {
     lines.push(
-      "Gong does not accept the connection for this. Authorize the connectors above again.",
+      "Gong does not accept the connection for this. Authorize Gong above again.",
     );
   }
   return lines;

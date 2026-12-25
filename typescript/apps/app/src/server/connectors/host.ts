@@ -18,6 +18,7 @@ import {
   type FetchHandler,
   type Lane,
   type SourceFetch,
+  type UsableConnection,
 } from "@habitat-network/connector-sdk";
 import { PdsSession } from "@/server/hosts/pdsSession";
 import { hostRequest } from "@/server/xrpc/transport";
@@ -26,10 +27,9 @@ import type { ConnectorId } from "./catalog";
 // How this Worker hosts a connector (typescript/connectors/*): each
 // connector's group object holds the connector's own session for the group
 // (see PdsSession), and reaches pear with it, so the source's credentials
-// stay in pear. Each connector
-// module describes itself with a HostDef; hostConnector turns that into its
-// queue consumer, webhook route, cron work and start, which setup.ts and
-// entry.ts reach through HOSTED.
+// stay in pear. Each connector module describes itself with a HostDef;
+// hostConnector turns that into its queue consumer, webhook route, cron work
+// and start, which setup.ts and entry.ts reach through HOSTED.
 
 /** One piece of queue work for a group. */
 export type Work<B> = { lane: Lane; body: B };
@@ -133,6 +133,13 @@ export interface Hosted<B> {
   pollGroups(env: Env): Promise<void>;
   /** The connection the group's connector reads with, if it has one. */
   connection(env: Env, org: DidString): Promise<string | undefined>;
+  /**
+   * Takes the connection away: the connector then reads nothing, and changes
+   * nothing it has mirrored, until it is started with one again.
+   */
+  clearConnection(env: Env, org: DidString): Promise<void>;
+  /** The connections the connector's session for the group may use. */
+  usable(env: Env, org: DidString): Promise<UsableConnection[]>;
   running(env: Env, org: DidString): Promise<boolean>;
   /**
    * Starts the connector for the group with connection, then its first
@@ -260,6 +267,21 @@ export function hostConnector<B>(def: HostDef<B>): Hosted<B> {
       const source = (await groupOf(env, org).getSetting("source")) as
         { connection?: string } | undefined;
       return source?.connection;
+    },
+
+    async clearConnection(env, org) {
+      await groupOf(env, org).setSetting("source", undefined);
+    },
+
+    async usable(env, org) {
+      try {
+        return (await groupOf(
+          env,
+          org,
+        ).usableConnections()) as UsableConnection[];
+      } catch (err) {
+        throw fromRpcError(err);
+      }
     },
 
     running: (env, org) => registryOf(env).hasGroup(org),

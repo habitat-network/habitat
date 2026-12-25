@@ -26,13 +26,13 @@ const LABELS: SourceConnectorLabels = {
   title: "Gong",
   nextStep: {
     available:
-      "Authorize the connectors above and sign in to Gong as a tech admin on Habitat's consent page.",
+      "Set up Gong above and sign in to Gong as a tech admin on Habitat's consent page.",
     unavailable:
       "Habitat has no Gong integration for this organization yet. An admin adds the organization's own on Habitat's client page.",
   },
 };
 
-// The Gong connector: the admin authorizes the connectors and signs in to
+// The Gong connector: the admin sets it up and signs in to
 // Gong as a tech admin on pear's consent page. Gong users are linked to
 // members by their verified email, or by hand here.
 export function GongConnector({ org }: { org: string }) {

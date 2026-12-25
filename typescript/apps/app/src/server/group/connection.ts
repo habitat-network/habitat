@@ -17,8 +17,9 @@ export const requireConnected = Effect.fn("requireConnected")(function* (
   if (!connected) return yield* new OrgNotConnected({ org });
 });
 
-// disconnectGroup takes org out of this app: it revokes the group's one
-// session and forgets the group as connected. Only an admin may, since the
+// disconnectGroup takes org out of this app: it revokes the app's own session
+// for the group and forgets the group as connected. The connectors' sessions
+// (connectorSessions) are separate, and stay. Only an admin may, since the
 // connection serves every member; any admin may, so the group can be
 // reconnected when the one who connected it has left or lost the role.
 export const disconnectGroup = Effect.fn("disconnectGroup")(function* (

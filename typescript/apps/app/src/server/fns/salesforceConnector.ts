@@ -4,8 +4,7 @@ import { orgFn, orgInput } from "@/server/effect/orgFn";
 
 // The Salesforce connector's setup (src/server/connectors/salesforce.ts,
 // which also has the bodies of these functions). An admin starts it by
-// authorizing the group with the connectors' scopes, then picks the
-// Salesforce org and the objects to mirror. It reads with the members' own
+// setting it up (./connectors.ts), then picks the Salesforce org and the objects to mirror. It reads with the members' own
 // connections, so every member sees the first function and shares, or stops
 // sharing, their own; the lists and the other functions are for those who
 // configure connectors.

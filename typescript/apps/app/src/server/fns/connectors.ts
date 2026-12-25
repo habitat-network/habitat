@@ -11,14 +11,12 @@ import { connectorStates } from "@/server/connectors/setup";
 // spaces: Slack (./slackConnector.ts) and the reference connector over the
 // fake chat source (src/server/connectors/reference.ts).
 //
-// An admin turns them on by authorizing the group (startGroupConnect with
-// returnTo "connectors"): the group's session asks for each connector's
-// credential scope, and at pear's consent page the admin picks the
-// connection each one uses, or connects the source there (the reference
+// An admin sets up each on its own (startConnectorSetup, ./auth.ts): it asks
+// for a session of its own for the group, and at pear's consent page the admin
+// picks the connection it uses, or connects the source there (the reference
 // chat's host, API key and webhook secret go into pear's form). Back here,
-// the app starts every connector the session grants
-// (src/server/connectors/setup.ts). The connector never sees the source's
-// key: pear adds it to each source request.
+// the app starts the connector (src/server/connectors/setup.ts), which never
+// sees the source's key: pear adds it to each source request.
 //
 // Linking identities: the source's users are mapped to members by hand
 // here, on top of the email matches.
@@ -40,7 +38,7 @@ export interface SourceUserView {
 }
 
 export interface ReferenceConnectorView {
-  // added: the connector runs in the group.
+  // added: the connector runs in the group with a connection.
   added: boolean;
   connection: string | null;
   // Where the source should send its webhooks.
@@ -78,17 +76,15 @@ export const getReferenceConnector = createServerFn({ method: "GET" })
       yield* requireCan(did, org, "configureConnectors");
       const { env, mod } = yield* connectorObjects();
       const group = mod.referenceGroup(env, org);
-      const added = yield* reach("reading the connector", () =>
-        mod.referenceRegistry(env).hasGroup(org),
+      const connection = yield* reach("reading the connector", async () =>
+        (await mod.reference.running(env, org))
+          ? await mod.reference.connection(env, org)
+          : undefined,
       );
-      const source = added
-        ? ((yield* reach("reading the connector", () =>
-            group.getSetting("source"),
-          )) as { connection?: string } | undefined)
-        : undefined;
+      const added = connection !== undefined;
       const view: ReferenceConnectorView = {
         added,
-        connection: source?.connection ?? null,
+        connection: connection ?? null,
         webhookUrl: `${env.APP_BASE_URL}/connectors/reference/webhook/${org}`,
         sourceUsers: [],
         sourceError: null,

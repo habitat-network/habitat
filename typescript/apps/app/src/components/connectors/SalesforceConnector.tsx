@@ -92,7 +92,7 @@ export function SalesforceConnector({
           data-testid="salesforce-next-step"
         >
           {data.canConfigure
-            ? "Authorize the connectors above to start the Salesforce connector."
+            ? "Set up Salesforce above to start the connector."
             : "An admin starts the Salesforce connector."}{" "}
           It reads with the Salesforce connections members share.
         </p>

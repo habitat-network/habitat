@@ -152,7 +152,7 @@ describe("salesforceProgress", () => {
 
   it("says why it waits", () => {
     expect(progress({ paused: "notAuthorized" })).toContain(
-      "An admin needs to authorize the connectors again. Nothing has been removed.",
+      "An admin needs to authorize Salesforce again. Nothing has been removed.",
     );
     expect(progress({ paused: "budget" })).toContain(
       "Waiting: Habitat's share of Salesforce API calls is used up for now.",
@@ -1154,7 +1154,7 @@ describe("the Salesforce connector's server functions", () => {
     await store.pause("notAuthorized");
     const { waits } = await value(syncSalesforce(ADMIN, org));
     expect(waits).toBe(syncWaits({ ...status(), paused: "notAuthorized" }));
-    expect(waits).toContain("authorize the connectors again");
+    expect(waits).toContain("authorize Salesforce again");
   });
 
   it("let any member share their connection, or stop", async () => {

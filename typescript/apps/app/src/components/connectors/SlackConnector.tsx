@@ -10,7 +10,7 @@ const LABELS: SourceConnectorLabels = {
   title: "Slack",
   nextStep: {
     available:
-      "Authorize the connectors above and install the Slack app into your workspace on Habitat's consent page.",
+      "Set up Slack above and install the Slack app into your workspace on Habitat's consent page.",
     unavailable:
       "Habitat has no Slack app for this organization yet. An admin adds the organization's own on Habitat's client page.",
   },
@@ -22,7 +22,7 @@ const LABELS: SourceConnectorLabels = {
   },
 };
 
-// The Slack connector: the admin authorizes the connectors and installs a
+// The Slack connector: the admin sets it up and installs a
 // Slack app into the workspace on pear's consent page (the org's own app or
 // Habitat's, which pear keeps), then links the workspace's users to members.
 export function SlackConnector({ org }: { org: string }) {

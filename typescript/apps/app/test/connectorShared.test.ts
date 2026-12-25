@@ -9,6 +9,8 @@ const ORG = "did:web:org.example" as DidString;
 const env = { APP_BASE_URL: "https://app.example" } as Env;
 
 interface Fake {
+  // What the connector reads with, when it is set.
+  source?: { connection: string };
   connected: boolean;
   account: string | null | Error;
   identities: Record<string, string>;
@@ -18,7 +20,6 @@ interface Fake {
 // fakeHosted is the part of a hosted connector the shared bodies use.
 function fakeHosted(fake: Fake): Hosted<unknown> {
   const group = {
-    getSetting: async () => ({ connection: "conn-1" }),
     sharedWebhookAccount: async () => {
       if (fake.account instanceof Error) throw fake.account;
       return fake.account;
@@ -29,6 +30,8 @@ function fakeHosted(fake: Fake): Hosted<unknown> {
     id: "slack",
     groupOf: () => group,
     registryOf: () => ({ hasGroup: async () => fake.connected }),
+    running: async () => fake.connected,
+    connection: async () => fake.source?.connection,
     enqueue: async (_env: Env, _org: DidString, work: unknown[]) => {
       fake.enqueued.push(...work);
     },
@@ -49,6 +52,7 @@ const options = (webhook: boolean) => ({
 describe("connectorView", () => {
   const fake = (over: Partial<Fake> = {}): Fake => ({
     connected: true,
+    source: { connection: "conn-1" },
     account: null,
     identities: { U1: "did:plc:ann" },
     enqueued: [],
@@ -73,6 +77,18 @@ describe("connectorView", () => {
     expect(view.connection).toBe("conn-1");
     expect(view.users).toEqual(listed);
     expect(view.identities).toEqual({ U1: "did:plc:ann" });
+  });
+
+  it("is not connected without a connection, though it once started", async () => {
+    const view = await run(
+      connectorView(
+        fakeHosted(fake({ source: undefined })),
+        ORG,
+        options(false),
+      ),
+    );
+    expect(view.connected).toBe(false);
+    expect(view.users).toEqual([]);
   });
 
   it("is not shared when the account can't be read", async () => {

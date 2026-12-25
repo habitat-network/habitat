@@ -21,7 +21,7 @@ export const NOT_READ =
 
 const PAUSED: Record<NonNullable<SalesforceStatus["paused"]>, string> = {
   notAuthorized:
-    "An admin needs to authorize the connectors again. Nothing has been removed.",
+    "An admin needs to authorize Salesforce again. Nothing has been removed.",
   budget:
     "Waiting: Habitat's share of Salesforce API calls is used up for now.",
   salesforceBusy:

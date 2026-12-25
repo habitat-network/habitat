@@ -1,12 +1,14 @@
-// The connectors the app hosts, and the credential scopes each needs.
+// The connectors the app hosts, and the scopes each needs.
 //
-// A connector reaches its source only through pear's credential proxy, with
-// the group's own session. That session carries a credential: scope per
-// connector (credential:<provider>?action=...), requested when an admin
-// authorizes the group. Pear narrows the scopes to what the authorizing
-// admin's roles may grant, and lets them pick or connect the connection at
-// consent, so the session that comes back can run fewer connectors than
-// asked for. The app reads the granted scope to tell which connectors run.
+// Each connector is an OAuth client of its own at pear, with a session of its
+// own for each group it runs in: an admin sets it up (./setup.ts). The session
+// asks only for what that connector uses (connectorClientScope), its source's
+// credentials among it (credential:<provider>?action=...): it reaches its
+// source only through pear's credential proxy. Pear narrows the scopes to what
+// the admin's roles may grant, and lets them pick or connect the connection at
+// consent, so the session that comes back can hold less than was asked for.
+// The app reads the granted scope to tell whether the connector can run
+// (coversAll).
 //
 // Which connectors a deployment runs is configuration (APP_CONNECTORS):
 // pear refuses a sign-in that names a provider it doesn't offer, and the
@@ -27,8 +29,8 @@ export interface ConnectorSpec {
   readonly actions: readonly Action[];
   // memberConnections: the connector reads with the members' own
   // connections they shared with the org's connectors (listUsable's
-  // connections with a member), not one org connection. It runs once the
-  // group's session grants its scope, with however many members shared.
+  // connections with a member), not one org connection. It runs once an
+  // admin set it up, with however many members shared.
   readonly memberConnections?: boolean;
   // relations: the connector sets who is related to the group's spaces, so
   // it asks for the relationship methods.
@@ -110,10 +112,6 @@ export function connectorScope(spec: ConnectorSpec): string {
   return `credential:${spec.provider}?${spec.actions.map((a) => `action=${a}`).join("&")}`;
 }
 
-export function connectorScopes(specs: readonly ConnectorSpec[]): string[] {
-  return specs.map(connectorScope);
-}
-
 const RELATION_METHODS = [
   "listRelations",
   "setUserRelation",
@@ -185,18 +183,4 @@ export function coversAll(
       .split(" ")
       .every((s) => s.startsWith(CREDENTIAL_PREFIX) || held.has(s))
   );
-}
-
-// keepPrevious is the connectors the previous session runs that the next
-// one can't. Any means the next session is narrower where it matters, and
-// the app keeps the previous one: a narrower session never replaces a
-// working one.
-export function keepPrevious(
-  previous: string | undefined,
-  next: string | undefined,
-  specs: readonly ConnectorSpec[],
-): ConnectorId[] {
-  return specs
-    .filter((s) => covers(previous, s) && !covers(next, s))
-    .map((s) => s.id);
 }

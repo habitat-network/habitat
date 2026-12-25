@@ -2,18 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_CONNECTORS,
   connectorClientScope,
-  connectorScopes,
+  connectorScope,
   connectorSpec,
   type ConnectorId,
   covers,
   coversAll,
   enabledConnectors,
   grantedCredentials,
-  keepPrevious,
 } from "@/server/connectors/catalog";
+import { clientMetadata, scopeFor } from "@/server/oauth";
 
 const slack = enabledConnectors("slack")[0]!;
-const both = enabledConnectors("slack, reference");
 
 describe("enabledConnectors", () => {
   it("reads the list, ignoring blanks and unknown names", () => {
@@ -24,15 +23,15 @@ describe("enabledConnectors", () => {
   });
 
   it("asks GitHub for its own App's installation through github.com", () => {
-    expect(connectorScopes(enabledConnectors("github"))).toEqual([
+    expect(connectorScope(connectorSpec("github"))).toBe(
       "credential:github.com?action=proxy&action=verify",
-    ]);
+    );
   });
 
   it("asks Drive only to proxy: its changes are polled", () => {
-    expect(connectorScopes(enabledConnectors("drive"))).toEqual([
+    expect(connectorScope(connectorSpec("drive"))).toBe(
       "credential:drive.google.com?action=proxy",
-    ]);
+    );
   });
 
   it("lists Gong, and asks it only to proxy: it is polled", () => {
@@ -44,9 +43,7 @@ describe("enabledConnectors", () => {
       actions: ["proxy"],
       relations: true,
     });
-    expect(connectorScopes([gong!])).toEqual([
-      "credential:gong.io?action=proxy",
-    ]);
+    expect(connectorScope(gong!)).toBe("credential:gong.io?action=proxy");
   });
 });
 
@@ -60,18 +57,9 @@ describe("the Salesforce connector in the catalog", () => {
       actions: ["proxy"],
       memberConnections: true,
     });
-    expect(connectorScopes([salesforce!])).toEqual([
+    expect(connectorScope(salesforce!)).toBe(
       "credential:salesforce.com?action=proxy",
-    ]);
-  });
-});
-
-describe("connectorScopes", () => {
-  it("asks for each connector's provider and actions", () => {
-    expect(connectorScopes(both)).toEqual([
-      "credential:slack.com?action=proxy&action=verify",
-      "credential:fakechat.test?action=proxy&action=verify",
-    ]);
+    );
   });
 });
 
@@ -104,27 +92,6 @@ describe("covers", () => {
     expect(
       covers("credential:fakechat.test?action=proxy&action=verify", slack),
     ).toBe(false);
-  });
-});
-
-describe("keepPrevious", () => {
-  const full =
-    "atproto credential:slack.com?action=proxy&action=verify credential:fakechat.test?action=proxy&action=verify";
-
-  it("keeps a session that runs a connector the new one can't", () => {
-    expect(
-      keepPrevious(
-        full,
-        "atproto credential:slack.com?action=proxy&action=verify",
-        both,
-      ),
-    ).toEqual(["reference"]);
-  });
-
-  it("replaces it when the new one runs at least as much", () => {
-    expect(keepPrevious(full, full, both)).toEqual([]);
-    expect(keepPrevious("atproto", full, both)).toEqual([]);
-    expect(keepPrevious(undefined, "atproto", both)).toEqual([]);
   });
 });
 
@@ -161,6 +128,24 @@ describe("connectorClientScope", () => {
       expect(connectorClientScope(connectorSpec(id))).not.toContain("rpc:");
     },
   );
+});
+
+describe("the app's own client", () => {
+  const own = (connectors: string) =>
+    clientMetadata({
+      APP_BASE_URL: "https://app.test",
+      APP_CONNECTORS: connectors,
+    } as Env).scope!;
+
+  it("asks for nothing of the connectors, whichever run", () => {
+    for (const connectors of ["", ALL_CONNECTORS.map((c) => c.id).join(",")]) {
+      for (const scope of [own(connectors), scopeFor("org")]) {
+        expect(scope).toContain("include:network.habitat.authGroup");
+        expect(scope).not.toContain("credential:");
+        expect(scope).not.toContain("network.habitat.connector");
+      }
+    }
+  });
 });
 
 describe("coversAll", () => {

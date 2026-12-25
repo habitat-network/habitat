@@ -78,7 +78,7 @@ export async function notionSharedMembers(
     org,
   ) as unknown as DurableObjectStub<NotionConnectorGroup>;
   const all = memberConnections(
-    await stub.sharedConnections(NOTION_PROVIDER).catch((err: unknown) => {
+    await stub.usableConnections(NOTION_PROVIDER).catch((err: unknown) => {
       throw fromRpcError(err);
     }),
   );

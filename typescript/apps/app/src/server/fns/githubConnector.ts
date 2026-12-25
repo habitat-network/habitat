@@ -8,11 +8,10 @@ import { orgCanConnect } from "@/server/fns/orgClient";
 import { connectorView, linkIdentities } from "@/server/fns/connectorShared";
 
 // The GitHub connector's setup (src/server/connectors/github.ts): an admin
-// authorizes the group with the connectors' scopes (./connectors.ts), and at
-// pear's consent page installs a GitHub App on the organization: the org's
-// own or Habitat's, whichever pear keeps. Once the group's session grants
-// github.com the app starts the connector and its first crawl. The App's
-// webhooks come to this Worker's webhook URL.
+// sets it up (./connectors.ts), and at pear's consent page installs a GitHub
+// App on the organization: the org's own or Habitat's, whichever pear keeps.
+// Then the app starts the connector and its first crawl. The App's webhooks
+// come to this Worker's webhook URL.
 
 const PROVIDER = "github.com";
 

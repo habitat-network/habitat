@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 import type { Hosted, Work } from "@/server/connectors/host";
 import {
-  connectorScopes,
+  connectorScope,
   covers,
   enabledConnectors,
 } from "@/server/connectors/catalog";
@@ -21,9 +21,7 @@ describe("the Notion connector in the catalog", () => {
 
   it("asks for notion.com, proxy only, and reads with members' connections", () => {
     expect(notion.memberConnections).toBe(true);
-    expect(connectorScopes([notion])).toEqual([
-      "credential:notion.com?action=proxy",
-    ]);
+    expect(connectorScope(notion)).toBe("credential:notion.com?action=proxy");
     expect(covers("atproto credential:notion.com?action=proxy", notion)).toBe(
       true,
     );

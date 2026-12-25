@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Badge, toast } from "internal/components/ui";
+import type { ReactNode } from "react";
 import { z } from "zod";
 import {
   EmptyState,
@@ -18,7 +19,8 @@ import {
   salesforceConnectorQuery,
 } from "@/lib/queries/connectors";
 import type { ConnectReturn } from "@/lib/connectReturn";
-import type { ConnectorsNotice } from "@/server/fns/auth";
+import type { ConnectorId } from "@/server/connectors/catalog";
+import type { ConnectorsNotice } from "@/server/connectors/setup";
 import { groupQuery } from "@/lib/queries/groups";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import { DriveConnector } from "@/components/connectors/DriveConnector";
@@ -27,7 +29,7 @@ import { GongConnector } from "@/components/connectors/GongConnector";
 import { NotionConnector } from "@/components/connectors/NotionConnector";
 import { SalesforceConnector } from "@/components/connectors/SalesforceConnector";
 import { SlackConnector } from "@/components/connectors/SlackConnector";
-import { AuthorizeConnectors } from "@/components/connectors/AuthorizeConnectors";
+import { ConnectorSetup } from "@/components/connectors/ConnectorSetup";
 import {
   linkReferenceIdentities,
   type ReferenceConnectorView,
@@ -36,10 +38,10 @@ import {
 // Connectors: outside sources mirrored into the group's spaces, with the
 // source's own access: Slack, GitHub, Google Drive, Gong, and the reference connector over the
 // fake chat source. The page is dev-only while connectors are in development.
-// An admin turns them on by authorizing the group with their credential
-// scopes (connecting the sources at pear's consent page), then links the
-// source's users to members. completeOAuth comes back here with what it
-// couldn't do (kept, missing).
+// An admin sets up one at a time (connecting the source at pear's consent
+// page), then links the source's users to members. completeOAuth comes back
+// here with the connector and what went wrong with it, if anything did
+// (connector, problem).
 //
 // Notion and Salesforce read with the members' own connections, so every
 // member sees their sections, admin or not: they connect their account on
@@ -49,8 +51,8 @@ import {
 
 export const Route = createFileRoute("/_member/g/$org/connectors")({
   validateSearch: z.object({
-    kept: z.string().optional(),
-    missing: z.string().optional(),
+    connector: z.custom<ConnectorId>().optional(),
+    problem: z.enum(["kept", "notGranted", "noConnection"]).optional(),
     connection: z.string().optional(),
     provider: z.string().optional(),
     error: z.string().optional(),
@@ -104,6 +106,17 @@ interface MemberProps {
   onReturnHandled: () => void;
 }
 
+// SECTIONS is what each connector shows below its setup.
+const SECTIONS: Record<ConnectorId, (props: MemberProps) => ReactNode> = {
+  slack: ({ org }) => <SlackConnector org={org} />,
+  github: ({ org }) => <GitHubConnector org={org} />,
+  drive: ({ org }) => <DriveConnector org={org} />,
+  gong: ({ org }) => <GongConnector org={org} />,
+  notion: (props) => <NotionConnector {...props} />,
+  salesforce: (props) => <SalesforceConnector {...props} />,
+  reference: ({ org }) => <ReferenceConnector org={org} />,
+};
+
 // ConnectorSections shows the connectors this deployment runs.
 function ConnectorSections({
   org,
@@ -115,21 +128,20 @@ function ConnectorSections({
   member: MemberProps;
 }) {
   const { data } = useSuspenseQuery(connectorsQuery({ org }));
-  const has = (id: string) => data.connectors.some((c) => c.id === id);
   return (
     <div className="flex flex-col gap-12">
-      <AuthorizeConnectors
-        org={org}
-        connectors={data.connectors}
-        notice={notice}
-      />
-      {has("slack") && <SlackConnector org={org} />}
-      {has("github") && <GitHubConnector org={org} />}
-      {has("drive") && <DriveConnector org={org} />}
-      {has("gong") && <GongConnector org={org} />}
-      {has("notion") && <NotionConnector {...member} />}
-      {has("salesforce") && <SalesforceConnector {...member} />}
-      {has("reference") && <ReferenceConnector org={org} />}
+      {data.connectors.map((connector) => (
+        <div key={connector.id} className="flex flex-col gap-4">
+          <ConnectorSetup
+            org={org}
+            connector={connector}
+            problem={
+              notice.connector === connector.id ? notice.problem : undefined
+            }
+          />
+          {SECTIONS[connector.id](member)}
+        </div>
+      ))}
     </div>
   );
 }
@@ -176,10 +188,9 @@ function ReferenceConnector({ org }: { org: string }) {
         <AddedConnector org={org} view={data} />
       ) : (
         <p className="text-muted-foreground text-sm">
-          Authorize the connectors above, and connect the reference chat on
-          Habitat's consent page with the source's host, API key and webhook
-          secret. They're kept in Habitat's credential store; the connector
-          never sees them.
+          Set up Reference chat above, and connect it on Habitat's consent page
+          with the source's host, API key and webhook secret. They're kept in
+          Habitat's credential store; the connector never sees them.
         </p>
       )}
     </section>

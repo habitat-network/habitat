@@ -23,8 +23,8 @@ import {
 
 // The Notion connector's setup (src/server/connectors/notion.ts).
 //
-// An admin starts it by authorizing the group with the connectors' scopes
-// (credential:notion.com?action=proxy). It reads with the members' own
+// An admin starts it by setting it up (./connectors.ts), which grants it
+// credential:notion.com?action=proxy. It reads with the members' own
 // Notion connections, so every member, not only admins, sees this: each
 // connects their Notion on pear's connection page (owner=member, share=1)
 // and chooses there, and later here, whether the org's connectors may read

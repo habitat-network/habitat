@@ -10,7 +10,7 @@ const LABELS: SourceConnectorLabels = {
   title: "GitHub",
   nextStep: {
     available:
-      "Authorize the connectors above and install the GitHub App on your organization on Habitat's consent page.",
+      "Set up GitHub above and install the GitHub App on your organization on Habitat's consent page.",
     unavailable:
       "Habitat has no GitHub App for this organization yet. An admin adds the organization's own on Habitat's client page.",
   },
@@ -22,7 +22,7 @@ const LABELS: SourceConnectorLabels = {
   },
 };
 
-// The GitHub connector: the admin authorizes the connectors and installs a
+// The GitHub connector: the admin sets it up and installs a
 // GitHub App on the organization on pear's consent page (the org's own App
 // or Habitat's, which pear keeps), then links the organization's users to
 // members.

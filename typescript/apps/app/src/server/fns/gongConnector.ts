@@ -4,11 +4,10 @@ import { Effect, Schema } from "effect";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 
 // The Gong connector's setup (src/server/connectors/gong.ts, which also has
-// the bodies of these functions): an admin authorizes the group with the
-// connectors' scopes (./connectors.ts), and at pear's consent page signs in
-// to Gong as a tech admin, through the org's own Gong integration or
-// Habitat's (pear keeps both). Once the group's session grants gong.io the
-// app starts the connector and its first sync.
+// the bodies of these functions): an admin sets it up (./connectors.ts), and
+// at pear's consent page signs in to Gong as a tech admin, through the org's
+// own Gong integration or Habitat's (pear keeps both). Then the app starts the
+// connector and its first sync.
 
 const gongModule = () =>
   Effect.promise(() => import("@/server/connectors/gong"));

@@ -1,9 +1,9 @@
 // Requests through any shared connection. A ConnectorGroup reaches the source
 // with one connection (the `source` setting). Some connectors read with many,
-// one per member who shared theirs, so SharedConnectionsGroup adds two RPC
-// methods: the group's usable connections, and a request through any one of
-// them. Both go to pear from the group's Durable Object, which holds the way
-// to pear as the group.
+// one per member who shared theirs, so SharedConnectionsGroup adds an RPC
+// method for a request through any one of the group's usable connections. It
+// goes to pear from the group's Durable Object, which holds the way to pear as
+// the group.
 //
 // Part of "@habitat-network/connector-sdk/worker"; the main entry takes only
 // the SharedSources type, as this file imports "cloudflare:workers".
@@ -11,7 +11,6 @@
 import type { GroupContext } from "./context.ts";
 import {
   ConnectionUnavailable,
-  listUsableConnections,
   proxySource,
   sourceFetch,
   type SourceFetch,
@@ -19,7 +18,7 @@ import {
   type SourceResponse,
   type UsableConnection,
 } from "./credentials.ts";
-import { ConnectorGroup, fromRpcError, groupStubIn, rpcErrors } from "./group-object.ts";
+import { ConnectorGroup, fromRpcError, groupStubIn } from "./group-object.ts";
 import { PearError } from "./pear.ts";
 
 /** Where a connector reads its source: the connections, and requests through each. */
@@ -41,11 +40,6 @@ export type ConnectionResult =
 
 /** A group object that reads through shared connections: implement pearFetch. */
 export abstract class SharedConnectionsGroup<E = unknown> extends ConnectorGroup<E> {
-  /** The group's connections to the provider its session may use (listUsable). */
-  async sharedConnections(provider: string): Promise<UsableConnection[]> {
-    return rpcErrors(() => listUsableConnections(this.pearFetch(), provider));
-  }
-
   /** One request to the source through pear's proxy, with this connection's credential. */
   async sharedRequest(connection: string, req: SourceRequest): Promise<ConnectionResult> {
     try {
@@ -74,7 +68,7 @@ export function sharedWorkerSources<G extends SharedConnectionsGroup>(
     return {
       async connections() {
         try {
-          return (await stub.sharedConnections(provider)) as UsableConnection[];
+          return (await stub.usableConnections(provider)) as UsableConnection[];
         } catch (err) {
           throw fromRpcError(err);
         }

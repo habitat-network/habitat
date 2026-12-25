@@ -13,11 +13,9 @@ import {
 } from "@/server/fns/connectorShared";
 
 // The Google Drive connector's setup (src/server/connectors/drive.ts): an
-// admin authorizes the group with the connectors' scopes
-// (./connectors.ts), and at pear's consent page signs in to Google as a
-// Workspace admin through the org's own OAuth client or Habitat's (pear
-// keeps both). Once the group's session grants drive.google.com the app
-// starts the connector and its first crawl.
+// admin sets it up (./connectors.ts), and at pear's consent page signs in to
+// Google as a Workspace admin through the org's own OAuth client or Habitat's
+// (pear keeps both). Then the app starts the connector and its first crawl.
 //
 // The connector sees what that admin sees in Drive.
 

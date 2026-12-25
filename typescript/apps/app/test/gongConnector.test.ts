@@ -170,7 +170,7 @@ describe("gongProgress", () => {
       { name: "month", error: "NotAuthorized", refused: true },
     ];
     expect(progress({ passes })).toEqual([
-      "Habitat can no longer use the Gong connection. Authorize the connectors above again.",
+      "Habitat can no longer use the Gong connection. Authorize Gong above again.",
     ]);
   });
 
@@ -186,7 +186,7 @@ describe("gongProgress", () => {
     expect(progress({ passes })).toEqual([
       `Gong refused a request: ${calls}`,
       `Gong refused a request: ${tasks}`,
-      "Gong does not accept the connection for this. Authorize the connectors above again.",
+      "Gong does not accept the connection for this. Authorize Gong above again.",
     ]);
     // Pear's refusal says so already.
     const refused: GongStatus["passes"] = [
@@ -348,7 +348,12 @@ describe("the Gong connector's server functions", () => {
   let groups = 0;
   async function setup({ running = true } = {}) {
     const org = `did:plc:gong${++groups}` as DidString;
-    if (running) await gong.registryOf(env as Env).addGroup(org);
+    if (running) {
+      await gong
+        .groupOf(env as Env, org)
+        .setSetting("source", { connection: "conn-1" });
+      await gong.registryOf(env as Env).addGroup(org);
+    }
     const access = fakeGroupAccess({
       roles: [ADMIN_ROLE, MEMBER_ROLE],
       memberships: [

@@ -1,33 +1,35 @@
 import type { Session } from "@atproto/oauth-client";
 import type { DidString } from "@atproto/syntax";
-import { network } from "api";
 import { Effect } from "effect";
-import { DrizzleSessionStore, DrizzleStateStore } from "internal/oauthClient";
+import { DrizzleStateStore } from "internal/oauthClient";
 import { getDb } from "@/db";
-import { BadRequest } from "@/server/effect/errors";
-import { AppEnv, messageOf } from "@/server/effect/services";
-import type { OAuthAppState } from "@/server/oauth";
-import { Xrpc } from "@/server/xrpc/client";
+import { BadRequest, Forbidden } from "@/server/effect/errors";
+import { AppEnv, CurrentSession, messageOf } from "@/server/effect/services";
+import { requireCan } from "@/server/group/access";
 import {
-  covers,
+  connectorSessions,
+  createConnectorOAuthClient,
+  withLoginHint,
+  type OAuthAppState,
+} from "@/server/oauth";
+import {
+  connectorClientScope,
+  coversAll,
   enabledConnectors,
-  keepPrevious,
   type ConnectorId,
   type ConnectorSpec,
 } from "./catalog";
 import { HOSTED } from "./host";
 
-// What happens to the group's connectors when an admin authorizes the
-// group (completeOAuth in fns/auth.ts), and the page's view of them.
+// How an admin sets up a connector for a group, one at a time, and where each
+// connector stands.
 //
-// The group has one session, which every connector runs on. Pear narrows a
-// new one to what the authorizing admin may grant, so it can carry fewer
-// connector scopes than the session it replaces. A narrower session never
-// replaces a working one: when the new session can't run a connector the
-// previous one ran, the previous one is put back and the admin is told.
-
-const sessions = (env: Env) =>
-  new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY);
+// Each connector is an OAuth client of its own, with a session of its own for
+// the group (connectorSessions). Setting one up is an OAuth flow for the group
+// as that client: at pear's consent page the admin grants the connector what
+// it asks for, and picks or connects its source. Pear narrows the session to
+// what that admin may grant. One that can't run the connector is never stored,
+// so it replaces none that can.
 
 const connectorsOf = (env: Env) =>
   enabledConnectors(String(env.APP_CONNECTORS));
@@ -39,192 +41,245 @@ const reach = <A>(what: string, call: () => Promise<A>) =>
       new BadRequest({ message: `${what}: ${messageOf(cause)}` }),
   });
 
-// previousGroupSession is the group session an OAuth callback is about to
-// replace, read before the callback runs: the callback stores the new one
-// under the same DID. The pending request's state says which group it is.
-// Undefined for a flow that isn't a group authorize, or a group with none.
-export const previousGroupSession = Effect.fn("previousGroupSession")(
-  function* (params: Record<string, string>) {
-    const env = yield* AppEnv;
-    if (!params.state) return undefined;
-    const db = getDb(env);
-    return yield* Effect.promise(async () => {
-      const pending = await new DrizzleStateStore(
-        db,
-        env.APP_CREDENTIALS_KEY,
-      ).get(params.state!);
-      if (!pending?.appState) return undefined;
-      const app = JSON.parse(pending.appState) as OAuthAppState;
-      if (app.kind !== "org") return undefined;
-      return sessions(env).get(app.orgDid);
-    }).pipe(Effect.orElseSucceed(() => undefined));
-  },
-);
-
-// settleGroupSession decides between the group's new session and the one
-// it replaced: it puts the previous one back when the new one can't run a
-// connector the previous one ran, and returns those connectors.
-export const settleGroupSession = Effect.fn("settleGroupSession")(function* (
-  org: DidString,
-  previous: Session | undefined,
-) {
-  const env = yield* AppEnv;
-  if (!previous) return [] as ConnectorId[];
-  const store = sessions(env);
-  const next = yield* reach("reading the new session", () => store.get(org));
-  const lost = keepPrevious(
-    previous.tokenSet.scope,
-    next?.tokenSet.scope,
-    connectorsOf(env),
-  );
-  if (lost.length > 0) {
-    yield* reach("keeping the previous session", () =>
-      store.set(org, previous),
-    );
-    yield* Effect.logInfo("kept the group's previous session", { org, lost });
-  }
-  return lost;
-});
-
 // hostedOf loads the connector the app hosts for id.
 const hostedOf = (id: ConnectorId) => Effect.promise(() => HOSTED[id]());
 
+// enabledSpec is the connector id names, if the deployment runs it.
+const enabledSpec = Effect.fn("enabledSpec")(function* (id: string) {
+  const spec = connectorsOf(yield* AppEnv).find((c) => c.id === id);
+  if (!spec) {
+    return yield* new BadRequest({
+      message: `Habitat has no ${id} connector here.`,
+    });
+  }
+  return spec;
+});
+
 // ConnectorStatus is where one connector stands in a group:
 //   - "running": it has a connection and syncs (one that reads with
-//     members' connections runs once granted, with however many shared);
-//   - "noConnection": the session grants it, but no connection the session
-//     may use exists (the admin skipped connecting it at consent);
-//   - "notAuthorized": the group's session doesn't grant it, or there is
-//     none: an admin has to authorize the group again, and one whose roles
-//     can grant it.
-export type ConnectorStatus = "running" | "noConnection" | "notAuthorized";
+//     members' connections runs once set up, with however many shared);
+//   - "noConnection": it has a session, but no connection to read with (the
+//     admin skipped connecting it at consent);
+//   - "notSetUp": it has no session that holds everything it asks for.
+export type ConnectorStatus = "running" | "noConnection" | "notSetUp";
 
 export interface ConnectorState {
   id: ConnectorId;
   name: string;
   status: ConnectorStatus;
-  connection: string | null;
 }
 
-// usableConnections is, per connector, the group's connections its session
-// may use for everything the connector does: for one that reads with
-// members' connections, the members' shared ones.
-const usableConnections = Effect.fn("usableConnections")(function* (
-  org: DidString,
-  specs: readonly ConnectorSpec[],
-) {
-  const xrpc = yield* Xrpc;
-  const { connections } = yield* xrpc
-    .asGroup(org)
-    .call(network.habitat.credential.listUsable.main);
-  return new Map(
-    specs.map((s) => [
-      s.id,
-      connections
-        .filter(
-          (c) =>
-            c.provider === s.provider &&
-            !!c.member === !!s.memberConnections &&
-            s.actions.every((a) => (c.actions ?? []).includes(a)),
-        )
-        .map((c) => c.id),
-    ]),
-  );
-});
+// ConnectorsNotice is what the connectors page tells an admin back from
+// setting up a connector, if anything went wrong:
+//   - "kept": the new session can't run it, and it keeps its previous one;
+//   - "notGranted": the new session can't run it, and it has none that can;
+//   - "noConnection": it has its session, but no connection to read with.
+export interface ConnectorsNotice {
+  connector?: ConnectorId;
+  problem?: "kept" | "notGranted" | "noConnection";
+}
 
-// startConnectors starts every connector the group's session grants and has
-// a connection for, keeping the connection a running connector already
-// uses while the session may still use it. It returns each connector's
-// state.
-export const startConnectors = Effect.fn("startConnectors")(function* (
+// startSetup begins the setup of a connector by did, and answers the URL the
+// browser goes to next. It comes back to /oauth/callback (completeSetup).
+export const startSetup = Effect.fn("startSetup")(function* (
+  did: DidString,
   org: DidString,
+  connector: string,
 ) {
   const env = yield* AppEnv;
-  const specs = connectorsOf(env);
-  const session = yield* reach("reading the group's session", () =>
-    sessions(env).get(org),
+  yield* requireCan(did, org, "configureConnectors");
+  const spec = yield* enabledSpec(connector);
+  const state: OAuthAppState = {
+    kind: "connector",
+    connector: spec.id,
+    orgDid: org,
+    memberDid: did,
+  };
+  const url = yield* reach(`Couldn't start setting up ${spec.name}`, () =>
+    createConnectorOAuthClient(env, spec.id).authorize(org, {
+      scope: connectorClientScope(spec),
+      state: JSON.stringify(state),
+    }),
   );
-  const granted = specs.filter((s) => covers(session?.tokenSet.scope, s));
-  const usable =
-    granted.length > 0
-      ? yield* usableConnections(org, granted)
-      : new Map<ConnectorId, string[]>();
-  const out: ConnectorState[] = [];
-  for (const spec of specs) {
-    const hosted = yield* hostedOf(spec.id);
-    const choices = usable.get(spec.id);
-    if (!choices) {
-      out.push({ ...view(spec), status: "notAuthorized", connection: null });
-      continue;
-    }
-    if (spec.memberConnections) {
-      // Members share their connections whenever they like, before or
-      // after: the connector starts with none and reads with those its
-      // sources list at each sync.
-      yield* reach(`starting ${spec.name}`, () =>
-        hosted.start(env, org, undefined),
-      );
-      yield* Effect.logInfo("started a connector", {
+  return { redirectUrl: withLoginHint(url.toString(), did) };
+});
+
+// pendingFlow is the flow that began the request a callback answers.
+const pendingFlow = Effect.fn("pendingFlow")(function* (
+  state: string | undefined,
+) {
+  const env = yield* AppEnv;
+  if (!state) return undefined;
+  const pending = yield* reach("reading the pending sign-in", () =>
+    new DrizzleStateStore(getDb(env), env.APP_CREDENTIALS_KEY).get(state),
+  );
+  return pending?.appState
+    ? (JSON.parse(pending.appState) as OAuthAppState)
+    : undefined;
+});
+
+// newSession completes the callback as the connector's client. The session is
+// only handed back, not stored: the caller has yet to check it.
+const newSession = Effect.fn("newSession")(function* (
+  spec: ConnectorSpec,
+  params: Record<string, string>,
+) {
+  const env = yield* AppEnv;
+  let session: Session | undefined;
+  const client = createConnectorOAuthClient(env, spec.id, {
+    get: () => session,
+    set: (_did, next) => void (session = next),
+    del: () => void (session = undefined),
+  });
+  yield* reach(`Setting up ${spec.name} failed`, () =>
+    client.callback(new URLSearchParams(params)),
+  );
+  // The callback stores the session before it succeeds.
+  return session!;
+});
+
+// completeSetup finishes the setup of a connector that just came back to
+// /oauth/callback, and says where to send the browser next. Undefined for any
+// other flow, which it leaves untouched.
+//
+// Nothing changes for the group unless the member who began it is still the
+// one signed in, still may configure connectors, and came back with a session
+// of that group.
+export const completeSetup = Effect.fn("completeSetup")(function* (
+  params: Record<string, string>,
+) {
+  const flow = yield* pendingFlow(params.state);
+  if (flow?.kind !== "connector") return undefined;
+  const { data } = yield* CurrentSession;
+  if (data.did !== flow.memberDid) return { to: "/login" } as const;
+  const org = flow.orgDid as DidString;
+  yield* requireCan(flow.memberDid, org, "configureConnectors");
+  const spec = yield* enabledSpec(flow.connector);
+  const session = yield* newSession(spec, params);
+  if (session.tokenSet.sub !== org) {
+    return yield* new Forbidden({
+      message:
+        "You signed in as a different identity than the group the connector is for",
+    });
+  }
+  const problem = yield* adoptSession(org, spec, session);
+  yield* Effect.logInfo("set up a connector", {
+    org,
+    connector: spec.id,
+    by: flow.memberDid,
+    problem,
+  });
+  const search: ConnectorsNotice = problem
+    ? { connector: spec.id, problem }
+    : {};
+  return { to: "/g/$org/connectors", params: { org }, search } as const;
+});
+
+// adoptSession gives the connector its new session and starts it, or leaves
+// everything as it was if the session doesn't hold all that the connector asks
+// for. It returns what the admin should know, if anything.
+const adoptSession = Effect.fn("adoptSession")(function* (
+  org: DidString,
+  spec: ConnectorSpec,
+  session: Session,
+) {
+  const sessions = connectorSessions(yield* AppEnv, spec.id);
+  if (!coversAll(session.tokenSet.scope, spec)) {
+    const previous = yield* reach("reading the connector's session", () =>
+      sessions.get(org),
+    );
+    return coversAll(previous?.tokenSet.scope, spec) ? "kept" : "notGranted";
+  }
+  yield* reach("storing the connector's session", () =>
+    sessions.set(org, session),
+  );
+  // The session is stored either way: a connector that didn't start says so,
+  // and can be set up again.
+  yield* startConnector(org, spec).pipe(
+    Effect.catch((e) =>
+      Effect.logError("starting a connector failed", {
         org,
         connector: spec.id,
-        sharedConnections: choices.length,
-      });
-      out.push({ ...view(spec), status: "running", connection: null });
-      continue;
-    }
+        error: e.message,
+      }),
+    ),
+  );
+  const { status } = yield* connectorState(org, spec);
+  return status === "running" ? undefined : "noConnection";
+});
+
+// startConnector starts a connector that has its session, with a connection
+// the session may use for everything the connector does. It keeps the one the
+// connector already uses if that is one of them. With none, the connector is
+// left without a connection.
+const startConnector = Effect.fn("startConnector")(function* (
+  org: DidString,
+  spec: ConnectorSpec,
+) {
+  const env = yield* AppEnv;
+  const hosted = yield* hostedOf(spec.id);
+  let connection: string | undefined;
+  // Members share their connections whenever they like, before or after: a
+  // connector that reads with those lists them at each sync.
+  if (!spec.memberConnections) {
+    const listed = yield* reach("listing the connections", () =>
+      hosted.usable(env, org),
+    );
+    const choices = listed
+      .filter(
+        (c) =>
+          c.provider === spec.provider &&
+          !c.member &&
+          spec.actions.every((a) => c.actions?.includes(a)),
+      )
+      .map((c) => c.id);
     const current = yield* reach("reading the connector", () =>
       hosted.connection(env, org),
     );
-    const connection =
-      current && choices.includes(current) ? current : choices[0];
+    connection = choices.find((id) => id === current) ?? choices[0];
     if (!connection) {
-      out.push({ ...view(spec), status: "noConnection", connection: null });
-      continue;
+      yield* reach("clearing the connection", () =>
+        hosted.clearConnection(env, org),
+      );
+      return;
     }
-    yield* reach(`starting ${spec.name}`, () =>
-      hosted.start(env, org, connection),
-    );
-    yield* Effect.logInfo("started a connector", {
-      org,
-      connector: spec.id,
-      connection,
-    });
-    out.push({ ...view(spec), status: "running", connection });
   }
-  return out;
+  yield* reach(`starting ${spec.name}`, () =>
+    hosted.start(env, org, connection),
+  );
 });
 
-// connectorStates is each connector's state, without changing anything.
+// connectorState is where one connector stands, without changing anything.
+const connectorState = Effect.fn("connectorState")(function* (
+  org: DidString,
+  spec: ConnectorSpec,
+) {
+  const env = yield* AppEnv;
+  const state = (status: ConnectorStatus): ConnectorState => ({
+    id: spec.id,
+    name: spec.name,
+    status,
+  });
+  const session = yield* reach("reading the connector's session", () =>
+    connectorSessions(env, spec.id).get(org),
+  );
+  if (!coversAll(session?.tokenSet.scope, spec)) return state("notSetUp");
+  const hosted = yield* hostedOf(spec.id);
+  const runs = yield* reach(
+    "reading the connector",
+    async () =>
+      (await hosted.running(env, org)) &&
+      (spec.memberConnections || !!(await hosted.connection(env, org))),
+  );
+  return state(runs ? "running" : "noConnection");
+});
+
+// connectorStates is where each connector of the deployment stands.
 export const connectorStates = Effect.fn("connectorStates")(function* (
   org: DidString,
 ) {
-  const env = yield* AppEnv;
-  const session = yield* reach("reading the group's session", () =>
-    sessions(env).get(org),
-  );
-  const out: ConnectorState[] = [];
-  for (const spec of connectorsOf(env)) {
-    const hosted = yield* hostedOf(spec.id);
-    if (!covers(session?.tokenSet.scope, spec)) {
-      out.push({ ...view(spec), status: "notAuthorized", connection: null });
-      continue;
-    }
-    const running = yield* reach("reading the connector", () =>
-      hosted.running(env, org),
-    );
-    const connection = running
-      ? yield* reach("reading the connector", () => hosted.connection(env, org))
-      : undefined;
-    out.push({
-      ...view(spec),
-      status:
-        running && (connection || spec.memberConnections)
-          ? "running"
-          : "noConnection",
-      connection: connection ?? null,
-    });
-  }
-  return out;
+  const specs = connectorsOf(yield* AppEnv);
+  return yield* Effect.forEach(specs, (spec) => connectorState(org, spec), {
+    concurrency: "unbounded",
+  });
 });
-
-const view = (spec: ConnectorSpec) => ({ id: spec.id, name: spec.name });

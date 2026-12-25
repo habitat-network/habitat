@@ -20,6 +20,7 @@ import {
   verifySourceWebhook,
   type SourceRequest,
   type SourceResponse,
+  type UsableConnection,
 } from "./credentials.ts";
 import {
   createPearApi,
@@ -362,6 +363,11 @@ export abstract class ConnectorGroup<E = unknown> extends DurableObject<E> {
     const id = this.state.getSetting<{ connection?: string }>("source")?.connection;
     if (!id) throw new ConnectionUnavailable(`group ${this.did} has no source connection set up`);
     return id;
+  }
+
+  /** The connections the group's session may use (listUsable), of one provider or of any. */
+  async usableConnections(provider?: string): Promise<UsableConnection[]> {
+    return rpcErrors(() => listUsableConnections(this.pearFetch(), provider));
   }
 
   /** One request to the source, with the connection's credential (added by pear). */

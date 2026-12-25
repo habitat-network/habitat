@@ -18,33 +18,33 @@ import { confirm, ensureInbox } from "@/server/group/writes";
 import { requireGroupAdmin } from "@/server/group/access";
 import { readGroupProfile } from "@/server/group/profile";
 import { EMAIL_DOMAIN_NOT_FOUND_MESSAGE } from "internal";
-import { scopeFor, type OAuthAppState } from "@/server/oauth";
+import { scopeFor, withLoginHint, type AppFlow } from "@/server/oauth";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import {
-  previousGroupSession,
-  settleGroupSession,
-  startConnectors,
+  completeSetup,
+  startSetup,
+  type ConnectorsNotice,
 } from "@/server/connectors/setup";
 
 // Sign-in, sign-out, and connecting a group. The app is a plain atproto
 // OAuth client of the Habitat instance: members sign in with their handle
 // (or work email), and an admin connects a group by running the same flow
 // with the group's DID, which pear routes through its admin approval. Both
-// sessions are stored in D1 under their DID.
+// sessions are stored in D1 under their DID. An admin sets up a connector the
+// same way, as the connector's own client (src/server/connectors/setup.ts).
 
 // authorize begins an OAuth flow for loginHint, returning the URL the
 // browser should go to next.
 const authorize = Effect.fn("authorize")(function* (
   loginHint: string,
-  state: OAuthAppState,
+  state: AppFlow,
   prompt?: "create",
 ) {
   const oauth = yield* OAuth;
-  const env = yield* AppEnv;
   const url = yield* Effect.tryPromise({
     try: () =>
       oauth.authorize(loginHint, {
-        scope: scopeFor(state.kind, env),
+        scope: scopeFor(state.kind),
         state: JSON.stringify(state),
         prompt,
       }),
@@ -82,16 +82,10 @@ export const startLogin = createServerFn({ method: "POST" })
 // each one's roles before writing for them, see groupAuthz.ts), and pear
 // narrows it to the roles of the member who authorizes it.
 // pear asks the admin to approve it, then redirects back to /oauth/callback.
-// The session also carries the connectors' credential scopes, which pear
-// narrows the same way and lets the admin pick or connect the connections
-// for (src/server/connectors/setup.ts). returnTo "connectors" comes back to
-// the connectors page.
 export const startGroupConnect = createServerFn({ method: "POST" })
-  .validator(
-    orgInput({ returnTo: Schema.optional(Schema.Literal("connectors")) }),
-  )
+  .validator(orgInput())
   .handler(
-    orgFn("auth.startGroupConnect", function* ({ did, org }, data) {
+    orgFn("auth.startGroupConnect", function* ({ did, org }) {
       yield* requireGroupAdmin(
         did,
         org,
@@ -101,9 +95,18 @@ export const startGroupConnect = createServerFn({ method: "POST" })
         kind: "org",
         orgDid: org,
         memberDid: did,
-        returnTo: data.returnTo,
       });
       return { redirectUrl: withLoginHint(redirectUrl, did) };
+    }),
+  );
+
+// startConnectorSetup begins the OAuth flow that sets up one connector for the
+// group, or authorizes it again, for members who may configure connectors.
+export const startConnectorSetup = createServerFn({ method: "POST" })
+  .validator(orgInput({ connector: Schema.String }))
+  .handler(
+    orgFn("auth.startConnectorSetup", function* ({ did, org }, data) {
+      return yield* startSetup(did, org, data.connector);
     }),
   );
 
@@ -127,19 +130,6 @@ export const startCreateGroup = createServerFn({ method: "POST" }).handler(() =>
   ),
 );
 
-// withLoginHint names the signed-in member on the authorize URL, so pear's
-// create-group and group sign-in pages fill them in as the one signing in
-// instead of asking for their handle again. The OAuth client can't put it
-// in the pushed request: it sets login_hint only from the account it
-// resolved, which is the group for a connect, and a group create starts
-// from pear's URL because the group doesn't exist yet. pear still signs the
-// member in as themselves.
-function withLoginHint(redirectUrl: string, did: string): string {
-  const url = new URL(redirectUrl);
-  url.searchParams.set("login_hint", did);
-  return url.toString();
-}
-
 // OAuthRedirect is a route completeOAuth sends the browser to, typed so
 // the callback can pass it straight to `redirect`. TanStack's own ToOptions
 // won't do: its fields also take updater functions, which a server
@@ -153,24 +143,15 @@ export type OAuthRedirect =
       search: ConnectorsNotice;
     };
 
-// ConnectorsNotice is what the connectors page tells the admin after they
-// authorized the group: the connectors the new session couldn't run, which
-// kept the previous session (kept), or which are still not running
-// (missing). Each is a comma-separated list of connector IDs.
-export interface ConnectorsNotice {
-  kept?: string;
-  missing?: string;
-}
-
 // completeOAuth finishes whichever flow just redirected back to
 // /oauth/callback and says where to send the browser next.
 //
 // - A member sign-in sets the session cookie and remembers their groups.
 // - A group connect checks the session that came back really is the
 //   group's, and that the member who started it is still the one signed in,
-//   then records the group as connected and starts the connectors its
-//   session grants. A session that runs fewer connectors than the one it
-//   replaced doesn't replace it (src/server/connectors/setup.ts).
+//   then records the group as connected.
+// - A connector's setup checks the same, and starts that connector
+//   (completeSetup in src/server/connectors/setup.ts).
 // - A manage connect checks the same, and keeps the session as the one that
 //   member manages the group with.
 // - A group create keeps the new group's session as its own, which its
@@ -188,17 +169,19 @@ export const completeOAuth = createServerFn({ method: "POST" })
     runEffect(
       "auth.completeOAuth",
       Effect.gen(function* () {
+        // Before the app's own client, which would take the session for the
+        // group's.
+        const setup = yield* completeSetup(data.params);
+        if (setup) return setup;
         const session = yield* CurrentSession;
         const oauth = yield* OAuth;
-        // Read before the callback stores the new session over it.
-        const previous = yield* previousGroupSession(data.params);
         const { session: oauthSession, state } = yield* Effect.tryPromise({
           try: () => oauth.callback(new URLSearchParams(data.params)),
           catch: (cause) =>
             new BadRequest({ message: `Sign-in failed: ${messageOf(cause)}` }),
         });
-        const appState: OAuthAppState = state
-          ? (JSON.parse(state) as OAuthAppState)
+        const appState: AppFlow = state
+          ? (JSON.parse(state) as AppFlow)
           : { kind: "member" };
 
         if (appState.kind === "member") {
@@ -237,36 +220,12 @@ export const completeOAuth = createServerFn({ method: "POST" })
           });
         }
         const org = oauthSession.did;
-        const kept = yield* settleGroupSession(org, previous);
         yield* connectOrg(org, appState.memberDid);
         yield* Effect.logInfo("group connected", {
           org,
           by: appState.memberDid,
-          kept,
         });
-        // Best-effort, like following the stream: the connectors page shows
-        // each connector's state and can start them again.
-        const states = yield* startConnectors(org).pipe(
-          Effect.catch((e) =>
-            Effect.logWarning("starting connectors failed", e).pipe(
-              Effect.as(undefined),
-            ),
-          ),
-        );
-        if (appState.returnTo !== "connectors" && kept.length === 0) {
-          return { to: "/g/$org", params: { org } };
-        }
-        const missing = (states ?? [])
-          .filter((c) => c.status !== "running")
-          .map((c) => c.id);
-        return {
-          to: "/g/$org/connectors",
-          params: { org },
-          search: {
-            ...(kept.length ? { kept: kept.join(",") } : {}),
-            ...(missing.length ? { missing: missing.join(",") } : {}),
-          },
-        };
+        return { to: "/g/$org", params: { org } };
       }),
     ),
   );

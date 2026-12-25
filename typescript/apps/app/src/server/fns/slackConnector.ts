@@ -7,13 +7,12 @@ import { requireCan } from "@/server/group/access";
 import { orgCanConnect } from "@/server/fns/orgClient";
 import { connectorView, linkIdentities } from "@/server/fns/connectorShared";
 
-// The Slack connector's setup (src/server/connectors/slack.ts): an admin
-// authorizes the group with the connectors' scopes (./connectors.ts), and at
-// pear's consent page installs a Slack app into the workspace: the org's own
-// or Habitat's, whichever pear keeps (an org's own app avoids Slack's limit
-// of one history read a minute for distributed apps, findings doc 53). Once
-// the group's session grants slack.com the app starts the connector and its
-// first crawl. The app's events come to this Worker's Request URL.
+// The Slack connector's setup (src/server/connectors/slack.ts): an admin sets
+// it up (./connectors.ts), and at pear's consent page installs a Slack app
+// into the workspace: the org's own or Habitat's, whichever pear keeps (an
+// org's own app avoids Slack's limit of one history read a minute for
+// distributed apps, findings doc 53). Then the app starts the connector and
+// its first crawl. The app's events come to this Worker's Request URL.
 
 const PROVIDER = "slack.com";
 

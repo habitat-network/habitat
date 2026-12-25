@@ -447,6 +447,19 @@ func TestScopeHabitatPermissionSets(t *testing.T) {
 	require.False(t, member.AllowsManage(doc, ActionCreate))
 }
 
+func TestScopeGroupSetGrantsNothingOfConnectors(t *testing.T) {
+	granted := Granted([]string{"include:network.habitat.authGroup"}, group).Scopes()
+	require.NotEmpty(t, granted)
+	for _, s := range granted {
+		space, ok := s.(Space)
+		if !ok {
+			continue
+		}
+		require.NotContains(t, string(space.Type), "network.habitat.connector")
+		require.NotContains(t, string(space.Collection), "network.habitat.connector")
+	}
+}
+
 func TestScopeConnectorSetsStayInTheirNamespace(t *testing.T) {
 	for _, id := range []string{
 		"slack", "github", "drive", "notion", "gong", "salesforce", "reference",

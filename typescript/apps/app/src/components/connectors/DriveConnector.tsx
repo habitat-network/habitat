@@ -14,13 +14,13 @@ const LABELS: SourceConnectorLabels = {
   title: "Google Drive",
   nextStep: {
     available:
-      "Authorize the connectors above and sign in to Google as a Workspace admin on Habitat's consent page.",
+      "Set up Google Drive above and sign in to Google as a Workspace admin on Habitat's consent page.",
     unavailable:
       "Habitat has no Google OAuth client for this organization yet. An admin adds the organization's own on Habitat's client page.",
   },
 };
 
-// The Google Drive connector: the admin authorizes the connectors and signs
+// The Google Drive connector: the admin sets it up and signs
 // in to Google as a Workspace admin on pear's consent page, through the
 // org's own OAuth client or Habitat's (pear keeps them). Drive users are
 // linked to members by their verified email.

@@ -54,7 +54,7 @@ export function NotionConnector({
           data-testid="notion-next-step"
         >
           {data.canSync
-            ? "Authorize the connectors above to start the Notion connector."
+            ? "Set up Notion above to start the connector."
             : "An admin starts the Notion connector."}{" "}
           It reads with the Notion connections members share.
         </p>
