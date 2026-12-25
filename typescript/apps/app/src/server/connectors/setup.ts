@@ -17,6 +17,7 @@ import {
   connectorSpec,
   coversAll,
   enabledConnectors,
+  lacksConnection,
   type ConnectorId,
   type ConnectorSpec,
 } from "./catalog";
@@ -59,8 +60,7 @@ const enabledSpec = Effect.fn("enabledSpec")(function* (id: string) {
 // ConnectorStatus is where one connector stands in a group:
 //   - "running": it has a connection and syncs (one that reads with
 //     members' connections runs once set up, with however many shared);
-//   - "noConnection": it has a session, but no connection to read with (the
-//     admin skipped connecting it at consent);
+//   - "noConnection": it has a session, but no connection to read with;
 //   - "notStarted": it has all it needs, but starting it failed;
 //   - "notSetUp": it has no session that holds everything it asks for.
 export type ConnectorStatus =
@@ -76,7 +76,8 @@ export interface ConnectorState {
 // setting up a connector, if anything went wrong:
 //   - "kept": the new session can't run it, and it keeps its previous one;
 //   - "notGranted": the new session can't run it, and it has none that can;
-//   - "noConnection": it has its session, but no connection to read with;
+//   - "noConnection": it got no connection to read with, which the admin
+//     skipped at consent or their roles don't allow;
 //   - "notStarted": it has its session, but starting it failed.
 export interface ConnectorsNotice {
   connector?: ConnectorId;
@@ -192,7 +193,10 @@ const adoptSession = Effect.fn("adoptSession")(function* (
     const previous = yield* reach("reading the connector's session", () =>
       sessions.get(org),
     );
-    return coversAll(previous?.tokenSet.scope, spec) ? "kept" : "notGranted";
+    if (coversAll(previous?.tokenSet.scope, spec)) return "kept";
+    return lacksConnection(session.tokenSet.scope, spec)
+      ? "noConnection"
+      : "notGranted";
   }
   yield* reach("storing the connector's session", () =>
     sessions.set(org, session),

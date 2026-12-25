@@ -231,6 +231,12 @@ const withoutCredential = (id: ConnectorId) =>
     .split(" ")
     .filter((s) => !s.startsWith("credential:"))
     .join(" ");
+// narrower is a scope whose permission set the admin's roles hold in part.
+const narrower = (id: ConnectorId, scope = everything(id)) =>
+  scope.replace(
+    `include:network.habitat.connector.${id}.auth`,
+    `space:network.habitat.connector.${id}.channel?authority=*&action=read`,
+  );
 
 // setUp sets up a connector as pear answers it: with scope, and with the
 // connections the new session may use.
@@ -328,25 +334,52 @@ describe("coming back from a setup", () => {
     }
   });
 
+  // Pear leaves the credential out when the admin authorizes without
+  // connecting the source, unless members may share their own accounts of it.
   it("starts nothing without the credential, and keeps no session", async () => {
     const next = await setUp("slack", "narrow", {
       scope: withoutCredential("slack"),
+    });
+    expect(next).toEqual(page({ connector: "slack", problem: "noConnection" }));
+    expect(await stored("slack")).toBeUndefined();
+    expect(await started()).toEqual({});
+    expect(await status("slack")).toBe("notSetUp");
+  });
+
+  it.each([
+    ["part of the connector's set", narrower("slack")],
+    [
+      "part of the set and no credential",
+      narrower("slack", withoutCredential("slack")),
+    ],
+    [
+      "one of the credential's actions",
+      everything("slack").replace("&action=verify", ""),
+    ],
+  ])("blames the admin's roles for a grant of %s", async (_, scope) => {
+    const next = await setUp("slack", "narrow", {
+      scope,
       connections: [connection("s1", "slack")],
     });
     expect(next).toEqual(page({ connector: "slack", problem: "notGranted" }));
     expect(await stored("slack")).toBeUndefined();
     expect(await started()).toEqual({});
-    expect(await status("slack")).toBe("notSetUp");
+  });
+
+  // Consent has no connection to pick for these.
+  it("blames the roles when a connector on members' connections gets no credential", async () => {
+    const next = await setUp("notion", "narrow", {
+      scope: withoutCredential("notion"),
+    });
+    expect(next).toEqual(page({ connector: "notion", problem: "notGranted" }));
+    expect(await stored("notion")).toBeUndefined();
   });
 
   it("keeps the previous session when the new one is narrower", async () => {
     await setUp("slack", "first", { connections: [connection("s1", "slack")] });
     // Another admin's roles cover the credential, but not all of the set.
     const next = await setUp("slack", "narrow", {
-      scope: everything("slack").replace(
-        "include:network.habitat.connector.slack.auth",
-        "space:network.habitat.connector.slack.channel?authority=*&action=read",
-      ),
+      scope: narrower("slack"),
       connections: [connection("s2", "slack")],
     });
     expect(next).toEqual(page({ connector: "slack", problem: "kept" }));
@@ -363,13 +396,13 @@ describe("coming back from a setup", () => {
       access: "old",
     });
     const next = await setUp("slack", "narrow", {
-      scope: withoutCredential("slack"),
+      scope: narrower("slack"),
     });
     expect(next).toEqual(page({ connector: "slack", problem: "notGranted" }));
     expect(await stored("slack")).toBe("old");
   });
 
-  it("starts nothing when no connection was picked", async () => {
+  it("starts nothing when the session may use no connection", async () => {
     const next = await setUp("slack", "new", {
       connections: [
         connection("g1", "gong"),

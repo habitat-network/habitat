@@ -176,11 +176,33 @@ export function coversAll(
   granted: string | undefined,
   spec: ConnectorSpec,
 ): boolean {
+  return covers(granted, spec) && holdsTheRest(granted, spec);
+}
+
+// holdsTheRest reports whether granted has all that spec's client asks for
+// besides its credential.
+function holdsTheRest(
+  granted: string | undefined,
+  spec: ConnectorSpec,
+): boolean {
   const held = new Set((granted ?? "").split(" "));
+  return connectorClientScope(spec)
+    .split(" ")
+    .every((s) => s.startsWith(CREDENTIAL_PREFIX) || held.has(s));
+}
+
+// lacksConnection reports whether all that granted misses is a connection of
+// the group's to spec's source. Pear leaves the credential scope out when the
+// admin authorizes without connecting the source (unless members may share
+// their own accounts of it), and also when their roles allow none of it: the
+// scope doesn't tell which.
+export function lacksConnection(
+  granted: string | undefined,
+  spec: ConnectorSpec,
+): boolean {
   return (
-    covers(granted, spec) &&
-    connectorClientScope(spec)
-      .split(" ")
-      .every((s) => s.startsWith(CREDENTIAL_PREFIX) || held.has(s))
+    !spec.memberConnections &&
+    holdsTheRest(granted, spec) &&
+    !grantedCredentials(granted).has(spec.provider)
   );
 }

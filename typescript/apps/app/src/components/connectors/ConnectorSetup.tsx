@@ -19,11 +19,11 @@ const PROBLEM_TEXT: Record<
   (name: string) => string
 > = {
   kept: (name) =>
-    `Your roles don't let you grant everything ${name} needs, so Habitat kept its existing authorization. Ask an admin who can to authorize it.`,
+    `${name} wasn't granted everything it needs, so Habitat kept its existing authorization. Authorize it again, or ask an admin whose roles allow it.`,
   notGranted: (name) =>
     `${name} isn't running: your roles don't let you grant everything it needs. Ask an admin who can to set it up.`,
   noConnection: (name) =>
-    `${name} isn't running: no connection was picked for it. Set it up again and connect it.`,
+    `${name} isn't running: it has no connection. Set it up again and connect it, or ask an admin whose roles allow it.`,
   notStarted: (name) =>
     `${name} is authorized but couldn't be started. Try again.`,
 };
