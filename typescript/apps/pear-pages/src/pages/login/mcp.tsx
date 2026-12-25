@@ -8,6 +8,7 @@ import {
 } from "internal/components/ui";
 import type { FormEvent } from "react";
 import { fieldError, useFieldErrors } from "@/components/errors";
+import { RedirectNote } from "@/components/RedirectNote";
 
 // MCP OAuth handle prompt. pear's MCP authorization endpoint
 // (internal/oauthserver, OAuthServer.mcpAuthorize) redirects here once it
@@ -21,12 +22,15 @@ type Props = {
   // Who to prefill: the request's login_hint, else whoever last signed in
   // through pear. Empty for no one.
   loginHint: string;
+  // Where the answer goes; see RedirectNote.
+  redirectTarget?: string;
 };
 
 export default function McpLoginPage({
   request,
   clientName,
   loginHint,
+  redirectTarget,
 }: Props) {
   const form = useForm({ request, handle: loginHint });
   const errors = useFieldErrors(form);
@@ -67,6 +71,7 @@ export default function McpLoginPage({
             />
             <FieldError errors={fieldError(errors.handle)} />
           </Field>
+          <RedirectNote target={redirectTarget} />
           <Button type="submit">
             {form.processing ? "Signing in..." : "Continue"}
           </Button>

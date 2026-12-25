@@ -27,4 +27,31 @@ describe("login/mcp", () => {
     expect(handle.hasAttribute("required")).toBe(false);
     expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
+
+  it.each([
+    ["claude.ai", "You'll be sent to claude.ai when you finish."],
+    ["127.0.0.1", "You'll be sent to an app on this computer when you finish."],
+    ["localhost", "You'll be sent to an app on this computer when you finish."],
+    ["::1", "You'll be sent to an app on this computer when you finish."],
+    [
+      "cursor://anysphere.mcp",
+      "You'll be sent to cursor://anysphere.mcp when you finish.",
+    ],
+    ["", null],
+    [undefined, null],
+  ])("says where redirectTarget %j goes", (redirectTarget, line) => {
+    mockInertia();
+    render(
+      <McpLogin
+        request="req-1"
+        clientName="Claude"
+        loginHint=""
+        redirectTarget={redirectTarget}
+      />,
+    );
+
+    expect(screen.queryByText(/^You'll be sent to/)?.textContent ?? null).toBe(
+      line,
+    );
+  });
 });

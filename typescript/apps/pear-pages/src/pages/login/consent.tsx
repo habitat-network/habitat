@@ -16,6 +16,7 @@ import {
   type CredentialEntry,
   type CredentialError,
 } from "@/components/credentials";
+import { RedirectNote } from "@/components/RedirectNote";
 import { ScopeAccordion } from "@/components/ScopeAccordion";
 import {
   fallbackDescribed,
@@ -44,6 +45,8 @@ type Props = {
   logoUri: string;
   tosUri: string;
   policyUri: string;
+  // Where the answer goes; see RedirectNote.
+  redirectTarget?: string;
 };
 
 // hostname pulls out just the domain of a URL for display, falling back to
@@ -69,6 +72,7 @@ export default function ConsentPage({
   logoUri,
   tosUri,
   policyUri,
+  redirectTarget,
 }: Props) {
   const [showDetails, setShowDetails] = useState(false);
   const describedScopes = described ?? fallbackDescribed(scopes);
@@ -217,6 +221,7 @@ export default function ConsentPage({
           app as a full page visit. */}
       <form onSubmit={onSubmit}>
         <fieldset disabled={form.processing} className="flex flex-col gap-4">
+          <RedirectNote target={redirectTarget} />
           <Button type="submit">
             {form.processing ? "Authorizing..." : "Authorize"}
           </Button>

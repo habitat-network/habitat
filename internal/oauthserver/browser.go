@@ -161,6 +161,25 @@ func (noDisplay) logoURI() string     { return "" }
 func (noDisplay) tosURI() string      { return "" }
 func (noDisplay) policyURI() string   { return "" }
 
+// redirectTarget is what a sign-in page names as where the answer goes, for a
+// client registered with pear: anyone can register one under any name. It is
+// the host of a web redirect, the scheme and host of a native app's, and empty
+// for a client with a metadata document.
+func redirectTarget(requester fosite.AuthorizeRequester) string {
+	if _, ok := requester.GetClient().(*dynamicClient); !ok {
+		return ""
+	}
+	u := requester.GetRedirectURI()
+	switch {
+	case u.Scheme == "http" || u.Scheme == "https":
+		return u.Hostname()
+	case u.Host == "":
+		return u.Scheme + ":"
+	default:
+		return u.Scheme + "://" + u.Host
+	}
+}
+
 // consentPage shows the access the request asks for, to the account that
 // just signed in for it.
 func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
@@ -194,6 +213,8 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 		"logoUri":     c.logoURI(),
 		"tosUri":      c.tosURI(),
 		"policyUri":   c.policyURI(),
+
+		"redirectTarget": redirectTarget(requester),
 	}
 	if failed, ok := r.Session().Value[credentialError](credentialErrorKey); ok {
 		props["credentialError"] = failed
@@ -256,9 +277,10 @@ func (o *OAuthServer) mcpPage(r *web.Request) *web.Response {
 		return stop
 	}
 	return inertia.Render("login/mcp", inertia.Props{
-		"request":    requestKey,
-		"clientName": display(requester).displayName(),
-		"loginHint":  o.flows.hint(r.Context(), requestKey, browserOf(r)).Display,
+		"request":        requestKey,
+		"clientName":     display(requester).displayName(),
+		"loginHint":      o.flows.hint(r.Context(), requestKey, browserOf(r)).Display,
+		"redirectTarget": redirectTarget(requester),
 	})
 }
 

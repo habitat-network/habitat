@@ -100,4 +100,36 @@ describe("login/consent", () => {
     renderWithCredentials([]);
     expect(screen.queryByText("Connected accounts")).toBeNull();
   });
+
+  it.each([
+    ["claude.ai", "You'll be sent to claude.ai when you finish."],
+    ["127.0.0.1", "You'll be sent to an app on this computer when you finish."],
+    ["localhost", "You'll be sent to an app on this computer when you finish."],
+    ["::1", "You'll be sent to an app on this computer when you finish."],
+    [
+      "cursor://anysphere.mcp",
+      "You'll be sent to cursor://anysphere.mcp when you finish.",
+    ],
+    ["", null],
+    [undefined, null],
+  ])("says where redirectTarget %j goes", (redirectTarget, line) => {
+    mockInertia();
+    render(
+      <ConsentPage
+        request="req-1"
+        scopes={["mcp"]}
+        clientId="mcp-1"
+        clientName="Example"
+        clientUri=""
+        logoUri=""
+        tosUri=""
+        policyUri=""
+        redirectTarget={redirectTarget}
+      />,
+    );
+
+    expect(screen.queryByText(/^You'll be sent to/)?.textContent ?? null).toBe(
+      line,
+    );
+  });
 });
