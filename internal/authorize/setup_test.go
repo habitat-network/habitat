@@ -185,20 +185,3 @@ func (s hookedStore) Consume(ctx context.Context, key string, dst any) error {
 	s.call("Consume")
 	return s.Store.Consume(ctx, key, dst)
 }
-
-// raceTimeout is how long a test waits for the other side of a race. It is
-// shorter than pear lets a load wait for another.
-const raceTimeout = 5 * time.Second
-
-// receive returns what ch gives, failing the test if it doesn't in time.
-func receive[T any](t *testing.T, ch <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(raceTimeout):
-		t.Error("nothing happened in time")
-		var zero T
-		return zero
-	}
-}

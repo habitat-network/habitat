@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -19,7 +18,6 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/oauthserver"
@@ -40,16 +38,13 @@ type fakeCreator struct {
 	exists bool
 	// cannotStart, if set, is how sending the creator to sign in fails.
 	cannotStart error
-	// meanwhile, if set, runs while a group is being created, and whileChecking
-	// while a handle is looked up.
-	meanwhile, whileChecking func()
+	// meanwhile, if set, runs while a group is being created.
+	meanwhile func()
 	// signsInAs, if set, is the account the creator signs in with instead of
 	// the one they named.
 	signsInAs syntax.DID
 	// createErr, if set, is how creating a group fails.
-	createErr error
-	// deadline is when the last creation had to be done.
-	deadline   time.Time
+	createErr  error
 	taken      string
 	takenLater string
 	mu         sync.Mutex // guards created
@@ -63,17 +58,12 @@ func (f *fakeCreator) hasCreated() bool {
 }
 
 func (f *fakeCreator) GroupHandleAvailable(_ context.Context, handle string) (bool, error) {
-	if run := f.whileChecking; run != nil {
-		f.whileChecking = nil
-		run()
-	}
 	return handle != f.taken, nil
 }
 
 func (f *fakeCreator) CreateGroup(
 	ctx context.Context, in atgrp.CreateGroupInput,
 ) (syntax.DID, error) {
-	f.deadline, _ = ctx.Deadline()
 	if run := f.meanwhile; run != nil {
 		f.meanwhile = nil
 		run()
@@ -483,112 +473,49 @@ func TestGroupIsCreatedOnce(t *testing.T) {
 		callback := redirectOf(t, b.step(provider)).String()
 		return b, hook, request, redirectOf(t, b.step(callback)).String()
 	}
-	// loadAgain makes a second load of resume run while the first creates the
-	// group, and wait for it.
-	loadAgain := func(
-		t *testing.T, b *testBrowser, hook *storeHook, creator *fakeCreator, req *http.Request,
-		then func(second <-chan landing),
-	) <-chan landing {
-		t.Helper()
-		second := make(chan landing, 1)
-		creator.meanwhile = func() {
-			waiting := make(chan struct{})
-			hook.once("Get", groupNamespace, func() { close(waiting) })
-			go func() { second <- b.do(req, false) }()
-			receive(t, waiting)
-			then(second)
-		}
-		return second
-	}
 
-	for name, tabCloses := range map[string]bool{
-		"two loads at once": false, "the first of two loads gives up": true,
-	} {
-		t.Run(name, func(t *testing.T) {
-			creator := &fakeCreator{}
-			b, hook, request, resume := start(t, creator)
-			ctx, closeTab := context.WithCancel(t.Context())
-			defer closeTab()
-			second := loadAgain(
-				t, b, hook, creator, b.newRequest(http.MethodGet, resume, nil),
-				func(<-chan landing) {
-					if tabCloses {
-						closeTab()
-					}
-				},
-			)
-
-			first := b.do(b.newRequest(http.MethodGet, resume, nil).WithContext(ctx), false)
-
-			consent := pagePath(consentPath, request)
-			require.Equal(t, consent, redirectOf(t, receive(t, second)).String())
-			if !tabCloses {
-				require.Equal(t, consent, redirectOf(t, first).String())
-			}
-			requireAtConsent(t, b, resume, request)
-			require.Len(t, creator.created, 1)
-		})
-	}
-
-	t.Run("a load that waits stops with its tab", func(t *testing.T) {
+	t.Run("while another load creates it", func(t *testing.T) {
 		creator := &fakeCreator{}
-		b, hook, request, resume := start(t, creator)
-		ctx, closeTab := context.WithCancel(t.Context())
-		loadAgain(
-			t, b, hook, creator, b.newRequest(http.MethodGet, resume, nil).WithContext(ctx),
-			func(second <-chan landing) {
-				closeTab()
-				receive(t, second)
-			},
-		)
+		b, _, request, resume := start(t, creator)
+		var page, form landing
+		creator.meanwhile = func() {
+			page, form = b.step(resume), submitGroup(b, request, "growers")
+		}
+
+		requireAtConsent(t, b, resume, request)
+
+		requireExpired(t, page)
+		requireExpired(t, form)
 		requireAtConsent(t, b, resume, request)
 		require.Len(t, creator.created, 1)
 	})
 
-	t.Run("the tab closes as the load starts to create it", func(t *testing.T) {
+	t.Run("by one of two loads that start to", func(t *testing.T) {
+		creator := &fakeCreator{}
+		b, hook, request, resume := start(t, creator)
+		hook.once("Consume", interactionNamespace, func() {
+			requireAtConsent(t, b, resume, request)
+		})
+
+		requireAtConsent(t, b, resume, request)
+
+		require.Len(t, creator.created, 1)
+	})
+
+	t.Run("also when the tab closes as it starts to", func(t *testing.T) {
 		creator := &fakeCreator{}
 		b, hook, request, resume := start(t, creator)
 		ctx, closeTab := context.WithCancel(t.Context())
-		hook.once("PutIfAbsent", groupClaimNamespace, closeTab)
+		hook.once("Consume", interactionNamespace, closeTab)
 
 		b.do(b.newRequest(http.MethodGet, resume, nil).WithContext(ctx), false)
 
 		require.Error(t, ctx.Err())
-		require.True(t, creator.hasCreated())
 		requireAtConsent(t, b, resume, request)
 		require.Len(t, creator.created, 1)
 	})
 
-	t.Run("creating ends before another load may try", func(t *testing.T) {
-		creator := &fakeCreator{}
-		b, _, request, resume := start(t, creator)
-		began := time.Now()
-
-		requireAtConsent(t, b, resume, request)
-
-		require.NotZero(t, creator.deadline)
-		require.Less(t, creator.deadline.Sub(began), groupClaimTTL)
-	})
-
-	t.Run("a late failure doesn't forget the group", func(t *testing.T) {
-		creator := &fakeCreator{}
-		b, hook, request, resume := start(t, creator)
-		creator.meanwhile = func() {
-			// The claim runs out, and another load creates the group.
-			claims := hook.store.Namespace(groupClaimNamespace)
-			require.NoError(t, claims.Delete(t.Context(), request))
-			require.Equal(t, pagePath(consentPath, request), redirectOf(t, b.step(resume)).String())
-			creator.takenLater = "gardeners"
-		}
-		b.step(resume)
-
-		again := submitGroup(b, request, "growers")
-
-		requireAtConsent(t, b, redirectOf(t, again).String(), request)
-		require.Len(t, creator.created, 1)
-	})
-
-	t.Run("the form sent again goes on with the first group", func(t *testing.T) {
+	t.Run("also when the form is sent again", func(t *testing.T) {
 		creator := &fakeCreator{}
 		b, _, request, resume := start(t, creator)
 		requireAtConsent(t, b, resume, request)
@@ -600,41 +527,6 @@ func TestGroupIsCreatedOnce(t *testing.T) {
 		// Nor does the page ask for another.
 		requireAtConsent(t, b, pagePath(createGroupPath, request), request)
 	})
-
-	// The form's own write then puts the request back to before the group.
-	t.Run("the form sent while the group is created", func(t *testing.T) {
-		creator := &fakeCreator{}
-		b, _, request, resume := start(t, creator)
-		creator.whileChecking = func() { requireAtConsent(t, b, resume, request) }
-
-		again := submitGroup(b, request, "growers")
-
-		requireAtConsent(t, b, redirectOf(t, again).String(), request)
-		require.Len(t, creator.created, 1)
-		require.Equal(t, "gardeners", creator.created[0].Handle)
-	})
-}
-
-// A group that was created isn't lost because the request couldn't be saved.
-func TestGroupOutlastsAFailedSave(t *testing.T) {
-	creator := &fakeCreator{}
-	f := newBrowserFixtureWith(t, pearSetup{groups: creator, creator: creator})
-	b := newTestBrowser(t, f.srv)
-	form := b.get(unpushedURL(t, f.newFlow("client-state"), url.Values{
-		"login_hint": {""}, "prompt": {"create"},
-	}))
-	request := requestOf(t, form.url)
-	provider := submitGroup(b, request, "gardeners").header.Get("X-Inertia-Location")
-	interactions := f.o.authorize.interactions
-	working := interactions.kv
-	creator.meanwhile = func() { interactions.kv = readOnlyStore{working} }
-	failed := b.get(provider)
-	require.Equal(t, http.StatusInternalServerError, failed.status, failed.body)
-
-	interactions.kv = working
-
-	requireAtConsent(t, b, pagePath(resumePath, request), request)
-	require.Len(t, creator.created, 1)
 }
 
 func TestTakenHandleKeepsTheSignIn(t *testing.T) {
@@ -654,13 +546,9 @@ func TestTakenHandleKeepsTheSignIn(t *testing.T) {
 // A failure that isn't about the form can be tried again.
 func TestGroupCreationCanBeRetried(t *testing.T) {
 	creator := &fakeCreator{createErr: errors.New("database is down")}
-	kv := keyval_testutil.New(t)
-	b, request, provider := startGroupCreateOn(t, creator, pearSetup{kv: kv})
+	b, request, provider := startGroupCreate(t, creator)
 	failed := b.get(provider)
 	require.Equal(t, http.StatusInternalServerError, failed.status, failed.body)
-	// At once, rather than when the claim runs out.
-	require.False(t, newInteractionStore(kv).creations.taken(t.Context(), request))
-
 	creator.createErr = nil
 
 	requireAtConsent(t, b, pagePath(resumePath, request), request)

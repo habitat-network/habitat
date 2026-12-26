@@ -215,17 +215,6 @@ func (b *testBrowser) step(u string) landing {
 	return b.do(b.newRequest(http.MethodGet, u, nil), false)
 }
 
-// open loads the request pushed at start without following where it leads,
-// other than back to itself: that is how a new browser gets its cookie.
-func (b *testBrowser) open(start string) landing {
-	b.t.Helper()
-	res := b.step(start)
-	if loc := res.header.Get("Location"); strings.Contains(loc, cookieCheck+"=") {
-		return b.step(loc)
-	}
-	return res
-}
-
 // post submits a native form and follows redirects.
 func (b *testBrowser) post(path string, form url.Values) landing {
 	b.t.Helper()

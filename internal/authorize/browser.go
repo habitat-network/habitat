@@ -38,8 +38,6 @@ const (
 	// msgClientUnavailable is shown when a request that is still there can't go on
 	// because its app can't be looked up, which may be only for now.
 	msgClientUnavailable = "pear couldn't load this app's details. Reload this page in a moment to try again."
-	// msgNeedsCookies is shown to a browser that didn't send its cookie back.
-	msgNeedsCookies = "Signing in needs cookies. Allow them for this site, then go back to the app you came from and try again."
 )
 
 // Routes registers the authorization endpoints and pages, and those of signin
