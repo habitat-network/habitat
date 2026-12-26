@@ -16,7 +16,8 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v3"
-	"github.com/go-jose/go-jose/v3/jwt"
+	josev4 "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/ory/fosite"
 
 	"github.com/habitat-network/habitat/internal/keyval"
@@ -104,7 +105,8 @@ func verifyingKey(keys *jose.JSONWebKeySet, assertion *jwt.JSONWebToken) (string
 			break
 		}
 		tried++
-		if assertion.Claims(key) != nil {
+		// Not key, which is fosite's v3: v4 takes any type, but would refuse it.
+		if assertion.Claims(key.Key) != nil {
 			continue
 		}
 		sum, err := key.Thumbprint(crypto.SHA256)
@@ -121,7 +123,7 @@ func verifyingKey(keys *jose.JSONWebKeySet, assertion *jwt.JSONWebToken) (string
 // maySign reports whether fosite would consider key for an assertion with
 // header: it is for signing, of the right type, and has the name the header
 // gives, if any.
-func maySign(key jose.JSONWebKey, header jose.Header) bool {
+func maySign(key jose.JSONWebKey, header josev4.Header) bool {
 	if key.Use != "sig" || header.KeyID != "" && key.KeyID != header.KeyID {
 		return false
 	}

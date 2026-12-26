@@ -26,6 +26,8 @@ import (
 	"github.com/go-jose/go-jose/v3/jwt"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
 const (
@@ -366,7 +368,7 @@ func TestClaimOfAnExpiredAssertion(t *testing.T) {
 	key := newClientKey(t, "key-1")
 	o := newSigningServer(t, key)
 	for _, ago := range []time.Duration{0, time.Second, time.Minute, time.Hour} {
-		assertion, err := jwt.ParseSigned(key.assertion(t, signingClientID, "once",
+		assertion, err := signedtoken.Parse(key.assertion(t, signingClientID, "once",
 			map[string]any{"exp": time.Now().Add(-ago).Unix()}))
 		require.NoError(t, err)
 		claim, err := o.newClaim(t.Context(), assertion, fosite.ErrInvalidClient)
