@@ -1,23 +1,23 @@
-import { useForm } from "@inertiajs/react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockInertia } from "@/test/inertia";
+import { mockPage, spyPost } from "@/test/inertia";
 import Account from "./account";
 
-vi.mock("@inertiajs/react", () => ({
+vi.mock("@inertiajs/react", async (importActual) => ({
+  ...(await importActual<typeof import("@inertiajs/react")>()),
   Head: () => null,
-  useForm: vi.fn(),
   usePage: vi.fn(),
 }));
 
 afterEach(() => {
   cleanup();
-  vi.mocked(useForm).mockReset();
+  vi.restoreAllMocks();
 });
 
 describe("authorize/account", () => {
   it("prefills the handle and submits it with the request", () => {
-    mockInertia();
+    mockPage();
+    const post = spyPost();
     render(
       <Account
         request="req-1"
@@ -29,20 +29,19 @@ describe("authorize/account", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Handle").value).toBe(
       "alice.example.com",
     );
-    expect(useForm).toHaveBeenCalledWith({
-      request: "req-1",
-      handle: "alice.example.com",
-    });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    const form = vi.mocked(useForm).mock.results[0]?.value;
-    expect(form.post).toHaveBeenCalledWith("/ui/authorize/account");
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      "/ui/authorize/account",
+      { request: "req-1", handle: "alice.example.com" },
+      expect.anything(),
+    );
   });
 
   it.each([
     ["Claude", "Claude wants to connect to your Habitat data."],
     ["", "An application wants to connect to your Habitat data."],
   ])("names the app %j", (clientName, line) => {
-    mockInertia();
+    mockPage();
     render(<Account request="req-1" clientName={clientName} loginHint="" />);
 
     expect(document.body.textContent).toContain(
@@ -53,7 +52,7 @@ describe("authorize/account", () => {
   it("shows the server's handle error", () => {
     const message =
       "Couldn't sign in with that handle. Check it and try again.";
-    mockInertia({ handle: message });
+    mockPage({ handle: message });
     render(<Account request="req-1" clientName="Claude" loginHint="" />);
 
     expect(screen.getByText(message)).toBeTruthy();
@@ -76,7 +75,7 @@ describe("authorize/account", () => {
     ["", null],
     [undefined, null],
   ])("says where redirectTarget %j goes", (redirectTarget, line) => {
-    mockInertia();
+    mockPage();
     render(
       <Account
         request="req-1"
