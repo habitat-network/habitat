@@ -40,8 +40,9 @@ func ListServers(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	out := make([]habitat.NetworkHabitatMcpListServersServerWithStatus, len(servers))
 	for i, server := range servers {
 		out[i] = habitat.NetworkHabitatMcpListServersServerWithStatus{
-			Server:    mcpServerToAPI(server.Server),
-			Connected: server.Connected,
+			Server:       mcpServerToAPI(server.Server),
+			Connected:    server.Connected,
+			ConnectionId: string(server.ConnectionID),
 		}
 	}
 

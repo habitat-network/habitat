@@ -127,6 +127,9 @@ func New(cfg Config) credentials.Provider {
 		MCPURL:     MCPURL,
 		Authorizer: bearer{},
 		Redirect:   c,
+		ClientForm: helpers.OAuth2ClientForm{Extra: []credentials.Field{
+			{Name: SigningSecretKey, Label: "Signing secret", Secret: true, Optional: true},
+		}},
 		// Tokens only expire, and so are only refreshed, when the app has
 		// token rotation on.
 		Refresher: c,

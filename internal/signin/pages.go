@@ -90,7 +90,7 @@ func (s *Service) sessionChoosePage(r *web.Request) *web.Response {
 		lookups.Go(func() {
 			accounts[i] = chooserAccount{
 				DID:    a.DID,
-				Handle: s.handleOf(r.Context(), a.DID),
+				Handle: s.HandleOf(r.Context(), a.DID),
 				Href:   WithLoginHint(returnPath, a.DID),
 			}
 		})

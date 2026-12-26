@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,7 +16,6 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
-	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui"
 )
@@ -37,6 +38,12 @@ const submitFormPrefix = "credentials: submit form: "
 // msgCredentialConnect is what a connection that could not be made says when
 // the cause is not one the member can act on.
 const msgCredentialConnect = "We couldn't connect this account. Try again."
+
+// msgNameTaken is what a connect says when its name is in use.
+const msgNameTaken = "A connection with this name already exists."
+
+// msgBadForm is shown for a form of secrets that can't be read.
+const msgBadForm = "We couldn't read that form."
 
 // msgRequestExpired is what the callback shows when the connection's record is
 // gone, or belongs to another browser.
@@ -80,7 +87,7 @@ func (s *Service) Connect(
 	if option.Kind == credentials.ConnectRedirect {
 		return s.startCredentialRedirect(r, t.Return, in)
 	}
-	names, err := s.freeNames(ctx, t.Org, provider)
+	names, err := s.freeNames(ctx, t.Org, "", provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}
@@ -107,8 +114,7 @@ func (s *Service) requireManager(
 	if s.store == nil {
 		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
 	}
-	manages, err := s.roles.AllowsCredential(
-		ctx, org, member, provider, "", scope.CredentialManage)
+	manages, err := s.mayManage(ctx, org, member, credentials.ProviderID(provider))
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError,
 			"failed to check manage on %s: %w", provider, err)
@@ -121,11 +127,12 @@ func (s *Service) requireManager(
 
 // freeNames returns the names a new connection of provider may take, in
 // order of preference: the provider ID, then "-2" to "-9" suffixes, leaving
-// out those org's connections already use.
+// out those member's connections in org already use; member "" means the
+// org's own.
 func (s *Service) freeNames(
-	ctx context.Context, org syntax.DID, provider string,
+	ctx context.Context, org, member syntax.DID, provider string,
 ) ([]string, error) {
-	conns, err := s.store.ListConnections(ctx, org, "")
+	conns, err := s.store.ListConnections(ctx, org, member)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +161,7 @@ func (s *Service) startCredentialRedirect(
 ) *web.Response {
 	ctx := r.Context()
 	provider := string(in.Provider)
-	names, err := s.freeNames(ctx, in.Org, provider)
+	names, err := s.freeNames(ctx, in.Org, "", provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}
@@ -168,20 +175,26 @@ func (s *Service) startCredentialRedirect(
 	if err != nil {
 		return s.credentialFailed(r, returnPath, provider, nil, err)
 	}
-	u, err := url.Parse(authURL)
-	state := ""
-	if err == nil {
-		state = u.Query().Get("state")
-	}
+	state := stateOf(authURL)
 	if state == "" {
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
 	if err := s.saveCredentialState(ctx, signin.Browser(r), state, credentialFlow{
-		Org: in.Org, Member: in.Actor, Provider: provider, Return: returnPath,
+		Org: in.Org, Member: in.Actor, Owner: ownerOrg, Provider: provider, Return: returnPath,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
 	return inertia.Location(authURL)
+}
+
+// stateOf is the state parameter of a provider's authorization URL, or "" if it
+// has none.
+func stateOf(authURL string) string {
+	u, err := url.Parse(authURL)
+	if err != nil {
+		return ""
+	}
+	return u.Query().Get("state")
 }
 
 // credentialCallback finishes a connection the member started at a provider,
@@ -196,19 +209,61 @@ func (s *Service) credentialCallback(r *web.Request) *web.Response {
 	}
 	if flow.Used {
 		// A reload: the connection was already made, or failed, once.
-		return webui.SeeOther(flow.Return)
+		return webui.SeeOther(flow.returnPath(state))
 	}
-	// They may have signed out, or lost the role, while at the provider.
-	if !s.people.IsSignedIn(r, flow.Member) {
+	if flow.Reports {
+		return s.reportCallback(r, state, flow)
+	}
+	err := s.mayComplete(ctx, r, flow)
+	switch {
+	case errors.Is(err, errSignedOut), errors.Is(err, errMayNotConnect):
 		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
-	}
-	if stop := s.requireManager(ctx, flow.Org, flow.Member, flow.Provider); stop != nil {
-		return stop
+	case err != nil:
+		return web.Abortf(http.StatusInternalServerError,
+			"failed to check who may connect %s: %w", flow.Provider, err)
 	}
 	if _, err := s.store.CompleteConnection(ctx, flow.Member, state, query); err != nil {
-		return s.credentialFailed(r, flow.Return, flow.Provider, nil, err)
+		return s.credentialFailed(r, flow.Return, flow.Provider, callbackSecrets(query), err)
 	}
-	return webui.SeeOther(flow.Return)
+	return webui.SeeOther(flow.returnPath(state))
+}
+
+// Why a connection may no longer be completed.
+var (
+	errSignedOut     = errors.New("the member signed out")
+	errMayNotConnect = errors.New("the member may not connect this")
+)
+
+// mayComplete checks again that flow's member is signed in and may make the
+// connection. They may have signed out, or lost the role, while at the provider.
+func (s *Service) mayComplete(
+	ctx context.Context, r *web.Request, flow credentialFlow,
+) error {
+	if !s.people.IsSignedIn(r, flow.Member) {
+		return errSignedOut
+	}
+	var allowed bool
+	var err error
+	if flow.Owner == ownerMember {
+		allowed, err = s.roles.IsMember(ctx, flow.Org, flow.Member)
+	} else {
+		// Someone who has left the org manages nothing in it.
+		allowed, err = s.mayManage(
+			ctx, flow.Org, flow.Member, credentials.ProviderID(flow.Provider))
+	}
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errMayNotConnect
+	}
+	return nil
+}
+
+// callbackSecrets are what of a provider's callback query no log may repeat,
+// for redact.
+func callbackSecrets(query url.Values) map[string]string {
+	return map[string]string{"code": query.Get("code")}
 }
 
 // credentialFailed sends the member back to returnPath with what went wrong.
@@ -217,22 +272,34 @@ func (s *Service) credentialCallback(r *web.Request) *web.Response {
 func (s *Service) credentialFailed(
 	r *web.Request, returnPath, provider string, values map[string]string, err error,
 ) *web.Response {
-	msg := msgCredentialConnect
-	if errors.Is(err, credentials.ErrNameTaken) {
-		msg = "A connection with this name already exists."
-	} else if _, words, ok := strings.Cut(err.Error(), submitFormPrefix); ok {
-		// A provider's own words about the form, such as "api key is required".
-		msg = redact(words, values)
-	}
+	msg := connectFailure(err, values)
 	slog.WarnContext(r.Context(), "connect credential",
 		"provider", provider, "error", redact(err.Error(), values))
 	r.Session().Flash(credentialErrorKey, Failure{Provider: provider, Message: msg})
 	return webui.SeeOther(returnPath)
 }
 
+// connectFailure is what a member is told of the connect that failed with err.
+// values are what they submitted, which it never repeats.
+func connectFailure(err error, values map[string]string) string {
+	if errors.Is(err, credentials.ErrNameTaken) {
+		return msgNameTaken
+	}
+	if _, words, ok := strings.Cut(err.Error(), submitFormPrefix); ok {
+		// A provider's own words about the form, such as "api key is required".
+		return redact(words, values)
+	}
+	return msgCredentialConnect
+}
+
 // redact removes every secret in values from msg.
 func redact(msg string, values map[string]string) string {
-	for _, v := range values {
+	// Longest first: replacing a value found inside a secret would leave the
+	// rest of the secret behind.
+	longest := slices.SortedFunc(maps.Values(values), func(a, b string) int {
+		return len(b) - len(a)
+	})
+	for _, v := range longest {
 		if v != "" {
 			msg = strings.ReplaceAll(msg, v, "…")
 		}

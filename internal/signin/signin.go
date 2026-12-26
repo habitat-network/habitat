@@ -262,8 +262,8 @@ func (s *Service) hintedDID(ctx context.Context, loginHint string) syntax.DID {
 	return did
 }
 
-// handleOf is how a page names did: by handle, or by DID if it has none.
-func (s *Service) handleOf(ctx context.Context, did syntax.DID) string {
+// HandleOf is how a page names did: by handle, or by DID if it has none.
+func (s *Service) HandleOf(ctx context.Context, did syntax.DID) string {
 	id, err := s.directory.LookupDID(ctx, did)
 	if err != nil || id.Handle.IsInvalidHandle() {
 		return did.String()

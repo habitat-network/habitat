@@ -2,6 +2,7 @@ package oauthserver
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -138,5 +139,50 @@ func TestOpenPushedRequest(t *testing.T) {
 	t.Run("not at the MCP endpoint", func(t *testing.T) {
 		_, err := newTestServer(t).OpenRequest(t.Context(), MCP, url.Values{"request_uri": {"x"}})
 		require.ErrorIs(t, err, fosite.ErrInvalidRequest)
+	})
+}
+
+func TestRedirectURIs(t *testing.T) {
+	const documentID = "https://client.example/client-metadata.json"
+	host := roundTripper(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
+		_, err := w.WriteString(`{
+			"client_id": "` + documentID + `",
+			"redirect_uris": ["https://client.example/callback"],
+			"response_types": ["code"],
+			"grant_types": ["authorization_code"],
+			"scope": "atproto",
+			"token_endpoint_auth_method": "none",
+			"dpop_bound_access_tokens": true
+		}`)
+		return w.Result(), err
+	})
+	o := newTestServer(t, WithOutboundClient(&http.Client{Transport: host}))
+
+	t.Run("a client with a metadata document", func(t *testing.T) {
+		got, err := o.RedirectURIs(t.Context(), documentID)
+		require.NoError(t, err)
+		require.Equal(t, []string{"https://client.example/callback"}, got)
+	})
+
+	t.Run("a client registered with pear", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		o.HandleMCPRegister(w, httptest.NewRequest(http.MethodPost, "/mcp/oauth/register",
+			strings.NewReader(`{"redirect_uris": ["https://mcp.example/callback"]}`)))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body)
+		var registered struct {
+			ClientID string `json:"client_id"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &registered))
+
+		got, err := o.RedirectURIs(t.Context(), registered.ClientID)
+		require.NoError(t, err)
+		require.Equal(t, []string{"https://mcp.example/callback"}, got)
+	})
+
+	t.Run("an unknown client", func(t *testing.T) {
+		_, err := o.RedirectURIs(t.Context(), "unknown-app")
+		require.Error(t, err)
 	})
 }

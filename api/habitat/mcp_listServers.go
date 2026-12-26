@@ -18,6 +18,7 @@ type NetworkHabitatMcpListServersOutput struct {
 type NetworkHabitatMcpListServersServerWithStatus struct {
 	LexiconTypeID string                      `json:"$type"`
 	Connected     bool                        `json:"connected"`
+	ConnectionId  string                      `json:"connectionId,omitempty"`
 	Server        NetworkHabitatMcpDefsServer `json:"server"`
 }
 

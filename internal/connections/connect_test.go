@@ -25,6 +25,7 @@ import (
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/signin"
+	telemetry_testutil "github.com/habitat-network/habitat/internal/telemetry/testutil"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
 
@@ -67,7 +68,7 @@ func newConnectFixture(t *testing.T, kind credentials.ConnectKind) *connectFixtu
 	f.service = New(testutil.Store{
 		Options: map[credentials.ProviderID]credentials.ConnectOption{"openai.com": {Kind: kind}},
 		State:   f.store,
-	}, nil, f.roles, people, keyval_testutil.New(t), testIssuer)
+	}, nil, f.roles, nil, people, keyval_testutil.New(t), testIssuer)
 	handler := webuitest.New(t, keyval_testutil.New(t), func(rt *routing.Router) {
 		f.service.Routes(rt)
 		people.Routes(rt)
@@ -345,4 +346,49 @@ func TestConnectReturnsOnlyToPear(t *testing.T) {
 			requireSentTo(t, f.get(callbackURL), "/")
 		}
 	})
+}
+
+// A provider's error may quote the callback, whose code is a secret.
+func TestCallbackDoesNotLogTheCode(t *testing.T) {
+	f := newConnectFixture(t, credentials.ConnectRedirect)
+	f.store.CompleteErr = errors.New("exchange of code c0de-secret failed")
+	f.start()
+	logs := telemetry_testutil.CaptureLogs(t)
+
+	f.get("/oauth/credential-callback?state=s1&code=c0de-secret")
+
+	require.Len(t, f.store.Completes, 1)
+	require.Contains(t, logs.String(), "exchange of code")
+	require.NotContains(t, logs.String(), "c0de-secret")
+}
+
+// A connection started before a deploy that added the owner may finish after
+// it. Those were all the org's.
+func TestCallbackOfARecordWithoutOwner(t *testing.T) {
+	for name, tc := range map[string]struct {
+		manages   []string
+		want      int
+		connected int
+	}{
+		"a manager":     {[]string{"openai.com"}, http.StatusSeeOther, 1},
+		"not a manager": {nil, http.StatusForbidden, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConnectFixture(t, credentials.ConnectRedirect)
+			f.start()
+			var rec struct {
+				Browser string         `json:"b"`
+				Value   map[string]any `json:"v"`
+			}
+			flows := f.service.flows
+			require.NoError(t, flows.Get(t.Context(), credentialStateKey("s1"), &rec))
+			require.Contains(t, rec.Value, "w")
+			delete(rec.Value, "w")
+			require.NoError(t, flows.Put(t.Context(), credentialStateKey("s1"), rec, flowTTL))
+			f.roles.manages = tc.manages
+
+			f.get(callbackURL).AssertStatus(tc.want)
+			require.Len(t, f.store.Added, tc.connected)
+		})
+	}
 }

@@ -466,7 +466,12 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		return nil, fmt.Errorf("setup sign-in: %w", err)
 	}
 	conns := connections.New(
-		s.Credentials, credentialRegistry, s.Groups, people, oauthKV, cfg.Origin(),
+		s.Credentials, credentialRegistry, s.Groups,
+		// The server is built below, from conns.
+		func(ctx context.Context, clientID string) ([]string, error) {
+			return s.OAuthServer.RedirectURIs(ctx, clientID)
+		},
+		people, oauthKV, cfg.Origin(),
 	)
 	s.OAuthServer, err = oauthserver.NewOAuthServer(
 		cfg.OAuthServerSecret,

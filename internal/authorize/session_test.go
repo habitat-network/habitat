@@ -164,15 +164,22 @@ const (
 
 func newSessionFixture(t *testing.T) *sessionFixture {
 	t.Helper()
+	return newSessionFixtureWith(t, newTestClientApp(t, "atproto"), pearSetup{
+		groups: fakeGroups{member: didA},
+	})
+}
+
+// newSessionFixtureWith is newSessionFixture for app, with what s chooses other
+// than how people sign in and what they are called.
+func newSessionFixtureWith(t *testing.T, app *testClientApp, s pearSetup) *sessionFixture {
+	t.Helper()
 	pds := login_testutil.NewPassthroughProvider(t)
 	f := &sessionFixture{now: signInStart}
-	o := newPear(t, pearSetup{
-		logins: &login.Router{Pds: anyoneProvider{
-			pds, &f.providerSignsIn, &f.providerErr, &f.startErr,
-		}},
-		directory: namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url"), &f.directoryDown},
-		groups:    fakeGroups{member: didA},
-	})
+	s.logins = &login.Router{Pds: anyoneProvider{
+		pds, &f.providerSignsIn, &f.providerErr, &f.startErr,
+	}}
+	s.directory = namedDirectory{pdsoauth.NewDummyDirectory("http://pds.url"), &f.directoryDown}
+	o := newPear(t, s)
 	o.now = func() time.Time { return f.now }
 	browser := webuitest.New(t, keyval_testutil.New(t), func(rt *routing.Router) {
 		o.authorize.Routes(rt)
@@ -194,7 +201,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 	})
 	srv := serveOAuth(t, o, browser, nil)
 	pds.RedirectURI = srv.URL + "/oauth-callback"
-	f.browserFixture = browserFixture{o: o, srv: srv, app: newTestClientApp(t, "atproto")}
+	f.browserFixture = browserFixture{o: o, srv: srv, app: app, pds: pds}
 	return f
 }
 

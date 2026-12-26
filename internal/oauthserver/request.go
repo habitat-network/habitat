@@ -79,6 +79,17 @@ func replayable(form url.Values) url.Values {
 // request_uri and no client credentials.
 func (r *Request) Form() url.Values { return replayable(r.GetRequestForm()) }
 
+// RedirectURIs returns the redirect URIs of the client clientID names, which
+// may be registered with pear or described by the document at that URL. The
+// caller checks first that clientID is worth fetching.
+func (o *OAuthServer) RedirectURIs(ctx context.Context, clientID string) ([]string, error) {
+	client, err := o.storage.GetClient(ctx, clientID)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetRedirectURIs(), nil
+}
+
 // OpenRequest validates the authorization request params describe. On an error
 // it may still return the request, for Refuse. With ErrInvalidClient it always
 // does, to say which client it was.

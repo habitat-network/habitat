@@ -340,3 +340,28 @@ func TestDownstreamUsesProviderMCPURL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ping.URL, d.URL)
 }
+
+// A provider server names the member's connection, working or not, so an app
+// can link to pear's page to authorize that one again.
+func TestListServersNamesProviderConnection(t *testing.T) {
+	s := newStoreWith(t, setup{clients: habitatSlack(t)})
+	s.addSlack(t)
+	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+		Name: "docs", URL: "https://docs.example.com/mcp", AuthType: mcpgateway.AuthTypeManual,
+	})
+	require.NoError(t, err)
+	conn := s.importSlack(t, alice, "Slack")
+
+	ids := func(did syntax.DID) map[mcpgateway.ServerName]credentials.ConnectionID {
+		listed, err := s.ListServers(t.Context(), org, did)
+		require.NoError(t, err)
+		out := map[mcpgateway.ServerName]credentials.ConnectionID{}
+		for _, l := range listed {
+			out[l.Server.Name] = l.ConnectionID
+		}
+		return out
+	}
+	require.Equal(t, conn.ID, ids(alice)["slack"])
+	require.Empty(t, ids(alice)["docs"])
+	require.Empty(t, ids(bob)["slack"])
+}

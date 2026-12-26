@@ -85,7 +85,13 @@ func newPear(t *testing.T, s pearSetup) *testPear {
 		func() time.Time { return p.now() },
 	)
 	require.NoError(t, err)
-	conns := connections.New(s.credentials, s.providers, s.groups, p.signin, s.kv, p.issuer)
+	conns := connections.New(
+		s.credentials, s.providers, s.groups,
+		func(ctx context.Context, clientID string) ([]string, error) {
+			return p.RedirectURIs(ctx, clientID)
+		},
+		p.signin, s.kv, p.issuer,
+	)
 	p.OAuthServer, err = oauthserver.NewOAuthServer(
 		encrypt.TestKey, s.directory, s.db, s.kv, noop.Meter{}, p.issuer,
 		oauthserver.NewJWTBearerStore(),

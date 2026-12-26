@@ -8,6 +8,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
+	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/connections/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/scope"
@@ -36,6 +37,18 @@ func (f fakeRoles) AllowsCredential(
 		return false, nil
 	}
 	return action != scope.CredentialManage || slices.Contains(f.manages, provider), nil
+}
+
+func (fakeRoles) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
+	return actor == testMember, nil
+}
+
+func (fakeRoles) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
+	return atgrp_api.OrgAtgrpAbout{}, nil
+}
+
+func (fakeRoles) HasAppAccess(context.Context, syntax.DID, string) (bool, error) {
+	return false, nil
 }
 
 func ids(connections []EntryConnection) []string {
