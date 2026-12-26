@@ -24,7 +24,9 @@ import (
 	"github.com/habitat-network/habitat/internal/access"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/authn"
+	"github.com/habitat-network/habitat/internal/authorize"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
+	"github.com/habitat-network/habitat/internal/connections"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
@@ -60,6 +62,7 @@ import (
 	"github.com/habitat-network/habitat/internal/reranker"
 	"github.com/habitat-network/habitat/internal/search"
 	"github.com/habitat-network/habitat/internal/searchconfig"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/spacecommit"
 	"github.com/habitat-network/habitat/internal/spaceevents"
 	"github.com/habitat-network/habitat/internal/spacepolicy"
@@ -144,6 +147,8 @@ type Services struct {
 	EmailResolver    *habitat_identity.EmailResolver
 	// OAuthServer is pear's own OAuth server, for atproto and MCP clients.
 	OAuthServer *oauthserver.OAuthServer
+	// Authorize serves the part of OAuthServer's flows a browser visits.
+	Authorize *authorize.Service
 	// Authenticator establishes who is calling. Handlers ask the caller it
 	// returns what it may do.
 	Authenticator *authn.Authenticator
@@ -372,7 +377,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		pdsoauth.Config{
 			ClientID:    cfg.ClientURI + "/client-metadata.json",
 			ClientURI:   cfg.ClientURI,
-			CallbackURL: cfg.Origin() + "/oauth-callback",
+			CallbackURL: cfg.Origin() + signin.CallbackPath,
 			Secret:      cfg.OAuthClientSecret,
 		},
 		pdsoauth.NewStore(
@@ -403,7 +408,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		EmailStore: s.EmailDomainStore,
 		// Handles ending in .test sign in without authentication. The TLD is
 		// reserved and never resolves publicly, so this only affects dev/test.
-		Passthrough: login.NewPassthroughProvider(cfg.Origin() + "/oauth-callback"),
+		Passthrough: login.NewPassthroughProvider(cfg.Origin() + signin.CallbackPath),
 		Directory:   s.HiveDir,
 		Groups:      s.Groups,
 	}
@@ -411,7 +416,7 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		logins.Google, err = login.NewGoogleProvider(
 			cfg.Google.ClientID,
 			cfg.Google.Secret,
-			cfg.Origin()+"/oauth-callback",
+			cfg.Origin()+signin.CallbackPath,
 			secretKV.Namespace("google_credentials"),
 			kv.Namespace("login"),
 		)
@@ -448,28 +453,52 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		return nil, fmt.Errorf("setup credential store: %w", err)
 	}
 
-	// The MCP endpoints sign users in through these same providers (see
-	// OAuthServer.mcpAuthorizeSubmit), landing back at the one
-	// /oauth-callback they are registered with.
+	// Signing in and authorizing apps. The atproto and MCP endpoints sign people
+	// in through these same providers, landing back at the one /oauth-callback
+	// they are registered with. All of it needs privileged access to look up
+	// hive identities, and shares one namespace.
+	oauthKV := kv.Namespace("oauth")
+	oauthMeter := otel.Meter("habitat-meter")
+	people, err := signin.New(
+		logins, s.HiveDir, s.EmailResolver, s.Groups.IsGroup, oauthKV, oauthMeter, time.Now,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("setup sign-in: %w", err)
+	}
+	conns := connections.New(
+		s.Credentials, credentialRegistry, s.Groups,
+		// The server is built below, from conns.
+		func(ctx context.Context, clientID string) ([]string, error) {
+			return s.OAuthServer.RedirectURIs(ctx, clientID)
+		},
+		people, oauthKV, cfg.Origin(),
+	)
 	s.OAuthServer, err = oauthserver.NewOAuthServer(
 		cfg.OAuthServerSecret,
-		logins,
-		// The OAuth server needs privileged access to look up hive identities.
 		s.HiveDir,
 		s.DB,
-		kv.Namespace("oauth"),
-		otel.Meter("habitat-meter"),
+		oauthKV,
+		oauthMeter,
 		cfg.Origin(),
 		oauthserver.NewJWTBearerStore(cfg.BuiltinApps...),
-		s.Groups,
-		s.Provisioner,
-		s.EmailResolver,
-		oauthserver.WithCredentialProviders(credentialRegistry),
-		oauthserver.WithCredentials(s.Credentials),
+		oauthserver.Hooks{
+			CheckScopes: conns.CheckRequested,
+			CheckHint: func(ctx context.Context, hint string) error {
+				_, err := people.Resolve(ctx, hint)
+				return err
+			},
+			CodeExchanged: authorize.RecordAppAccess(s.Groups),
+		},
 		oauthserver.WithOutboundClient(outbound),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("setup oauth server: %w", err)
+	}
+	s.Authorize, err = authorize.New(
+		s.OAuthServer, people, conns, s.Groups, s.Provisioner, s.HiveDir, oauthKV, oauthMeter,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("setup authorization: %w", err)
 	}
 
 	// Who is calling. Service auth is accepted for this instance (aud is its
@@ -571,8 +600,8 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	}
 	s.FedSearch = fedsearch.NewService(secretKV.Namespace("fedsearch"), fedResolvers, fedOpts...)
 
-	// pear's own MCP server. Its endpoints share OAuthServer's provider,
-	// storage and sign-in with the atproto endpoints.
+	// pear's own MCP server. Its OAuth endpoints share OAuthServer's provider
+	// and storage, and Authorize's pages, with the atproto endpoints.
 	mcpOpts := []mcpserver.Option{
 		mcpserver.WithSearch(s.FedSearch),
 		mcpserver.WithMeter(otel.Meter("habitat-meter")),

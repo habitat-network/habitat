@@ -29,7 +29,12 @@ The login-hint cookie must be gone from the branch this starts from (`internal/s
 - Someone at their login provider when this deploys comes back to "unknown or expired login state" and starts again. The design accepts that for stage 3; carrying the old records over for 10 minutes isn't worth the code.
 - If one request has two sign-ins open, such as after going back and pressing Continue again, only the latest one counts. Today either does, if it is for the same person.
 - Handle forms share one set of messages (Task 3).
+- Someone whose request expired or changed while they were at their provider is signed in to the browser before the request is refused. Today they aren't signed in.
+- A group's handle, typed at the MCP prompt or as a new group's creator, is refused beside the field before going to a provider. Today it fails afterwards.
+- The pages for signing in to a group and creating one show the form again when the provider can't start. Today they show a server error.
 - `oauth.callback.success` counts every completed sign-in. Today it leaves out one whose request then fails.
+- `oauth.authorize.err` no longer has the reason `bind_login`. What it counted is now under `begin_login`.
+- `oauth.callback.err` with reason `complete_login` also counts failing to save the attempt.
 
 ## Review Focus
 

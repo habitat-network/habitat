@@ -1,0 +1,119 @@
+package authorize
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/keyval"
+	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
+	"github.com/habitat-network/habitat/internal/oauthserver"
+	"github.com/habitat-network/habitat/internal/telemetry/testutil"
+)
+
+func TestInteractionStore(t *testing.T) {
+	setup := func(t *testing.T) (*interactionStore, interaction) {
+		t.Helper()
+		s := newInteractionStore(keyval_testutil.New(t))
+		i := interaction{
+			ID: "request", Browser: "browser", Door: oauthserver.ATProto,
+			Form:    url.Values{"scope": {"atproto"}},
+			Account: testGroup, Actor: didA, SignIn: "attempt",
+			Named: named{Display: "alice.example.com", DID: didA, Fixed: true},
+		}
+		require.NoError(t, s.create(t.Context(), i))
+		return s, i
+	}
+
+	t.Run("load refuses another browser", func(t *testing.T) {
+		s, i := setup(t)
+		got, ok := s.load(t.Context(), i.ID, "another")
+		require.False(t, ok)
+		require.Empty(t, got)
+	})
+
+	t.Run("load refuses an expired one", func(t *testing.T) {
+		s, i := setup(t)
+		require.NoError(t, s.kv.Put(t.Context(), i.ID, i, -1))
+		_, ok := s.load(t.Context(), i.ID, i.Browser)
+		require.False(t, ok)
+	})
+
+	t.Run("save doesn't bring back a finished one", func(t *testing.T) {
+		s, i := setup(t)
+		i.Actor = didB
+		require.NoError(t, s.save(t.Context(), i))
+		require.NoError(t, s.end(t.Context(), i))
+
+		require.ErrorIs(t, s.save(t.Context(), i), keyval.ErrNotFound)
+
+		_, ok := s.load(t.Context(), i.ID, i.Browser)
+		require.False(t, ok)
+	})
+
+	t.Run("end succeeds once", func(t *testing.T) {
+		s, i := setup(t)
+		require.NoError(t, s.end(t.Context(), i))
+		require.ErrorIs(t, s.end(t.Context(), i), keyval.ErrNotFound)
+	})
+}
+
+// A sign-in only ever counts for whoever it was started for.
+func TestChangingWhoSignsInForgetsTheSignIn(t *testing.T) {
+	forGroup := interaction{Account: testGroup, Actor: didA, SignIn: "alice's"}
+	for name, tt := range map[string]struct {
+		change func(i *interaction)
+		want   interaction
+	}{
+		"another account": {
+			func(i *interaction) { i.setAccount(didB) }, interaction{Account: didB},
+		},
+		"the same group, whose member is asked for again": {
+			func(i *interaction) { i.setAccount(testGroup) }, interaction{Account: testGroup},
+		},
+		"another member": {
+			func(i *interaction) { i.setActor(didB) },
+			interaction{Account: testGroup, Actor: didB},
+		},
+		"the same member": {func(i *interaction) { i.setActor(didA) }, forGroup},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := forGroup
+			tt.change(&i)
+			require.Equal(t, tt.want, i)
+		})
+	}
+
+	alice := interaction{Account: didA, SignIn: "alice's"}
+	again := alice
+	again.setAccount(didA)
+	require.Equal(t, alice, again)
+}
+
+// brokenStore is a store whose reads fail.
+type brokenStore struct {
+	keyval.Store
+}
+
+func (s brokenStore) Namespace(ns string) keyval.Store {
+	return brokenStore{s.Store.Namespace(ns)}
+}
+
+func (brokenStore) Get(context.Context, string, any) error { return errors.New("store is down") }
+
+// Only a store failure is logged: a request that expired is nothing pear did.
+func TestInteractionReadFailureIsLogged(t *testing.T) {
+	logs := testutil.CaptureLogs(t)
+	kv := keyval_testutil.New(t)
+
+	_, ok := newInteractionStore(kv).load(t.Context(), "request", "browser")
+	require.False(t, ok)
+	require.Empty(t, logs.String())
+
+	_, ok = newInteractionStore(brokenStore{kv}).load(t.Context(), "request", "browser")
+	require.False(t, ok)
+	require.Contains(t, logs.String(), "store is down")
+}
