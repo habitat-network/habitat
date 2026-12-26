@@ -1,17 +1,22 @@
-import { useForm } from "@inertiajs/react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockInertia } from "@/test/inertia";
+import { mockPage, spyPost } from "@/test/inertia";
 import { HandleForm } from "./HandleForm";
 
-vi.mock("@inertiajs/react", () => ({
-  useForm: vi.fn(),
+vi.mock("@inertiajs/react", async (importActual) => ({
+  ...(await importActual<typeof import("@inertiajs/react")>()),
   usePage: vi.fn(),
 }));
 
 afterEach(() => {
   cleanup();
-  vi.mocked(useForm).mockReset();
+  vi.restoreAllMocks();
 });
 
 function renderForm(children?: string) {
@@ -27,26 +32,27 @@ function renderForm(children?: string) {
 }
 
 describe("HandleForm", () => {
-  it("prefills the handle and posts it with the fields", () => {
-    mockInertia();
+  it("prefills the handle and posts what was typed with the fields", () => {
+    mockPage();
+    const post = spyPost();
     renderForm();
 
     const handle = screen.getByLabelText("Handle") as HTMLInputElement;
     expect(handle.value).toBe("alice.example.com");
     // Not required in the browser, so an empty submit gets pear's message.
     expect(handle.hasAttribute("required")).toBe(false);
-    expect(useForm).toHaveBeenCalledWith({
-      request: "req-1",
-      handle: "alice.example.com",
-    });
 
+    fireEvent.change(handle, { target: { value: "bob.example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    const form = vi.mocked(useForm).mock.results[0]?.value;
-    expect(form.post).toHaveBeenCalledWith("/sign-in");
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      "/sign-in",
+      { request: "req-1", handle: "bob.example.com" },
+      expect.anything(),
+    );
   });
 
   it("shows the server's handle error", () => {
-    mockInertia({ handle: "Enter your handle." });
+    mockPage({ handle: "Enter your handle." });
     renderForm();
 
     expect(screen.getByText("Enter your handle.")).toBeTruthy();
@@ -55,7 +61,7 @@ describe("HandleForm", () => {
   });
 
   it("shows its children above the button", () => {
-    mockInertia();
+    mockPage();
     renderForm("A note");
 
     const note = screen.getByText("A note", { exact: false });
@@ -66,17 +72,17 @@ describe("HandleForm", () => {
   });
 
   it("is disabled while sending", () => {
-    mockInertia();
-    const idle = vi.mocked(useForm).getMockImplementation() as unknown as (
-      data: object,
-    ) => object;
-    vi.mocked(useForm).mockImplementation(((data: object) => ({
-      ...idle(data),
-      processing: true,
-    })) as unknown as typeof useForm);
+    mockPage();
+    const post = spyPost();
     renderForm();
 
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const visit = post.mock.calls[0]?.[2];
+    act(() => void visit?.onStart?.({} as never));
     const button = screen.getByRole("button", { name: "Signing in..." });
     expect(button.closest("fieldset")?.disabled).toBe(true);
+
+    act(() => void visit?.onFinish?.({} as never));
+    expect(button.closest("fieldset")?.disabled).toBe(false);
   });
 });

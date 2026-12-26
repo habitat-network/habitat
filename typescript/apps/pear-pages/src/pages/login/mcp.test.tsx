@@ -1,11 +1,11 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockInertia } from "@/test/inertia";
+import { mockPage } from "@/test/inertia";
 import McpLogin from "./mcp";
 
-vi.mock("@inertiajs/react", () => ({
+vi.mock("@inertiajs/react", async (importActual) => ({
+  ...(await importActual<typeof import("@inertiajs/react")>()),
   Head: () => null,
-  useForm: vi.fn(),
   usePage: vi.fn(),
 }));
 
@@ -17,7 +17,7 @@ describe("login/mcp", () => {
   it("shows the server's handle error", () => {
     const message =
       "Couldn't sign in with that handle. Check it and try again.";
-    mockInertia({ handle: message });
+    mockPage({ handle: message });
     render(<McpLogin request="req-1" clientName="Claude" loginHint="" />);
 
     expect(screen.getByText(message)).toBeTruthy();
@@ -40,7 +40,7 @@ describe("login/mcp", () => {
     ["", null],
     [undefined, null],
   ])("says where redirectTarget %j goes", (redirectTarget, line) => {
-    mockInertia();
+    mockPage();
     render(
       <McpLogin
         request="req-1"
