@@ -2,8 +2,13 @@
 
 Date: 2026-12-18. Builds on
 [credential providers, clients and the MCP door](./2026-12-18-credential-providers-design.md),
-which must be built first. This design is specified now and implemented
-later.
+which must be built first.
+
+Updated 2026-12-26 for the
+[OAuth refactor](./2026-12-25-oauth-refactor-design.md), which moved the
+session to `internal/signin` and the pages to `internal/connections`, removed
+the `habitat_login_hint` cookie, and gave the credential callback one record
+with a path to return to. "Today" below describes pear before this design.
 
 Calls I made without asking are marked **(call)**.
 
@@ -131,20 +136,19 @@ type account struct {
   need more than this, such as a per-person "signed out before" time. Nothing
   needs it yet.
 
-**Flows in progress.** Unchanged in shape: one keyval record per flow
-(`loginHop`, `loginProof`, `credentialFlow` and the rest), single-use where
+**Flows in progress.** One keyval record per flow (a sign-in, an
+authorization request, a connection being made at a vendor), single-use where
 a provider `state` must be. Each is stamped with the browser that started
-it. Today that stamp is the session ID (every `r.Session().ID()` in
-`browser.go`, `oauth_server.go` and `credential_connect.go`); it becomes the
-browser ID, so records survive the token changing at sign-in.
+it, by the browser ID and not the session ID, so records survive the token
+changing at sign-in.
 
 ### When it is set
 
 - Whenever a person completes a sign-in at pear through any login provider,
   they are added to the list, or renewed if already there; everyone else
   signed in to the browser stays:
-  in the provider callback, right after the login exchange succeeds and
-  where the hint cookie is set today, so every path through it is covered
+  in the provider callback, right after the login exchange succeeds, so
+  every path through it is covered
   (requests with no scopes and group creation included); and at the end of
   the standalone sign-in below. The person is the member who authenticated
   (the `Authorizer` when signing in for a group), never the group.
@@ -181,13 +185,11 @@ is short enough that being signed in is recent. **(call)**
   - `return` is a path on pear: it starts with `/`, its second character is
     neither `/` nor `\`, and it parses as a URL with no scheme and no host.
     Anything else is replaced by `/`.
-  - The page asks who to sign in as, prefilled from `login_hint`, else from
-    the `habitat_login_hint` cookie.
-  - It then runs the same login providers the authorization flow uses. The
-    record a provider redirect comes back to (`loginHop`) names either an
-    authorization request, as today, or a `return` path.
-  - On success: add the person to the list, regenerate, set the hint cookie
-    as the authorization flow does, redirect to `return` with `login_hint`
+  - The page asks who to sign in as, prefilled from `login_hint`.
+  - It then runs the same login providers the authorization flow uses, and
+    comes back through the same callback, which always goes to the path the
+    sign-in was started with.
+  - On success: add the person to the list, regenerate, redirect to `return` with `login_hint`
     set to the person who signed in, so the page they return to acts as
     them.
 - Only people sign in here. A group DID is refused.
@@ -225,10 +227,9 @@ browser; it never signs anyone in.
 - `POST /ui/session/sign-out` (CSRF-protected), then a redirect to a
   `return` path under the same rule.
   - With `did`: ends that person's sign-in. The session, the browser
-    ID and flows in progress stay. The hint cookie is cleared only if it
-    names that person. Removing the last person is the same as signing
+    ID and flows in progress stay. Removing the last person is the same as signing
     everyone out.
-  - Without: destroys the session and clears the hint cookie.
+  - Without: destroys the session.
 - Tokens already issued to apps are untouched. Signing out of pear is not
   signing out of apps.
 
@@ -341,9 +342,16 @@ parameters and the form values.
   values.
 - **Redirect provider:** `Store.StartConnection` with pear's existing
   callback `/oauth/credential-callback`, then redirect to the vendor.
-  - The record kept under the vendor `state` (`credentialFlow`) names either
-    a consent request, as today, or a connection-page return: the person who
-    started it, org, owner, provider, and the validated `return_to`.
+  - The record kept under the vendor `state` has one shape for consent and
+    for the page: the person who started it, org, owner, provider, and the
+    path on pear to go back to. For consent that is the consent page. For the
+    connection page it is a finish step, `/ui/connections/finish`, whose URL
+    carries the link's `client_id` and `return_to`.
+  - The callback keeps how it ended in that record and goes to that path. The
+    finish step reads it, only in the browser that started the connection,
+    checks `return_to` again (check 7, against the record's org), and
+    finishes as below. So an app whose access was removed meanwhile doesn't
+    get the member back: they end on "Done".
   - The callback carries no hint, so it completes the connection for the
     person the record names (`Store.CompleteConnection` already refuses a
     different caller than the one who started), then finishes. Consent's
@@ -354,12 +362,11 @@ parameters and the form values.
     connected and the page finishes with `error=expired`, whoever else is
     signed in. **(call)** While someone else keeps the browser signed in, the
     flow record is still readable, because the browser ID outlives the
-    account, so the member is still sent to the validated `return_to`. If the
+    account, so the member still gets back to a valid `return_to`. If the
     starter was the last person, signing out dropped the browser ID, and the
     callback answers a fixed 400.
   - Reloading the callback after it was used goes to the same place the
-    first visit did: the stored `return_to`, or "Done". It connects nothing
-    twice.
+    first visit did, through the finish step. It connects nothing twice.
 
 ### Finishing
 
@@ -446,15 +453,13 @@ Each step ships on its own.
 - Page layout and copy beyond the sketch; pear-pages component reuse with
   consent's `CredentialSection`.
 - Whether the kernel can use a `__Host-` cookie name.
-- How `loginHop` and `credentialFlow` encode their two continuations.
 - The exact wording of error pages, within "do not reveal whether an org or
   connection exists".
 
 ## Testing
 
 - Several people: signing in as B keeps A; one person is never signed in twice
-  to one browser; two tabs signing in different people at once both stay
-  signed in; a sixth sign-in drops the oldest; A's 12 hours passing leaves B
+  to one browser; a sixth sign-in drops the oldest; A's 12 hours passing leaves B
   signed in; signing out A leaves B and B's flows in progress; a hint for a
   signed-in person acts as them with no redirect; a hint for someone not
   signed in goes to sign-in and keeps the others; no hint with two people
@@ -466,8 +471,8 @@ Each step ships on its own.
   ID planted before sign-in is anonymous afterwards; an authorization flow
   started before sign-in still completes after regeneration, in the same tab
   and in a second tab; expiry at 30
-  minutes idle and at 12 hours absolute; sign-out destroys the session and
-  clears the hint cookie; `return` values `//evil.example`,
+  minutes idle and at 12 hours absolute; sign-out destroys the session;
+  `return` values `//evil.example`,
   `/\evil.example`, `https://evil.example` and `\\evil` all become `/`; a group DID cannot
   sign in.
 - Connection page: anonymous → sign-in → back to the same URL; non-member and unknown org give
@@ -478,7 +483,8 @@ Each step ships on its own.
   vendor callback connects nothing and returns `error=expired`; reloading a
   used callback connects nothing and lands on the same page; a form
   provider's secret never appears in a response body; a redirect provider's
-  callback in another browser session is refused; cancel and vendor denial
+  callback, and its finish step, in another browser session are refused; the
+  finish step never follows a `return_to` changed to another site; cancel and vendor denial
   return the documented codes.
 - Client page: `manage` on only one of an app's providers is refused; the
   secret is never returned; changing the client ID while in use is refused;
