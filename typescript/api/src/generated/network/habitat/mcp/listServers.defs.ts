@@ -36,10 +36,15 @@ type ServerWithStatus = { $type?: "network.habitat.mcp.listServers#serverWithSta
   /**
    * Whether the caller can reach this server: always for a manual server, and for an oauth server once the caller has authorized it.
    */
-  "connected":boolean };
+  "connected":boolean;
+
+  /**
+   * The ID of the caller's connection to a provider's server, which may need authorizing again. Absent if the caller has none, and for a custom server.
+   */
+  "connectionId"?:string };
 
 export type { ServerWithStatus };
 
-const serverWithStatus = /*#__PURE__*/ l.typedObject<ServerWithStatus>($nsid, "serverWithStatus", /*#__PURE__*/ l.object({"server":/*#__PURE__*/ l.ref<McpDefs.Server>((() => McpDefs.server) as any),"connected":/*#__PURE__*/ l.boolean()}));
+const serverWithStatus = /*#__PURE__*/ l.typedObject<ServerWithStatus>($nsid, "serverWithStatus", /*#__PURE__*/ l.object({"server":/*#__PURE__*/ l.ref<McpDefs.Server>((() => McpDefs.server) as any),"connected":/*#__PURE__*/ l.boolean(),"connectionId":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string())}));
 
 export { serverWithStatus };

@@ -2,6 +2,8 @@ package db
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/fstest"
 
@@ -101,6 +103,26 @@ func TestNewWithoutMigrations(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, db)
 	require.Equal(t, true, db.TranslateError)
+}
+
+// Query values can be secrets, so a failed query, like a slow one, is logged
+// without them.
+func TestNewLogsQueriesWithoutTheirValues(t *testing.T) {
+	// The logger writes to the stdout there is when New is called.
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	require.NoError(t, err)
+	stdout := os.Stdout
+	os.Stdout = out
+	t.Cleanup(func() { os.Stdout = stdout })
+
+	db, err := New("sqlite://" + filepath.Join(t.TempDir(), "test.db"))
+	require.NoError(t, err)
+	require.Error(t, db.Exec("SELECT * FROM missing WHERE id = ?", "a-secret-value").Error)
+
+	logged, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	require.Contains(t, string(logged), "SELECT * FROM missing WHERE id = ?")
+	require.NotContains(t, string(logged), "a-secret-value")
 }
 
 func TestEnsureUTF8ClientEncoding(t *testing.T) {

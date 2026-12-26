@@ -214,7 +214,8 @@ func bindPolicyPermission(space habitat_syntax.SpaceURI, perm scope.Scope) (scop
 }
 
 // AuthorizeGroupScopes returns the intersection of the requested scopes and
-// the authorizer's current role union. Use the returned scopes as the token's
+// the authorizer's current role union, and any MCP scopes requested, which
+// every member holds. Use the returned scopes as the token's
 // ceiling at issuance, then apply this same ceiling or concrete operation
 // checks again against live roles at request time.
 func (s *Store) AuthorizeGroupScopes(
@@ -250,11 +251,16 @@ func (s *Store) AuthorizeGroupScopes(
 			held = append(held, access.spacePermissions(uri, policy)...)
 		}
 	}
-	scopes := narrowScopes(group, scope.Intersect(wanted, held))
+	var scopes []string
 	if slices.Contains(requested, "atproto") {
-		scopes = append([]string{"atproto"}, scopes...)
+		scopes = append(scopes, "atproto")
 	}
-	return scopes, nil
+	for _, raw := range requested {
+		if scope.IsMCP(raw) {
+			scopes = append(scopes, raw)
+		}
+	}
+	return append(scopes, narrowScopes(group, scope.Intersect(wanted, held))...), nil
 }
 
 // SessionPermissions returns what a group session may do right now: the

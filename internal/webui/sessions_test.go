@@ -12,7 +12,7 @@ import (
 
 func TestKeyvalSessionsWriteDoesNotResurrectDestroyedSession(t *testing.T) {
 	ctx := t.Context()
-	store := KeyvalSessions(keyval_testutil.New(t), 30*time.Minute)
+	store := KeyvalSessions(keyval_testutil.New(t))
 	const id = "0123456789012345678901234567890123456789"
 
 	require.NoError(t, store.Write(ctx, id, []byte("first"), session.Write{}))
@@ -30,4 +30,26 @@ func TestKeyvalSessionsWriteDoesNotResurrectDestroyedSession(t *testing.T) {
 	got, err = store.Read(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, []byte("fresh"), got)
+}
+
+// However a sign-out overlaps the save of a request in flight, the session
+// stays destroyed.
+func TestKeyvalSessionsWriteRacingDestroy(t *testing.T) {
+	ctx := t.Context()
+	store := KeyvalSessions(keyval_testutil.New(t))
+
+	for i := range 200 {
+		id := session.NewID()
+		require.NoError(t, store.Write(ctx, id, []byte("first"), session.Write{}))
+		saved := make(chan error)
+		go func() { saved <- store.Write(ctx, id, []byte("stale"), session.Write{Existing: true}) }()
+		// Spread the destroy over the time a write takes.
+		time.Sleep(time.Duration(i%50) * 5 * time.Microsecond)
+		require.NoError(t, store.Destroy(ctx, id))
+		require.NoError(t, <-saved)
+
+		got, err := store.Read(ctx, id)
+		require.NoError(t, err)
+		require.Nil(t, got)
+	}
 }

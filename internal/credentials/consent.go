@@ -2,8 +2,12 @@ package credentials
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"gorm.io/gorm"
 )
 
 // ConnectKind is how an org connection can be made.
@@ -41,6 +45,45 @@ func (s *Store) ConnectOptionFor(
 		return ConnectOption{Kind: ConnectRedirect}, nil
 	}
 	return ConnectOption{Kind: ConnectForm, Fields: p.Form.Fields()}, nil
+}
+
+// Provider returns the registered provider named id.
+func (s *Store) Provider(id ProviderID) (Provider, bool) {
+	return s.reg.Get(id)
+}
+
+// AppProviders returns the providers that sign in through app and that apps
+// may request, in ID order. There are none for "".
+func (s *Store) AppProviders(app AppID) []Provider {
+	if app == "" {
+		return nil
+	}
+	return slices.DeleteFunc(s.reg.All(), func(p Provider) bool {
+		return p.App != app || p.Private
+	})
+}
+
+// OrgClientFor returns the org's own client for app, the one its connections
+// use in place of Habitat's, and whether it has one.
+func (s *Store) OrgClientFor(
+	ctx context.Context,
+	org syntax.DID,
+	app AppID,
+) (OrgClient, bool, error) {
+	var row clientRow
+	err := s.db.WithContext(ctx).
+		Where("org_did = ? AND app = ? AND name = ''", org, app).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return OrgClient{}, false, nil
+	}
+	if err != nil {
+		return OrgClient{}, false, fmt.Errorf("credentials: find client: %w", err)
+	}
+	c, err := row.orgClient()
+	if err != nil {
+		return OrgClient{}, false, err
+	}
+	return c, true, nil
 }
 
 // ProviderName is provider's display name, or "" when it is not registered.

@@ -6,12 +6,16 @@
 // the app scope would: the root view, the session store, and the Vite asset
 // tags and version. Handlers are registered through Options.Routes.
 //
-// Sessions are server-side: the browser holds only the pear_session cookie
-// (30 minutes idle) and the payload lives in the keyval namespace ui_sessions
-// (see KeyvalSessions). Sign-in flow state is not kept in the session; the
-// oauthserver package stores it per request in the keyval namespace
-// oauth_flows (10 minutes), so concurrent sign-ins in one browser don't
-// overwrite each other.
+// Every response on a routed path forbids framing and sends no referrer to
+// other sites.
+//
+// Sessions are server-side: the browser holds only the __Host-pear_session
+// cookie (30 minutes idle) and the payload lives in the keyval namespace
+// ui_sessions (see KeyvalSessions). Flow state is not kept in the session, so
+// that concurrent sign-ins in one browser don't overwrite each other. Its
+// records last 10 minutes: the signin package keeps them in the keyval
+// namespace signin, the authorize package in interactions, and the
+// connections package in oauth_flows.
 //
 // The production build is produced by the pear-pages app into
 // PublicDir/ui and served from disk; it is not embedded in the binary. During
@@ -38,6 +42,11 @@ import (
 	"go.laravel.com/web"
 )
 
+// SessionCookie names the session cookie. The __Host- prefix makes browsers
+// accept it only when Secure, with Path=/ and no Domain, so a sibling subdomain
+// can't plant one.
+const SessionCookie = "__Host-pear_session"
+
 // sessionLifetime is how long an idle sign-in session lasts.
 const sessionLifetime = 30 * time.Minute
 
@@ -52,8 +61,8 @@ type Options struct {
 	// Sessions stores session payloads; see KeyvalSessions.
 	Sessions session.Store
 	// Routes registers the Kernel's handlers. Every route it registers runs
-	// with sessions, CSRF protection and Inertia; a route that other sites
-	// may POST to opts out with Without(middleware.ValidateCSRFToken{}).
+	// with sessions, CSRF protection and Inertia. None can take another
+	// site's POST: see refuseForeignPosts.
 	Routes func(rt *routing.Router)
 	// Proxies lists the reverse proxies trusted for X-Forwarded-* headers.
 	// Behind a TLS-terminating proxy the Kernel otherwise sees plain HTTP, so
@@ -72,8 +81,8 @@ type UI struct {
 }
 
 // New builds the Kernel and the asset handler. It fails if opts.Sessions is
-// nil or the production build's manifest can't be read, so a missing build surfaces at startup
-// rather than on the first page load.
+// nil or the production build's manifest can't be read, so a missing build
+// surfaces at startup rather than on the first page load.
 func New(opts Options) (*UI, error) {
 	// A nil Store makes middleware.StartSession fall back to cookie sessions,
 	// which this Kernel doesn't configure, so every request would fail. Refuse
@@ -99,6 +108,7 @@ func New(opts Options) (*UI, error) {
 
 	rt := routing.New()
 	group := rt.Middleware(
+		refuseForeignPosts{},
 		middleware.StartSession{Store: opts.Sessions},
 		middleware.ValidateCSRFToken{},
 		inertia.Middleware{
@@ -124,6 +134,9 @@ func New(opts Options) (*UI, error) {
 			Handler: h,
 			Views:   newRootView(),
 			Proxies: opts.Proxies,
+			// A refused form is not kept in the session: no page reads it back,
+			// and it may hold secrets.
+			Errors: web.Errors{DontFlash: []string{"*"}},
 		},
 		assets: assets,
 		routed: map[string]bool{},
@@ -142,7 +155,8 @@ func kernelConfig() *config.Config {
 	cfg := config.Default()
 	// The default title and cookie names derive from "Laravel".
 	cfg.App.Name = "Habitat"
-	cfg.Session.Cookie = "pear_session"
+	cfg.Session.Cookie = SessionCookie
+	cfg.Session.Path = "/"
 	cfg.Session.Lifetime = sessionLifetime
 	cfg.Session.Secure = config.SecureAlways
 	cfg.Session.HTTPOnly = true
@@ -152,10 +166,39 @@ func kernelConfig() *config.Config {
 	return cfg
 }
 
+// refuseForeignPosts refuses a POST that carries no session cookie and that the
+// browser doesn't say is from pear's own page, as another site's is: SameSite=Lax
+// keeps the cookie out of it. ValidateCSRFToken would refuse it as well, but only
+// after StartSession had answered with a new session, whose cookie would replace
+// the visitor's own and sign them out. It must run outside StartSession.
+type refuseForeignPosts struct{}
+
+func (refuseForeignPosts) Handle(r *web.Request, next web.Next) *web.Response {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return next(r)
+	}
+	if _, err := r.Cookie(SessionCookie); err == nil ||
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+		return next(r)
+	}
+	return web.Fail(middleware.ErrCSRFTokenMismatch)
+}
+
 // ServeHTTP sends the Kernel's routes to the Kernel and every other path to
 // the built assets (or the dev server).
+//
+// The security headers are set here rather than in a route middleware because
+// the Kernel answers some requests for a routed path, such as a 405 or an
+// OPTIONS, without running any.
 func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if u.routed[r.URL.Path] {
+		// frame-ancestors stops another site overlaying a page to steal
+		// clicks. same-origin keeps a page's URL from the sites it links to,
+		// while pear's own forms still send the Referer that a validation
+		// error redirects back to.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		u.kernel.ServeHTTP(w, r)
 		return
 	}

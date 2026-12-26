@@ -1,0 +1,521 @@
+package connections
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
+
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
+	"github.com/habitat-network/habitat/internal/webui"
+)
+
+// connectPagePath is the page an app links to so that a member connects an
+// account. Its parameters are a public contract for apps.
+const connectPagePath = "/ui/connections/connect"
+
+// What the connection page says when a link fails a check.
+const (
+	msgConnectorUnavailable = "This connector isn't available."
+	// msgNoSuchOrg is the same for an org that doesn't exist as for one the
+	// person isn't in, so a link can't tell them which it is.
+	msgNoSuchOrg        = "We couldn't find that organization, or you are not a member of it."
+	msgAdminMustConnect = "An admin of this organization must connect this."
+	msgBadOwner         = "This link doesn't say who the connection is for."
+	msgNoSuchConnection = "We couldn't find that connection."
+	msgNoClient         = "This connector isn't set up for this organization yet."
+)
+
+// How a visit with no app to return to ends. A connect that failed says
+// msgCredentialConnect.
+const (
+	msgConnected     = "Done. You can close this tab."
+	msgCancelled     = "Cancelled. You can close this tab."
+	msgConnectDenied = "The connection was refused."
+	msgSignInExpired = "This sign-in expired. Start again from the app."
+)
+
+// connectErrorKey is the session flash key of a connectError.
+const connectErrorKey = "connectError"
+
+// errNameRequired is a new connection with no name. Its words aren't the
+// member's to read, as the store's aren't.
+var errNameRequired = errors.New("connection name is required")
+
+// connectionOwner is whom a connection is for.
+type connectionOwner string
+
+const (
+	ownerOrg    connectionOwner = "org"
+	ownerMember connectionOwner = "member"
+)
+
+// linkTarget is what every page an app links to takes from its link, once
+// checked.
+type linkTarget struct {
+	Person   syntax.DID
+	Org      syntax.DID
+	Provider credentials.Provider
+	ReturnTo string // validated, or ""
+	ClientID string // the app ReturnTo is at, or "" without one
+}
+
+// returnQuery is where t goes back to, as the parameters of another page.
+func (t linkTarget) returnQuery() url.Values {
+	if t.ReturnTo == "" {
+		return url.Values{}
+	}
+	return url.Values{"client_id": {t.ClientID}, "return_to": {t.ReturnTo}}
+}
+
+// connectTarget is a connection-page link once every check has passed.
+type connectTarget struct {
+	linkTarget
+	Owner     connectionOwner
+	Reconnect credentials.ConnectionID // "" for a new connection
+	Option    credentials.ConnectOption
+}
+
+// member is the member the connection belongs to, "" for the org's own.
+func (t connectTarget) member() syntax.DID {
+	if t.Owner == ownerMember {
+		return t.Person
+	}
+	return ""
+}
+
+// checkLink runs checks 1 to 4 and 7 of the spec on the link's parameters: a
+// person signed in, the provider, their membership of the org, and where to
+// send them back. A non-nil response means stop and send it.
+func (s *Service) checkLink(r *web.Request, q url.Values) (linkTarget, *web.Response) {
+	ctx := r.Context()
+	// Nothing about the link is judged, or shown, until a person is chosen.
+	person, stop := s.people.Require(r)
+	if stop != nil {
+		return linkTarget{}, stop
+	}
+	unavailable := web.Abortf(http.StatusNotFound, msgConnectorUnavailable)
+	if s.store == nil {
+		return linkTarget{}, unavailable
+	}
+	provider, ok := s.store.Provider(credentials.ProviderID(q.Get("provider")))
+	if !ok || provider.Private {
+		return linkTarget{}, unavailable
+	}
+	org, stop := s.memberOrg(ctx, q.Get("org"), person)
+	if stop != nil {
+		return linkTarget{}, stop
+	}
+	t := linkTarget{Person: person, Org: org, Provider: provider}
+	clientID := q.Get("client_id")
+	if t.ReturnTo = s.validReturn(ctx, org, clientID, q.Get("return_to")); t.ReturnTo != "" {
+		t.ClientID = clientID
+	}
+	return t, nil
+}
+
+// checkConnect runs checks 1 to 8 of the spec on the link's parameters. A
+// non-nil response means stop and send it.
+func (s *Service) checkConnect(r *web.Request, q url.Values) (connectTarget, *web.Response) {
+	ctx := r.Context()
+	link, stop := s.checkLink(r, q)
+	if stop != nil {
+		return connectTarget{}, stop
+	}
+	target := connectTarget{
+		linkTarget: link,
+		Owner:      connectionOwner(q.Get("owner")),
+		Reconnect:  credentials.ConnectionID(q.Get("reconnect")),
+	}
+	if stop := s.requireOwner(ctx, target); stop != nil {
+		return connectTarget{}, stop
+	}
+	if stop := s.requireReconnectable(ctx, target); stop != nil {
+		return connectTarget{}, stop
+	}
+	option, err := s.store.ConnectOptionFor(ctx, link.Org, link.Provider.ID)
+	switch {
+	case errors.Is(err, credentials.ErrNoClient):
+		return connectTarget{}, s.notSetUp(ctx, link)
+	case err != nil:
+		return connectTarget{}, web.Abortf(
+			http.StatusInternalServerError, "failed to get connect option: %w", err)
+	}
+	target.Option = option
+	return target, nil
+}
+
+// notSetUp refuses a link to connect a provider the org has no client for,
+// with a link to the client page for whoever may use it.
+func (s *Service) notSetUp(ctx context.Context, t linkTarget) *web.Response {
+	refuse := web.Abortf(http.StatusConflict, msgNoClient)
+	if t.Provider.ClientForm == nil {
+		return refuse
+	}
+	manage, err := s.mayManageClient(ctx, t.Org, t.Person, t.Provider.App)
+	if err != nil {
+		slog.WarnContext(ctx, "check manage for client page link", "org", t.Org, "err", err)
+	}
+	if !manage {
+		return refuse
+	}
+	query := t.returnQuery()
+	query.Set("provider", string(t.Provider.ID))
+	query.Set("org", t.Org.String())
+	// web.Abortf's error page has no room for a link.
+	return inertia.Render("Error", inertia.Props{
+		"error":      map[string]any{"status": http.StatusConflict, "message": msgNoClient},
+		"clientPage": signin.WithLoginHint(clientPagePath+"?"+query.Encode(), t.Person),
+	}).WithStatus(http.StatusConflict)
+}
+
+// memberOrg is raw as an org that person is a member of.
+func (s *Service) memberOrg(
+	ctx context.Context, raw string, person syntax.DID,
+) (syntax.DID, *web.Response) {
+	refuse := web.Abortf(http.StatusNotFound, msgNoSuchOrg)
+	org, err := syntax.ParseDID(raw)
+	if err != nil {
+		return "", refuse
+	}
+	member, err := s.roles.IsMember(ctx, org, person)
+	if err != nil {
+		// An org pear has never heard of fails here, and must look like any
+		// other org the person isn't in.
+		slog.WarnContext(ctx, "check membership for connection page", "org", org, "err", err)
+		return "", refuse
+	}
+	if !member {
+		return "", refuse
+	}
+	return org, nil
+}
+
+// mayManage reports whether person may manage org's own connections of
+// provider.
+func (s *Service) mayManage(
+	ctx context.Context, org, person syntax.DID, provider credentials.ProviderID,
+) (bool, error) {
+	return s.roles.AllowsCredential(
+		ctx, org, person, string(provider), "", scope.CredentialManage)
+}
+
+// requireOwner refuses unless the person may connect for the owner the link
+// names. Any member may connect their own account.
+func (s *Service) requireOwner(ctx context.Context, t connectTarget) *web.Response {
+	switch t.Owner {
+	case ownerMember:
+		return nil
+	case ownerOrg:
+		manage, err := s.mayManage(ctx, t.Org, t.Person, t.Provider.ID)
+		if err != nil {
+			return web.Abortf(http.StatusInternalServerError, "failed to check manage: %w", err)
+		}
+		if !manage {
+			return web.Abortf(http.StatusForbidden, msgAdminMustConnect)
+		}
+		return nil
+	}
+	return web.Abortf(http.StatusBadRequest, msgBadOwner)
+}
+
+// requireReconnectable refuses a reconnect of anything but a connection of
+// the link's provider and owner.
+func (s *Service) requireReconnectable(ctx context.Context, t connectTarget) *web.Response {
+	if t.Reconnect == "" {
+		return nil
+	}
+	refuse := web.Abortf(http.StatusNotFound, msgNoSuchConnection)
+	c, err := s.store.GetConnection(ctx, t.Org, t.Reconnect)
+	switch {
+	case errors.Is(err, credentials.ErrNotFound):
+		return refuse
+	case err != nil:
+		return web.Abortf(http.StatusInternalServerError, "failed to get connection: %w", err)
+	case c.Provider != t.Provider.ID || c.Member != t.member():
+		return refuse
+	}
+	return nil
+}
+
+// The props of the connection page.
+type connectPerson struct {
+	DID    syntax.DID `json:"did"`
+	Handle string     `json:"handle"`
+}
+
+type connectOrg struct {
+	DID  syntax.DID `json:"did"`
+	Name string     `json:"name"`
+}
+
+type connectProvider struct {
+	ID   credentials.ProviderID `json:"id"`
+	Name string                 `json:"name"`
+}
+
+// connectError is what the connection page shows of a submit that failed.
+type connectError struct {
+	// The link that failed. Another link's page doesn't show the failure.
+	Provider credentials.ProviderID `json:"provider"`
+	Org      syntax.DID             `json:"org"`
+	Person   syntax.DID             `json:"person"`
+	Owner    connectionOwner        `json:"owner"`
+
+	Message string `json:"message"`
+	// Name is the connection name the member typed.
+	Name string `json:"name"`
+	// Values are the submitted fields that aren't secret.
+	Values map[string]string `json:"values"`
+}
+
+// connectPageForm is the connect page's POST body; the link's parameters
+// stay in the query string.
+type connectPageForm struct {
+	Name   string            `json:"name"`
+	Cancel bool              `json:"cancel"`
+	Values map[string]string `json:"values"` // secrets: never echoed
+}
+
+// connectPage shows what a link asks to connect, and as whom. It changes
+// nothing.
+func (s *Service) connectPage(r *web.Request) *web.Response {
+	ctx := r.Context()
+	q := r.URL.Query()
+	t, stop := s.checkConnect(r, q)
+	if stop != nil {
+		return stop
+	}
+
+	using := "habitat"
+	if t.Provider.App != "" {
+		_, own, err := s.store.OrgClientFor(ctx, t.Org, t.Provider.App)
+		if err != nil {
+			return web.Abortf(http.StatusInternalServerError, "failed to get client: %w", err)
+		}
+		if own {
+			using = "org"
+		}
+	}
+	name := ""
+	if t.Reconnect == "" {
+		names, err := s.freeNames(ctx, t.Org, t.member(), string(t.Provider.ID))
+		if err != nil {
+			return web.Abortf(
+				http.StatusInternalServerError, "failed to list connections: %w", err)
+		}
+		if len(names) > 0 {
+			name = names[0]
+		}
+	}
+	failed, ok := r.Session().Value[connectError](connectErrorKey)
+	showFailure := ok && failed.Provider == t.Provider.ID &&
+		failed.Org == t.Org && failed.Person == t.Person && failed.Owner == t.Owner
+	if showFailure && t.Reconnect == "" && failed.Name != "" {
+		name = failed.Name
+	}
+	props := s.linkProps(ctx, connectPagePath, q, t.linkTarget)
+	props["owner"] = t.Owner
+	props["using"] = using
+	props["reconnect"] = t.Reconnect != ""
+	props["name"] = name
+	props["kind"] = t.Option.Kind
+	props["fields"] = entryFields(t.Option.Fields)
+	if showFailure {
+		props["error"] = failed.Message
+		props["values"] = failed.Values
+	}
+	return inertia.Render("connections/connect", props)
+}
+
+// linkProps are the props of every page an app links to: who is acting, for
+// which org and provider, and where they go next. It pins q to that person.
+func (s *Service) linkProps(
+	ctx context.Context, path string, q url.Values, t linkTarget,
+) inertia.Props {
+	// The form posts back this query, so the submit acts as the person shown.
+	q.Set("login_hint", t.Person.String())
+	query := q.Encode()
+	// Without the hint, or signing out would ask for whoever just left.
+	self := signin.WithLoginHint(path+"?"+query, "")
+	providerName := t.Provider.Name
+	if providerName == "" {
+		providerName = string(t.Provider.ID)
+	}
+	returnHost := ""
+	if u, err := url.Parse(t.ReturnTo); err == nil {
+		returnHost = u.Host
+	}
+	return inertia.Props{
+		"person":     connectPerson{DID: t.Person, Handle: s.people.HandleOf(ctx, t.Person)},
+		"org":        connectOrg{DID: t.Org, Name: s.orgName(ctx, t.Org)},
+		"provider":   connectProvider{ID: t.Provider.ID, Name: providerName},
+		"returnHost": returnHost,
+		"query":      query,
+		"self":       self,
+		"switchAccount": signin.ChoosePath + "?" + url.Values{
+			"return": {self},
+		}.Encode(),
+	}
+}
+
+// entryFields is fields as a page's props.
+func entryFields(fields []credentials.Field) []EntryField {
+	out := []EntryField{}
+	for _, f := range fields {
+		out = append(out, EntryField{
+			Name: f.Name, Label: f.Label, Secret: f.Secret, Optional: f.Optional,
+		})
+	}
+	return out
+}
+
+// publicValues are the values of the fields that aren't secret. Only a field
+// says what is secret, so values of no field are dropped.
+func publicValues(fields []credentials.Field, values map[string]string) map[string]string {
+	kept := map[string]string{}
+	for _, f := range fields {
+		if v, ok := values[f.Name]; ok && !f.Secret {
+			kept[f.Name] = v
+		}
+	}
+	return kept
+}
+
+// connectPageSubmit connects what a link asks for, or cancels. It acts as the
+// person in the URL, and runs every check of the page again.
+func (s *Service) connectPageSubmit(r *web.Request) *web.Response {
+	q := r.URL.Query()
+	t, stop := s.checkConnect(r, q)
+	if stop != nil {
+		return stop
+	}
+	form, err := r.Bind[connectPageForm]()
+	if err != nil {
+		// Not web.Fail: its errors are named after the form's fields, which this
+		// page doesn't show.
+		return web.Abortf(http.StatusBadRequest, msgBadForm)
+	}
+	if form.Cancel {
+		return s.finish(t.ReturnTo, credentials.Connection{}, returnCancelled)
+	}
+	// Where a failed submit goes: the page again, for the same person.
+	q.Set("login_hint", t.Person.String())
+	page := connectPagePath + "?" + q.Encode()
+	in := credentials.ConnectInput{
+		Org: t.Org, Member: t.member(), Provider: t.Provider.ID,
+		Reconnect: t.Reconnect, Actor: t.Person,
+	}
+	if t.Reconnect == "" {
+		in.Name = form.Name
+	}
+	switch t.Option.Kind {
+	case credentials.ConnectRedirect:
+		// The store finds a taken name only when the vendor returns, too late
+		// to pick another, so it is looked for first.
+		if t.Reconnect == "" {
+			// The store refuses an empty name only once the vendor returns, and
+			// takes a blank one.
+			if strings.TrimSpace(in.Name) == "" {
+				return s.connectPageFailed(r, t, page, form, errNameRequired)
+			}
+			taken, err := s.nameTaken(r.Context(), t.Org, t.member(), in.Name)
+			if err != nil {
+				return web.Abortf(
+					http.StatusInternalServerError, "failed to list connections: %w", err)
+			}
+			if taken {
+				return s.connectPageFailed(r, t, page, form, credentials.ErrNameTaken)
+			}
+		}
+		return s.startPageRedirect(r, t, in, form.Values)
+	case credentials.ConnectForm:
+	default:
+		return s.connectPageFailed(r, t, page, form, credentials.ErrNotSupported)
+	}
+	conn, err := s.store.ConnectWithForm(r.Context(), in, form.Values)
+	if err != nil {
+		return s.connectPageFailed(r, t, page, form, err)
+	}
+	return s.finish(t.ReturnTo, conn, "")
+}
+
+// nameTaken reports whether one of member's connections in org is called
+// name; member "" means the org's own.
+func (s *Service) nameTaken(
+	ctx context.Context, org, member syntax.DID, name string,
+) (bool, error) {
+	conns, err := s.store.ListConnections(ctx, org, member)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(conns, func(c credentials.Connection) bool {
+		return c.Name == name
+	}), nil
+}
+
+// startPageRedirect sends the member to the provider to connect what t asks
+// for, remembering where they go afterwards. values are what they submitted,
+// which the log may not repeat.
+func (s *Service) startPageRedirect(
+	r *web.Request,
+	t connectTarget,
+	in credentials.ConnectInput,
+	values map[string]string,
+) *web.Response {
+	ctx := r.Context()
+	authURL, err := s.store.StartConnection(ctx, in, s.issuer+credentialCallbackPath)
+	if err != nil {
+		slog.WarnContext(ctx, "start connection from connection page",
+			"provider", t.Provider.ID, "error", redact(err.Error(), values))
+		return s.finish(t.ReturnTo, credentials.Connection{}, returnFailed)
+	}
+	if err := s.saveCredentialState(ctx, signin.Browser(r), stateOf(authURL), credentialFlow{
+		Org: t.Org, Member: t.Person, Owner: t.Owner, Provider: string(t.Provider.ID),
+		Return: finishPath + "?" + t.returnQuery().Encode(), Reports: true,
+	}); err != nil {
+		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
+	}
+	return inertia.Location(authURL)
+}
+
+// connectPageFailed sends the member back to page with what went wrong and
+// what they typed that isn't secret.
+func (s *Service) connectPageFailed(
+	r *web.Request,
+	t connectTarget,
+	page string,
+	form connectPageForm,
+	err error,
+) *web.Response {
+	values := form.Values
+	slog.WarnContext(r.Context(), "connect from connection page",
+		"provider", t.Provider.ID, "error", redact(err.Error(), values))
+	r.Session().Flash(connectErrorKey, connectError{
+		Provider: t.Provider.ID, Org: t.Org, Person: t.Person, Owner: t.Owner,
+		Message: connectFailure(err, values), Name: form.Name,
+		Values: publicValues(t.Option.Fields, values),
+	})
+	return webui.SeeOther(page)
+}
+
+// orgName is how a page names org: its display name, else its handle.
+func (s *Service) orgName(ctx context.Context, org syntax.DID) string {
+	about, err := s.roles.About(ctx, org)
+	if err != nil {
+		slog.WarnContext(ctx, "get org profile for connection page", "org", org, "err", err)
+	}
+	if err != nil || about.DisplayName == "" {
+		return s.people.HandleOf(ctx, org)
+	}
+	return about.DisplayName
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -308,11 +309,26 @@ func requireUIMounted(t *testing.T, port string) {
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(body))
 	require.Contains(t, string(body), "invalid_client")
 
-	resp, err = http.Get(base + "/ui/login/consent?request=nope")
-	require.NoError(t, err)
-	body, err = io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
-	require.Contains(t, string(body), `"component":"Error"`)
+	for _, page := range []string{"", "/account", "/member", "/create-group", "/consent"} {
+		resp, err = http.Get(base + "/ui/authorize" + page + "?request=nope")
+		require.NoError(t, err)
+		body, err = io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, page)
+		require.Contains(t, string(body), `"component":"Error"`, page)
+	}
+
+	// Each form is mounted, and refused only because it isn't from a page of
+	// pear's.
+	for _, form := range []string{
+		"/account", "/member", "/create-group", "/consent", "/consent/deny", "/consent/credential",
+	} {
+		resp, err = http.Post(
+			base+"/ui/authorize"+form, "application/json", strings.NewReader("{}"),
+		)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, form)
+	}
 }

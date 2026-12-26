@@ -293,3 +293,16 @@ func TestCompleteRefusesErrorWithoutOK(t *testing.T) {
 	require.ErrorAs(t, err, &oe)
 	require.Equal(t, "invalid_grant", oe.Code)
 }
+
+func TestSlackClientFormHasSigningSecret(t *testing.T) {
+	f := New(Config{}).ClientForm
+	require.NotNil(t, f)
+	require.Contains(t, f.Fields(), credentials.Field{
+		Name: SigningSecretKey, Label: "Signing secret", Secret: true, Optional: true,
+	})
+	got, err := f.Client(map[string]string{
+		"client_id": "C123", "client_secret": "cs", SigningSecretKey: "sign",
+	})
+	require.NoError(t, err)
+	require.Equal(t, client(t), got)
+}

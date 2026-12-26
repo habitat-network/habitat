@@ -1,7 +1,6 @@
 package oauthclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -77,19 +76,6 @@ func (c *Client) SendJWTTokenRequest(
 		return nil, fmt.Errorf("fetching auth server metadata: %w", err)
 	}
 
-	assertion, err := c.signJWTBearerAssertion(ident.DID, authserverMeta.Issuer)
-	if err != nil {
-		return nil, fmt.Errorf("signing jwt bearer assertion: %w", err)
-	}
-	vals, err := query.Values(jwtBearerTokenRequest{
-		GrantType: JWTBearerGrantType,
-		Assertion: assertion,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encoding jwt bearer token request: %w", err)
-	}
-	bodyBytes := []byte(vals.Encode())
-
 	// atproto access tokens are DPoP-bound: the auth server issues token_type
 	// "DPoP" regardless of grant type, so a client presenting one must sign
 	// its resource-server requests with the matching private key (see
@@ -104,6 +90,18 @@ func (c *Client) SendJWTTokenRequest(
 	var resp *http.Response
 	dpopNonce := ""
 	for range 2 {
+		// Each try needs an assertion of its own, since one works once.
+		assertion, err := c.signJWTBearerAssertion(ident.DID, authserverMeta.Issuer)
+		if err != nil {
+			return nil, fmt.Errorf("signing jwt bearer assertion: %w", err)
+		}
+		vals, err := query.Values(jwtBearerTokenRequest{
+			GrantType: JWTBearerGrantType,
+			Assertion: assertion,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encoding jwt bearer token request: %w", err)
+		}
 		dpopJWT, err := oauth.NewAuthDPoP(
 			http.MethodPost,
 			authserverMeta.TokenEndpoint,
@@ -114,7 +112,7 @@ func (c *Client) SendJWTTokenRequest(
 			return nil, fmt.Errorf("creating dpop proof: %w", err)
 		}
 		req, err := http.NewRequestWithContext(
-			ctx, http.MethodPost, authserverMeta.TokenEndpoint, bytes.NewReader(bodyBytes),
+			ctx, http.MethodPost, authserverMeta.TokenEndpoint, strings.NewReader(vals.Encode()),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("creating jwt bearer token request: %w", err)

@@ -53,12 +53,18 @@ export { Input } from "./components/ui/input";
 // (e.g. chalk's worker) that import this entry point. Construct one via the
 // "internal/auth" entry point instead.
 export type { AuthManager } from "./authManager";
+
+// Links to pear's connection pages
 export {
-  LOGIN_HINT_COOKIE_NAME,
-  readRememberedLogin,
-  forgetRememberedLogin,
-} from "./rememberedLogin";
-export type { RememberedLogin } from "./rememberedLogin";
+  connectionPageUrl,
+  clientPageUrl,
+  readConnectionResult,
+} from "./connectionPage";
+export type {
+  ConnectionLink,
+  ConnectionLinkSession,
+  ConnectionResult,
+} from "./connectionPage";
 
 // Utilities
 export {
