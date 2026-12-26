@@ -6,6 +6,7 @@ import * as atgrp from "internal/atgrp";
 import { connectedOrgNames } from "@/db";
 import { groupAvatarUrl } from "@/lib/groupAvatar";
 import { query } from "@/server/effect/services";
+import { atHost } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { catchWhen, isRefusal } from "@/server/xrpc/errors";
 import { GroupAccess } from "./access";
@@ -143,19 +144,18 @@ export interface ProfileView {
 // getProfiles reads people's profiles from the group host's
 // network.habitat.actor.getProfiles, as did, proxied by their PDS: their
 // handle and public Bluesky profile, which pear resolves (the app holds no
-// profile logic of its own). With org, the host checks did belongs to it.
+// profile logic of its own). The host checks did belongs to org.
 // If it can't be reached the map comes back empty, and callers show people
 // by their DID.
 export const getProfiles = Effect.fn("getProfiles")(function* (
   did: DidString,
   dids: readonly string[],
-  org?: DidString,
+  org: DidString,
 ) {
   const profiles = new Map<string, ProfileView>();
   const unique = [...new Set(dids)];
   if (unique.length === 0) return profiles;
   const xrpc = yield* Xrpc;
-  const client = xrpc.asUser(did).atHost;
   const batches: string[][] = [];
   for (let i = 0; i < unique.length; i += MAX_PROFILES_PER_CALL) {
     batches.push(unique.slice(i, i + MAX_PROFILES_PER_CALL));
@@ -163,26 +163,27 @@ export const getProfiles = Effect.fn("getProfiles")(function* (
   yield* Effect.forEach(
     batches,
     (batch) =>
-      client
-        .call(network.habitat.actor.getProfiles.main, {
-          params: { dids: batch as DidString[], ...(org ? { org } : {}) },
-        })
-        .pipe(
-          Effect.map(({ profiles: views }) => {
-            for (const v of views) {
-              profiles.set(v.did, {
-                did: v.did as DidString,
-                handle: v.handle && v.handle !== v.did ? v.handle : undefined,
-                displayName: v.displayName || undefined,
-                bio: v.bio || undefined,
-                avatarUrl: v.avatarUrl || undefined,
-              });
-            }
+      atHost(xrpc.asUser(did), org).pipe(
+        Effect.flatMap((host) =>
+          host.call(network.habitat.actor.getProfiles.main, {
+            params: { dids: batch as DidString[], org },
           }),
-          Effect.catchTag("HabitatError", (e) =>
-            Effect.logWarning("reading profiles from Habitat failed", e),
-          ),
         ),
+        Effect.map(({ profiles: views }) => {
+          for (const v of views) {
+            profiles.set(v.did, {
+              did: v.did as DidString,
+              handle: v.handle && v.handle !== v.did ? v.handle : undefined,
+              displayName: v.displayName || undefined,
+              bio: v.bio || undefined,
+              avatarUrl: v.avatarUrl || undefined,
+            });
+          }
+        }),
+        Effect.catchTag("HabitatError", (e) =>
+          Effect.logWarning("reading profiles from Habitat failed", e),
+        ),
+      ),
     { concurrency: 4, discard: true },
   );
   return profiles;

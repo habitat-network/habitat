@@ -1,8 +1,7 @@
-import { env } from "cloudflare:workers";
 import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
 import { orgMcpUrl } from "@/server/mcp";
-import { AppEnv } from "@/server/effect/services";
+import { fakeHosts, HOST } from "./fakeHosts";
 
 const ORG = "did:web:org.example";
 const MEMBER = "did:plc:member";
@@ -12,14 +11,9 @@ vi.mock("@/server/group/gate", () => ({
   requireOrg: () => Effect.succeed({ did: MEMBER, org: ORG }),
 }));
 
-it("points MCP clients at the org's endpoint, not the member's", async () => {
+it("points MCP clients at the org's endpoint on its own host", async () => {
   const url = await Effect.runPromise(
-    orgMcpUrl(ORG).pipe(
-      Effect.provideService(AppEnv, {
-        ...env,
-        APP_HABITAT_URL: "https://pear.example",
-      } as Env),
-    ),
+    orgMcpUrl(ORG).pipe(Effect.provide(fakeHosts)),
   );
-  expect(url).toBe(`https://pear.example/mcp/${ORG}`);
+  expect(url).toBe(`${HOST.origin}/mcp/${ORG}`);
 });

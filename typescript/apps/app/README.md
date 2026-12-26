@@ -47,11 +47,17 @@ Every call is typed from the generated `api` and goes through
 - the group's PDS, with its one session: `xrpc.asGroup(org).call(...)`,
   e.g. writing a file record in the group's repo;
 - the group host, through the member's PDS:
-  `xrpc.asUser(did).proxyTo(groupHostService).call(...)`, e.g.
+  `(yield* atHost(xrpc.asUser(did), org)).call(...)`, e.g.
   `network.habitat.mcp.addServer`. The proxy target is always the host
-  (`did:web:<APP_HABITAT_URL host>#atgrp`), never the group; the request
-  names the group in its params or body. Calling a `network.habitat.*` or
-  `org.atgrp.*` method as a user without `proxyTo` is a defect.
+  (`did:web:<host>#atgrp`), never the group; the request names the group in
+  its params or body. Calling a `network.habitat.*` or `org.atgrp.*` method
+  as a user without `atHost` is a defect.
+
+**Each group has its own host** (`src/server/xrpc/atgrpHosts.ts`): the PDS
+its DID document names. Its calls, its stream, its MCP address and links to
+pear's pages all go there, so groups on different pears work side by side.
+`APP_HABITAT_URL` is only the identity resolver, and the pear new groups are
+created on.
 
 **Two hosts** (`src/server/hosts/`). Every call as a session runs in a
 Durable Object, so a DID's token is never refreshed concurrently:

@@ -3,6 +3,7 @@ import type { LexValue } from "@atproto/lex";
 import { type DidString, SpaceRef, type SpaceRefString } from "@atproto/syntax";
 import { com, network } from "api";
 import { Effect } from "effect";
+import { atHost } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { catchWhen, isRefusal } from "@/server/xrpc/errors";
@@ -111,9 +112,12 @@ const spaceRelations = Effect.fn("explorer.spaceRelations")(function* (
   did: DidString,
   ref: SpaceRefString,
 ) {
-  const listed = yield* (yield* Xrpc)
-    .asUser(did)
-    .atHost.call(relationship.listRelations.main, { params: { space: ref } })
+  const host = yield* atHost(
+    (yield* Xrpc).asUser(did),
+    SpaceRef.parse(ref).spaceDid,
+  );
+  const listed = yield* host
+    .call(relationship.listRelations.main, { params: { space: ref } })
     .pipe(catchWhen(isRefusal, () => Effect.succeed(undefined)));
   if (!listed) return { people: null, linkedSpaces: 0 };
   const people = new Set<string>();

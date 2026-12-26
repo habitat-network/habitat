@@ -1,15 +1,15 @@
-import { env } from "cloudflare:workers";
 import type { DidString } from "@atproto/syntax";
 import { assert, describe, it } from "@effect/vitest";
 import { network } from "api";
 import { Effect, Layer } from "effect";
 import * as atgrp from "internal/atgrp";
-import { AppEnv } from "@/server/effect/services";
 import { listInboxInvites } from "@/server/group/invites";
+import { atHost } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { HabitatError } from "@/server/xrpc/errors";
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { bodyOf, FakePear, nsidOf } from "./fakeGroup";
+import { fakeHosts, HOST } from "./fakeHosts";
 import { fakeXrpc } from "./fakeXrpc";
 
 // Where the server functions' calls go: pear's own methods as the member,
@@ -33,21 +33,15 @@ describe("MCP calls", () => {
             })
           : undefined;
       yield* Effect.gen(function* () {
-        const mcp = (yield* Xrpc).asUser(MEMBER).atHost;
+        const mcp = yield* atHost((yield* Xrpc).asUser(MEMBER), ORG);
         yield* mcp.call(network.habitat.mcp.addServer.main, {
           body: { org: ORG, name: "Docs", authType: "manual" },
         });
-      }).pipe(
-        Effect.provide(
-          fakeXrpc(pear.handle).pipe(
-            Layer.provideMerge(Layer.succeed(AppEnv, env as Env)),
-          ),
-        ),
-      );
+      }).pipe(Effect.provide(Layer.merge(fakeXrpc(pear.handle), fakeHosts)));
       const [req] = pear.requests;
       assert.strictEqual(nsidOf(req), "network.habitat.mcp.addServer");
       assert.deepStrictEqual([req.as, req.did], ["user", MEMBER]);
-      assert.match(proxyOf(req.init) ?? "", /^did:web:.*#atgrp$/);
+      assert.strictEqual(proxyOf(req.init), HOST.service);
       assert.strictEqual(bodyOf(req).org, ORG);
     }),
   );

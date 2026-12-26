@@ -1,40 +1,47 @@
 import type { Service } from "@atproto/lex";
 import type { DidString } from "@atproto/syntax";
-import { Cache, Context, Duration, Effect, Exit, Layer, Schema } from "effect";
-import { AppEnv, OAuth } from "@/server/effect/services";
+import { Clock, Context, Duration, Effect, Layer, Schema } from "effect";
+import { OAuth } from "@/server/effect/services";
+import type { XrpcClient } from "./client";
 import { HabitatError, messageOf } from "./errors";
 
-// AtgrpHosts finds where a group's org.atgrp methods are served: the
-// `#atgrp` service of the group's host. A member reaches it through their own
-// PDS, which signs the call as them (service auth) and forwards it there
-// (Atproto-Proxy), as the Atmosphere Groups spec has personal actions such
-// as requestJoin and leaveGroup do.
+// GroupServer is where a group is hosted.
+export interface GroupServer {
+  // The host's origin, which serves the group's MCP endpoint and pages.
+  readonly origin: string;
+  // The host's `#atgrp` service, which serves org.atgrp.* and
+  // network.habitat.* for the group. A session reaches it through its own
+  // PDS, which signs the call (service auth) and forwards it there
+  // (Atproto-Proxy).
+  readonly service: Service;
+}
+
+// AtgrpHosts finds the server that hosts a group. Any host may: the app is
+// not tied to one Habitat instance.
 //
 // The group's host is the PDS its DID document names (`#atproto_pds`), and
 // the host's own DID is what that host says it is (describeServer), as
-// group-host's join-a-group example finds it. A group the Habitat instance
-// hosts is answered without asking: pear names itself as its groups' PDS and
-// serves no describeServer.
+// group-host's join-a-group example finds it. pear serves no
+// describeServer: a host without one is the did:web of its hostname.
 export class AtgrpHosts extends Context.Service<
   AtgrpHosts,
   {
-    readonly serviceOf: (
+    readonly hostOf: (
       org: DidString,
-    ) => Effect.Effect<Service, HabitatError>;
+    ) => Effect.Effect<GroupServer, HabitatError>;
   }
 >()("app/AtgrpHosts") {
   static readonly layer = Layer.effect(
     AtgrpHosts,
     Effect.gen(function* () {
-      const env = yield* AppEnv;
       const oauth = yield* OAuth;
-      const habitat = new URL(env.APP_HABITAT_URL);
-      const instance = `did:web:${habitat.host}#atgrp` as Service;
 
-      const fail = (org: DidString, message: string, status = 0) =>
+      // Status 0 (unavailable) whatever went wrong: a 4xx here would read as
+      // the host refusing the call that needed it.
+      const fail = (org: DidString, message: string) =>
         new HabitatError({
           nsid: "com.atproto.server.describeServer",
-          status,
+          status: 0,
           message: `could not find the group host of ${org}: ${message}`,
         });
 
@@ -45,7 +52,7 @@ export class AtgrpHosts extends Context.Service<
         });
         const pds = pdsOf(org, identity.didDoc);
         if (!pds) return yield* fail(org, "its DID document names no PDS");
-        if (pds.origin === habitat.origin) return instance;
+        const { origin } = pds;
         const res = yield* Effect.tryPromise({
           try: () =>
             fetch(new URL("/xrpc/com.atproto.server.describeServer", pds), {
@@ -54,39 +61,52 @@ export class AtgrpHosts extends Context.Service<
             }),
           catch: (cause) => fail(org, messageOf(cause)),
         });
+        if (res.status === 404) {
+          const did = `did:web:${encodeURIComponent(pds.host)}`;
+          return { origin, service: `${did}#atgrp` as Service };
+        }
         if (!res.ok)
-          return yield* fail(
-            org,
-            `describeServer answered ${res.status}`,
-            res.status,
-          );
+          return yield* fail(org, `describeServer answered ${res.status}`);
         const body = yield* Effect.tryPromise({
           try: () => res.json(),
-          catch: (cause) => fail(org, messageOf(cause), res.status),
+          catch: (cause) => fail(org, messageOf(cause)),
         });
-        const described = yield* Schema.decodeUnknownEffect(Described)(
-          body,
-        ).pipe(
-          Effect.mapError(() =>
-            fail(org, "describeServer named no DID", res.status),
-          ),
+        const { did } = yield* Schema.decodeUnknownEffect(Described)(body).pipe(
+          Effect.mapError(() => fail(org, "describeServer named no DID")),
         );
-        return `${described.did}#atgrp` as Service;
+        return { origin, service: `${did}#atgrp` as Service };
       });
 
-      // A group rarely moves host: remember the answer for a while, never a
-      // failure.
-      const cache = yield* Cache.makeWith(lookup, {
-        capacity: 1_000,
-        timeToLive: (exit) =>
-          Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero,
-      });
       return AtgrpHosts.of({
-        serviceOf: (org) => Cache.get(cache, org),
+        hostOf: Effect.fn("AtgrpHosts.hostOf")(function* (org) {
+          const now = yield* Clock.currentTimeMillis;
+          const known = hosts.get(org);
+          if (known && known.until > now) return known.host;
+          const host = yield* lookup(org);
+          hosts.set(org, { host, until: now + REMEMBER });
+          return host;
+        }),
       });
     }),
   );
 }
+
+// A group rarely moves host, and most calls need it: found hosts are
+// remembered for the isolate. Only answers are kept, never a lookup in
+// flight, which one request can't wait on for another (see RequestLayer).
+const REMEMBER = Duration.toMillis("10 minutes");
+const hosts = new Map<string, { host: GroupServer; until: number }>();
+
+// atHost is client with its calls forwarded to org's host, which serves
+// network.habitat.* and org.atgrp.*. A call names its group in its params or
+// body too.
+export const atHost = Effect.fn("atHost")(function* (
+  client: XrpcClient,
+  org: DidString,
+) {
+  const { service } = yield* (yield* AtgrpHosts).hostOf(org);
+  return client.via(service);
+});
 
 const Described = Schema.Struct({ did: Schema.String });
 

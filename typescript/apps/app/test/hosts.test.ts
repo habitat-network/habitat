@@ -7,7 +7,7 @@ import { com } from "api";
 import { Effect, Layer } from "effect";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, beforeAll, beforeEach } from "vitest";
+import { afterAll, beforeAll, beforeEach, vi } from "vitest";
 import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb, isConnectedOrg, upsertConnectedOrg } from "@/db";
 import { connectedOrgs, oauthSessions } from "@/db/schema";
@@ -34,6 +34,8 @@ let issued: number;
 let refusal: { status: number; error: string } | undefined;
 // The Atproto-Proxy header of each call that reached an upstream.
 let proxies: (string | null)[];
+// The origin of each server a group's stream was read from.
+let streamed: string[];
 
 const authServer = (origin: string) => [
   http.get(`${origin}/.well-known/oauth-protected-resource`, () =>
@@ -104,9 +106,16 @@ const server = setupServer(
       expires_in: 3600,
     });
   }),
-  http.get(`${PEAR}/xrpc/x.y.z`, ({ request }) =>
-    HttpResponse.json({ auth: request.headers.get("authorization") }),
+  ...[PEAR, ELSEWHERE].map((origin) =>
+    http.get(`${origin}/xrpc/x.y.z`, ({ request }) =>
+      HttpResponse.json({ auth: request.headers.get("authorization") }),
+    ),
   ),
+  // A stream asks its host for a snapshot first; refusing it ends the stream.
+  http.get(/\/xrpc\/network\.habitat\.space\.getSnapshot/, ({ request }) => {
+    streamed.push(new URL(request.url).origin);
+    return HttpResponse.json({ error: "Forbidden" }, { status: 403 });
+  }),
   http.post(`${PEAR}/xrpc/x.y.z`, async ({ request }) =>
     HttpResponse.json({
       auth: request.headers.get("authorization"),
@@ -169,6 +178,7 @@ beforeEach(async () => {
   issued = 0;
   refusal = undefined;
   proxies = [];
+  streamed = [];
   const db = getDb(env);
   await db.delete(oauthSessions);
   await db.delete(connectedOrgs);
@@ -317,21 +327,22 @@ describe("UserHost", () => {
 });
 
 describe("PdsSession.fetch", () => {
-  it("reaches a path or APP_HABITAT_URL with the session, and refuses any other origin", async () => {
-    await storeSession(DID, { expiresIn: FRESH });
+  it("reaches a path or a URL on the session's own server, and refuses any other origin", async () => {
+    await storeSession(DID, { expiresIn: FRESH, at: ELSEWHERE });
     const session = new PdsSession(env, DID, async () => {});
-    for (const target of ["/xrpc/x.y.z", `${PEAR}/xrpc/x.y.z`]) {
+    assert.strictEqual(await session.origin(), ELSEWHERE);
+    for (const target of ["/xrpc/x.y.z", `${ELSEWHERE}/xrpc/x.y.z`]) {
       const res = await session.fetch(target);
       assert.deepStrictEqual(await res.json(), { auth: "DPoP access-0" });
     }
     // The token and DPoP proof would go to whatever host is named: refused
     // before anything is sent (an unhandled request fails the test).
-    const refused = await session.fetch(`${ELSEWHERE}/xrpc/x.y.z`).then(
+    const refused = await session.fetch(`${PEAR}/xrpc/x.y.z`).then(
       () => undefined,
       (error: unknown) => error,
     );
     assert.instanceOf(refused, Error);
-    assert.include((refused as Error).message, ELSEWHERE);
+    assert.include((refused as Error).message, PEAR);
   });
 });
 
@@ -340,6 +351,18 @@ describe("GroupHost", () => {
     await storeSession(DID, { expiresIn: FRESH });
     const res = await groupHost().send(get("/xrpc/x.y.z"));
     assert.deepStrictEqual(await res.json(), { auth: "DPoP access-0" });
+  });
+
+  it("follows the stream of the server the group's session is for", async () => {
+    await storeSession(DID, { expiresIn: FRESH, at: ELSEWHERE });
+    await upsertConnectedOrg(getDb(env), {
+      orgDid: DID,
+      name: "group",
+      connectedBy: "did:web:admin.test",
+    });
+    await groupHost().touch();
+    await vi.waitFor(() => assert.isNotEmpty(streamed));
+    assert.deepStrictEqual([...new Set(streamed)], [ELSEWHERE]);
   });
 
   it("GroupHost forgetting its session deletes the connected_orgs row; UserHost does not touch it", async () => {

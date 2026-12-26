@@ -16,7 +16,9 @@ import {
 } from "../src/server/docs/comments.server";
 import { Effect, Layer } from "effect";
 import { AppEnv, Database } from "../src/server/effect/services";
+import type { AtgrpHosts } from "../src/server/xrpc/atgrpHosts";
 import { Xrpc } from "../src/server/xrpc/client";
+import { fakeHosts } from "./fakeHosts";
 
 vi.mock("../src/server/oauth", () => import("./fakeOAuth"));
 
@@ -34,13 +36,17 @@ const BOB = "did:web:bob.example";
 const CID = "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm";
 
 // run runs a comment helper against the fake pear, with the test database.
-const run = <A, E>(effect: Effect.Effect<A, E, Xrpc | AppEnv | Database>) =>
+const run = <A, E>(
+  effect: Effect.Effect<A, E, Xrpc | AtgrpHosts | AppEnv | Database>,
+) =>
   Effect.runPromise(
     effect.pipe(
       Effect.provide(
-        Layer.mergeAll(Layer.succeed(Database, getDb(cfEnv)), Xrpc.layer).pipe(
-          Layer.provideMerge(Layer.succeed(AppEnv, env)),
-        ),
+        Layer.mergeAll(
+          Layer.succeed(Database, getDb(cfEnv)),
+          Xrpc.layer,
+          fakeHosts,
+        ).pipe(Layer.provideMerge(Layer.succeed(AppEnv, env))),
       ),
     ),
   );

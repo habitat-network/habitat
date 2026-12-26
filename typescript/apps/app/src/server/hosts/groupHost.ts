@@ -151,7 +151,8 @@ export class GroupHost extends DurableObject<Env> {
         () => import("./groupStream"),
       );
       yield* groupStream({
-        service: env.APP_HABITAT_URL,
+        // The group's own server is its host.
+        service: yield* Effect.tryPromise(() => session.origin()),
         fetch: (input, init) => session.fetch(input, init),
         indexer: appIndexer(env),
         cursor: {

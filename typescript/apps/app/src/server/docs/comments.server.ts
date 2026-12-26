@@ -18,6 +18,7 @@ import {
 } from "@/db";
 import { BadRequest, Forbidden } from "@/server/effect/errors";
 import { query } from "@/server/effect/services";
+import { atHost } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace, spaceRecords, unless } from "@/server/xrpc/records";
 import { DOCS_SPACE_TYPE, RELATION_SPACE_POLICY } from "./docs.server";
@@ -135,7 +136,7 @@ export const ensureCommentsSpace = Effect.fn("ensureCommentsSpace")(function* (
   const spaceUri = commentsSpaceUri(docId);
   if (!doc || !spaceUri) return undefined;
   const xrpc = yield* Xrpc;
-  const group = (yield* Xrpc).asGroup(ownerDid).atHost;
+  const group = yield* atHost(xrpc.asGroup(ownerDid), ownerDid);
 
   // Already exists is the common case on every call after the first.
   yield* createSpace(

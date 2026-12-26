@@ -18,7 +18,7 @@ import {
 } from "@/server/group/access";
 import { disconnectGroup } from "@/server/group/connection";
 import { GroupHosts } from "@/server/hosts/groupHosts";
-import { anyDocFor, anyFileForOrg, deleteOrgIndex } from "@/db";
+import { anyDocFor, anyFileForOrg, deleteOrgIndex, orgsOf } from "@/db";
 import { enterOrg, myOrgs, refreshMemberships } from "@/server/group/gate";
 import {
   getProfiles,
@@ -289,7 +289,8 @@ export const resetGroupIndex = createServerFn({ method: "POST" })
 // getMyGroupProfile is how the member appears: their profile (display
 // name, handle, avatar), for the sidebar and a doc's cursors. With a group
 // it checks they belong to it first; with an empty org (no group open) it
-// just returns their own Bluesky profile.
+// is read from the host of one of their groups. A member of none has no host
+// to ask, and is shown by the handle they signed in with.
 export const getMyGroupProfile = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(({ data }) =>
@@ -301,7 +302,11 @@ export const getMyGroupProfile = createServerFn({ method: "GET" })
         })
       : runEffect(
           "groups.getMyProfile",
-          Effect.flatMap(currentMember, (did) => myProfile(did)),
+          Effect.gen(function* () {
+            const did = yield* currentMember;
+            const [org] = yield* query((db) => orgsOf(db, did));
+            return yield* myProfile(did, org as DidString | undefined);
+          }),
         ),
   );
 
@@ -309,7 +314,7 @@ const myProfile = Effect.fn("myProfile")(function* (
   did: DidString,
   org?: DidString,
 ) {
-  const p = (yield* getProfiles(did, [did], org)).get(did);
+  const p = org ? (yield* getProfiles(did, [did], org)).get(did) : undefined;
   return {
     displayName: p?.displayName ?? "",
     bio: p?.bio ?? "",
