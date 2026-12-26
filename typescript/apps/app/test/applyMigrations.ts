@@ -9,8 +9,8 @@ declare global {
   }
 }
 
-// D1 in the vitest-pool-workers runtime starts empty for every test file; the
-// migrations to apply are computed in Node (vitest.config.ts, via
+// D1 in the @cloudflare/vitest-plugin runtime starts empty for every test
+// file; the migrations to apply are computed in Node (vitest.config.ts, via
 // readD1Migrations) and threaded in as the TEST_MIGRATIONS binding since
 // this setup file runs inside the worker and has no filesystem access.
 await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
