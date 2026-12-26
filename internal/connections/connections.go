@@ -160,6 +160,7 @@ func (s *Service) Routes(rt *routing.Router) {
 
 	rt.Get(connectPagePath, s.connectPage)
 	rt.Post(connectPagePath, s.connectPageSubmit)
+	rt.Get(finishPath, s.finishStep)
 	rt.Get(clientPagePath, s.clientPage)
 	rt.Post(clientPagePath, s.clientPageSubmit)
 }

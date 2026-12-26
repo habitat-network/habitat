@@ -16,7 +16,6 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
-	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui"
 )
@@ -115,8 +114,7 @@ func (s *Service) requireManager(
 	if s.store == nil {
 		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
 	}
-	manages, err := s.roles.AllowsCredential(
-		ctx, org, member, provider, "", scope.CredentialManage)
+	manages, err := s.mayManage(ctx, org, member, credentials.ProviderID(provider))
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError,
 			"failed to check manage on %s: %w", provider, err)
@@ -182,7 +180,7 @@ func (s *Service) startCredentialRedirect(
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
 	if err := s.saveCredentialState(ctx, signin.Browser(r), state, credentialFlow{
-		Org: in.Org, Member: in.Actor, Provider: provider, Return: returnPath,
+		Org: in.Org, Member: in.Actor, Owner: ownerOrg, Provider: provider, Return: returnPath,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
@@ -209,24 +207,56 @@ func (s *Service) credentialCallback(r *web.Request) *web.Response {
 	if !ok {
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
-	if flow.Page != nil {
-		return s.connectPageCallback(r, state, flow)
-	}
 	if flow.Used {
 		// A reload: the connection was already made, or failed, once.
-		return webui.SeeOther(flow.Return)
+		return webui.SeeOther(flow.returnPath(state))
 	}
-	// They may have signed out, or lost the role, while at the provider.
-	if !s.people.IsSignedIn(r, flow.Member) {
+	if flow.Reports {
+		return s.reportCallback(r, state, flow)
+	}
+	err := s.mayComplete(r, flow)
+	switch {
+	case errors.Is(err, errSignedOut), errors.Is(err, errMayNotConnect):
 		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
-	}
-	if stop := s.requireManager(ctx, flow.Org, flow.Member, flow.Provider); stop != nil {
-		return stop
+	case err != nil:
+		return web.Abortf(http.StatusInternalServerError,
+			"failed to check who may connect %s: %w", flow.Provider, err)
 	}
 	if _, err := s.store.CompleteConnection(ctx, flow.Member, state, query); err != nil {
 		return s.credentialFailed(r, flow.Return, flow.Provider, callbackSecrets(query), err)
 	}
-	return webui.SeeOther(flow.Return)
+	return webui.SeeOther(flow.returnPath(state))
+}
+
+// Why a connection may no longer be completed.
+var (
+	errSignedOut     = errors.New("the member signed out")
+	errMayNotConnect = errors.New("the member may not connect this")
+)
+
+// mayComplete checks again that flow's member is signed in and may make the
+// connection. They may have signed out, or lost the role, while at the provider.
+func (s *Service) mayComplete(r *web.Request, flow credentialFlow) error {
+	ctx := r.Context()
+	if !s.people.IsSignedIn(r, flow.Member) {
+		return errSignedOut
+	}
+	var allowed bool
+	var err error
+	if flow.Owner == ownerMember {
+		allowed, err = s.roles.IsMember(ctx, flow.Org, flow.Member)
+	} else {
+		// Someone who has left the org manages nothing in it.
+		allowed, err = s.mayManage(
+			ctx, flow.Org, flow.Member, credentials.ProviderID(flow.Provider))
+	}
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return errMayNotConnect
+	}
+	return nil
 }
 
 // callbackSecrets are what of a provider's callback query no log may repeat,

@@ -541,6 +541,14 @@ const slackAuthURL = "https://slack.example/authorize?client_id=x&state=s1"
 // vendorCallback is where the provider of slackAuthURL sends the browser back.
 const vendorCallback = credentialCallbackPath + "?state=s1&code=abc"
 
+// fromVendor is where the callback at path sends b: the finish step.
+func fromVendor(t *testing.T, b *testBrowser, path string) string {
+	t.Helper()
+	loc := requireRedirect(t, b.step(path))
+	require.Equal(t, finishPath, loc.Path)
+	return loc.RequestURI()
+}
+
 // startRedirect posts b's connect form on page, for a redirect provider.
 func (f *pageFixture) startRedirect(t *testing.T, b *testBrowser, page string) {
 	t.Helper()
@@ -583,7 +591,7 @@ func TestConnectPageRedirectRoundTrip(t *testing.T) {
 	require.Equal(t,
 		[]string{testIssuer + "/oauth/credential-callback"}, f.store.State.Redirects)
 
-	f.requireSentBack(t, b.step(vendorCallback), connected())
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), connected())
 	require.Len(t, f.store.State.Completes, 1)
 	require.Equal(t, didA, f.store.State.Completes[0].Caller)
 	require.Equal(t, "s1", f.store.State.Completes[0].State)
@@ -623,7 +631,7 @@ func TestConnectPageCallbackAnonymousIsExpired(t *testing.T) {
 	f.startRedirect(t, b, f.slackReturning())
 	f.now = f.now.Add(12*time.Hour + time.Second)
 
-	f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), errorCode(returnExpired))
 	require.Empty(t, f.store.State.Completes)
 }
 
@@ -633,7 +641,7 @@ func TestConnectPageCallbackCompletesAsStarter(t *testing.T) {
 	f.startRedirect(t, b, f.slackReturning())
 	f.signInAs(t, b, didB)
 
-	f.requireSentBack(t, b.step(vendorCallback), connected())
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), connected())
 	require.Len(t, f.store.State.Completes, 1)
 	require.Equal(t, didA, f.store.State.Completes[0].Caller)
 }
@@ -645,7 +653,7 @@ func TestConnectPageCallbackStarterSignedOut(t *testing.T) {
 	b.post(signin.SignOutPath, url.Values{"did": {didA.String()}, "return": {"/"}})
 	require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 
-	f.requireSentBack(t, b.step(vendorCallback), errorCode(returnExpired))
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), errorCode(returnExpired))
 	require.Empty(t, f.store.State.Completes)
 }
 
@@ -690,7 +698,7 @@ func TestConnectPageCallbackRechecksPermission(t *testing.T) {
 			tc.change(f)
 			f.use()
 
-			f.requireSentBack(t, b.step(vendorCallback), errorCode(tc.code))
+			f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), errorCode(tc.code))
 			require.Empty(t, f.store.State.Completes)
 		})
 	}
@@ -703,7 +711,8 @@ func TestConnectPageCallbackDeniedWithoutReturn(t *testing.T) {
 	f.roles.members[didA] = false
 	f.use()
 
-	requireError(b, vendorCallback, http.StatusBadRequest, msgConnectDenied)
+	requireError(
+		b, fromVendor(t, b, vendorCallback), http.StatusBadRequest, msgConnectDenied)
 	require.Empty(t, f.store.State.Completes)
 }
 
@@ -736,10 +745,10 @@ func TestConnectPageCallbackReload(t *testing.T) {
 	b := f.signedInAs(t, didA)
 	f.startRedirect(t, b, f.slackReturning())
 
-	first := b.step(vendorCallback)
+	first := b.step(fromVendor(t, b, vendorCallback))
 	f.requireSentBack(t, first, connected())
 
-	f.requireSentBack(t, b.step(vendorCallback), connected())
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), connected())
 	require.Len(t, f.store.State.Completes, 1)
 }
 
@@ -758,12 +767,21 @@ func TestConnectPageCallbackReloadAfterFailure(t *testing.T) {
 
 			f.startRedirect(t, b, link())
 			for range 2 {
-				requireError(b, vendorCallback+tc.query, http.StatusBadRequest, tc.message)
+				requireError(
+					b,
+					fromVendor(t, b, vendorCallback+tc.query),
+					http.StatusBadRequest,
+					tc.message,
+				)
 			}
 
 			f.startRedirect(t, b, f.slackReturning())
 			for range 2 {
-				f.requireSentBack(t, b.step(vendorCallback+tc.query), errorCode(tc.code))
+				f.requireSentBack(
+					t,
+					b.step(fromVendor(t, b, vendorCallback+tc.query)),
+					errorCode(tc.code),
+				)
 			}
 			require.Empty(t, f.store.State.Completes)
 		})
@@ -777,7 +795,8 @@ func TestConnectPageCallbackReloadAfterExpired(t *testing.T) {
 	f.now = f.now.Add(12*time.Hour + time.Second)
 
 	for range 2 {
-		requireError(b, vendorCallback, http.StatusBadRequest, msgSignInExpired)
+		requireError(
+			b, fromVendor(t, b, vendorCallback), http.StatusBadRequest, msgSignInExpired)
 	}
 	require.Empty(t, f.store.State.Completes)
 }
@@ -791,7 +810,7 @@ func TestConnectPageCallbackStillCompleting(t *testing.T) {
 	_, ok := f.s.credentialState(t.Context(), f.browser, "s1")
 	require.True(t, ok)
 
-	requireError(b, vendorCallback, http.StatusBadRequest, msgRequestExpired)
+	requireError(b, fromVendor(t, b, vendorCallback), http.StatusBadRequest, msgRequestExpired)
 	require.Empty(t, f.store.State.Completes)
 }
 
@@ -817,7 +836,7 @@ func TestConnectPageCallbackWithoutReturn(t *testing.T) {
 	f.startRedirect(t, b, link())
 
 	for range 2 {
-		inertiaGet(b, vendorCallback).AssertOK().
+		inertiaGet(b, fromVendor(t, b, vendorCallback)).AssertOK().
 			AssertInertia("connections/done").
 			AssertProp("message", "Done. You can close this tab.")
 	}
@@ -833,7 +852,7 @@ func TestConnectPageCallbackFromOtherSession(t *testing.T) {
 	requireError(other, vendorCallback, http.StatusBadRequest, msgRequestExpired)
 	require.Empty(t, f.store.State.Completes)
 
-	f.requireSentBack(t, b.step(vendorCallback), connected())
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), connected())
 }
 
 func TestConnectPageCallbackVendorDenied(t *testing.T) {
@@ -846,7 +865,8 @@ func TestConnectPageCallbackVendorDenied(t *testing.T) {
 			b := f.signedInAs(t, didA)
 			f.startRedirect(t, b, f.slackReturning())
 
-			res := b.step(credentialCallbackPath + "?state=s1&error=" + vendorError)
+			res := b.step(
+				fromVendor(t, b, credentialCallbackPath+"?state=s1&error="+vendorError))
 
 			f.requireSentBack(t, res, errorCode(code))
 			require.Empty(t, f.store.State.Completes)
@@ -865,7 +885,7 @@ func TestConnectPageCallbackFails(t *testing.T) {
 		f.startRedirect(t, b, f.slackReturning())
 		logs := telemetry_testutil.CaptureLogs(t)
 
-		f.requireSentBack(t, b.step(vendorCallback), errorCode(returnFailed))
+		f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), errorCode(returnFailed))
 		require.NotContains(t, logs.String(), "code abc")
 	}
 }

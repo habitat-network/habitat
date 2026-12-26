@@ -24,30 +24,38 @@ func TestFlowWithoutMemberIsExpired(t *testing.T) {
 	}
 }
 
-func TestSetCredentialResult(t *testing.T) {
+func TestSetOutcome(t *testing.T) {
 	s := New(nil, nil, nil, nil, nil, keyval_testutil.New(t), "")
 	ctx := t.Context()
-	flow := credentialFlow{
-		Org: testGroup, Member: didA, Provider: "slack.com", Page: &pageFlow{Owner: ownerOrg},
+	want := outcome{Org: testGroup, Connection: "c1", Provider: "slack.com"}
+	require.NoError(t, s.setOutcome(ctx, "A", "s", want))
+
+	for range 2 {
+		got, ok := s.ended(ctx, "A", "s")
+		require.True(t, ok)
+		require.Equal(t, want, got)
 	}
-	require.Error(t, s.saveCredentialState(ctx, "A", "", flow))
-	require.NoError(t, s.saveCredentialState(ctx, "A", "s", flow))
-	first, ok := s.credentialState(ctx, "A", "s")
+	_, ok := s.ended(ctx, "B", "s")
+	require.False(t, ok, "another browser's")
+	_, ok = s.ended(ctx, "A", "other")
+	require.False(t, ok)
+}
+
+// A second hit of the callback writes the flow back, which must not undo the
+// outcome the first one kept meanwhile.
+func TestOutcomeSurvivesASecondHit(t *testing.T) {
+	s := New(nil, nil, nil, nil, nil, keyval_testutil.New(t), "")
+	ctx := t.Context()
+	require.NoError(t, s.saveCredentialState(
+		ctx, "A", "s", credentialFlow{Org: testGroup, Member: didA},
+	))
+	require.NoError(t, s.setOutcome(
+		ctx, "A", "s", outcome{Org: testGroup, Code: returnDenied},
+	))
+	_, ok := s.credentialState(ctx, "A", "s")
 	require.True(t, ok)
-	require.Equal(t, flow, first)
 
-	outcome := pageOutcome{Connection: "c1", Provider: "slack.com"}
-	require.Error(t, s.setCredentialResult(ctx, "A", "other", outcome))
-	require.Error(t, s.setCredentialResult(ctx, "B", "s", pageOutcome{Code: returnDenied}))
-	require.NoError(t, s.setCredentialResult(ctx, "A", "s", outcome))
-
-	again, ok := s.credentialState(ctx, "A", "s")
+	got, ok := s.ended(ctx, "A", "s")
 	require.True(t, ok)
-	require.True(t, again.Used)
-	require.Equal(t, &outcome, again.Page.Outcome)
-	require.Equal(t, didA, again.Member)
-
-	// A connection started during consent has no page to end.
-	require.NoError(t, s.saveCredentialState(ctx, "A", "c", credentialFlow{Member: didA}))
-	require.Error(t, s.setCredentialResult(ctx, "A", "c", outcome))
+	require.Equal(t, returnDenied, got.Code)
 }

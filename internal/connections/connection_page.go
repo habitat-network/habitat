@@ -66,6 +66,15 @@ type linkTarget struct {
 	Org      syntax.DID
 	Provider credentials.Provider
 	ReturnTo string // validated, or ""
+	ClientID string // the app ReturnTo is at, or "" without one
+}
+
+// returnQuery is where t goes back to, as the parameters of another page.
+func (t linkTarget) returnQuery() url.Values {
+	if t.ReturnTo == "" {
+		return url.Values{}
+	}
+	return url.Values{"client_id": {t.ClientID}, "return_to": {t.ReturnTo}}
 }
 
 // connectTarget is a connection-page link once every check has passed.
@@ -106,10 +115,12 @@ func (s *Service) checkLink(r *web.Request, q url.Values) (linkTarget, *web.Resp
 	if stop != nil {
 		return linkTarget{}, stop
 	}
-	return linkTarget{
-		Person: person, Org: org, Provider: provider,
-		ReturnTo: s.validReturn(ctx, org, q.Get("client_id"), q.Get("return_to")),
-	}, nil
+	t := linkTarget{Person: person, Org: org, Provider: provider}
+	clientID := q.Get("client_id")
+	if t.ReturnTo = s.validReturn(ctx, org, clientID, q.Get("return_to")); t.ReturnTo != "" {
+		t.ClientID = clientID
+	}
+	return t, nil
 }
 
 // checkConnect runs checks 1 to 8 of the spec on the link's parameters. A
@@ -134,7 +145,7 @@ func (s *Service) checkConnect(r *web.Request, q url.Values) (connectTarget, *we
 	option, err := s.store.ConnectOptionFor(ctx, link.Org, link.Provider.ID)
 	switch {
 	case errors.Is(err, credentials.ErrNoClient):
-		return connectTarget{}, s.notSetUp(ctx, q, link)
+		return connectTarget{}, s.notSetUp(ctx, link)
 	case err != nil:
 		return connectTarget{}, web.Abortf(
 			http.StatusInternalServerError, "failed to get connect option: %w", err)
@@ -145,7 +156,7 @@ func (s *Service) checkConnect(r *web.Request, q url.Values) (connectTarget, *we
 
 // notSetUp refuses a link to connect a provider the org has no client for,
 // with a link to the client page for whoever may use it.
-func (s *Service) notSetUp(ctx context.Context, q url.Values, t linkTarget) *web.Response {
+func (s *Service) notSetUp(ctx context.Context, t linkTarget) *web.Response {
 	refuse := web.Abortf(http.StatusConflict, msgNoClient)
 	if t.Provider.ClientForm == nil {
 		return refuse
@@ -157,11 +168,9 @@ func (s *Service) notSetUp(ctx context.Context, q url.Values, t linkTarget) *web
 	if !manage {
 		return refuse
 	}
-	query := url.Values{"provider": {string(t.Provider.ID)}, "org": {t.Org.String()}}
-	if t.ReturnTo != "" {
-		query.Set("client_id", q.Get("client_id"))
-		query.Set("return_to", t.ReturnTo)
-	}
+	query := t.returnQuery()
+	query.Set("provider", string(t.Provider.ID))
+	query.Set("org", t.Org.String())
 	// web.Abortf's error page has no room for a link.
 	return inertia.Render("Error", inertia.Props{
 		"error":      map[string]any{"status": http.StatusConflict, "message": msgNoClient},
@@ -471,92 +480,12 @@ func (s *Service) startPageRedirect(
 		return s.finish(t.ReturnTo, credentials.Connection{}, returnFailed)
 	}
 	if err := s.saveCredentialState(ctx, signin.Browser(r), stateOf(authURL), credentialFlow{
-		Org: t.Org, Member: t.Person, Provider: string(t.Provider.ID),
-		Page: &pageFlow{Owner: t.Owner, ReturnTo: t.ReturnTo},
+		Org: t.Org, Member: t.Person, Owner: t.Owner, Provider: string(t.Provider.ID),
+		Return: finishPath + "?" + t.returnQuery().Encode(), Reports: true,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
 	return inertia.Location(authURL)
-}
-
-// connectPageCallback finishes a connection started from the connection page,
-// as the person who started it, whoever else is signed in.
-func (s *Service) connectPageCallback(
-	r *web.Request, state string, flow credentialFlow,
-) *web.Response {
-	page := flow.Page
-	if flow.Used {
-		// A reload, or a second hit: connect nothing, and answer as the first
-		// visit did.
-		if page.Outcome == nil {
-			// The first visit hasn't ended, so there is nothing to report yet.
-			return web.Abortf(http.StatusBadRequest, msgRequestExpired)
-		}
-		return s.finish(page.ReturnTo, credentials.Connection{
-			ID: page.Outcome.Connection, Provider: page.Outcome.Provider,
-		}, page.Outcome.Code)
-	}
-	conn, code := s.completePageConnection(r, flow, state)
-	if err := s.setCredentialResult(r.Context(), signin.Browser(r), state, pageOutcome{
-		Code: code, Connection: conn.ID, Provider: conn.Provider,
-	}); err != nil {
-		// Only a reload is the worse for it.
-		slog.WarnContext(r.Context(), "keep connect result", "error", err)
-	}
-	return s.finish(page.ReturnTo, conn, code)
-}
-
-// completePageConnection completes the connection that the provider's redirect
-// r is for, as the person who started flow. A non-empty code says why there is
-// none.
-func (s *Service) completePageConnection(
-	r *web.Request, flow credentialFlow, state string,
-) (credentials.Connection, returnCode) {
-	ctx := r.Context()
-	if !s.people.IsSignedIn(r, flow.Member) {
-		return credentials.Connection{}, returnExpired
-	}
-	query := r.URL.Query()
-	if query.Has("error") {
-		// The provider's own words go nowhere: only the code does.
-		if query.Get("error") == "access_denied" {
-			return credentials.Connection{}, returnDenied
-		}
-		return credentials.Connection{}, returnFailed
-	}
-	// The person may have lost the right since they left for the provider.
-	if code := s.stillMayConnect(ctx, flow); code != "" {
-		return credentials.Connection{}, code
-	}
-	conn, err := s.store.CompleteConnection(ctx, flow.Member, state, query)
-	if err != nil {
-		// The error may quote the callback, whose code is a secret.
-		slog.WarnContext(ctx, "complete connection from connection page",
-			"error", redact(err.Error(), callbackSecrets(query)))
-		return credentials.Connection{}, returnFailed
-	}
-	return conn, ""
-}
-
-// stillMayConnect runs the page's membership and role checks again for a
-// connection the page started. A non-empty code refuses.
-func (s *Service) stillMayConnect(
-	ctx context.Context, flow credentialFlow,
-) returnCode {
-	allowed, err := s.roles.IsMember(ctx, flow.Org, flow.Member)
-	if err == nil && allowed && flow.Page.Owner == ownerOrg {
-		allowed, err = s.mayManage(
-			ctx, flow.Org, flow.Member, credentials.ProviderID(flow.Provider))
-	}
-	switch {
-	case err != nil:
-		slog.WarnContext(ctx, "recheck permission for connect callback",
-			"org", flow.Org, "error", err)
-		return returnFailed
-	case !allowed:
-		return returnDenied
-	}
-	return ""
 }
 
 // connectPageFailed sends the member back to page with what went wrong and
@@ -577,35 +506,6 @@ func (s *Service) connectPageFailed(
 		Values: publicValues(t.Option.Fields, values),
 	})
 	return webui.SeeOther(page)
-}
-
-// finish ends a connection-page visit: at returnTo if set, else on pear.
-func (s *Service) finish(
-	returnTo string, conn credentials.Connection, code returnCode,
-) *web.Response {
-	if returnTo != "" {
-		// The app is another origin, which Inertia's XHR must not follow.
-		return inertia.Location(finishURL(returnTo, conn.ID, conn.Provider, code))
-	}
-	switch code {
-	case "":
-		return donePage("Done", msgConnected)
-	case returnCancelled:
-		return donePage("Cancelled", msgCancelled)
-	case returnDenied:
-		return web.Abortf(http.StatusBadRequest, msgConnectDenied)
-	case returnExpired:
-		return web.Abortf(http.StatusBadRequest, msgSignInExpired)
-	case returnFailed:
-	}
-	return web.Abortf(http.StatusBadRequest, msgCredentialConnect)
-}
-
-// donePage says how a visit with no app to return to ended.
-func donePage(heading, message string) *web.Response {
-	return inertia.Render("connections/done", inertia.Props{
-		"heading": heading, "message": message,
-	})
 }
 
 // orgName is how a page names org: its display name, else its handle.

@@ -361,3 +361,32 @@ func TestCallbackDoesNotLogTheCode(t *testing.T) {
 	require.Contains(t, logs.String(), "exchange of code")
 	require.NotContains(t, logs.String(), "c0de-secret")
 }
+
+// A connection started before a deploy that added the owner may finish after
+// it. Those were all the org's.
+func TestCallbackOfARecordWithoutOwner(t *testing.T) {
+	for name, tc := range map[string]struct {
+		manages []string
+		want    int
+	}{
+		"a manager":     {[]string{"openai.com"}, http.StatusSeeOther},
+		"not a manager": {nil, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConnectFixture(t, credentials.ConnectRedirect)
+			f.start()
+			var rec struct {
+				Browser string         `json:"b"`
+				Value   map[string]any `json:"v"`
+			}
+			flows := f.service.flows
+			require.NoError(t, flows.Get(t.Context(), credentialStateKey("s1"), &rec))
+			require.Contains(t, rec.Value, "w")
+			delete(rec.Value, "w")
+			require.NoError(t, flows.Put(t.Context(), credentialStateKey("s1"), rec, flowTTL))
+			f.roles.manages = tc.manages
+
+			f.get(callbackURL).AssertStatus(tc.want)
+		})
+	}
+}
