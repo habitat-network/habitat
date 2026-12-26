@@ -221,7 +221,7 @@ importers:
         version: 0.5.9
       '@atproto/lex-cbor':
         specifier: ^0.1.11
-        version: 0.1.11
+        version: 0.1.13
       '@playwright/test':
         specifier: ^1.60.0
         version: 1.65.2
@@ -1022,10 +1022,6 @@ packages:
     resolution: {integrity: sha512-SsnY77eN/pzris4iOQHTJTnVLBGQSVRvEQOiGCvlSb3y//Wb+kwOT6GJdF15X4XvrZkIqyYly+iy2KgQPgU+jg==}
     engines: {node: '>=22'}
     hasBin: true
-
-  '@atproto/lex-cbor@0.1.11':
-    resolution: {integrity: sha512-gcsGIMLJNh9Wxc3h8NxeBvVsFUWpXiGAmwZ6otOqgakdmH8XyUkpVhvdaFRFFIktOeHn95RTYvK29B4FuFg62g==}
-    engines: {node: '>=22'}
 
   '@atproto/lex-cbor@0.1.13':
     resolution: {integrity: sha512-C+jKb1lXio04kxA2mmb6hTcY1qdT7DXRcWXl/GDo7aTDnJohqPzVtaZVRhCsPUjjz2bA8mLgur21G/HBX6gDPw==}
@@ -12449,12 +12445,6 @@ snapshots:
       tslib: 2.8.1
       yargs: 18.2.0
 
-  '@atproto/lex-cbor@0.1.11':
-    dependencies:
-      '@atproto/lex-data': 0.1.11
-      cborg: 4.5.8
-      tslib: 2.8.1
-
   '@atproto/lex-cbor@0.1.13':
     dependencies:
       '@atproto/lex-data': 0.1.13
@@ -12554,7 +12544,7 @@ snapshots:
 
   '@atproto/lex-rpc@0.3.2':
     dependencies:
-      '@atproto/lex-cbor': 0.1.11
+      '@atproto/lex-cbor': 0.1.13
       '@atproto/lex-data': 0.1.11
       '@atproto/lex-json': 0.1.11
       '@atproto/lex-schema': 0.4.0
@@ -12595,7 +12585,7 @@ snapshots:
       '@atproto-labs/did-resolver': 0.4.0
       '@atproto/crypto': 0.5.9
       '@atproto/did': 0.5.7
-      '@atproto/lex-cbor': 0.1.11
+      '@atproto/lex-cbor': 0.1.13
       '@atproto/lex-data': 0.1.11
       '@atproto/lex-json': 0.1.11
       '@atproto/lex-rpc': 0.3.2
