@@ -22,7 +22,7 @@ const URLEnv = "HABITAT_TEST_MEILISEARCH_URL"
 
 // image is the Meilisearch version tests run against. Keep it in step with
 // `meilisearch` in .prototools and meilisearch_version in
-// terraform/meilisearch.
+// terraform/meilisearch in habitat-network/mono.
 const image = "getmeili/meilisearch:v1.54.2"
 
 var (

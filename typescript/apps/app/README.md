@@ -195,6 +195,6 @@ PostHog. Vite inlines them at build time, so set them in the environment that
 runs `pnpm deploy` (or in Workers Builds' build variables), not as wrangler
 `vars`. The browser sends PostHog traffic to `/relay-7f3a` on the app's own
 origin, which the Worker forwards to PostHog (`src/server/posthogProxy.ts`), so
-tracker blockers don't drop it. A zone trace rule in `terraform/cloudflare`
+tracker blockers don't drop it. A zone trace rule in `terraform/cloudflare` (habitat-network/mono)
 keeps those requests out of traces. Session replay, heatmaps and exception
 autocapture also need turning on in the PostHog project's settings.
