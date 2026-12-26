@@ -198,10 +198,6 @@ func (o *OAuthServer) HandlePAR(w http.ResponseWriter, r *http.Request) {
 	}
 	req, err := o.provider.NewPushedAuthorizeRequest(ctx, r)
 	if err != nil {
-		if errors.Is(err, errNotClaimed) {
-			// fosite blames the client for whatever goes wrong here.
-			err = notClaimed(err)
-		}
 		logError(ctx, err)
 		o.provider.WritePushedAuthorizeError(ctx, w, req, err)
 		return
@@ -269,7 +265,6 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 		o.provider.WriteAccessError(ctx, w, nil, err)
 		return
 	}
-	clientAssertion := takeClientAssertion(r)
 	if isJWTBearer(r.PostForm) {
 		if err := checkToken(r.PostForm.Get("assertion"), fosite.ErrInvalidGrant); err != nil {
 			logError(ctx, err)
@@ -279,7 +274,6 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	req, err := o.provider.NewAccessRequest(ctx, r, newSession())
 	if err != nil {
-		err = correctReuseError(err)
 		logError(ctx, err)
 		o.provider.WriteAccessError(ctx, w, req, err)
 		return
@@ -287,20 +281,19 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	if req.GetGrantTypes().ExactOne("refresh_token") {
 		o.metrics.refreshTokenRequestCtr.Add(ctx, 1)
 	}
-	// Before NewAccessResponse uses up the code or refresh token.
-	if req.GetGrantTypes().ExactOne(grantJWTBearer) {
-		err = o.claimBearer(ctx, r, req, clientAssertion)
-	} else if err = checkRedirectURI(req); err == nil {
-		err = checkClientKey(req)
-	}
-	if err != nil {
-		logError(ctx, err)
-		o.provider.WriteAccessError(ctx, w, req, err)
-		return
+	if !isJWTBearer(r.PostForm) {
+		// Before NewAccessResponse uses up the code or refresh token.
+		if err = checkRedirectURI(req); err == nil {
+			err = checkClientKey(req)
+		}
+		if err != nil {
+			logError(ctx, err)
+			o.provider.WriteAccessError(ctx, w, req, err)
+			return
+		}
 	}
 	resp, err := o.provider.NewAccessResponse(ctx, req)
 	if err != nil {
-		err = correctReuseError(err)
 		logError(ctx, err)
 		o.provider.WriteAccessError(ctx, w, req, err)
 		return
@@ -331,24 +324,6 @@ func (o *OAuthServer) HandleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.SetTokenType(tokenType)
 	o.provider.WriteAccessResponse(ctx, w, req, resp)
-}
-
-// correctReuseError is err, except where fosite blames the wrong side for what
-// happened to a used code.
-func correctReuseError(err error) error {
-	if errors.Is(err, fosite.ErrInvalidatedAuthorizeCode) {
-		// Another request used the code after this one read it, which fosite
-		// takes for a fault of the store.
-		return fosite.ErrInvalidGrant.WithWrap(err).
-			WithHint("The authorization code has already been used.")
-	}
-	// When a used code's session can't be revoked, fosite still answers that the
-	// code is wrong. It keeps nothing of the cause but its text.
-	if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok &&
-		strings.Contains(rfcErr.DebugField, errNotRevoked.Error()) {
-		return fosite.ErrServerError.WithWrap(err).WithDebug(rfcErr.DebugField)
-	}
-	return err
 }
 
 // logError logs why a token or authorize request was refused, with the debug

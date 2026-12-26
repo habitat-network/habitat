@@ -293,9 +293,6 @@ func TestUnsuitableTokensAreRefused(t *testing.T) {
 						http.StatusBadRequest,
 						"invalid_grant",
 					)
-					refused(t, postBody(t, o.HandleToken, "/", encode, signedForm(
-						bearerForm(token(t, jose.SignerOptions{}, service)), make(t, nil),
-					)), http.StatusUnauthorized, "invalid_client")
 					// OpenID's request object. fosite reads it only at the scope openid,
 					// but one that is no good is refused without.
 					for _, scope := range []string{"atproto openid", "atproto"} {

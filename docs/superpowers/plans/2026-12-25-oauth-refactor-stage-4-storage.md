@@ -10,6 +10,13 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-25-oauth-refactor-design.md` ("What fosite takes back" (responses, clients, sessions, audience), "Storage", "Doors", "Spec gaps" rows for stage 4, "Behaviour changes", "Decided for now")
 
+> **Changed after this plan:** assertions are used up through fosite's own storage
+> methods, by `jti` alone, and one that a JWT bearer request carries besides its own
+> is ignored, as before. The client's key is looked up once. Nothing records when a
+> session began (`Began`). A lost race for a code is a 500. A failed or interrupted
+> sign-out after reuse is only logged. The design has the current rules; where the
+> tasks say otherwise, it wins.
+
 ## Before starting
 
 Stage 3 must be on the branch this starts from (`internal/authorize/next.go` exists).
@@ -17,7 +24,7 @@ Stage 3 must be on the branch this starts from (`internal/authorize/next.go` exi
 ## Global Constraints
 
 - Every session and code issued before the deploy keeps working. A refresh record or code written by the new version must also be readable by the old one, for a deploy that is rolled back: the JSON names `client_id`, `subject`, `authorizer`, `scopes` (space-separated), `audience`, `expires_at`, `code_challenge` and `code_challenge_method` keep their meaning, and a used refresh token never leaves a record under the key the old version reads.
-- Access tokens last 15 minutes, refresh tokens 30 days from their last refresh. Nothing limits a session's total length; only record when it began.
+- Access tokens last 15 minutes, refresh tokens 30 days from their last refresh. Nothing limits a session's total length.
 - A store failure never lets a request through. It is logged, and answered as fosite answers a server error.
 - Token endpoint errors keep fosite's JSON. Debug text never reaches a client.
 - Nothing is passed through `context.WithValue`. fosite's storage methods don't say which client asks, so what depends on that is checked in `HandleToken` or in client authentication instead.
@@ -39,7 +46,6 @@ Stage 3 must be on the branch this starts from (`internal/authorize/next.go` exi
 - An access token names every scope its app was granted, so an app with some 870 scopes or more gets one over 64 KiB, and every call with it is refused.
 - A pushed request with a multipart body is checked as any other: a wrong `login_hint` in it is refused, and `http://localhost` in its redirect URI is accepted for a client that registered `http://127.0.0.1`.
 - Of the keys at a `jwks_uri`, RSA keys over 8192 bits and private keys are ignored.
-- A JWT bearer request that also carries a wrong or used client assertion is refused. Until now that one was ignored.
 - A registered client that sends a client secret, which it was never given, is refused. Until now the secret was ignored.
 - Tokens for a client with a metadata document are now `Bearer`, as registered clients' are, for people who sign in at the MCP endpoints after the deploy. Older sessions stay `DPoP` until they sign in again.
 
@@ -54,7 +60,7 @@ For whoever runs pear:
 1. **An app that refreshes from two places at once.** One gets tokens, the other an error, and the winner's tokens keep working. Task 4, `TestTwoRefreshesAtOnce`.
 2. **A refresh record from before this deploy, refreshed twice in a row.** Both work, and reuse of the first is detected. Task 4, `TestRefreshRecordFromBefore`.
 3. **A token request without `redirect_uri`.** It works. Task 3, `TestRedirectURIAtTheTokenEndpoint`.
-4. **Two clients whose assertions happen to have the same `jti`.** Both work. Task 5, `TestClientAssertionWorksOnce`.
+4. **An assertion sent to PAR and then to the token endpoint.** The second is refused. Task 5, `TestClientAssertionWorksOnce`.
 5. **A refresh in progress when its family is revoked.** The token it gets doesn't refresh again. Task 4, `TestRevokedFamilyStaysRevoked`.
 
 ---

@@ -1,8 +1,6 @@
 package oauthserver
 
 import (
-	"time"
-
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/handler/rfc7523"
@@ -29,8 +27,6 @@ type session struct {
 
 	// Door is the door the client signed in at.
 	Door Door
-	// Began is when the person approved the session.
-	Began time.Time
 	// ClientKey is the thumbprint of the key its client signs in with. It is empty
 	// for a client that doesn't sign, for one that hasn't come to the token
 	// endpoint yet, and in a session from before it was stored.

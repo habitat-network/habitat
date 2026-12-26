@@ -47,7 +47,6 @@ func newRefreshGrant() grant {
 		Authorizer: "did:plc:person",
 		Scopes:     "atproto mcp",
 		Audience:   []string{mcpTestBase + "/did:plc:org"},
-		Began:      time.Now().Add(-48 * time.Hour).UTC(),
 		ClientKey:  "thumbprint",
 		ExpiresAt:  time.Now().Add(time.Hour).UTC(),
 	}
@@ -194,11 +193,9 @@ func TestGrantReadsOldRecords(t *testing.T) {
 			require.NoError(t, err)
 
 			got := grantFrom(r, kind)
-			// When the session began isn't known, so it begins now.
-			require.WithinDuration(t, time.Now(), got.Began, 5*time.Second)
 			// Every use of the record agrees on its ID.
 			require.Equal(t, name, got.RequestID)
-			got.Began, got.RequestID = time.Time{}, ""
+			got.RequestID = ""
 			require.Equal(t, tt.want, got)
 		})
 	}

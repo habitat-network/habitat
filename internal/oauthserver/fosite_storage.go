@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -82,11 +81,10 @@ func usedRefreshKey(signature string) string { return "refresh-used/" + signatur
 // with requestID.
 func revokedKey(requestID string) string { return "revoked/" + requestID }
 
-// assertionKey is the marker of the used assertion that issuer named jti. Only
-// an issuer's own names must differ, and they can be of any length. An issuer
-// is a URL, so it has no newline.
-func assertionKey(issuer, jti string) string {
-	sum := sha256.Sum256([]byte(issuer + "\n" + jti))
+// assertionKey is the marker of the used assertion named jti, which can be of
+// any length.
+func assertionKey(jti string) string {
+	sum := sha256.Sum256([]byte(jti))
 	return "jti/" + hex.EncodeToString(sum[:])
 }
 
@@ -182,9 +180,8 @@ func ignoreNotFound(err error) error {
 	return err
 }
 
-// ClientAssertionJWTValid implements fosite.Storage. fosite doesn't say here
-// which client named its assertion jti, and another may have chosen the same.
-// authenticateClient refuses used ones instead.
+// ClientAssertionJWTValid implements fosite.Storage. SetClientAssertionJWT
+// refuses used ones, in one step with recording them.
 func (s *store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
 	return nil
 }
@@ -301,20 +298,41 @@ func (s *store) GetPublicKeyScopes(
 	return cl.GetScopes(), nil
 }
 
-// IsJWTUsed implements rfc7523.RFC7523KeyStorage. fosite doesn't say here whose
-// assertion it is. claimBearer refuses used ones instead.
+// IsJWTUsed implements rfc7523.RFC7523KeyStorage.
 func (s *store) IsJWTUsed(ctx context.Context, jti string) (bool, error) {
-	return false, nil
+	return s.isMarked(ctx, assertionKey(jti))
 }
 
-// MarkJWTUsedForTime implements rfc7523.RFC7523KeyStorage. claimBearer does it.
+// MarkJWTUsedForTime implements rfc7523.RFC7523KeyStorage.
 func (s *store) MarkJWTUsedForTime(ctx context.Context, jti string, exp time.Time) error {
-	return nil
+	return s.SetClientAssertionJWT(ctx, jti, exp)
 }
 
-// SetClientAssertionJWT implements fosite.Storage. fosite calls it before it has
-// checked who the assertion is meant for. authenticateClient does it instead.
+const (
+	// maxAssertionLife is how far ahead an assertion may expire. Anyone can
+	// publish a client, and used assertions are stored until they expire.
+	maxAssertionLife = 24 * time.Hour
+	// clockSlack is how far apart two clocks may be.
+	clockSlack = time.Minute
+)
+
+// SetClientAssertionJWT implements fosite.Storage. It uses up the assertion
+// named jti, and refuses one that was used before.
 func (s *store) SetClientAssertionJWT(ctx context.Context, jti string, exp time.Time) error {
+	// fosite takes an exp of 0 for an assertion that never expires.
+	left := time.Until(exp)
+	if left <= 0 || left > maxAssertionLife+clockSlack {
+		return fosite.ErrInvalidClient.WithHintf(
+			"An assertion must expire within %s.", maxAssertionLife,
+		)
+	}
+	err := s.kv.PutIfAbsent(ctx, assertionKey(jti), s.now(), left+clockSlack)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		return fosite.ErrJTIKnown
+	}
+	if err != nil {
+		return fosite.ErrServerError.WithWrap(err).WithDebug(err.Error())
+	}
 	return nil
 }
 
@@ -496,13 +514,10 @@ func (s *store) CreateRefreshTokenSession(
 	return s.putGrant(ctx, refreshKey(signature), grantFrom(request, fosite.RefreshToken))
 }
 
-// DeleteRefreshTokenSession implements oauth2.CoreStorage. fosite calls it before
-// RevokeRefreshToken, which it leaves out if this fails.
+// DeleteRefreshTokenSession implements oauth2.CoreStorage.
 func (s *store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
 	ctx, span := tracer.Start(ctx, "DeleteRefreshTokenSession")
 	defer span.End()
-	ctx, cancel := detached(ctx)
-	defer cancel()
 	return ignoreNotFound(s.kv.Delete(ctx, refreshKey(signature)))
 }
 
@@ -586,30 +601,10 @@ func (s *store) refreshMarkerTTL(ctx context.Context) time.Duration {
 	return s.lifespans.GetRefreshTokenLifespan(ctx) + markerSlack
 }
 
-// errNotRevoked means that a session goes on, although its code or refresh token
-// was used twice.
-var errNotRevoked = errors.New("session not revoked")
-
-// revokeTimeout bounds how long a revocation goes on after its client is gone.
-const revokeTimeout = 10 * time.Second
-
-// detached is ctx for what must happen once a code or refresh token was seen to
-// be used again. Whoever sent it can't stop that by hanging up.
-func detached(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
-}
-
 // RevokeRefreshToken implements oauth2.TokenRevocationStorage. It revokes every
 // refresh token with requestID, also one that is being issued.
 func (s *store) RevokeRefreshToken(ctx context.Context, requestID string) error {
-	ctx, cancel := detached(ctx)
-	defer cancel()
-	if err := s.kv.Put(
-		ctx, revokedKey(requestID), s.now(), s.refreshMarkerTTL(ctx),
-	); err != nil {
-		return fmt.Errorf("%w: %w", errNotRevoked, err)
-	}
-	return nil
+	return s.kv.Put(ctx, revokedKey(requestID), s.now(), s.refreshMarkerTTL(ctx))
 }
 
 // Models returns the GORM models this package persists. Their tables are

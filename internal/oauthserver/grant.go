@@ -13,8 +13,8 @@ import (
 // fosite's own request, whose client and session don't survive JSON.
 type grant struct {
 	// RequestID is the same for a code and every token that comes from it. A
-	// record from before it was stored has none, nor a door or a start, and
-	// readGrant gives it one.
+	// record from before it was stored has none, nor a door, and readGrant gives
+	// it one.
 	RequestID string `json:"request_id,omitempty"`
 	ClientID  string `json:"client_id"`
 	Door      Door   `json:"door,omitempty"`
@@ -26,9 +26,6 @@ type grant struct {
 	Scopes string `json:"scopes"`
 	// Audience is what the tokens are meant for, as granted.
 	Audience []string `json:"audience,omitempty"`
-	// Began is when the person approved the session. Nothing limits how long
-	// one lasts, so it is only recorded.
-	Began time.Time `json:"began,omitzero"`
 	// ClientKey is the session's.
 	ClientKey string    `json:"client_key,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
@@ -64,7 +61,6 @@ func grantFrom(r fosite.Requester, kind fosite.TokenType) grant {
 		Authorizer: sess.Authorizer,
 		Scopes:     strings.Join(r.GetGrantedScopes(), " "),
 		Audience:   r.GetGrantedAudience(),
-		Began:      sess.Began,
 		ClientKey:  sess.ClientKey,
 		ExpiresAt:  sess.GetExpiresAt(kind),
 	}
@@ -85,10 +81,6 @@ func (g grant) request(client *client, mcpResource string) *fosite.Request {
 	sess.SetSubject(g.Subject)
 	sess.Authorizer = g.Authorizer
 	sess.Door = cmp.Or(g.Door, doorOf(client, ATProto))
-	sess.Began = g.Began
-	if sess.Began.IsZero() {
-		sess.Began = time.Now().UTC()
-	}
 	sess.ClientKey = g.ClientKey
 	sess.RedirectURI = g.RedirectURI
 

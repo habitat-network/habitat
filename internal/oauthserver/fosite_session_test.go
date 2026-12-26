@@ -19,7 +19,7 @@ func TestSessionSubjectReachesTheToken(t *testing.T) {
 	group.SetSubject("did:plc:group")
 	group.Authorizer = "did:plc:person"
 	// What the token doesn't say.
-	group.Door, group.Began, group.RedirectURI = MCP, time.Now(), "http://127.0.0.1/callback"
+	group.Door, group.RedirectURI = MCP, "http://127.0.0.1/callback"
 	claims = group.GetJWTClaims().ToMapClaims()
 	require.Equal(t, "did:plc:group", claims["sub"])
 	require.Equal(t, "did:plc:person", claims[authorizerClaim])
@@ -57,7 +57,6 @@ func TestSessionClone(t *testing.T) {
 	original.SetSubject("did:plc:group")
 	original.Authorizer = "did:plc:person"
 	original.Door = MCP
-	original.Began = time.Now()
 	original.RedirectURI = "http://127.0.0.1/callback"
 	original.SetExpiresAt(fosite.RefreshToken, expires)
 
