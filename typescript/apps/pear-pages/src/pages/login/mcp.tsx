@@ -1,13 +1,5 @@
-import { Head, useForm } from "@inertiajs/react";
-import {
-  Button,
-  Field,
-  FieldError,
-  FieldLabel,
-  Input,
-} from "internal/components/ui";
-import type { FormEvent } from "react";
-import { fieldError, useFieldErrors } from "@/components/errors";
+import { Head } from "@inertiajs/react";
+import { HandleForm } from "@/components/HandleForm";
 import { RedirectNote } from "@/components/RedirectNote";
 
 // MCP OAuth handle prompt. pear's MCP authorization endpoint
@@ -31,14 +23,6 @@ export default function McpLoginPage({
   loginHint,
   redirectTarget,
 }: Props) {
-  const form = useForm({ request, handle: loginHint });
-  const errors = useFieldErrors(form);
-
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    form.post("/mcp/oauth/authorize/submit");
-  };
-
   return (
     <div className="flex w-full max-w-md flex-col gap-4">
       <Head title="Sign in" />
@@ -54,28 +38,13 @@ export default function McpLoginPage({
         )}{" "}
         Enter your handle to sign in.
       </p>
-      <form onSubmit={onSubmit}>
-        <fieldset disabled={form.processing} className="flex flex-col gap-4">
-          <Field data-invalid={!!errors.handle}>
-            <FieldLabel htmlFor="handle">Handle</FieldLabel>
-            <Input
-              id="handle"
-              name="handle"
-              placeholder="alice.example.com"
-              autoFocus
-              autoCapitalize="none"
-              value={form.data.handle}
-              onChange={(e) => form.setData("handle", e.target.value)}
-              aria-invalid={!!errors.handle}
-            />
-            <FieldError errors={fieldError(errors.handle)} />
-          </Field>
-          <RedirectNote target={redirectTarget} />
-          <Button type="submit">
-            {form.processing ? "Signing in..." : "Continue"}
-          </Button>
-        </fieldset>
-      </form>
+      <HandleForm
+        action="/mcp/oauth/authorize/submit"
+        fields={{ request }}
+        defaultHandle={loginHint}
+      >
+        <RedirectNote target={redirectTarget} />
+      </HandleForm>
     </div>
   );
 }

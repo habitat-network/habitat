@@ -29,7 +29,7 @@ type GroupCreator interface {
 
 var _ GroupCreator = (*atgrp.Provisioner)(nil)
 
-// pendingGroup is the group a prompt=create login creates once its creator
+// pendingGroup is the group a prompt=create request creates once its creator
 // has signed in.
 type pendingGroup struct {
 	Handle      string `json:"h"`
@@ -53,9 +53,9 @@ func asksToCreate(requester fosite.AuthorizeRequester) bool {
 
 // createGroup takes the create-group page's form, which prompt=create sends
 // the user to: the creator's handle and the new group's handle and name. It
-// sends the creator to sign in; the callback then creates the group with them
-// as its admin (see completeGroupCreate) and the client gets a session for
-// the group, made through the creator.
+// sends the creator to sign in; resume then creates the group with them as its
+// admin (see completeGroupCreate) and the client gets a session for the group,
+// made through the creator.
 func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	ctx := r.Context()
 	form, err := r.Bind[groupForm]()
@@ -98,11 +98,10 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	// The client named who is creating the group: that's who signs in.
 	creator := hint.DID
 	if !hint.fixed() {
-		creator, err = o.signin.Resolve(ctx, strings.TrimSpace(form.Creator))
-		if err != nil || creator == "" {
-			return webui.FormError(
-				page, "creator", "We couldn't find that account. Check your handle and try again.",
-			)
+		var message string
+		creator, message = o.signin.ReadHandle(ctx, form.Creator)
+		if message != "" {
+			return webui.FormError(page, "creator", message)
 		}
 	}
 	// Until the group exists the request is the creator's, which also binds
@@ -110,9 +109,13 @@ func (o *OAuthServer) createGroup(r *web.Request) *web.Response {
 	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, creator); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to update PAR subject: %w", err)
 	}
-	return o.startLogin(r, loginHop{
-		RequestKey: requestKey, Subject: creator, GroupAuthorizer: creator, Create: &group,
+	res, err := o.startSignIn(r, requestKey, signInStep{
+		Subject: creator, Authorizer: creator, Create: &group,
 	})
+	if err != nil {
+		return signInNotStarted(ctx, page, "creator", err)
+	}
+	return res
 }
 
 // signInHint is who a sign-in page prefills as the person signing in: the
@@ -179,30 +182,25 @@ func validGroupHandle(handle string) bool {
 	return err == nil
 }
 
-// completeGroupCreate finishes the creator's sign-in for a prompt=create
-// login, creates the group with them as its admin, and points the
-// authorization request at the new group. It returns the updated request,
-// or nil and the response to send instead: an error, or, when the handle
-// was taken while the creator was signing in, the create-group page again.
+// completeGroupCreate creates the group step names, once its creator has signed
+// in, with them as its admin, and points the authorization request at the new
+// group. It returns the updated request, or nil and the response to send
+// instead: an error, or, when the handle was taken while the creator was
+// signing in, the create-group page again.
 func (o *OAuthServer) completeGroupCreate(
-	r *web.Request, hop loginHop,
+	ctx context.Context, requestKey string, step signInStep,
 ) (fosite.AuthorizeRequester, *web.Response) {
-	ctx := r.Context()
-	creator := hop.GroupAuthorizer
-	if stop := o.completeLogin(r, hop); stop != nil {
-		return nil, stop
-	}
 	group, err := o.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
-		Handle:  hop.Create.Handle,
-		Creator: creator,
+		Handle:  step.Create.Handle,
+		Creator: step.Authorizer,
 		About: atgrp_api.OrgAtgrpAbout{
-			DisplayName: hop.Create.DisplayName,
-			Description: hop.Create.Description,
+			DisplayName: step.Create.DisplayName,
+			Description: step.Create.Description,
 		},
 	})
 	// sendBack returns the creator to the create-group page with what to fix.
 	sendBack := func(field, message string) *web.Response {
-		return webui.FormError(pagePath(createGroupPath, hop.RequestKey), field, message)
+		return webui.FormError(pagePath(createGroupPath, requestKey), field, message)
 	}
 	switch {
 	case errors.Is(err, hive.ErrNotCreated):
@@ -216,14 +214,14 @@ func (o *OAuthServer) completeGroupCreate(
 	case err != nil:
 		return nil, web.Abortf(http.StatusInternalServerError, "create group: %w", err)
 	}
-	if err := o.storage.UpdatePARSessionSubject(ctx, hop.RequestKey, group); err != nil {
+	if err := o.storage.UpdatePARSessionSubject(ctx, requestKey, group); err != nil {
 		return nil, web.Abortf(
 			http.StatusInternalServerError,
 			"failed to update PAR subject: %w",
 			err,
 		)
 	}
-	requester, err := o.storage.GetPARSession(ctx, hop.RequestKey)
+	requester, err := o.storage.GetPARSession(ctx, requestKey)
 	if err != nil {
 		return nil, web.Abortf(http.StatusInternalServerError, "failed to get request: %w", err)
 	}

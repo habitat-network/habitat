@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 
+	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
+	"github.com/habitat-network/habitat/internal/login"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/signin"
 )
@@ -101,10 +103,13 @@ func TestPushedRequestBodies(t *testing.T) {
 
 			var err error
 			o.signin, err = signin.New(
+				&login.Router{},
 				unknownHandles{
 					pdsoauth.NewDummyDirectory("http://pds.url"),
 				},
 				nil,
+				nil,
+				keyval_testutil.New(t),
 				noop.Meter{},
 				time.Now,
 			)

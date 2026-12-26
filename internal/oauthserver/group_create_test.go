@@ -3,6 +3,7 @@ package oauthserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,6 +38,12 @@ const testCreator = syntax.DID("did:web:example.did.com")
 // takenLater is taken by the time CreateGroup runs, as if someone else took
 // it while the creator was signing in.
 type fakeCreator struct {
+	// exists is set if testGroup is there before anyone creates it.
+	exists bool
+	// cannotStart, if set, is how sending the creator to sign in fails.
+	cannotStart error
+	// meanwhile, if set, runs while a group is being created.
+	meanwhile func()
 	// signsInAs, if set, is the account the creator signs in with instead of
 	// the one they named.
 	signsInAs  syntax.DID
@@ -50,8 +57,14 @@ func (f *fakeCreator) GroupHandleAvailable(_ context.Context, handle string) (bo
 }
 
 func (f *fakeCreator) CreateGroup(
-	_ context.Context, in atgrp.CreateGroupInput,
+	ctx context.Context, in atgrp.CreateGroupInput,
 ) (syntax.DID, error) {
+	if f.meanwhile != nil {
+		f.meanwhile()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if in.Handle == f.taken || in.Handle == f.takenLater {
 		return "", hive.ErrNotCreated
 	}
@@ -60,7 +73,7 @@ func (f *fakeCreator) CreateGroup(
 }
 
 func (f *fakeCreator) IsGroup(_ context.Context, did syntax.DID) (bool, error) {
-	return did == testGroup && len(f.created) > 0, nil
+	return did == testGroup && (f.exists || len(f.created) > 0), nil
 }
 
 func (f *fakeCreator) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
@@ -128,6 +141,9 @@ func (p signInRecorder) Authorize(
 ) (string, string, string, error) {
 	p.run.signedIn = true
 	p.run.groupsAtSignIn = len(p.creator.created)
+	if p.creator.cannotStart != nil {
+		return "", "", "", p.creator.cannotStart
+	}
 	p.LoginID = p.creator.signsInAs.String()
 	return p.PassthroughProvider.Authorize(ctx, loginHint)
 }
@@ -345,8 +361,32 @@ func TestOAuthServerCreatesGroupForPromptCreate(t *testing.T) {
 		require.False(t, run.signedIn)
 		require.Empty(t, creator.created)
 		require.Equal(t, map[string]string{
-			"creator": "We couldn't find that account. Check your handle and try again.",
+			"creator": signin.MsgAccountNotFound,
 		}, run.sentBack)
+	})
+
+	t.Run("sends a group as the creator back to the form before sign-in", func(t *testing.T) {
+		bad := url.Values{
+			"creator":     {testGroup.String()},
+			"handle":      {"gardeners"},
+			"displayName": {"Gardeners"},
+		}
+		creator := &fakeCreator{exists: true}
+		run := runCreateGroup(t, creator, "", bad)
+		require.False(t, run.signedIn)
+		require.Empty(t, run.people)
+		require.Empty(t, creator.created)
+		require.Equal(t, map[string]string{
+			"creator": "Sign in as a person, not an organization.",
+		}, run.sentBack)
+	})
+
+	t.Run("sends the form back when the provider can't start", func(t *testing.T) {
+		creator := &fakeCreator{cannotStart: errors.New("provider is down")}
+		run := runCreateGroup(t, creator, "", form)
+		require.Empty(t, run.people)
+		require.Empty(t, creator.created)
+		require.Equal(t, map[string]string{"creator": msgCannotStart}, run.sentBack)
 	})
 
 	t.Run("prefills the creator the client hinted, by handle", func(t *testing.T) {
@@ -392,7 +432,7 @@ func TestAsksToCreate(t *testing.T) {
 func TestSignInHintForGroupSignIn(t *testing.T) {
 	dir := pdsoauth.NewDummyDirectory("http://pds.url")
 	signins, err := signin.New(
-		dir, nil, noop.Meter{}, time.Now,
+		nil, dir, nil, nil, keyval_testutil.New(t), noop.Meter{}, time.Now,
 	)
 	require.NoError(t, err)
 	o := &OAuthServer{directory: dir, signin: signins}

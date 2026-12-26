@@ -18,6 +18,7 @@ import (
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -41,6 +42,7 @@ type mcpTestServer struct {
 	http    *httptest.Server
 	client  *http.Client
 	browser *testBrowser
+	pds     *login_testutil.PassthroughProvider
 	// request is the request key of the handle prompt startAuthorize
 	// reached.
 	request string
@@ -82,6 +84,7 @@ func setupMCPTest(t *testing.T) *mcpTestServer {
 		http:        httpServer,
 		client:      &client,
 		browser:     browser,
+		pds:         pds,
 	}
 }
 
@@ -169,12 +172,9 @@ func (ts *mcpTestServer) authorizeWith(t *testing.T, q url.Values) *url.URL {
 	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
 	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))
 	require.Equal(t, http.StatusSeeOther, toPDS.status)
-	toCallback := ts.browser.step(toPDS.header.Get("Location"))
-	require.Equal(t, http.StatusSeeOther, toCallback.status)
-	consent, err := url.Parse(toCallback.header.Get("Location"))
-	require.NoError(t, err)
-	require.Equal(t, consentPath, consent.Path)
-	return approveRequest(t, ts.browser, requestOf(t, consent))
+	consent := ts.browser.get(toPDS.header.Get("Location"))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	return approveRequest(t, ts.browser, requestOf(t, consent.url))
 }
 
 func (ts *mcpTestServer) token(t *testing.T, form url.Values) (int, map[string]any) {
@@ -337,7 +337,7 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 	ts.startAuthorize(t, ts.register(t))
 
 	for handle, message := range map[string]string{
-		"not a valid handle or did": "Couldn't sign in with that handle. Check it and try again.",
+		"not a valid handle or did": signin.MsgAccountNotFound,
 		"":                          "Enter your handle.",
 	} {
 		submitted := ts.submitHandle(t, handle)
@@ -349,6 +349,27 @@ func TestMCPOAuthHandlePromptErrors(t *testing.T) {
 			AssertInertia("login/mcp").
 			AssertProp("errors", map[string]string{"handle": message})
 	}
+}
+
+// A group signs in through its members, so its own handle gets no further than
+// the prompt.
+func TestMCPOAuthHandlePromptRefusesAGroup(t *testing.T) {
+	ts := setupMCPTest(t)
+	ts.startAuthorize(t, ts.register(t))
+
+	submitted := ts.submitHandle(t, testGroup.String())
+
+	require.Equal(t, http.StatusFound, submitted.status, submitted.body)
+	require.Empty(t, submitted.header.Get("X-Inertia-Location"))
+	require.Empty(t, ts.pds.LoginID, "the provider was asked to sign it in")
+	ts.browser.visit(submitted.header.Get("Location")).
+		AssertInertia("login/mcp").
+		AssertProp("errors", map[string]string{
+			"handle": "Sign in as a person, not an organization.",
+		})
+	// The chooser asks for a sign-in when no one is signed in.
+	chooser := redirectOf(t, ts.browser.step(signin.ChoosePath))
+	require.Equal(t, signin.PagePath, chooser.Path)
 }
 
 // The session remembers the last prompt loaded, which is the other tab's, and
@@ -481,9 +502,9 @@ func TestMCPPagesNameTheRedirect(t *testing.T) {
 	require.Equal(t, http.StatusConflict, submitted.status, submitted.body)
 	toPDS := ts.browser.step(submitted.header.Get("X-Inertia-Location"))
 	require.Equal(t, http.StatusSeeOther, toPDS.status, toPDS.body)
-	toConsent := ts.browser.step(toPDS.header.Get("Location"))
-	require.Equal(t, http.StatusSeeOther, toConsent.status, toConsent.body)
-	ts.browser.visit(toConsent.header.Get("Location")).
+	consent := ts.browser.get(toPDS.header.Get("Location"))
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	ts.browser.visit(consent.url.String()).
 		AssertInertia("login/consent").
 		AssertProp("redirectTarget", "127.0.0.1")
 }

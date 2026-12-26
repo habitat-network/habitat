@@ -28,29 +28,25 @@ const msgRequestExpired = "This sign-in request expired. Go back to the app you 
 // These reach people through the Error page or a form field, so they say what
 // went wrong in their terms rather than the server's.
 const (
-	// msgAccountNotFound is shown when an authorize request's login hint
-	// doesn't resolve to an account.
-	msgAccountNotFound = "We couldn't find that account. Check the handle and try again."
 	// msgClientMismatch is shown when an authorize request names a different
 	// app than the one that started it.
 	msgClientMismatch = "This sign-in request belongs to a different app. Go back to the app you came from and try again."
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
-	// msgHandleNotFound is the opensocial handle field's error for a handle
-	// that doesn't resolve.
-	msgHandleNotFound = "We couldn't find that handle. Check it and try again."
+	// msgLoginMismatch is shown when the request is no longer for who signed in
+	// for it, or their sign-in isn't the one it waits for.
+	msgLoginMismatch = "login no longer matches the authorization request"
 )
 
-// BrowserRoutes registers the browser half of pear's OAuth flows and the
-// sign-in pages on rt, a router whose routes run with sessions, CSRF
+// BrowserRoutes registers the browser half of pear's OAuth flows and package
+// signin's pages on rt, a router whose routes run with sessions, CSRF
 // protection and Inertia (see webui.New). Every handler that reads or writes
 // flow state is here, since only a Kernel route can reach the session.
 func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	// GET only. Accepting a client's POST is optional (RFC 6749, section 3.1),
 	// and the browser would leave the session cookie out of it.
 	rt.Get("/oauth/authorize", o.authorize)
-	rt.Get("/oauth-callback", o.callback)
 	rt.Post("/oauth/consent", o.consent)
 	rt.Post("/oauth/consent/deny", o.denyConsent)
 	rt.Post("/oauth/opensocial", o.opensocial)
@@ -60,6 +56,7 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 	rt.Get(MCPAuthorizePath, o.mcpAuthorize)
 	rt.Post(MCPAuthorizeSubmitPath, o.mcpAuthorizeSubmit)
 
+	rt.Get(resumePath, o.resume)
 	rt.Get(consentPath, o.consentPage)
 	rt.Get(opensocialPath, o.opensocialPage)
 	rt.Get(createGroupPath, o.createGroupPage)
@@ -68,7 +65,6 @@ func (o *OAuthServer) BrowserRoutes(rt *routing.Router) {
 
 	o.connections.Routes(rt)
 	o.signin.Routes(rt)
-	rt.Post(signin.PagePath, o.sessionSignIn)
 }
 
 // refuseInvalidClient is checkClientMetadata for an authorize request made in

@@ -243,7 +243,7 @@ func TestSavedRequestWithRefusedRedirect(t *testing.T) {
 		request, provider := f.signInAtMCPDoor(t, b, flow)
 		save(t, request)
 		page := b.get(provider)
-		require.Equal(t, "/oauth-callback", page.url.Path)
+		require.Equal(t, resumePath, page.url.Path)
 		requireRedirectRefused(t, page)
 	})
 }

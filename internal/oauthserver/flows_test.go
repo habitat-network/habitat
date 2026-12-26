@@ -32,41 +32,55 @@ func TestFlowStoreBindAndOwns(t *testing.T) {
 	require.True(t, f.owns(ctx, "k", "B"))
 }
 
-func TestFlowStoreTakeHopOnce(t *testing.T) {
+func TestFlowStoreTakeStepOnce(t *testing.T) {
 	f := newTestFlows(t)
 	ctx := t.Context()
-	hop := loginHop{RequestKey: "r", Subject: "did:plc:abc"}
+	step := signInStep{Attempt: "a", Subject: "did:plc:abc"}
 
-	require.NoError(t, f.saveHop(ctx, "s", "A", hop))
-	got, ok := f.takeHop(ctx, "s", "A")
+	require.NoError(t, f.saveStep(ctx, "r", "A", step))
+	got, ok := f.step(ctx, "r", "A")
 	require.True(t, ok)
-	require.Equal(t, hop, got)
+	require.Equal(t, step, got)
+	got, ok = f.takeStep(ctx, "r", "A")
+	require.True(t, ok)
+	require.Equal(t, step, got)
 
-	_, ok = f.takeHop(ctx, "s", "A")
+	_, ok = f.takeStep(ctx, "r", "A")
+	require.False(t, ok)
+	_, ok = f.step(ctx, "r", "A")
 	require.False(t, ok)
 }
 
-func TestFlowStoreTakeHopRefusesOtherSession(t *testing.T) {
+func TestFlowStorePutBackStep(t *testing.T) {
 	f := newTestFlows(t)
 	ctx := t.Context()
-	hop := loginHop{RequestKey: "r", Subject: "did:plc:abc"}
+	taken := signInStep{Attempt: "a", Subject: "did:plc:abc"}
 
-	require.NoError(t, f.saveHop(ctx, "s", "A", hop))
-	_, ok := f.takeHop(ctx, "s", "B")
-	require.False(t, ok)
-
-	got, ok := f.takeHop(ctx, "s", "A")
+	require.NoError(t, f.putBackStep(ctx, "r", "A", taken))
+	got, ok := f.step(ctx, "r", "A")
 	require.True(t, ok)
-	require.Equal(t, hop, got)
+	require.Equal(t, taken, got)
+
+	newer := signInStep{Attempt: "b", Subject: "did:plc:abc"}
+	require.NoError(t, f.saveStep(ctx, "r", "A", newer))
+	require.NoError(t, f.putBackStep(ctx, "r", "A", taken))
+	got, ok = f.step(ctx, "r", "A")
+	require.True(t, ok)
+	require.Equal(t, newer, got)
 }
 
-func TestFlowStoreTakeHopRefusesEmptySubject(t *testing.T) {
+func TestFlowStoreTakeStepRefusesOtherBrowser(t *testing.T) {
 	f := newTestFlows(t)
 	ctx := t.Context()
+	step := signInStep{Attempt: "a", Subject: "did:plc:abc"}
 
-	require.NoError(t, f.saveHop(ctx, "s", "A", loginHop{RequestKey: "r"}))
-	_, ok := f.takeHop(ctx, "s", "A")
+	require.NoError(t, f.saveStep(ctx, "r", "A", step))
+	_, ok := f.takeStep(ctx, "r", "B")
 	require.False(t, ok)
+
+	got, ok := f.takeStep(ctx, "r", "A")
+	require.True(t, ok)
+	require.Equal(t, step, got)
 }
 
 func TestFlowStoreParallelFlowsDoNotCollide(t *testing.T) {
@@ -75,14 +89,8 @@ func TestFlowStoreParallelFlowsDoNotCollide(t *testing.T) {
 
 	require.NoError(t, f.saveProof(ctx, "A", loginProof{RequestKey: "r1", Subject: "did:plc:one"}))
 	require.NoError(t, f.saveProof(ctx, "A", loginProof{RequestKey: "r2", Subject: "did:plc:two"}))
-	require.NoError(
-		t,
-		f.saveHop(ctx, "s1", "A", loginHop{RequestKey: "r1", Subject: "did:plc:one"}),
-	)
-	require.NoError(
-		t,
-		f.saveHop(ctx, "s2", "A", loginHop{RequestKey: "r2", Subject: "did:plc:two"}),
-	)
+	require.NoError(t, f.saveStep(ctx, "r1", "A", signInStep{Subject: "did:plc:one"}))
+	require.NoError(t, f.saveStep(ctx, "r2", "A", signInStep{Subject: "did:plc:two"}))
 
 	p1, ok := f.proof(ctx, "r1", "A")
 	require.True(t, ok)
@@ -91,20 +99,15 @@ func TestFlowStoreParallelFlowsDoNotCollide(t *testing.T) {
 	require.True(t, ok)
 	require.EqualValues(t, "did:plc:two", p2.Subject)
 
-	h2, ok := f.takeHop(ctx, "s2", "A")
+	s2, ok := f.takeStep(ctx, "r2", "A")
 	require.True(t, ok)
-	require.Equal(t, "r2", h2.RequestKey)
-	h1, ok := f.takeHop(ctx, "s1", "A")
+	require.EqualValues(t, "did:plc:two", s2.Subject)
+	s1, ok := f.takeStep(ctx, "r1", "A")
 	require.True(t, ok)
-	require.Equal(t, "r1", h1.RequestKey)
+	require.EqualValues(t, "did:plc:one", s1.Subject)
 
 	_, ok = f.proof(ctx, "r1", "B")
 	require.False(t, ok)
-}
-
-func TestFlowStoreSaveHopNeedsState(t *testing.T) {
-	f := newTestFlows(t)
-	require.Error(t, f.saveHop(t.Context(), "", "A", loginHop{Subject: "did:plc:abc"}))
 }
 
 func TestFlowStoreHintRoundTripAndOwnership(t *testing.T) {
