@@ -16,17 +16,21 @@ import {
   providerLabel,
 } from "./credentials";
 
+// PageFields is what every form here sends along: the request, and who the page
+// is shown for.
+type PageFields = { request: string; account: string; member: string };
+
 // CredentialSection is the consent page's "Connected accounts": one row per
 // credential scope the app asked for, with the member's connections to
 // narrow, or a way to connect one in place.
 export function CredentialSection({
-  request,
+  fields,
   entries,
   ticked,
   onTick,
   error,
 }: {
-  request: string;
+  fields: PageFields;
   entries: CredentialEntry[];
   // ticked is the member's chosen connection IDs per provider; a provider
   // not in it has every connection ticked.
@@ -53,7 +57,7 @@ export function CredentialSection({
                 {actionSummary(entry.actions)}
               </span>
               <EntryBody
-                request={request}
+                fields={fields}
                 entry={entry}
                 ticked={ticked[entry.provider]}
                 onTick={onTick}
@@ -72,12 +76,12 @@ export function CredentialSection({
 }
 
 function EntryBody({
-  request,
+  fields,
   entry,
   ticked,
   onTick,
 }: {
-  request: string;
+  fields: PageFields;
   entry: CredentialEntry;
   ticked: string[] | undefined;
   onTick: (provider: string, ids: string[]) => void;
@@ -87,14 +91,14 @@ function EntryBody({
       return (
         <>
           <Connections entry={entry} ticked={ticked} onTick={onTick} />
-          {entry.connect && <ConnectAnother request={request} entry={entry} />}
+          {entry.connect && <ConnectAnother fields={fields} entry={entry} />}
         </>
       );
     case "needsSetup":
       return (
         <>
           <span className="text-xs text-muted-foreground">Not set up yet.</span>
-          <ConnectForm request={request} entry={entry} />
+          <ConnectForm fields={fields} entry={entry} />
         </>
       );
     case "needsManager":
@@ -167,19 +171,19 @@ function Connections({
 // connection: a redirect provider connects at once, a form provider first
 // shows its fields.
 function ConnectAnother({
-  request,
+  fields,
   entry,
 }: {
-  request: string;
+  fields: PageFields;
   entry: CredentialEntry;
 }) {
   const [open, setOpen] = useState(false);
   if (entry.connect?.kind !== "form") {
     return (
-      <ConnectForm request={request} entry={entry} label="Connect another" />
+      <ConnectForm fields={fields} entry={entry} label="Connect another" />
     );
   }
-  if (open) return <ConnectForm request={request} entry={entry} />;
+  if (open) return <ConnectForm fields={fields} entry={entry} />;
   return (
     <Button
       type="button"
@@ -197,26 +201,26 @@ function ConnectAnother({
 // typed values, a redirect provider just posts and pear answers with the
 // provider's authorization page as a full page visit.
 function ConnectForm({
-  request,
+  fields,
   entry,
   label = "Connect",
 }: {
-  request: string;
+  fields: PageFields;
   entry: CredentialEntry;
   label?: string;
 }) {
-  const fields =
+  const inputs =
     entry.connect?.kind === "form" ? (entry.connect.fields ?? []) : [];
   const [values, setValues] = useState<Record<string, string>>({});
   const form = useForm({});
-  form.transform(() => ({ request, provider: entry.provider, values }));
+  form.transform(() => ({ ...fields, provider: entry.provider, values }));
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    form.post("/oauth/consent/credential");
+    form.post("/ui/authorize/consent/credential");
   };
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-2">
-      {fields.map((f) => {
+      {inputs.map((f) => {
         const id = `credential-${entry.provider}-${f.name}`;
         return (
           <Field key={f.name}>

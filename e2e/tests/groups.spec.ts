@@ -102,7 +102,7 @@ test("a taken handle keeps dave on the form", async ({ accounts }) => {
   await dave.app.submitCreateGroupForm("Another group", group.handle);
   // pear sends him back to the form, as he filled it in, before any sign-in.
   await expect(dave.page.getByText("That handle is taken")).toBeVisible();
-  expect(new URL(dave.page.url()).pathname).toBe("/ui/login/create-group");
+  expect(new URL(dave.page.url()).pathname).toBe("/ui/authorize/create-group");
   await expect(dave.page.getByLabel("Group name")).toHaveValue("Another group");
   await expect(dave.page.getByLabel("Group handle")).toHaveValue(group.handle);
 });

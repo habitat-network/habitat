@@ -1,7 +1,6 @@
 package oauthclient
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,14 +17,10 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
-	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/encrypt"
 	"github.com/habitat-network/habitat/internal/httpx"
-	"github.com/habitat-network/habitat/internal/login"
-	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/pdsoauth"
-	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric/noop"
 )
@@ -82,35 +77,6 @@ func newJWTBearerTestClient(t *testing.T) *Client {
 	return NewJWTBearerClient(client)
 }
 
-// noGroups is an [oauthserver.Groups] with no groups on it.
-type noGroups struct{}
-
-func (noGroups) IsGroup(context.Context, syntax.DID) (bool, error) { return false, nil }
-
-func (noGroups) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) {
-	return false, nil
-}
-
-func (noGroups) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
-	return atgrp_api.OrgAtgrpAbout{}, nil
-}
-
-func (noGroups) AuthorizeGroupScopes(
-	context.Context, syntax.DID, syntax.DID, []string,
-) ([]string, error) {
-	return nil, nil
-}
-
-func (noGroups) AllowsCredential(
-	context.Context, syntax.DID, syntax.DID, string, string, scope.CredentialAction,
-) (bool, error) {
-	return false, nil
-}
-
-func (noGroups) RecordAppAccess(context.Context, syntax.DID, string, []string) error {
-	return nil
-}
-
 func setupJWTBearerTestServer(
 	t *testing.T,
 	approvedClientIDs ...string,
@@ -140,16 +106,14 @@ func setupJWTBearerTestServer(
 
 	oauthServer, err = oauthserver.NewOAuthServer(
 		bytes,
-		&login.Router{Pds: login_testutil.NewPassthroughProvider(t)},
 		dummyDir,
 		db,
 		keyval_testutil.New(t),
 		noop.Meter{},
 		jwtBearerIssuer,
 		oauthserver.NewJWTBearerStore(approvedClientIDs...),
-		noGroups{},
-		nil,
-		nil,
+		// The JWT bearer grant asks nothing of them.
+		oauthserver.Hooks{},
 	)
 	require.NoError(t, err)
 

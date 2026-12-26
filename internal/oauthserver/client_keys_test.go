@@ -98,9 +98,9 @@ func TestUnusableKeysAreLeftOut(t *testing.T) {
 		o   *OAuthServer
 		uri string
 	}{
-		"a server as it comes": {newBrowserFixture(t).o, web.URL + "/jwks.json"},
+		"a server as it comes": {newTestServer(t), web.URL + "/jwks.json"},
 		"with an outbound client": {
-			newBrowserFixture(t, WithOutboundClient(&http.Client{Transport: docs})).o, signingKeysURI,
+			newTestServer(t, WithOutboundClient(&http.Client{Transport: docs})), signingKeysURI,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -129,12 +129,12 @@ func TestUnreadableKeySets(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			asked, closed := 0, 0
-			o := newBrowserFixture(t, WithOutboundClient(&http.Client{
+			o := newTestServer(t, WithOutboundClient(&http.Client{
 				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 					asked++
 					return keySetResponse(tt.body, &closed), nil
 				}),
-			})).o
+			}))
 			_, err := o.config.GetJWKSFetcherStrategy(t.Context()).
 				Resolve(t.Context(), signingKeysURI, false)
 			require.ErrorContains(t, err, "server_error")
@@ -152,11 +152,11 @@ func TestUnreadableKeySets(t *testing.T) {
 // closed.
 func TestKeySetBodyIsClosed(t *testing.T) {
 	closed := 0
-	o := newBrowserFixture(t, WithOutboundClient(&http.Client{
+	o := newTestServer(t, WithOutboundClient(&http.Client{
 		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return keySetResponse(`{"keys":[]}`, &closed), nil
 		}),
-	})).o
+	}))
 	_, err := o.config.GetJWKSFetcherStrategy(t.Context()).
 		Resolve(t.Context(), signingKeysURI, false)
 	require.NoError(t, err)
@@ -205,9 +205,9 @@ func signingDocument(alg jose.SignatureAlgorithm) map[string]any {
 
 // newSigningServer is a server with one client, which published document, and
 // keys at signingKeysURI.
-func newSigningServer(t *testing.T, document map[string]any, keys any) browserFixture {
+func newSigningServer(t *testing.T, document map[string]any, keys any) *OAuthServer {
 	t.Helper()
-	return newBrowserFixture(t, WithOutboundClient(&http.Client{Transport: documents{
+	return newTestServer(t, WithOutboundClient(&http.Client{Transport: documents{
 		signingClientID: document, signingKeysURI: keys,
 	}}))
 }
@@ -267,7 +267,7 @@ func TestClientWithRSAKey(t *testing.T) {
 	o := newSigningServer(t, signingDocument(jose.RS256), map[string]any{"keys": []any{
 		rsaJWK(t, "too-large", 16384),
 		asJWK(t, jose.JSONWebKey{Key: key.Public(), KeyID: "rsa", Use: "sig"}),
-	}}).o
+	}})
 	form := bodyEncodings["urlencoded"]
 	signed := func(form url.Values, id string) url.Values {
 		return signedForm(form, assertion(t, key, jose.RS256, id, false, nil))
@@ -293,10 +293,8 @@ func TestUnsuitableTokensAreRefused(t *testing.T) {
 	doc["jwks"] = map[string]any{"keys": []any{
 		asJWK(t, jose.JSONWebKey{Key: key.Public(), KeyID: "key-1", Use: "sig"}),
 	}}
-	f := newSigningServer(t, doc, nil)
-	o := f.o
+	o := newSigningServer(t, doc, nil)
 	o.storage.approvedJwtBearerClients = NewJWTBearerStore(signingClientID)
-	b := newTestBrowser(t, f.srv)
 	// Each is signed right, so that nothing else is wrong with it.
 	token := func(embedKey bool, claims map[string]any) string {
 		return assertion(t, key, jose.ES256, "key-1", embedKey, claims)
@@ -365,14 +363,14 @@ func TestUnsuitableTokensAreRefused(t *testing.T) {
 				})
 			}
 
-			for _, path := range []string{"/oauth/authorize", MCPAuthorizePath} {
-				params := signingRequest("atproto openid")
-				params.Set("login_hint", testPerson)
-				params.Set("request", unsuitable)
-				res := b.get(path + "?" + params.Encode())
-				require.Equal(t, http.StatusBadRequest, res.status, res.body)
-				require.Contains(t, res.body, "invalid_request_object")
-				require.Contains(t, res.body, "must be a compact JWT")
+			params := signingRequest("atproto openid")
+			params.Set("request", unsuitable)
+			for _, door := range []Door{ATProto, MCP} {
+				_, err := o.OpenRequest(t.Context(), door, params)
+				requireUnsuitable(t, err)
+				// A saved one is no better.
+				_, err = o.ReplayRequest(t.Context(), door, params)
+				requireUnsuitable(t, err)
 			}
 		})
 	}
@@ -383,37 +381,9 @@ func TestUnsuitableTokensAreRefused(t *testing.T) {
 	})
 }
 
-// Reading the form leaves what follows a multipart body, and fosite would parse
-// that as another one.
-func TestAuthorizeReadsNoMoreOfTheBody(t *testing.T) {
-	f := newBrowserFixture(t)
-	b := newTestBrowser(t, f.srv)
-	params := signingRequest("atproto openid")
-	params.Set("client_id", f.app.clientID())
-	params.Set("redirect_uri", f.app.redirectURI())
-	params.Set("login_hint", testPerson)
-	const (
-		ended  = "--x--\r\n"
-		broken = "--x\r\nno header\r\n\r\n"
-		field  = "--x\r\nContent-Disposition: form-data; name=request\r\n\r\nunchecked\r\n--x--\r\n"
-	)
-	// More than any of the readers buffers.
-	gap := strings.Repeat("\r\n", 1<<15)
-
-	for _, path := range []string{"/oauth/authorize", MCPAuthorizePath} {
-		get := func(body string) landing {
-			r := httptest.NewRequest(
-				http.MethodGet, b.abs(path+"?"+params.Encode()), strings.NewReader(body),
-			)
-			r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
-			return b.do(r, false)
-		}
-		res := get(ended + gap + field)
-		require.Equal(t, http.StatusBadRequest, res.status, res.body)
-		require.Contains(t, res.body, "must be a compact JWT", "it was read, so it is checked")
-
-		res = get(ended + gap + broken + gap + field)
-		require.Equal(t, http.StatusSeeOther, res.status, res.body)
-		require.Contains(t, res.header.Get("Location"), "error=invalid_scope")
-	}
+// requireUnsuitable checks that err is the answer to an unsuitable request object.
+func requireUnsuitable(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, fosite.ErrInvalidRequestObject)
+	require.Contains(t, fosite.ErrorToRFC6749Error(err).HintField, "must be a compact JWT")
 }

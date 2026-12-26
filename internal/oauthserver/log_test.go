@@ -13,6 +13,8 @@ import (
 	jose "github.com/go-jose/go-jose/v3"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
+
+	"github.com/habitat-network/habitat/internal/telemetry/testutil"
 )
 
 // fosite answers a pushed request with an error of its own around the cause,
@@ -20,10 +22,10 @@ import (
 func TestPushedRequestLogsTheCause(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	o := newSigningServer(t, signingDocument(jose.ES256), "no key set").o
+	o := newSigningServer(t, signingDocument(jose.ES256), "no key set")
 	signed := assertion(t, key, jose.ES256, "key-1", false, map[string]any{"jti": "secret-jti"})
 
-	logs := captureLogs(t)
+	logs := testutil.CaptureLogs(t)
 	w := postBody(t, o.HandlePAR, "/", bodyEncodings["urlencoded"],
 		signedForm(signingRequest("atproto"), signed))
 	requireOAuthError(t, w, http.StatusUnauthorized, "invalid_client")
@@ -63,7 +65,7 @@ func TestLogErrorNamesACauseOnce(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			logs := captureLogs(t)
+			logs := testutil.CaptureLogs(t)
 			logError(t.Context(), tt.err)
 			for _, text := range tt.once {
 				require.Equal(t, 1, strings.Count(logs.String(), text), "%s: %s", text, logs)

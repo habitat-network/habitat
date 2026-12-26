@@ -2,7 +2,9 @@ package oauthserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -10,15 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/metric/noop"
-
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
-	"github.com/habitat-network/habitat/internal/login"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
-	"github.com/habitat-network/habitat/internal/signin"
 )
 
 // bodyEncodings are the ways to send a form that HandlePAR and HandleToken
@@ -79,41 +74,31 @@ func requireOAuthError(
 func TestPushedRequestBodies(t *testing.T) {
 	for encoding, encode := range bodyEncodings {
 		t.Run(encoding, func(t *testing.T) {
-			o := newBrowserFixture(t).o
+			var hint string
+			o := newTestServer(t)
+			o.hooks.CheckHint = func(_ context.Context, got string) error {
+				hint = got
+				if got == "unknown.example.com" {
+					return errors.New("no such account")
+				}
+				return nil
+			}
 			registerTestClient(t, o, "native", []string{"http://127.0.0.1/callback"})
 			params := url.Values{
 				"client_id": {"native"}, "response_type": {"code"}, "state": {"state-aaaa"},
 				"code_challenge": {strings.Repeat("x", 43)}, "code_challenge_method": {"S256"},
 				// Rewritten to the address the client registered.
 				"redirect_uri": {"http://localhost:4321/callback"},
-				"login_hint":   {testPerson},
+				"login_hint":   {"person.example.com"},
 			}
 			// The second has a query that can't be read, which doesn't matter.
 			for _, target := range []string{"/", "/?a;b"} {
 				w := postBody(t, o.HandlePAR, target, encode, params)
 				require.Equal(t, http.StatusCreated, w.Code, w.Body)
-				var pushed struct {
-					RequestURI string `json:"request_uri"`
-				}
-				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &pushed))
-				stored, err := o.storage.GetPARSession(t.Context(), pushed.RequestURI)
-				require.NoError(t, err)
-				require.Equal(t, testPerson, stored.GetSession().GetSubject())
+				require.Equal(t, "person.example.com", hint)
 			}
 
-			var err error
-			o.signin, err = signin.New(
-				&login.Router{},
-				unknownHandles{
-					pdsoauth.NewDummyDirectory("http://pds.url"),
-				},
-				nil,
-				nil,
-				keyval_testutil.New(t),
-				noop.Meter{},
-				time.Now,
-			)
-			require.NoError(t, err)
+			params.Set("login_hint", "unknown.example.com")
 			w := postBody(t, o.HandlePAR, "/", encode, params)
 			require.Equal(t, http.StatusBadRequest, w.Code, w.Body)
 			require.Contains(t, w.Body.String(), "failed to resolve login hint")
@@ -122,7 +107,7 @@ func TestPushedRequestBodies(t *testing.T) {
 }
 
 func TestUnparsableForm(t *testing.T) {
-	o := newBrowserFixture(t).o
+	o := newTestServer(t)
 	for name, handle := range map[string]http.HandlerFunc{
 		"PAR": o.HandlePAR, "token": o.HandleToken,
 	} {

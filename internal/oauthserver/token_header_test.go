@@ -20,6 +20,8 @@ import (
 	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
+const testPerson = "did:web:example.did.com"
+
 // signAccessToken signs claims as the servers of these tests sign an access
 // token, for testPerson and the MCP endpoint unless claims say otherwise.
 func signAccessToken(t *testing.T, embedKey bool, claims map[string]any) string {
@@ -51,7 +53,7 @@ func withAuthorization(value string) *http.Request {
 // Anyone can send an Authorization header, and go-jose decodes a key in a
 // token's header while it parses the token.
 func TestAccessTokenIsCheckedFirst(t *testing.T) {
-	o := newBrowserFixture(t).o
+	o := newTestServer(t)
 	fine := signAccessToken(t, false, nil)
 	require.Equal(t, []string{"https://habitat.example/mcp"}, o.TokenAudience(fine))
 	// RFC 7235 allows more than one space.
@@ -96,7 +98,7 @@ func TestAccessTokenIsCheckedFirst(t *testing.T) {
 // Nothing limits how many scopes an app asks for, and an access token names
 // them all.
 func TestAccessTokenWithManyScopes(t *testing.T) {
-	o := newBrowserFixture(t).o
+	o := newTestServer(t)
 	var scopes []string
 	for i := range 500 {
 		scopes = append(

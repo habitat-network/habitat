@@ -35,7 +35,7 @@ func newMetrics(meter metric.Meter) (*metrics, error) {
 		return nil, err
 	}
 
-	// The OAuth server registers these two as well. With one meter, both add to
+	// Package authorize registers these two as well. With one meter, both add to
 	// the same counters.
 	callbackErrCtr, err := meter.Int64Counter(
 		"oauth.callback.err",
