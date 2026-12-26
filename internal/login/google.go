@@ -30,8 +30,8 @@ type googleProvider struct {
 }
 
 // loginStateTTL bounds how long a provider's flow state stays redeemable. It
-// matches the OAuth session cookie's MaxAge (oauthserver), so a stored entry
-// never outlives the cookie that references it.
+// matches how long a sign-in may take (package signin's attempts), so neither
+// outlives the other.
 const loginStateTTL = 10 * time.Minute
 
 type googleProviderState struct {

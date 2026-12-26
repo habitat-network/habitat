@@ -31,6 +31,6 @@ test.describe("member login", () => {
     await page.goto(mcpClient.authorizeUrl().url);
     await memberLogin.submitIdentifier("nobody.nowhere.localhost");
 
-    await memberLogin.expectError("Couldn't sign in with that handle");
+    await memberLogin.expectError("We couldn't find that account");
   });
 });

@@ -1,10 +1,13 @@
 package signin
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +21,8 @@ import (
 
 	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
+	"github.com/habitat-network/habitat/internal/login"
+	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/habitat-network/habitat/internal/webui"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
@@ -36,6 +41,10 @@ const (
 	probePath  = "/ui/probe"
 	// pickPath answers with who Require says a page at it acts as.
 	pickPath = "/ui/pick"
+	// startPath starts a sign-in for did that comes back to return.
+	startPath = "/ui/start"
+	// completedPath notes whether attempt ended with did signed in.
+	completedPath = "/ui/completed"
 	// storePath stores the fixture's storedAccounts in the session.
 	storePath = "/ui/store"
 )
@@ -48,6 +57,19 @@ type fixture struct {
 	now      time.Time
 	// storedAccounts is what storePath puts in the session as who is signed in.
 	storedAccounts json.RawMessage
+	provider       *testProvider
+	// organization, when set, is an organization's account.
+	organization syntax.DID
+	// organizationErr, when set, is how asking whose account it is fails.
+	organizationErr error
+	// attempts is the store sign-ins in progress are kept in.
+	attempts *failingPuts
+
+	// What the start and completed routes last saw.
+	attempt   AttemptID
+	startRes  *web.Response
+	startErr  error
+	completed bool
 
 	// What the probe route last saw.
 	browser  BrowserID
@@ -56,22 +78,48 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{sessions: keyval_testutil.New(t), now: signInStart}
+	f := &fixture{
+		sessions: keyval_testutil.New(t),
+		now:      signInStart,
+		provider: &testProvider{},
+		attempts: &failingPuts{Store: keyval_testutil.New(t), prefix: new(string)},
+	}
 	directory := identity.NewMockDirectory()
 	directory.Insert(identity.Identity{DID: didA, Handle: handleA})
 	directory.Insert(identity.Identity{DID: didB, Handle: handleB})
 	s, err := New(
-		[]byte("secret"), testSessionBase, "", directory, nil, noop.Meter{},
+		&login.Router{Pds: f.provider}, directory, nil,
+		func(_ context.Context, did syntax.DID) (bool, error) {
+			return did == f.organization, f.organizationErr
+		},
+		f.attempts, noop.Meter{},
 		func() time.Time { return f.now },
 	)
 	require.NoError(t, err)
 	f.handler = webuitest.New(t, f.sessions, func(rt *routing.Router) {
 		s.Routes(rt)
-		// What the OAuth server does once a login provider says who someone is.
+		rt.Get(startPath, func(r *web.Request) *web.Response {
+			query := r.URL.Query()
+			f.attempt, f.startRes, f.startErr = s.Start(
+				r, syntax.DID(query.Get("did")), query.Get("return"),
+			)
+			if f.startErr != nil {
+				return web.Text("not started")
+			}
+			return f.startRes
+		})
+		rt.Get(completedPath, func(r *web.Request) *web.Response {
+			query := r.URL.Query()
+			f.completed = s.Completed(
+				r, AttemptID(query.Get("attempt")), syntax.DID(query.Get("did")),
+			)
+			return web.Text("ok")
+		})
+		// What the callback does once a login provider says who someone is.
 		rt.Get(signInPath, func(r *web.Request) *web.Response {
 			did := syntax.DID(r.URL.Query().Get("did"))
-			s.SignIn(r, did)
-			return web.Text("ok").WithCookie(s.Remember(r.Context(), did))
+			s.signIn(r, did)
+			return web.Text("ok")
 		})
 		rt.Get(pickPath, func(r *web.Request) *web.Response {
 			did, stop := s.Require(r)
@@ -90,6 +138,86 @@ func newFixture(t *testing.T) *fixture {
 		})
 	})
 	return f
+}
+
+// testProvider stands in for a PDS. It sends the browser straight back to the
+// callback and signs in whoever was asked for.
+type testProvider struct {
+	// asked is how many sign-ins it was asked to start.
+	asked int
+	// instead, when set, is who comes back from every sign-in.
+	instead      syntax.DID
+	noState      bool
+	authorizeErr error
+	exchangeErr  error
+	// onExchange, when set, runs while the sign-in is being exchanged.
+	onExchange func()
+}
+
+func (p *testProvider) Authorize(
+	_ context.Context, loginHint string,
+) (string, string, string, error) {
+	p.asked++
+	if p.authorizeErr != nil {
+		return "", "", "", p.authorizeErr
+	}
+	state := utils.RandomNonce(16)
+	if p.noState {
+		state = ""
+	}
+	return testSessionBase + CallbackPath + "?state=" + state, state, loginHint, nil
+}
+
+func (p *testProvider) Exchange(
+	_ context.Context, _ url.Values, providerStateKey string,
+) (string, login.Profile, error) {
+	if p.onExchange != nil {
+		p.onExchange()
+	}
+	if p.exchangeErr != nil {
+		return "", login.Profile{}, p.exchangeErr
+	}
+	if p.instead != "" {
+		return p.instead.String(), login.Profile{}, nil
+	}
+	return providerStateKey, login.Profile{}, nil
+}
+
+// failingPuts is a keyval.Store that fails to write keys starting with prefix,
+// when there is one.
+type failingPuts struct {
+	keyval.Store
+	prefix *string
+}
+
+func (s *failingPuts) Put(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) error {
+	if err := s.failure(key); err != nil {
+		return err
+	}
+	return s.Store.Put(ctx, key, value, ttl)
+}
+
+func (s *failingPuts) PutIfPresent(
+	ctx context.Context, key string, value any, ttl time.Duration,
+) error {
+	if err := s.failure(key); err != nil {
+		return err
+	}
+	return s.Store.PutIfPresent(ctx, key, value, ttl)
+}
+
+// failure is what writing key fails with, if it does.
+func (s *failingPuts) failure(key string) error {
+	if *s.prefix != "" && strings.HasPrefix(key, *s.prefix) {
+		return errors.New("store is down")
+	}
+	return nil
+}
+
+func (s *failingPuts) Namespace(ns string) keyval.Store {
+	return &failingPuts{Store: s.Store.Namespace(ns), prefix: s.prefix}
 }
 
 // testBrowser is one browser, with its own cookies. It doesn't follow
@@ -139,11 +267,6 @@ func cookieNamed(t *testing.T, res *webtest.Response, name string) string {
 	cookie := res.Cookie(name)
 	require.NotNil(t, cookie, "no cookie %s", name)
 	return cookie.Value
-}
-
-// hintCookie returns the login-hint cookie res set, or nil.
-func hintCookie(res *webtest.Response) *http.Cookie {
-	return res.Cookie(LoginHintCookieName)
 }
 
 // redirectOf requires res to be a 303 and returns where it leads.
@@ -393,13 +516,34 @@ func TestChoosePage(t *testing.T) {
 		})
 }
 
-func TestSessionSignInPrefillsFromHintCookie(t *testing.T) {
+func TestSessionSignInPrefillsFromHint(t *testing.T) {
 	f := newFixture(t)
 	b := f.newBrowser(t)
 	f.signInAs(t, b, didA)
 
-	b.visit(PageURL("/", "")).AssertProp("loginHint", handleA.String())
+	b.visit(PageURL("/", "")).AssertProp("loginHint", "")
 	b.visit(PageURL("/", handleB.String())).AssertProp("loginHint", handleB.String())
+}
+
+// A provider that can't start sends the form back rather than failing.
+func TestSessionSignInProviderCannotStart(t *testing.T) {
+	f := newFixture(t)
+	b := f.newBrowser(t)
+	f.provider.authorizeErr = errors.New("provider is down")
+	const returnPath = pickPath + "?x=1"
+
+	res := b.client.WithHeader("X-Inertia", "true").Post(
+		testSessionBase+PagePath,
+		url.Values{"return": {returnPath}, "handle": {" @" + handleA.String()}},
+	)
+
+	require.Equal(t, http.StatusFound, res.Status, res.Body)
+	require.Empty(t, res.Header.Get("X-Inertia-Location"))
+	b.visit(res.Header.Get("Location")).
+		AssertInertia("session/sign-in").
+		AssertProp("return", returnPath).
+		AssertProp("loginHint", handleA.String()).
+		AssertProp("errors", map[string]string{"handle": msgCannotStart})
 }
 
 // requireSignedOut checks res ended every sign-in of the browser that was
@@ -409,9 +553,6 @@ func (f *fixture) requireSignedOut(
 ) {
 	t.Helper()
 	require.NotEqual(t, session, cookieNamed(t, res, webui.SessionCookie))
-	hint := hintCookie(res)
-	require.NotNil(t, hint)
-	require.Negative(t, hint.MaxAge)
 	require.Empty(t, f.probe(t, b))
 	require.NotEqual(t, browser, f.browser)
 	require.ErrorIs(t, f.sessions.Get(t.Context(), session, new([]byte)), keyval.ErrNotFound)
@@ -460,26 +601,22 @@ func TestSessionSignOutOne(t *testing.T) {
 		return f, b
 	}
 
-	t.Run("hint cookie names another", func(t *testing.T) {
+	t.Run("the oldest", func(t *testing.T) {
 		f, b := signInBoth(t, didA, didB)
 		browser := f.browser
 
 		res := signOut(b, probePath, didA)
 
 		require.Equal(t, probePath, redirectOf(t, res).String())
-		require.Nil(t, hintCookie(res))
 		require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 		require.Equal(t, browser, f.browser)
 	})
 
-	t.Run("hint cookie names them", func(t *testing.T) {
+	t.Run("the newest", func(t *testing.T) {
 		f, b := signInBoth(t, didB, didA)
 
-		res := signOut(b, "/", didA)
+		signOut(b, "/", didA)
 
-		hint := hintCookie(res)
-		require.NotNil(t, hint)
-		require.Negative(t, hint.MaxAge)
 		require.Equal(t, []syntax.DID{didB}, f.probe(t, b))
 	})
 
@@ -490,7 +627,6 @@ func TestSessionSignOutOne(t *testing.T) {
 		res := signOut(b, "/", didC)
 
 		require.Equal(t, "/", redirectOf(t, res).String())
-		require.Nil(t, hintCookie(res))
 		require.Equal(t, []syntax.DID{didB, didA}, f.probe(t, b))
 		require.Equal(t, browser, f.browser)
 	})

@@ -6,8 +6,9 @@ import (
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/habitat-network/habitat/internal/scope"
+	"github.com/habitat-network/habitat/internal/signedtoken"
 	"github.com/ory/fosite"
 )
 
@@ -43,14 +44,12 @@ func (o *OAuthServer) canonicalResource(ctx context.Context, resource string) (s
 	return base + "/" + did.String(), true
 }
 
-// grantedAudience returns the audience of client's tokens. A client registered
-// with pear is an MCP client, and so is one whose granted scopes hold an MCP
-// scope: it gets the MCP endpoints it requested, or base, which covers them
-// all, when it named none. Any other client gets no audience, whatever it
-// requested.
-func grantedAudience(client fosite.Client, requested, scopes []string, base string) []string {
-	_, registered := client.(*dynamicClient)
-	if !registered && !scope.HasMCP(scopes) {
+// grantedAudience returns the audience of the tokens for a request that came
+// through door. One through the MCP door, and one whose granted scopes hold an
+// MCP scope, gets the MCP endpoints it requested, or base, which covers them
+// all, when it named none. Any other gets no audience, whatever it requested.
+func grantedAudience(door Door, requested, scopes []string, base string) []string {
+	if door != MCP && !scope.HasMCP(scopes) {
 		return nil
 	}
 	if len(requested) > 0 {
@@ -79,7 +78,7 @@ func audienceStrategy(base string) fosite.AudienceMatchingStrategy {
 // accepted, or nil if it can't be read. It doesn't check the signature. fosite
 // can't say: it reads the list in a verified token back as no audience.
 func (o *OAuthServer) TokenAudience(token string) []string {
-	parsed, err := jwt.ParseSigned(token)
+	parsed, err := signedtoken.Parse(token)
 	if err != nil {
 		return nil
 	}

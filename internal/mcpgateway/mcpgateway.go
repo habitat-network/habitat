@@ -212,6 +212,10 @@ type Server struct {
 type ServerWithStatus struct {
 	Server    *Server
 	Connected bool
+	// ConnectionID is the member's connection to a provider's server, which
+	// may need authorizing again. "" if they have none, and for a custom
+	// server.
+	ConnectionID credentials.ConnectionID
 }
 
 // NewServer is an MCP server to add to an org.

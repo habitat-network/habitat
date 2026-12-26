@@ -1,4 +1,4 @@
-// The shapes pear's GET /oauth/consent returns for the requested scopes (see
+// The shapes pear gives the consent page for the requested scopes (see
 // scope.Describe in internal/scope), and how the consent page groups them.
 
 // Permission is one permission a scope grants, as indigo's auth.Permission

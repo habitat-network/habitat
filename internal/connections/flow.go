@@ -5,14 +5,18 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"strings"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
+
+	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/signin"
 )
 
 const (
-	// flowNamespace is the keyval namespace holding connections in progress,
-	// which the OAuth server's sign-ins in progress share.
+	// flowNamespace is the keyval namespace holding connections in progress.
 	flowNamespace = "oauth_flows"
 	// flowTTL bounds how long connecting at a provider may take.
 	flowTTL = 10 * time.Minute
@@ -26,25 +30,54 @@ type flowRecord struct {
 
 func credentialStateKey(state string) string { return "cred:" + state }
 
-// credentialFlow is a credential connection a member started at a provider
-// during consent.
+// outcomeKey is apart from the flow's own key, which a second hit of the
+// callback rewrites.
+func outcomeKey(state string) string { return "ended:" + state }
+
+// credentialFlow is a credential connection a member started at a provider.
 type credentialFlow struct {
-	RequestKey string `json:"r"`
-	Provider   string `json:"p"`
-	// Return is the consent page's path. It is empty in a record from before
-	// it was added; see returnPath.
-	Return string `json:"t,omitempty"`
+	Org syntax.DID `json:"o"`
+	// Member is who started it, and who completes it.
+	Member   syntax.DID `json:"m"`
+	Provider string     `json:"p"`
+	// Return is the path on pear to go back to.
+	Return string `json:"t"`
 	// Used is set once the provider's redirect has come back, so a reload of
 	// it is not taken for a new one.
 	Used bool `json:"u,omitempty"`
+	// Owner is whom the connection is for. A record from before it was added has
+	// none, and is the org's.
+	Owner connectionOwner `json:"w,omitempty"`
+	// Reports is set when Return says how connecting ended, refusals too, as
+	// [Service.finishStep] does. Otherwise the callback answers those itself.
+	Reports bool `json:"x,omitempty"`
 }
 
-// returnPath is the consent page the connection was started from.
-func (f credentialFlow) returnPath() string {
-	if f.Return != "" {
+// returnPath is where the callback for state sends the browser.
+func (f credentialFlow) returnPath(state string) string {
+	if !f.Reports {
 		return f.Return
 	}
-	return "/ui/login/consent?" + url.Values{"request": {f.RequestKey}}.Encode()
+	sep := "?"
+	if strings.Contains(f.Return, "?") {
+		sep = "&"
+	}
+	return f.Return + sep + url.Values{"state": {state}}.Encode()
+}
+
+// outcome is how connecting for org at a provider ended: with a connection, or
+// with the code saying why there is none.
+type outcome struct {
+	Org        syntax.DID               `json:"o"`
+	Code       returnCode               `json:"c,omitempty"` // "" on success
+	Connection credentials.ConnectionID `json:"i,omitempty"`
+	Provider   credentials.ProviderID   `json:"p,omitempty"`
+}
+
+// outcomeRecord is an outcome and the browser that may read it.
+type outcomeRecord struct {
+	Browser signin.BrowserID `json:"b"`
+	Value   outcome          `json:"v"`
 }
 
 // saveCredentialState remembers that the browser started flow, which the
@@ -57,6 +90,32 @@ func (s *Service) saveCredentialState(
 	}
 	return s.flows.Put(ctx, credentialStateKey(state),
 		flowRecord{Browser: browser, Value: flow}, flowTTL)
+}
+
+// setOutcome keeps how the flow browser started under state ended, for the page
+// it returns to.
+func (s *Service) setOutcome(
+	ctx context.Context, browser signin.BrowserID, state string, o outcome,
+) error {
+	return s.flows.Put(ctx, outcomeKey(state), outcomeRecord{Browser: browser, Value: o}, flowTTL)
+}
+
+// ended returns how the flow under state ended, if it has and browser started
+// it. It uses nothing up.
+func (s *Service) ended(
+	ctx context.Context, browser signin.BrowserID, state string,
+) (outcome, bool) {
+	var rec outcomeRecord
+	if err := s.flows.Get(ctx, outcomeKey(state), &rec); err != nil {
+		if !errors.Is(err, keyval.ErrNotFound) {
+			slog.WarnContext(ctx, "read how connecting ended", "error", err)
+		}
+		return outcome{}, false
+	}
+	if rec.Browser != browser {
+		return outcome{}, false
+	}
+	return rec.Value, true
 }
 
 // credentialState returns the connection state names, if this browser started
@@ -72,6 +131,10 @@ func (s *Service) credentialState(
 	if err := s.flows.Consume(ctx, credentialStateKey(state), &rec); err != nil {
 		return credentialFlow{}, false
 	}
+	if rec.Value.Member == "" {
+		// From before records said who connects.
+		return credentialFlow{}, false
+	}
 	// Put it back: used if its owner is the one asking, so a reload finds it;
 	// as it was otherwise, so a foreign tab that learned the state can't
 	// burn the owner's.
@@ -85,4 +148,17 @@ func (s *Service) credentialState(
 		return credentialFlow{}, false
 	}
 	return rec.Value, true
+}
+
+// completing reports whether the provider has sent browser back for the flow
+// under state. Until it has ended, that visit is still at work on it.
+func (s *Service) completing(ctx context.Context, browser signin.BrowserID, state string) bool {
+	var rec flowRecord
+	if err := s.flows.Get(ctx, credentialStateKey(state), &rec); err != nil {
+		if !errors.Is(err, keyval.ErrNotFound) {
+			slog.WarnContext(ctx, "read connection in progress", "error", err)
+		}
+		return false
+	}
+	return rec.Browser == browser && rec.Value.Used
 }

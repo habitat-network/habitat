@@ -1,5 +1,7 @@
 github.com/bluesky-social/indigo v0.0.0-20261204211442-b198a45c3726 h1:yotiNR96u1tEa2gUj+Jez3hy8mOVRD2VnNYQvKbfrSs=
 github.com/bluesky-social/indigo v0.0.0-20261204211442-b198a45c3726/go.mod h1:yKebJQm6wJf7Vz/Ov/7AowAmd9ceNnG2Q6OK3C4Z/hk=
+github.com/bluesky-social/indigo v0.0.0-20261223152000-15c6a3782407 h1:SdfgJHblqa0JUiNWQdzDsWYTKGU1qVFYJ91cAtxBD2w=
+github.com/bluesky-social/indigo v0.0.0-20261223152000-15c6a3782407/go.mod h1:l3k6BfFMn/0DtndiDQiFzsOl65f5MfMLyJwSwtA2wiE=
 github.com/mr-tron/base58 v1.3.0 h1:K6Y13R2h+dku0wOqKtecgRnBUBPrZzLZy5aIj8lCcJI=
 github.com/mr-tron/base58 v1.3.0/go.mod h1:2BuubE67DCSWwVfx37JWNG8emOC0sHEU4/HpcYgCLX8=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=

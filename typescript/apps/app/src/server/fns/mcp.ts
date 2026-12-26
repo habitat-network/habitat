@@ -4,7 +4,9 @@ import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
+import { AppEnv } from "@/server/effect/services";
 import { orgMcpUrl } from "@/server/mcp";
+import { clientMetadata } from "@/server/oauth";
 import { Xrpc } from "@/server/xrpc/client";
 
 // MCP servers: the tools members' agents can call inside the group, served
@@ -56,6 +58,21 @@ export const listMcpServers = createServerFn({ method: "GET" })
 export const getOrgMcpUrl = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(({ data }) => runEffect("mcp.url", orgMcpUrl(data.org)));
+
+// getPearLink is what a link to one of pear's pages says of this app: pear's
+// origin, and the app's OAuth client ID. Neither is secret.
+export const getPearLink = createServerFn({ method: "GET" }).handler(() =>
+  runEffect(
+    "mcp.pearLink",
+    Effect.gen(function* () {
+      const env = yield* AppEnv;
+      return {
+        serverUrl: env.APP_HABITAT_URL,
+        clientId: clientMetadata(env.APP_BASE_URL).client_id!,
+      };
+    }),
+  ),
+);
 
 const AUTH_TYPES = ["oauth", "token", "manual"] as const;
 const PRESETS = [

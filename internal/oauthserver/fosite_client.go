@@ -1,6 +1,9 @@
 package oauthserver
 
 import (
+	"cmp"
+	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
@@ -10,146 +13,93 @@ import (
 	"github.com/ory/fosite"
 )
 
-// clientDisplay exposes the presentation fields the consent and
-// connected-apps UI need, regardless of which fosite.Client implementation
-// backs a given client_id: a client resolved from an atproto client-id
-// metadata document (*client), or one registered locally through RFC 7591
-// dynamic client registration (*dynamicClient).
-type clientDisplay interface {
-	displayName() string
-	displayURI() string
-	logoURI() string
-	tosURI() string
-	policyURI() string
-}
-
+// client is an OAuth client: one described by the metadata document at its
+// client ID, or one registered with pear. Both are public.
 type client struct {
-	*oauth.ClientMetadata
+	*fosite.DefaultOpenIDConnectClient
+	// info is how it presents itself. info.Registered is set for one
+	// registered with pear.
+	info ClientInfo
+	// metadata is its document, or nil for one registered with pear.
+	metadata *oauth.ClientMetadata
+	// key is the thumbprint of the key that signed this request's client
+	// assertion, or "" if it came with none (see authenticateClient).
+	key string
 }
 
 var (
 	_ fosite.Client              = (*client)(nil)
 	_ fosite.ResponseModeClient  = (*client)(nil)
 	_ fosite.OpenIDConnectClient = (*client)(nil)
-	_ clientDisplay              = (*client)(nil)
 )
 
-// checkClientMetadata checks the document c was read from against the rules
-// for atproto clients. Every new authorization request is checked, whether
-// pushed, or started at the atproto or the MCP authorize endpoint. Nothing
-// after that is, so a document that breaks a rule later doesn't end the sessions
-// the app already has. But while the document names another client_id, redirects
-// or is at a private address, GetClient fails, and so does every refresh. A
-// client registered with pear has no document to check.
-func checkClientMetadata(c fosite.Client) error {
-	if atproto, ok := c.(*client); ok {
-		return atproto.Validate(c.GetID())
-	}
-	return nil
-}
-
-func (c *client) displayName() string {
-	if c.ClientName != nil {
-		return *c.ClientName
-	}
-	return ""
-}
-
-func (c *client) displayURI() string {
-	if c.ClientURI != nil {
-		return *c.ClientURI
-	}
-	return ""
-}
-
-func (c *client) logoURI() string {
-	if c.LogoURI != nil {
-		return *c.LogoURI
-	}
-	return ""
-}
-
-func (c *client) tosURI() string {
-	if c.TosURI != nil {
-		return *c.TosURI
-	}
-	return ""
-}
-
-func (c *client) policyURI() string {
-	if c.PolicyURI != nil {
-		return *c.PolicyURI
-	}
-	return ""
-}
-
-// GetAudience implements fosite.Client.
-func (c *client) GetAudience() fosite.Arguments {
-	// For public clients, audience is typically empty or matches the client URI
-	return fosite.Arguments{}
-}
-
-// GetGrantTypes implements fosite.Client.
-func (c *client) GetGrantTypes() fosite.Arguments {
-	return c.GrantTypes
-}
-
-// GetHashedSecret implements fosite.Client.
-func (c *client) GetHashedSecret() []byte {
-	// Public clients don't have secrets
-	return nil
-}
-
-// GetID implements fosite.Client.
-func (c *client) GetID() string {
-	return c.ClientID
-}
-
-// GetRedirectURIs implements fosite.Client.
-func (c *client) GetRedirectURIs() []string {
-	return c.RedirectURIs
-}
-
-// GetResponseTypes implements fosite.Client.
-func (c *client) GetResponseTypes() fosite.Arguments {
-	return c.ResponseTypes
-}
-
-// GetResponseModes implements fosite.ResponseModeClient. The atproto OAuth
-// client always sends an explicit response_mode; without this method fosite
-// rejects the request as unsupported_response_mode. We allow the query and
-// fragment modes (browser clients use query) plus the default.
-func (c *client) GetResponseModes() []fosite.ResponseModeType {
-	return []fosite.ResponseModeType{
-		fosite.ResponseModeDefault,
-		fosite.ResponseModeQuery,
-		fosite.ResponseModeFragment,
+// clientFromMetadata is the client m describes.
+func clientFromMetadata(m *oauth.ClientMetadata) *client {
+	return &client{
+		DefaultOpenIDConnectClient: &fosite.DefaultOpenIDConnectClient{
+			DefaultClient: &fosite.DefaultClient{
+				ID:            m.ClientID,
+				RedirectURIs:  m.RedirectURIs,
+				GrantTypes:    m.GrantTypes,
+				ResponseTypes: m.ResponseTypes,
+				Scopes:        strings.Split(m.Scope, " "),
+				Audience:      []string{},
+				Public:        true,
+			},
+			TokenEndpointAuthMethod: cmp.Or(m.TokenEndpointAuthMethod, "none"),
+			TokenEndpointAuthSigningAlgorithm: deref(
+				m.TokenEndpointAuthSigningAlg,
+			),
+			JSONWebKeys:    signingKeys(m.JWKS),
+			JSONWebKeysURI: deref(m.JWKSURI),
+		},
+		info: ClientInfo{
+			ID:        m.ClientID,
+			Name:      deref(m.ClientName),
+			URI:       deref(m.ClientURI),
+			LogoURI:   deref(m.LogoURI),
+			TosURI:    deref(m.TosURI),
+			PolicyURI: deref(m.PolicyURI),
+		},
+		metadata: m,
 	}
 }
 
-// GetScopes implements fosite.Client.
-func (c *client) GetScopes() fosite.Arguments {
-	// Split the scope string by spaces to handle multiple scopes
-	return strings.Split(c.Scope, " ")
+// clientFromRow is the client registered as row. It may request any scope this
+// server's ScopeStrategy grants an MCP client.
+func clientFromRow(row *RegisteredClient) (*client, error) {
+	var redirectURIs, grantTypes []string
+	if err := json.Unmarshal(row.RedirectURIs, &redirectURIs); err != nil {
+		return nil, fmt.Errorf("decode redirect uris: %w", err)
+	}
+	if err := json.Unmarshal(row.GrantTypes, &grantTypes); err != nil {
+		return nil, fmt.Errorf("decode grant types: %w", err)
+	}
+	return &client{
+		DefaultOpenIDConnectClient: &fosite.DefaultOpenIDConnectClient{
+			DefaultClient: &fosite.DefaultClient{
+				ID:            row.ClientID,
+				RedirectURIs:  redirectURIs,
+				GrantTypes:    grantTypes,
+				ResponseTypes: []string{"code"},
+				Scopes:        []string{scope.MCP},
+				Audience:      []string{},
+				Public:        true,
+			},
+			// Without it fosite refuses every token request of a public client.
+			TokenEndpointAuthMethod: "none",
+		},
+		info: ClientInfo{ID: row.ClientID, Name: row.ClientName, Registered: true},
+	}, nil
 }
 
-// IsPublic implements fosite.Client.
-func (c *client) IsPublic() bool {
-	return true
-}
-
-// GetRequestURIs implements fosite.OpenIDConnectClient.
-func (c *client) GetRequestURIs() []string {
-	return nil
-}
-
-// GetJSONWebKeys implements fosite.OpenIDConnectClient.
-func (c *client) GetJSONWebKeys() *jose.JSONWebKeySet {
-	if c.JWKS == nil || len(c.JWKS.Keys) == 0 {
+// signingKeys is the keys of jwks that can be used, or nil if none can.
+func signingKeys(jwks *oauth.JWKS) *jose.JSONWebKeySet {
+	if jwks == nil {
 		return nil
 	}
 	var set jose.JSONWebKeySet
-	for _, key := range c.JWKS.Keys {
+	for _, key := range jwks.Keys {
 		if key.KeyID == nil {
 			continue
 		}
@@ -168,79 +118,57 @@ func (c *client) GetJSONWebKeys() *jose.JSONWebKeySet {
 	return &set
 }
 
-// GetJSONWebKeysURI implements fosite.OpenIDConnectClient.
-func (c *client) GetJSONWebKeysURI() string {
-	if c.JWKSURI != nil {
-		return *c.JWKSURI
+// deref is what s points at, or "" if it's nil.
+func deref(s *string) string {
+	if s == nil {
+		return ""
 	}
-	return ""
+	return *s
 }
 
-// GetRequestObjectSigningAlgorithm implements fosite.OpenIDConnectClient.
-func (c *client) GetRequestObjectSigningAlgorithm() string {
-	return ""
-}
+// The next three answer with what the client declares. fosite's own fill in a
+// default where it declares nothing, which would let it do what it never asked
+// for.
 
-// GetTokenEndpointAuthMethod implements fosite.OpenIDConnectClient.
-func (c *client) GetTokenEndpointAuthMethod() string {
-	if c.TokenEndpointAuthMethod == "" {
-		return "none"
-	}
-	return c.TokenEndpointAuthMethod
-}
+// GetGrantTypes implements fosite.Client.
+func (c *client) GetGrantTypes() fosite.Arguments { return c.GrantTypes }
+
+// GetResponseTypes implements fosite.Client.
+func (c *client) GetResponseTypes() fosite.Arguments { return c.ResponseTypes }
 
 // GetTokenEndpointAuthSigningAlgorithm implements fosite.OpenIDConnectClient.
 func (c *client) GetTokenEndpointAuthSigningAlgorithm() string {
-	if c.TokenEndpointAuthSigningAlg != nil {
-		return *c.TokenEndpointAuthSigningAlg
+	return c.TokenEndpointAuthSigningAlgorithm
+}
+
+// GetResponseModes implements fosite.ResponseModeClient. The atproto OAuth
+// client always sends an explicit response_mode; without this method fosite
+// rejects the request as unsupported_response_mode. We allow the query and
+// fragment modes (browser clients use query) plus the default.
+func (c *client) GetResponseModes() []fosite.ResponseModeType {
+	return []fosite.ResponseModeType{
+		fosite.ResponseModeDefault,
+		fosite.ResponseModeQuery,
+		fosite.ResponseModeFragment,
 	}
-	return ""
 }
 
-// dynamicClient is the fosite.Client for a client registered through RFC 7591
-// dynamic client registration (the MCP endpoints). Unlike client, it isn't
-// resolved from a client-id metadata document: it's a public client, always
-// PKCE-bound, whose metadata lives in RegisteredClient rows in our own
-// storage.
-type dynamicClient struct {
-	*RegisteredClient
-	redirectURIs []string
-	grantTypes   []string
+// isRegistered reports whether c is a client registered with pear.
+func isRegistered(c fosite.Client) bool {
+	ours, ok := c.(*client)
+	return ok && ours.info.Registered
 }
 
-var (
-	_ fosite.Client = (*dynamicClient)(nil)
-	_ clientDisplay = (*dynamicClient)(nil)
-)
-
-// GetID implements fosite.Client.
-func (c *dynamicClient) GetID() string { return c.ClientID }
-
-// GetHashedSecret implements fosite.Client. Dynamically registered clients
-// are always public.
-func (c *dynamicClient) GetHashedSecret() []byte { return nil }
-
-// GetRedirectURIs implements fosite.Client.
-func (c *dynamicClient) GetRedirectURIs() []string { return c.redirectURIs }
-
-// GetGrantTypes implements fosite.Client.
-func (c *dynamicClient) GetGrantTypes() fosite.Arguments { return c.grantTypes }
-
-// GetResponseTypes implements fosite.Client.
-func (c *dynamicClient) GetResponseTypes() fosite.Arguments { return fosite.Arguments{"code"} }
-
-// GetScopes implements fosite.Client. Dynamically registered clients may
-// request any scope this server's ScopeStrategy grants.
-func (c *dynamicClient) GetScopes() fosite.Arguments { return fosite.Arguments{scope.MCP} }
-
-// GetAudience implements fosite.Client.
-func (c *dynamicClient) GetAudience() fosite.Arguments { return fosite.Arguments{} }
-
-// IsPublic implements fosite.Client.
-func (c *dynamicClient) IsPublic() bool { return true }
-
-func (c *dynamicClient) displayName() string { return c.ClientName }
-func (c *dynamicClient) displayURI() string  { return "" }
-func (c *dynamicClient) logoURI() string     { return "" }
-func (c *dynamicClient) tosURI() string      { return "" }
-func (c *dynamicClient) policyURI() string   { return "" }
+// checkClientMetadata checks the document c was read from against the rules
+// for atproto clients. Every new authorization request is checked, whether
+// pushed, or started at the atproto or the MCP authorize endpoint. Nothing
+// after that is, so a document that breaks a rule later doesn't end the sessions
+// the app already has. But while the document names another client_id, redirects
+// or is at a private address, GetClient fails, and so does every refresh. A
+// client registered with pear has no document to check.
+func checkClientMetadata(c fosite.Client) error {
+	if ours, ok := c.(*client); ok && ours.metadata != nil {
+		return ours.metadata.Validate(c.GetID())
+	}
+	return nil
+}

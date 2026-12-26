@@ -7,6 +7,9 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 )
 
+// CallbackPath is where login providers send people back to.
+const CallbackPath = "/oauth-callback"
+
 // Paths, relative to the origin, of the sign-in page, the account chooser and
 // sign-out.
 const (

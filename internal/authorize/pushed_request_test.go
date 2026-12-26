@@ -1,0 +1,285 @@
+package authorize
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+
+	"github.com/habitat-network/habitat/internal/oauthserver"
+)
+
+const (
+	testPerson  = "did:web:example.did.com"
+	testAnother = "did:web:another.example.com"
+)
+
+// authorizeURL is a link to the authorization endpoint with the pushed
+// request's parameters, and extra.
+func authorizeURL(t *testing.T, pushed string, extra url.Values) string {
+	t.Helper()
+	u, err := url.Parse(pushed)
+	require.NoError(t, err)
+	q := u.Query()
+	for k, v := range extra {
+		q[k] = v
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// consentFields is what the consent page of request sends back, with nothing ticked.
+func consentFields(b *testBrowser, request string) url.Values {
+	b.t.Helper()
+	page := b.visit(pagePath(consentPath, request))
+	return url.Values{
+		"request": {request},
+		"account": {page.Prop[string]("account")}, "member": {page.Prop[string]("member")},
+	}
+}
+
+// approveRequest approves the request and returns where the client is sent.
+func approveRequest(t *testing.T, b *testBrowser, request string) *url.URL {
+	t.Helper()
+	res := b.inertiaPost(consentPath, consentFields(b, request))
+	loc, err := url.Parse(res.header.Get("X-Inertia-Location"))
+	require.NoError(t, err)
+	require.NotEmpty(t, loc.Host, res.body)
+	return loc
+}
+
+// A pushed request is used as it was pushed, whatever else the URL says.
+func TestPushedRequestIgnoresURLParameters(t *testing.T) {
+	f := newBrowserFixture(t)
+	flow := f.newFlow("state-aaaa")
+	extra := url.Values{
+		"response_type":         {"code"},
+		"response_mode":         {"fragment"},
+		"redirect_uri":          {"https://elsewhere.example/callback"},
+		"login_hint":            {testAnother},
+		"scope":                 {"atproto transition:generic"},
+		"state":                 {"another-state"},
+		"prompt":                {"login"},
+		"code_challenge":        {"another-challenge"},
+		"code_challenge_method": {"plain"},
+	}
+
+	check := func(t *testing.T, b *testBrowser, page landing) {
+		t.Helper()
+		require.Equal(t, consentPath, page.url.Path, page.body)
+		request := requestOf(t, page.url)
+		b.visit(page.url.String()).
+			AssertProp("clientId", f.app.clientID()).
+			AssertProp("scopes", []string{"atproto"})
+
+		loc := approveRequest(t, b, request)
+		require.Equal(t, f.app.redirectURI(), loc.Scheme+"://"+loc.Host+loc.Path)
+		require.Equal(t, flow.state, loc.Query().Get("state"))
+		// The code still needs the verifier of the pushed challenge.
+		token := f.exchange(t, flow, loc.Query().Get("code")).AccessToken
+		info, ok, err := f.o.ValidateRaw(t.Context(), token)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, testPerson, info.Subject.String())
+	}
+	t.Run("GET", func(t *testing.T) {
+		b := newTestBrowser(t, f.srv)
+		check(t, b, b.get(authorizeURL(t, f.par(t, flow), extra)))
+	})
+	t.Run("POST", func(t *testing.T) {
+		b := newTestBrowser(t, f.srv)
+		pushed := f.par(t, flow)
+		u, err := url.Parse(authorizeURL(t, pushed, extra))
+		require.NoError(t, err)
+		res := b.post("/oauth/authorize", u.Query())
+		require.Equal(t, http.StatusMethodNotAllowed, res.status, res.body)
+		// The refused POST changed nothing about the pushed request.
+		check(t, b, b.get(pushed))
+	})
+}
+
+// The client is sent to the redirect URI that was validated, also when the
+// request left it to its registration.
+func TestRequestWithoutRedirectURIUsesTheRegisteredOne(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	flow := f.newFlow("state-aaaa")
+	flow.config.RedirectURL = ""
+	page := b.get(flow.config.AuthCodeURL(
+		flow.state,
+		oauth2.S256ChallengeOption(flow.verifier),
+		oauth2.SetAuthURLParam("login_hint", testPerson),
+	))
+	require.Equal(t, consentPath, page.url.Path, page.body)
+
+	loc := approveRequest(t, b, requestOf(t, page.url))
+	require.Equal(t, f.app.redirectURI(), loc.Scheme+"://"+loc.Host+loc.Path)
+}
+
+func TestMCPAuthorizeRefusesRequestURI(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	start := f.par(t, f.newFlow("state-aaaa"))
+	u, err := url.Parse(start)
+	require.NoError(t, err)
+
+	res := b.get(oauthserver.MCPAuthorizePath + "?" + u.RawQuery)
+	require.Equal(t, http.StatusBadRequest, res.status)
+	require.Contains(t, res.body, "invalid_request")
+
+	page := b.get(start)
+	require.Equal(t, consentPath, page.url.Path, "the pushed request is still there")
+}
+
+// An authorization code names no request: the authorization endpoint can't
+// find it, and it stays for whoever approved it.
+func TestAuthorizationCodeIsNotARequest(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	flow := f.newFlow("state-aaaa")
+	start := f.par(t, flow)
+	page := b.get(start)
+	approved := b.inertiaPost(consentPath, consentFields(b, requestOf(t, page.url)))
+	loc, err := url.Parse(approved.header.Get("X-Inertia-Location"))
+	require.NoError(t, err)
+	code := loc.Query().Get("code")
+	require.NotEmpty(t, code, approved.body)
+	signature := code[strings.LastIndex(code, ".")+1:]
+
+	for _, uri := range []string{signature, "code/" + signature} {
+		for name, res := range map[string]landing{
+			"authorize": b.step(authorizeURL(t, start, url.Values{"request_uri": {uri}})),
+			"account page": b.inertiaPost(accountPath, url.Values{
+				"request": {uri}, "handle": {testAnother},
+			}),
+		} {
+			// Not fatal, so that a failure also shows whose token comes out.
+			if res.status != http.StatusBadRequest {
+				t.Errorf("%s of request %q: status %d, want 400", name, uri, res.status)
+			}
+		}
+	}
+
+	info, ok, err := f.o.ValidateRaw(t.Context(), f.exchange(t, flow, code).AccessToken)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "did:web:example.did.com", info.Subject.String())
+}
+
+// redirectsToProvider requires that u sends b to the login provider, and
+// returns the provider's URL.
+func (f browserFixture) redirectsToProvider(t *testing.T, b *testBrowser, u string) string {
+	t.Helper()
+	loc := redirectOf(t, b.step(u))
+	require.NotEmpty(t, loc.Host, "%s stays on pear", loc)
+	require.Equal(t, "/authorize", loc.Path)
+	return loc.String()
+}
+
+// As fosite does by default. The pages it leads to can be loaded again.
+func TestPushedRequestOpensOnce(t *testing.T) {
+	f := newBrowserFixture(t)
+	b := newTestBrowser(t, f.srv)
+	start := f.par(t, f.newFlow("client-state"))
+	consent := b.get(start)
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+
+	requireExpired(t, b.step(start))
+
+	b.visit(consent.url.String()).AssertInertia("authorize/consent")
+}
+
+func TestPushedRequestBelongsToItsFirstBrowser(t *testing.T) {
+	f := newBrowserFixture(t)
+	owner, other := newTestBrowser(t, f.srv), newTestBrowser(t, f.srv)
+	flow := f.newFlow("client-state")
+	start := f.par(t, flow)
+	provider := f.redirectsToProvider(t, owner, start)
+
+	other.step(start)
+	requireError(other, start, http.StatusBadRequest, msgRequestExpired)
+
+	consent := owner.get(provider)
+	require.Equal(t, consentPath, consent.url.Path, consent.body)
+	code := approveRequest(t, owner, requestOf(t, consent.url)).Query().Get("code")
+	require.NotEmpty(t, f.exchange(t, flow, code).AccessToken)
+}
+
+func TestPushedRequestNeedsItsClientID(t *testing.T) {
+	f := newBrowserFixture(t)
+	for _, clientID := range [][]string{nil, {"https://another.example/client-metadata.json"}} {
+		start := f.par(t, f.newFlow("client-state"))
+		requireError(
+			newTestBrowser(t, f.srv), authorizeURL(t, start, url.Values{"client_id": clientID}),
+			http.StatusBadRequest, msgClientMismatch,
+		)
+	}
+}
+
+// What the app said about who is signing in is kept until a page can use it.
+func TestPushedRequestKeepsItsHints(t *testing.T) {
+	t.Run("one that names no account starts the account page", func(t *testing.T) {
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+		hint := "@" + handleB.String()
+		page := b.get(f.parWith(t, f.newFlow("client-state"), url.Values{"login_hint": {hint}}))
+		require.Equal(t, accountPath, page.url.Path, page.body)
+		b.visit(page.url.String()).AssertProp("loginHint", hint)
+	})
+
+	t.Run("the URL's handle isn't one", func(t *testing.T) {
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+		start := f.parWith(t, f.newFlow("client-state"), noHint)
+		page := b.get(authorizeURL(t, start, url.Values{"handle": {handleB.String()}}))
+		require.Equal(t, accountPath, page.url.Path, page.body)
+		b.visit(page.url.String()).AssertProp("loginHint", "")
+	})
+
+	t.Run("one that no longer names an account does too", func(t *testing.T) {
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+		start := f.parWith(t, f.newFlow("client-state"), url.Values{
+			"login_hint": {handleB.String()},
+		})
+		f.directoryDown = true
+		page := b.get(start)
+		require.Equal(t, accountPath, page.url.Path, page.body)
+		b.visit(page.url.String()).AssertProp("loginHint", handleB.String())
+	})
+
+	t.Run("one beside it is the member of the group typed later", func(t *testing.T) {
+		f := newSessionFixture(t)
+		f.o.authorize.groups = anyMember{}
+		b := newTestBrowser(t, f.srv)
+		start := f.parWith(t, f.newFlow("client-state"), noHint)
+		page := b.get(authorizeURL(t, start, url.Values{"login_hint": {didA.String()}}))
+		require.Equal(t, accountPath, page.url.Path, page.body)
+		request := requestOf(t, page.url)
+
+		member := redirectOf(t, submitAccount(b, request, handleGroup.String()))
+
+		require.Equal(t, memberPath, member.Path)
+		b.visit(member.String()).
+			AssertProp("redirectTarget", "127.0.0.1").
+			AssertProp("member", handleA.String()).
+			AssertProp("memberFixed", true)
+		res := b.inertiaPost(memberPath, url.Values{"request": {request}})
+		requireAtConsent(t, b, res.header.Get("X-Inertia-Location"), request)
+		require.Equal(t, []syntax.DID{didA}, f.probe(t, b))
+	})
+
+	t.Run("one that names the group itself names no member", func(t *testing.T) {
+		f := newSessionFixture(t)
+		b := newTestBrowser(t, f.srv)
+		start := f.parWith(t, f.newFlow("client-state"), noHint)
+		page := b.get(authorizeURL(t, start, url.Values{"login_hint": {testGroup.String()}}))
+		request := requestOf(t, page.url)
+		member := redirectOf(t, submitAccount(b, request, handleGroup.String()))
+		b.visit(member.String()).AssertProp("member", "").AssertProp("memberFixed", false)
+	})
+}

@@ -1,8 +1,8 @@
 import { expect, type Page } from "@playwright/test";
 
 /**
- * The sign-in prompt a browser lands on during an OAuth authorize request
- * (/ui/login/mcp). Members enter a work email (or handle); pear then sends
+ * The page that asks for the account during an OAuth authorize request
+ * (/ui/authorize/account). Members enter a work email (or handle); pear then sends
  * them to their org's login provider.
  */
 export class MemberLoginPage {

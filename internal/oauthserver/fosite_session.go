@@ -1,8 +1,6 @@
 package oauthserver
 
 import (
-	"time"
-
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/oauth2"
 	"github.com/ory/fosite/handler/rfc7523"
@@ -13,110 +11,64 @@ import (
 // a group session.
 const authorizerClaim = "authorizer"
 
-// session is the single fosite.Session implementation used by every grant type
-// Habitat's OAuth server supports: authorization code, refresh token, and
-// RFC 7523 (JWT bearer).
-//
-// Because it implements oauth2.JWTSessionContainer, DefaultJWTStrategy mints
-// signed access tokens straight from it — the "sub" claim comes from Subject,
-// which is why SetSubject (used by the JWT bearer handler) is all that's needed
-// to get the subject into the issued token.
+// session is what a code or token stands for, whichever grant it came from.
+// fosite's own session keeps the subject, the expiry times and the header of
+// the access token. Its JWTClaims stay empty: see GetJWTClaims. Its
+// GetExtraClaims, which only fosite's introspection response asks for, would
+// leave out the subject and authorizer, so don't use it.
 type session struct {
-	Subject string
+	*oauth2.JWTSession
 	// Authorizer is the personal account that authorized a group session, whose
 	// roles bound it. Empty for every other session.
-	Authorizer            string
-	ClientID              string
-	Scopes                []string
-	AuthCodeExpiresAt     time.Time
-	AccessTokenExpiresAt  time.Time
-	RefreshTokenExpiresAt time.Time
+	Authorizer string
+
+	// The rest is kept for the token endpoint, and isn't in access tokens. It
+	// is empty for one issued to a service for its own assertion.
+
+	// Door is the door the client signed in at.
+	Door Door
+	// ClientKey is the thumbprint of the key its client signs in with. It is empty
+	// for a client that doesn't sign, for one that hasn't come to the token
+	// endpoint yet, and in a session from before it was stored.
+	ClientKey string
+	// RedirectURI is the one the authorization request named, or "". Only a
+	// code's session has it.
+	RedirectURI string
 }
 
-// GetAuthorizer returns the account that authorized the session, if any.
-func (s *session) GetAuthorizer() string { return s.Authorizer }
-
 var (
-	_ fosite.Session             = (*session)(nil)
 	_ rfc7523.Session            = (*session)(nil)
 	_ oauth2.JWTSessionContainer = (*session)(nil)
 )
 
-// newSession returns the empty session handed to the token endpoint. Grant
-// handlers either populate it in place (the JWT bearer handler calls
-// SetSubject/SetExpiresAt) or replace it outright with one loaded from storage.
+// newSession returns an empty session. At the token endpoint, a grant handler
+// either fills it in or replaces it with one from storage.
 func newSession() *session {
-	return &session{}
+	return &session{JWTSession: &oauth2.JWTSession{
+		JWTHeader: &jwt.Headers{Extra: map[string]any{"typ": "oauth+JWT"}},
+	}}
 }
 
-// GetJWTClaims implements oauth2.JWTSessionContainer. DefaultJWTStrategy calls
-// this to seed the access token's claims, then layers on the granted scopes,
-// audience, and expiry. We only need to surface the subject here so that a
-// subject set via SetSubject lands in the token's "sub" claim.
+// sessionOf is the session of a request that was made with newSession, or read
+// from storage.
+func sessionOf(r fosite.Requester) *session { return r.GetSession().(*session) }
+
+// GetJWTClaims implements oauth2.JWTSessionContainer. The claims are new each
+// time, because fosite writes a token's own into them, such as when it was
+// issued, and the session's next token would keep those. fosite's own session
+// would also leave out a subject set with SetSubject.
 func (s *session) GetJWTClaims() jwt.JWTClaimsContainer {
-	claims := &jwt.JWTClaims{
-		Subject:   s.Subject,
-		ExpiresAt: s.AccessTokenExpiresAt,
-		Audience:  []string{s.ClientID},
-	}
+	claims := &jwt.JWTClaims{Subject: s.Subject}
 	if s.Authorizer != "" {
-		claims.Extra = map[string]any{authorizerClaim: s.Authorizer}
+		claims.Add(authorizerClaim, s.Authorizer)
 	}
 	return claims
 }
 
-// GetJWTHeader implements oauth2.JWTSessionContainer.
-func (s *session) GetJWTHeader() *jwt.Headers {
-	return &jwt.Headers{
-		Extra: map[string]any{
-			"typ": "oauth+JWT",
-		},
-	}
-}
-
-// Clone implements [fosite.Session].
+// Clone implements fosite.Session. Without it a clone would be fosite's own
+// session, without the fields added here.
 func (s *session) Clone() fosite.Session {
 	clone := *s
-	clone.Scopes = append([]string{}, s.Scopes...)
+	clone.JWTSession = s.JWTSession.Clone().(*oauth2.JWTSession)
 	return &clone
-}
-
-// GetExpiresAt implements [fosite.Session].
-func (s *session) GetExpiresAt(key fosite.TokenType) time.Time {
-	switch key {
-	case fosite.AccessToken:
-		return s.AccessTokenExpiresAt
-	case fosite.RefreshToken:
-		return s.RefreshTokenExpiresAt
-	case fosite.AuthorizeCode:
-		return s.AuthCodeExpiresAt
-	}
-	return time.Time{}
-}
-
-// SetExpiresAt implements [fosite.Session].
-func (s *session) SetExpiresAt(key fosite.TokenType, exp time.Time) {
-	switch key {
-	case fosite.AccessToken:
-		s.AccessTokenExpiresAt = exp
-	case fosite.RefreshToken:
-		s.RefreshTokenExpiresAt = exp
-	case fosite.AuthorizeCode:
-		s.AuthCodeExpiresAt = exp
-	}
-}
-
-// GetSubject implements [fosite.Session].
-func (s *session) GetSubject() string {
-	return s.Subject
-}
-
-// SetSubject implements [rfc7523.Session].
-func (s *session) SetSubject(subject string) {
-	s.Subject = subject
-}
-
-// GetUsername implements [fosite.Session].
-func (s *session) GetUsername() string {
-	return ""
 }

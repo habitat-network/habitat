@@ -57,6 +57,15 @@ func TestProvidersRegister(t *testing.T) {
 	}, names)
 }
 
+func TestGoogleProductsShareOneClientForm(t *testing.T) {
+	ps := google.Providers()
+	require.NotEmpty(t, ps)
+	for _, p := range ps {
+		require.NotNil(t, p.ClientForm, p.ID)
+		require.Equal(t, helpers.OAuth2ClientForm{}, p.ClientForm, p.ID)
+	}
+}
+
 func TestScopesFollowOwner(t *testing.T) {
 	for _, tc := range []struct {
 		id           credentials.ProviderID

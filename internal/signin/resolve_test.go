@@ -45,3 +45,41 @@ func TestResolveLoginHintEmail(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, did)
 }
+
+func TestReadHandle(t *testing.T) {
+	directory := identity.NewMockDirectory()
+	directory.Insert(identity.Identity{DID: didA, Handle: handleA})
+	s := &Service{
+		directory:     directory,
+		emailResolver: fakeEmailResolver{"alice@acme.com": didA},
+	}
+	const (
+		nothingTyped = "Enter your handle."
+		notFound     = "We couldn't find that account. Check the handle and try again."
+	)
+	for _, tc := range []struct {
+		typed   string
+		did     syntax.DID
+		message string
+	}{
+		{typed: handleA.String(), did: didA},
+		{typed: "@" + handleA.String(), did: didA},
+		{typed: "  " + handleA.String() + " ", did: didA},
+		{typed: " @" + handleA.String() + " ", did: didA},
+		{typed: didA.String(), did: didA},
+		{typed: "alice@acme.com", did: didA},
+		{typed: "", message: nothingTyped},
+		{typed: "  ", message: nothingTyped},
+		{typed: "@", message: nothingTyped},
+		{typed: "???", message: notFound},
+		{typed: "nobody.example.com", message: notFound},
+		{typed: "bob@other.com", message: notFound},
+	} {
+		t.Run(tc.typed, func(t *testing.T) {
+			did, message := s.ReadHandle(t.Context(), tc.typed)
+
+			require.Equal(t, tc.did, did)
+			require.Equal(t, tc.message, message)
+		})
+	}
+}

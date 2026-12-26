@@ -21,6 +21,14 @@ type Store struct {
 	// Names are the providers' display names; a provider absent from it has
 	// none.
 	Names map[credentials.ProviderID]string
+	// ProviderInfo are the registered providers.
+	ProviderInfo map[credentials.ProviderID]credentials.Provider
+	// OrgClients are the org's own clients, by app.
+	OrgClients map[credentials.AppID]credentials.OrgClient
+	// SecretNames are the secrets stored with each client.
+	SecretNames map[credentials.ClientID][]string
+	// ClientConns are the connections that use each client.
+	ClientConns map[credentials.ClientID][]credentials.Connection
 	// State records the connect calls and answers them; nil answers
 	// ErrNotSupported.
 	State *ConnectState
@@ -32,7 +40,11 @@ type ConnectState struct {
 	// entry succeeding; calls past the end succeed.
 	FormErrs    []error
 	StartURL    string
+	StartErr    error
 	CompleteErr error
+	// OnComplete, when set, runs as a CompleteConnection call starts, which
+	// then fails if its context is done.
+	OnComplete func()
 
 	Forms      []credentials.ConnectInput
 	FormValues []map[string]string
@@ -40,6 +52,15 @@ type ConnectState struct {
 	Redirects  []string
 	Completes  []CompleteCall
 	Added      []credentials.Connection
+
+	PutErr error
+	Puts   []PutCall
+}
+
+// PutCall is one PutClient call.
+type PutCall struct {
+	Org syntax.DID
+	In  credentials.NewClient
 }
 
 // CompleteCall is one CompleteConnection call.
@@ -63,6 +84,61 @@ func (f Store) ListConnections(
 		}
 	}
 	return out, nil
+}
+
+func (f Store) GetConnection(
+	_ context.Context, org syntax.DID, id credentials.ConnectionID,
+) (credentials.Connection, error) {
+	for _, c := range f.Conns {
+		if c.Org == org && c.ID == id {
+			return c, nil
+		}
+	}
+	return credentials.Connection{}, credentials.ErrNotFound
+}
+
+func (f Store) Provider(id credentials.ProviderID) (credentials.Provider, bool) {
+	p, ok := f.ProviderInfo[id]
+	return p, ok
+}
+
+func (f Store) AppProviders(app credentials.AppID) []credentials.Provider {
+	var out []credentials.Provider
+	for _, p := range f.ProviderInfo {
+		if p.App == app && !p.Private {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (f Store) OrgClientFor(
+	_ context.Context, _ syntax.DID, app credentials.AppID,
+) (credentials.OrgClient, bool, error) {
+	c, ok := f.OrgClients[app]
+	return c, ok, nil
+}
+
+func (f Store) PutClient(
+	_ context.Context, org syntax.DID, in credentials.NewClient,
+) (credentials.OrgClient, error) {
+	if f.State == nil {
+		return credentials.OrgClient{}, credentials.ErrNotSupported
+	}
+	f.State.Puts = append(f.State.Puts, PutCall{org, in})
+	return credentials.OrgClient{}, f.State.PutErr
+}
+
+func (f Store) ListClientConnections(
+	_ context.Context, _ syntax.DID, id credentials.ClientID,
+) ([]credentials.Connection, error) {
+	return f.ClientConns[id], nil
+}
+
+func (f Store) OrgClientSecretNames(
+	_ context.Context, _ syntax.DID, id credentials.ClientID,
+) ([]string, error) {
+	return f.SecretNames[id], nil
 }
 
 func (f Store) ConnectOptionFor(
@@ -107,16 +183,22 @@ func (f Store) StartConnection(
 	}
 	f.State.Starts = append(f.State.Starts, in)
 	f.State.Redirects = append(f.State.Redirects, redirectURI)
-	return f.State.StartURL, nil
+	return f.State.StartURL, f.State.StartErr
 }
 
 func (f Store) CompleteConnection(
-	_ context.Context, caller syntax.DID, state string, query url.Values,
+	ctx context.Context, caller syntax.DID, state string, query url.Values,
 ) (credentials.Connection, error) {
 	if f.State == nil {
 		return credentials.Connection{}, credentials.ErrNotSupported
 	}
 	f.State.Completes = append(f.State.Completes, CompleteCall{caller, state, query})
+	if f.State.OnComplete != nil {
+		f.State.OnComplete()
+	}
+	if err := ctx.Err(); err != nil {
+		return credentials.Connection{}, err
+	}
 	if f.State.CompleteErr != nil {
 		return credentials.Connection{}, f.State.CompleteErr
 	}

@@ -61,23 +61,22 @@ func Register(m *mux.Router, s *services.Services, ui *webui.UI) {
 	o := s.OAuthServer
 	m.HandleFunc("/.well-known/oauth-authorization-server", o.HandleAuthServerMetadata)
 	m.HandleFunc("/.well-known/oauth-protected-resource", o.HandleProtectedResourceMetadata)
-	// The browser half of the OAuth flows and the /ui/ pages are Kernel routes,
-	// because they need the Laravel session; the machine-facing endpoints stay
-	// on this router. They are mounted ahead of the /mcp/ and /xrpc/ prefixes
-	// below: gorilla/mux takes the first match, and /mcp/oauth/authorize would
-	// otherwise reach the MCP server.
+	// The browser half of the OAuth flows (internal/authorize) and the /ui/ pages
+	// are Kernel routes, because they need the Laravel session; the
+	// machine-facing endpoints stay on this router. They are mounted ahead of
+	// the /mcp/ and /xrpc/ prefixes below: gorilla/mux takes the first match,
+	// and /mcp/oauth/authorize would otherwise reach the MCP server.
 	for _, p := range ui.Paths() {
 		m.Handle(p, ui)
 	}
 	m.PathPrefix("/ui/").Handler(ui)
 	m.HandleFunc("/oauth/par", o.HandlePAR)
 	m.HandleFunc("/oauth/token", o.HandleToken)
-	m.HandleFunc("/oauth/forget-login", o.HandleForgetLogin).Methods(http.MethodPost)
 
 	// MCP (Model Context Protocol) server. Its endpoints match what MCP
 	// clients expect (dynamic client registration, no PAR) but share the
-	// OAuth server's provider, storage, and sign-in with the atproto
-	// endpoints above; see internal/oauthserver/mcp.go.
+	// OAuth server's provider and storage, and package authorize's pages, with
+	// the atproto endpoints above; see internal/oauthserver/mcp.go.
 	m.HandleFunc(oauthserver.MCPMetadataPath, o.HandleMCPMetadata)
 	m.HandleFunc(oauthserver.MCPRegisterPath, o.HandleMCPRegister).Methods(http.MethodPost)
 	// MCP-issued tokens share the atproto endpoints' token handler, which

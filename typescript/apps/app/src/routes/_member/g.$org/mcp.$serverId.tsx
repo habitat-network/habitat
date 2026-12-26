@@ -3,10 +3,17 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  useLocation,
+  useNavigate,
+  useRouter,
+} from "@tanstack/react-router";
 import {
   Badge,
   Button,
+  buttonVariants,
   Card,
   CardContent,
   CardDescription,
@@ -24,9 +31,14 @@ import {
   TableRow,
   toast,
 } from "internal/components/ui";
+import {
+  connectionPageUrl,
+  readConnectionResult,
+  type ConnectionResult,
+} from "internal";
 import { useMcpConnect } from "internal/mcp";
 import { ArrowLeft, Trash2 } from "lucide-react";
-import { Suspense } from "react";
+import { Suspense, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
@@ -36,7 +48,11 @@ import {
   providerConnectionName,
 } from "@/lib/mcpConnectors";
 import { groupQuery } from "@/lib/queries/groups";
-import { mcpServersQuery, mcpToolsQuery } from "@/lib/queries/mcp";
+import {
+  mcpServersQuery,
+  mcpToolsQuery,
+  pearLinkQuery,
+} from "@/lib/queries/mcp";
 import {
   connectMcpServer,
   disconnectMcpServer,
@@ -44,13 +60,26 @@ import {
 } from "@/server/fns/mcp";
 
 // One MCP server: its details, the member's own connection to it, and the
-// tools it offers.
+// tools it offers. A provider's server is connected on pear's connection page,
+// which sends the member back here; a custom server is connected from here.
+
+// What the member is told when pear sends them back without a connection.
+// Cancelling is their own doing, so it says nothing.
+const CONNECT_ERRORS: Record<
+  Exclude<Extract<ConnectionResult, { error: string }>["error"], "cancelled">,
+  string
+> = {
+  denied: "The connection was refused.",
+  expired: "That sign-in expired. Try connecting again.",
+  failed: "Something went wrong. Try connecting again.",
+};
 
 export const Route = createFileRoute("/_member/g/$org/mcp/$serverId")({
   loader: ({ context, params }) =>
     Promise.all([
       context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
       context.queryClient.ensureQueryData(mcpServersQuery({ org: params.org })),
+      context.queryClient.ensureQueryData(pearLinkQuery),
     ]),
   component: ServerPage,
 });
@@ -61,6 +90,9 @@ function ServerPage() {
   const navigate = useNavigate();
   const { data: group } = useSuspenseQuery(groupQuery({ org }));
   const { data: servers } = useSuspenseQuery(mcpServersQuery({ org }));
+  const { data: pear } = useSuspenseQuery(pearLinkQuery);
+  const { member } = Route.useRouteContext();
+  const pathname = useLocation({ select: (l) => l.pathname });
   const { register, handleSubmit, reset, watch } = useForm<{ token: string }>({
     defaultValues: { token: "" },
   });
@@ -77,6 +109,10 @@ function ServerPage() {
       title: `Couldn't connect ${name}`,
       description: e.message,
     });
+  useConnectionResult({
+    onConnected: () => void invalidate(),
+    onError: (message) => connectError(new Error(message)),
+  });
   const connect = useMutation({
     mutationFn: () =>
       connectMcpServer({
@@ -138,7 +174,7 @@ function ServerPage() {
       </>
     );
   }
-  const { server, connected } = found;
+  const { server, connected, connectionId } = found;
   const display = mcpServerDisplay(server);
   const connectionName = providerConnectionName(server);
 
@@ -183,19 +219,21 @@ function ServerPage() {
                 className="flex flex-col gap-3"
                 onSubmit={handleSubmit(() => connect.mutate())}
               >
-                {!connected && server.authType === "token" && (
-                  <Field>
-                    <FieldLabel htmlFor="mcp-token">Access token</FieldLabel>
-                    <Input
-                      id="mcp-token"
-                      type="password"
-                      {...register("token")}
-                    />
-                    <FieldDescription>
-                      Stored encrypted and never shown again.
-                    </FieldDescription>
-                  </Field>
-                )}
+                {!connected &&
+                  !server.provider &&
+                  server.authType === "token" && (
+                    <Field>
+                      <FieldLabel htmlFor="mcp-token">Access token</FieldLabel>
+                      <Input
+                        id="mcp-token"
+                        type="password"
+                        {...register("token")}
+                      />
+                      <FieldDescription>
+                        Stored encrypted and never shown again.
+                      </FieldDescription>
+                    </Field>
+                  )}
                 {connected && connectionName && (
                   <FieldDescription>
                     Disconnecting removes your {connectionName} connection from
@@ -212,6 +250,22 @@ function ServerPage() {
                     >
                       Disconnect
                     </Button>
+                  ) : server.provider ? (
+                    <a
+                      className={buttonVariants()}
+                      href={connectionPageUrl(
+                        {
+                          provider: server.provider,
+                          org,
+                          owner: "member",
+                          reconnect: connectionId,
+                          returnTo: window.location.origin + pathname,
+                        },
+                        { ...pear, did: member.did },
+                      )}
+                    >
+                      {connectionId ? "Reconnect" : "Connect"}
+                    </a>
                   ) : server.authType === "token" ? (
                     <Button
                       disabled={connect.isPending || !token}
@@ -266,6 +320,38 @@ function ServerPage() {
       </PageBody>
     </>
   );
+}
+
+// useConnectionResult acts on what pear put on the URL it sent the member back
+// to, then takes it off, so reloading the page doesn't act on it again. Anyone
+// can write that URL, so nothing on it is shown: it only picks what to do.
+function useConnectionResult({
+  onConnected,
+  onError,
+}: {
+  onConnected: () => void;
+  onError: (message: string) => void;
+}) {
+  const router = useRouter();
+  const { pathname, searchStr, hash } = useLocation();
+  // The effect can run again before the URL changes.
+  const handled = useRef<string>(undefined);
+  useEffect(() => {
+    const result = readConnectionResult(searchStr);
+    if (!result || handled.current === searchStr) return;
+    handled.current = searchStr;
+    if (!("error" in result)) {
+      onConnected();
+    } else if (result.error !== "cancelled") {
+      onError(CONNECT_ERRORS[result.error]);
+    }
+    const rest = new URLSearchParams(searchStr);
+    for (const param of ["connection", "provider", "error"]) {
+      rest.delete(param);
+    }
+    const query = rest.size > 0 ? `?${rest}` : "";
+    router.history.replace(`${pathname}${query}${hash ? `#${hash}` : ""}`);
+  }, [router, pathname, searchStr, hash, onConnected, onError]);
 }
 
 function ToolsTable({ org, serverId }: { org: string; serverId: string }) {

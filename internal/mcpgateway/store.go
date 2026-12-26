@@ -670,6 +670,9 @@ func (s *store) ListServers(
 			Server:    rows[i].server(),
 			Connected: connected(&rows[i], conns),
 		}
+		if c, ok := connectionTo(&rows[i], conns); ok && rows[i].Provider != "" {
+			out[i].ConnectionID = c.ID
+		}
 	}
 	return out, nil
 }
