@@ -1,8 +1,11 @@
 package authn
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/habitat-network/habitat/internal/did"
+	"github.com/habitat-network/habitat/internal/signedtoken"
 	"github.com/habitat-network/habitat/internal/utils"
 	"github.com/stretchr/testify/require"
 )
@@ -176,4 +180,64 @@ func TestServiceAuth_CanHandle(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", http.NoBody)
 	r.Header.Set("Authorization", "Bearer "+f.token(t, testInstanceDID.String(), testLxm))
 	require.True(t, f.method.CanHandle(r))
+}
+
+// Anyone can send an Authorization header, and go-jose decodes a key in a
+// token's header while it parses the token.
+func TestServiceAuth_ChecksTheTokenFirst(t *testing.T) {
+	f := newServiceAuthFixture(t)
+	claims := func(more map[string]any) map[string]any {
+		all := map[string]any{
+			"iss": testUserDID, "aud": testInstanceDID, "lxm": testLxm, "jti": "once",
+			"iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(),
+		}
+		for name, value := range more {
+			all[name] = value
+		}
+		return all
+	}
+	// sign signs right, so that nothing else is wrong with the token.
+	sign := func(header, claims map[string]any) string {
+		var parts []string
+		for _, part := range []map[string]any{header, claims} {
+			raw, err := json.Marshal(part)
+			require.NoError(t, err)
+			parts = append(parts, base64.RawURLEncoding.EncodeToString(raw))
+		}
+		signature, err := f.userKey.HashAndSign([]byte(strings.Join(parts, ".")))
+		require.NoError(t, err)
+		return strings.Join(append(parts, base64.RawURLEncoding.EncodeToString(signature)), ".")
+	}
+	header := map[string]any{"alg": "ES256K", "typ": "JWT"}
+
+	for _, fine := range []string{
+		sign(header, claims(nil)),
+		"  " + sign(header, claims(nil)), // RFC 7235 allows more than one space
+		sign(header, claims(map[string]any{"padding": strings.Repeat("x", 30_000)})),
+	} {
+		require.True(t, f.method.CanHandle(newTestRequest(t, fine)))
+		caller, err := f.method.Authenticate(newTestRequest(t, fine))
+		require.NoError(t, err)
+		require.Equal(t, Service{DID: testUserDID}, caller)
+	}
+
+	hostKey, err := atcrypto.GeneratePrivateKeyP256()
+	require.NoError(t, err)
+	hostPub, err := hostKey.PublicKey()
+	require.NoError(t, err)
+	jwk, err := hostPub.JWK()
+	require.NoError(t, err)
+	for name, token := range map[string]string{
+		"a key in the header": sign(
+			map[string]any{"alg": "ES256K", "typ": "JWT", "jwk": jwk}, claims(nil),
+		),
+		"too long": sign(header, claims(map[string]any{
+			"padding": strings.Repeat("x", signedtoken.MaxLength),
+		})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.False(t, f.method.CanHandle(newTestRequest(t, token)))
+			require.Equal(t, "BadJwt", f.refusal(t, token))
+		})
+	}
 }

@@ -16,13 +16,14 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui"
 )
 
 const (
 	// credentialCallbackPath is where a provider sends the browser back after
-	// the member connects a credential.
+	// the member connects a credential there.
 	credentialCallbackPath = "/oauth/credential-callback"
 	// connectionNameTries bounds the "-2", "-3", ... suffixes tried when a
 	// connection's name is taken; the name without a suffix is the first try.
@@ -39,17 +40,20 @@ const submitFormPrefix = "credentials: submit form: "
 // the cause is not one the member can act on.
 const msgCredentialConnect = "We couldn't connect this account. Try again."
 
-// msgCantConnectHere refuses a connect that consent doesn't offer the member.
-const msgCantConnectHere = "this credential can't be connected here"
-
 // msgNameTaken is what a connect says when its name is in use.
 const msgNameTaken = "A connection with this name already exists."
+
+// msgBadForm is shown for a form of secrets that can't be read.
+const msgBadForm = "We couldn't read that form."
 
 // msgRequestExpired is what the callback shows when the connection's record is
 // gone, or belongs to another browser.
 const msgRequestExpired = "This sign-in request expired. Go back to the app you came from and try again."
 
-// Failure is what the consent page shows of a connect that failed.
+// MsgCannotConnect refuses someone who may not connect the provider.
+const MsgCannotConnect = "this credential can't be connected here"
+
+// Failure is what a page shows of a connect that failed.
 type Failure struct {
 	Provider string `json:"provider"`
 	Message  string `json:"message"`
@@ -61,88 +65,66 @@ func TakeFailure(r *web.Request) (Failure, bool) {
 	return r.Session().Value[Failure](credentialErrorKey)
 }
 
-// msgBadForm is shown for a form of secrets that can't be read.
-const msgBadForm = "We couldn't read that form."
-
-// connectForm is the form that connects a missing credential during consent.
-type connectForm struct {
-	Request  string `json:"request"`
-	Provider string `json:"provider"`
-	// Values are the provider's form fields. They are secrets: they are never
-	// sent back to the browser.
-	Values map[string]string `json:"values"`
-}
-
-// connectCredential connects an org credential for a provider the consent
-// page lists, by its form or by sending the member to the provider. Only a
-// member who holds manage for the provider may.
-func (s *Service) connectCredential(r *web.Request) *web.Response {
-	form, err := r.Bind[connectForm]()
-	if err != nil {
-		// Not web.Fail: its errors are named after the form's fields, which the
-		// consent page doesn't show.
-		return web.Abortf(http.StatusBadRequest, msgBadForm)
-	}
+// Connect connects provider for t, by the form values or by sending the member
+// to the provider. Only a member who manages the provider's credentials may.
+//
+// The caller has checked that t.Member is who the page acts as. values are
+// secrets: they are never sent back to the browser.
+func (s *Service) Connect(
+	r *web.Request, t Target, provider string, values map[string]string,
+) *web.Response {
 	ctx := r.Context()
-	consent, stop := s.consents.Consent(r, form.Request)
-	if stop != nil {
+	t.Return = signin.SafeReturn(t.Return)
+	if stop := s.requireManager(ctx, t.Org, t.Member, provider); stop != nil {
 		return stop
 	}
-	org := consent.Org
-	provider := credentials.ProviderID(form.Provider)
-	if stop := s.requireConnectable(ctx, consent, form.Provider); stop != nil {
-		return stop
+	in := credentials.ConnectInput{
+		Org: t.Org, Provider: credentials.ProviderID(provider), Actor: t.Member,
 	}
-	option, err := s.store.ConnectOptionFor(ctx, org, provider)
+	option, err := s.store.ConnectOptionFor(ctx, in.Org, in.Provider)
 	if err != nil {
-		return s.credentialFailed(r, consent.Return, form.Provider, form.Values, err)
+		return s.credentialFailed(r, t.Return, provider, values, err)
 	}
-	in := credentials.ConnectInput{Org: org, Provider: provider, Actor: consent.Member}
 	if option.Kind == credentials.ConnectRedirect {
-		return s.startCredentialRedirect(r, consent, form, in)
+		return s.startCredentialRedirect(r, t.Return, in)
 	}
-	names, err := s.freeNames(ctx, org, "", form.Provider)
+	names, err := s.freeNames(ctx, t.Org, "", provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}
 	lastErr := credentials.ErrNameTaken
 	for _, name := range names {
 		in.Name = name
-		_, lastErr = s.store.ConnectWithForm(ctx, in, form.Values)
+		_, lastErr = s.store.ConnectWithForm(ctx, in, values)
 		// A name taken since freeNames looked is raced; try the next.
 		if !errors.Is(lastErr, credentials.ErrNameTaken) {
 			break
 		}
 	}
 	if lastErr != nil {
-		return s.credentialFailed(r, consent.Return, form.Provider, form.Values, lastErr)
+		return s.credentialFailed(r, t.Return, provider, values, lastErr)
 	}
-	return webui.SeeOther(consent.Return)
+	return webui.SeeOther(t.Return)
 }
 
-// requireConnectable refuses unless the consent page offers to connect
-// provider here, as it does to a member who manages it.
-func (s *Service) requireConnectable(
-	ctx context.Context, consent Consent, provider string,
+// requireManager refuses unless member manages org's credentials for provider,
+// which someone who has left org doesn't.
+func (s *Service) requireManager(
+	ctx context.Context, org, member syntax.DID, provider string,
 ) *web.Response {
-	refuse := web.Abortf(http.StatusForbidden, msgCantConnectHere)
 	if s.store == nil {
-		return refuse
+		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
 	}
-	grantable, stop := s.consents.Grantable(ctx, consent)
-	if stop != nil {
-		return stop
-	}
-	entries, err := s.Entries(ctx, consent.Org, consent.Member, grantable)
+	manages, err := s.roles.AllowsCredential(
+		ctx, org, member, provider, "", scope.CredentialManage)
 	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to list credentials: %w", err)
+		return web.Abortf(http.StatusInternalServerError,
+			"failed to check manage on %s: %w", provider, err)
 	}
-	for _, e := range entries {
-		if e.Provider == provider && e.Connect != nil {
-			return nil
-		}
+	if !manages {
+		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
 	}
-	return refuse
+	return nil
 }
 
 // freeNames returns the names a new connection of provider may take, in
@@ -173,32 +155,34 @@ func (s *Service) freeNames(
 	return names, nil
 }
 
-// startCredentialRedirect sends the member to the provider to connect. The
-// store picks the client: the org's for the provider's app, else Habitat's.
+// startCredentialRedirect sends the member to the provider to connect, and
+// after to returnPath. The store picks the client: the org's for the provider's
+// app, else Habitat's.
 func (s *Service) startCredentialRedirect(
-	r *web.Request, consent Consent, form connectForm, in credentials.ConnectInput,
+	r *web.Request, returnPath string, in credentials.ConnectInput,
 ) *web.Response {
 	ctx := r.Context()
-	names, err := s.freeNames(ctx, in.Org, "", form.Provider)
+	provider := string(in.Provider)
+	names, err := s.freeNames(ctx, in.Org, "", provider)
 	if err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to list connections: %w", err)
 	}
 	if len(names) == 0 {
-		return s.credentialFailed(r, consent.Return, form.Provider, nil, credentials.ErrNameTaken)
+		return s.credentialFailed(r, returnPath, provider, nil, credentials.ErrNameTaken)
 	}
 	in.Name = names[0]
 	// The callback is one route on the atproto issuer, whatever client asked.
 	callback := s.issuer + credentialCallbackPath
 	authURL, err := s.store.StartConnection(ctx, in, callback)
 	if err != nil {
-		return s.credentialFailed(r, consent.Return, form.Provider, nil, err)
+		return s.credentialFailed(r, returnPath, provider, nil, err)
 	}
 	state := stateOf(authURL)
 	if state == "" {
 		return web.Abortf(http.StatusInternalServerError, "provider returned no state")
 	}
 	if err := s.saveCredentialState(ctx, signin.Browser(r), state, credentialFlow{
-		RequestKey: form.Request, Provider: form.Provider, Return: consent.Return,
+		Org: in.Org, Member: in.Actor, Provider: provider, Return: returnPath,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
@@ -216,8 +200,7 @@ func stateOf(authURL string) string {
 }
 
 // credentialCallback finishes a connection the member started at a provider,
-// in the browser that started it, and returns them to consent or to where the
-// connection page sends them.
+// in the browser that started it, and returns them to where they started it.
 func (s *Service) credentialCallback(r *web.Request) *web.Response {
 	ctx := r.Context()
 	query := r.URL.Query()
@@ -231,45 +214,19 @@ func (s *Service) credentialCallback(r *web.Request) *web.Response {
 	}
 	if flow.Used {
 		// A reload: the connection was already made, or failed, once.
-		return webui.SeeOther(flow.returnPath())
+		return webui.SeeOther(flow.Return)
 	}
-	consent, stop := s.consents.Consent(r, flow.RequestKey)
-	if stop != nil {
-		// The request is gone but the member did connect: keep the
-		// connection, which they will find on their next sign-in.
-		if consent.Member != "" && s.requireManage(ctx, consent, flow.Provider) == nil {
-			if _, err := s.store.CompleteConnection(
-				ctx, consent.Member, state, query,
-			); err != nil {
-				slog.WarnContext(ctx, "complete credential for expired request",
-					"error", redact(err.Error(), callbackSecrets(query)))
-			}
-		}
+	// They may have signed out, or lost the role, while at the provider.
+	if !s.people.IsSignedIn(r, flow.Member) {
+		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
+	}
+	if stop := s.requireManager(ctx, flow.Org, flow.Member, flow.Provider); stop != nil {
 		return stop
 	}
-	// The member may have lost manage since they left for the provider.
-	if stop := s.requireManage(ctx, consent, flow.Provider); stop != nil {
-		return stop
+	if _, err := s.store.CompleteConnection(ctx, flow.Member, state, query); err != nil {
+		return s.credentialFailed(r, flow.Return, flow.Provider, callbackSecrets(query), err)
 	}
-	if _, err := s.store.CompleteConnection(ctx, consent.Member, state, query); err != nil {
-		return s.credentialFailed(r, consent.Return, flow.Provider, callbackSecrets(query), err)
-	}
-	return webui.SeeOther(consent.Return)
-}
-
-// requireManage refuses unless the member c is for still manages provider for
-// the org, whose own connection a consent makes.
-func (s *Service) requireManage(
-	ctx context.Context, c Consent, provider string,
-) *web.Response {
-	manage, err := s.mayManage(ctx, c.Org, c.Member, credentials.ProviderID(provider))
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "failed to check manage: %w", err)
-	}
-	if !manage {
-		return web.Abortf(http.StatusForbidden, msgCantConnectHere)
-	}
-	return nil
+	return webui.SeeOther(flow.Return)
 }
 
 // callbackSecrets are what of a provider's callback query no log may repeat,
@@ -278,8 +235,8 @@ func callbackSecrets(query url.Values) map[string]string {
 	return map[string]string{"code": query.Get("code")}
 }
 
-// credentialFailed sends the member back to consent, at returnPath, with what
-// went wrong. values are what they submitted, which neither the message nor the
+// credentialFailed sends the member back to returnPath with what went wrong.
+// values are what they submitted, which neither the message nor the
 // log may repeat.
 func (s *Service) credentialFailed(
 	r *web.Request, returnPath, provider string, values map[string]string, err error,

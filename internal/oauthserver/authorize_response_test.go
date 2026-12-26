@@ -1,286 +1,181 @@
 package oauthserver
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
-	"log/slog"
-	"mime"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"slices"
 	"testing"
 
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
-	"go.laravel.com/config"
-	"go.laravel.com/routing"
-	"go.laravel.com/web"
-	"go.opentelemetry.io/otel/metric/noop"
 
-	dbtestutil "github.com/habitat-network/habitat/internal/db/testutil"
-	"github.com/habitat-network/habitat/internal/encrypt"
-	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
-	"github.com/habitat-network/habitat/internal/login"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
+	"github.com/habitat-network/habitat/internal/telemetry/testutil"
 )
 
-// serveWeb serves res through a one-route web.Kernel, as the browser routes
-// do, and returns what a client receives.
-func serveWeb(
-	t *testing.T,
-	req *http.Request,
-	res func(r *web.Request) *web.Response,
-) *http.Response {
+// answerParams checks that location is redirect with parameters added, and
+// returns those in the query and in the fragment. answer is whichever of the two
+// has the answer.
+func answerParams(
+	t *testing.T, location, redirect string,
+) (query, fragment, answer url.Values) {
 	t.Helper()
-	rt := routing.New()
-	rt.Any("/", res)
-	h, err := rt.Handler()
+	got, err := url.Parse(location)
 	require.NoError(t, err)
-	rec := httptest.NewRecorder()
-	(&web.Kernel{Config: config.Default(), Handler: h}).ServeHTTP(rec, req)
-	return rec.Result()
+	want, err := url.Parse(redirect)
+	require.NoError(t, err)
+	query = got.Query()
+	fragment, err = url.ParseQuery(got.Fragment)
+	require.NoError(t, err)
+	want.RawQuery, got.RawQuery, got.Fragment = "", "", ""
+	require.Equal(t, want.String(), got.String())
+	if len(fragment) > 0 {
+		return query, fragment, fragment
+	}
+	return query, fragment, query
 }
 
-func newParityServer(t *testing.T) *OAuthServer {
-	t.Helper()
-	o, err := NewOAuthServer(
-		encrypt.TestKey,
-		&login.Router{},
-		pdsoauth.NewDummyDirectory("http://pds.url"),
-		dbtestutil.NewDB(t, Models()),
-		keyval_testutil.New(t),
-		noop.Meter{},
-		"https://habitat.example",
-		NewJWTBearerStore(),
-		fakeGroups{},
-		nil,
-		nil,
+func TestAnswerLocation(t *testing.T) {
+	const (
+		plain = "http://127.0.0.1:5173/callback"
+		// state and iss are also parameters of every answer.
+		withQuery = plain + "?keep=1&state=old&iss=other"
 	)
-	require.NoError(t, err)
-	return o
-}
+	// open returns a request from a client that registered redirect.
+	open := func(
+		t *testing.T, o *OAuthServer, door Door, redirect, mode string,
+	) (*Request, error) {
+		t.Helper()
+		params := newRequestForm()
+		params.Set("client_id", "http://localhost?redirect_uri="+url.QueryEscape(redirect))
+		params.Set("redirect_uri", redirect)
+		params.Set("response_mode", mode)
+		return o.OpenRequest(t.Context(), door, params)
+	}
+	denial := fosite.ErrAccessDenied.WithHint("The person said no.").WithDebug("the detail")
+	const denialText = "The resource owner or authorization server denied the request. " +
+		"The person said no."
 
-// sortedValues makes url.Values comparable as sets: fosite and pear may add
-// keys and repeated values in different orders.
-func sortedValues(v url.Values) url.Values {
-	out := url.Values{}
-	for k, vs := range v {
-		out[k] = slices.Sorted(slices.Values(vs))
-	}
-	return out
-}
+	for name, tt := range map[string]struct {
+		door                       Door
+		redirect, mode             string
+		approved, approvedFragment url.Values // but the code
+		refused, refusedFragment   url.Values // but the description
+	}{
+		"default mode": {
+			ATProto, plain, "",
+			url.Values{"state": {"client-state"}, "scope": {"atproto"}, "iss": {testIssuer}},
+			url.Values{},
+			url.Values{"state": {"client-state"}, "iss": {testIssuer}}, url.Values{},
+		},
+		"query, and the redirect URI has one": {
+			ATProto, withQuery, "query",
+			url.Values{
+				"keep": {"1"}, "state": {"client-state"}, "scope": {"atproto"},
+				"iss": {testIssuer},
+			},
+			url.Values{},
+			url.Values{
+				"keep": {"1"}, "state": {"client-state", "old"}, "iss": {testIssuer, "other"},
+			},
+			url.Values{},
+		},
+		"fragment, at the MCP door": {
+			MCP, withQuery, "fragment",
+			url.Values{"keep": {"1"}, "state": {"old"}, "iss": {"other"}},
+			url.Values{
+				"state": {"client-state"}, "scope": {"atproto"}, "iss": {testIssuer + "/mcp"},
+			},
+			url.Values{"keep": {"1"}, "state": {"old"}, "iss": {"other"}},
+			url.Values{"state": {"client-state"}, "iss": {testIssuer + "/mcp"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newTestServer(t)
+			req, err := open(t, o, tt.door, tt.redirect, tt.mode)
+			require.NoError(t, err)
 
-type parsedLocation struct {
-	Scheme, Host, Path string
-	Query, Fragment    url.Values
-}
+			answer := o.Refuse(t.Context(), req, denial)
+			require.Nil(t, answer.Error)
+			query, fragment, params := answerParams(t, answer.Location, tt.redirect)
+			require.Equal(t, "access_denied", params.Get("error"))
+			require.Equal(t, denialText, params.Get("error_description"))
+			params.Del("error")
+			params.Del("error_description")
+			require.Equal(t, tt.refused, query)
+			require.Equal(t, tt.refusedFragment, fragment)
 
-func parseLocation(t *testing.T, raw string) parsedLocation {
-	t.Helper()
-	if raw == "" {
-		return parsedLocation{}
-	}
-	u, err := url.Parse(raw)
-	require.NoError(t, err)
-	fragment, err := url.ParseQuery(u.Fragment)
-	require.NoError(t, err)
-	return parsedLocation{
-		Scheme:   u.Scheme,
-		Host:     u.Host,
-		Path:     u.Path,
-		Query:    sortedValues(u.Query()),
-		Fragment: sortedValues(fragment),
-	}
-}
+			answer, err = o.Approve(t.Context(), req, Approval{
+				Subject: "did:plc:person", Scopes: []string{"atproto"},
+			})
+			require.NoError(t, err)
+			require.Nil(t, answer.Error)
+			query, fragment, params = answerParams(t, answer.Location, tt.redirect)
+			require.NotEmpty(t, params.Get("code"))
+			params.Del("code")
+			require.Equal(t, tt.approved, query)
+			require.Equal(t, tt.approvedFragment, fragment)
 
-func mediaType(t *testing.T, header string) string {
-	t.Helper()
-	if header == "" {
-		return ""
+			require.Equal(t, tt.redirect, req.GetRedirectURI().String(), "it is left alone")
+		})
 	}
-	mt, _, err := mime.ParseMediaType(header)
-	require.NoError(t, err)
-	return mt
-}
 
-// requireSameAuthorizeResponse compares what a browser acts on.
-func requireSameAuthorizeResponse(t *testing.T, want, got *http.Response) {
-	t.Helper()
-	require.Equal(t, want.StatusCode, got.StatusCode)
-	require.Equal(
-		t,
-		parseLocation(t, want.Header.Get("Location")),
-		parseLocation(t, got.Header.Get("Location")),
-	)
-	for _, h := range []string{"Cache-Control", "Pragma", "X-Custom"} {
-		require.Equal(t, want.Header.Get(h), got.Header.Get(h), h)
-	}
-	require.Equal(
-		t,
-		mediaType(t, want.Header.Get("Content-Type")),
-		mediaType(t, got.Header.Get("Content-Type")),
-	)
-	if want.StatusCode != http.StatusSeeOther {
-		var wantBody, gotBody map[string]any
-		require.NoError(t, json.NewDecoder(want.Body).Decode(&wantBody))
-		require.NoError(t, json.NewDecoder(got.Body).Decode(&gotBody))
-		require.Equal(t, wantBody, gotBody)
-	}
-}
-
-// addToLocation adds a parameter to the redirect res where mode puts them.
-func addToLocation(
-	t *testing.T, res *http.Response, mode fosite.ResponseModeType, key, value string,
-) {
-	t.Helper()
-	param := url.Values{key: {value}}.Encode()
-	loc := res.Header.Get("Location")
-	require.Contains(t, loc, "error=")
-	if mode == fosite.ResponseModeFragment {
-		res.Header.Set("Location", loc+"&"+param)
-		return
-	}
-	u, err := url.Parse(loc)
-	require.NoError(t, err)
-	u.RawQuery += "&" + param
-	res.Header.Set("Location", u.String())
-}
-
-func TestAuthorizeResponsesMatchFosite(t *testing.T) {
-	o := newParityServer(t)
-	modes := map[string]fosite.ResponseModeType{
-		"default":  fosite.ResponseModeDefault,
-		"query":    fosite.ResponseModeQuery,
-		"fragment": fosite.ResponseModeFragment,
-	}
-	redirects := map[string]string{
-		"plain redirect uri": "https://client.example/cb",
-		// state is also a key the response sets.
-		"redirect uri with its own query": "https://client.example/cb?keep=1&state=old",
-	}
-	// newRequest builds a fresh request per writer: fosite's writers change
-	// the request's redirect URI in place.
-	newRequest := func(mode fosite.ResponseModeType, redirect string, valid bool) *fosite.AuthorizeRequest {
-		ar := fosite.NewAuthorizeRequest()
-		u, err := url.Parse(redirect)
+	// fosite would answer this one with a page that posts the error.
+	t.Run("a mode no client may use", func(t *testing.T) {
+		o := newTestServer(t)
+		req, err := open(t, o, ATProto, plain, "form_post")
+		require.ErrorIs(t, err, fosite.ErrUnsupportedResponseMode)
+		answer := o.Refuse(t.Context(), req, err)
+		require.Nil(t, answer.Error)
+		query, fragment, _ := answerParams(t, answer.Location, plain)
+		require.Equal(t, "unsupported_response_mode", query.Get("error"))
+		require.Equal(t, "client-state", query.Get("state"))
+		require.Equal(t, testIssuer, query.Get("iss"))
+		require.Empty(t, fragment)
+	})
+	t.Run("the legacy format", func(t *testing.T) {
+		o := newTestServer(t)
+		o.config.UseLegacyErrorFormat = true
+		req, err := open(t, o, ATProto, plain, "")
 		require.NoError(t, err)
-		ar.RedirectURI = u
-		ar.State = "client-state"
-		ar.ResponseMode = mode
-		registered := redirect
-		if !valid {
-			registered = "https://elsewhere.example/cb"
-		}
-		ar.Client = &fosite.DefaultClient{ID: "client", RedirectURIs: []string{registered}}
-		return ar
-	}
-	errs := map[string]error{
-		"invalid request": fosite.ErrInvalidRequest.WithHint(
-			"PKCE with the S256 code challenge method is required.",
-		),
-		"access denied": fosite.ErrAccessDenied,
-	}
-
-	for modeName, mode := range modes {
-		for redirectName, redirect := range redirects {
-			t.Run(modeName+"/"+redirectName+"/success", func(t *testing.T) {
-				resp := fosite.NewAuthorizeResponse()
-				resp.AddParameter("code", "the-code")
-				resp.AddParameter("state", "client-state")
-				resp.AddParameter("scope", "atproto")
-				resp.AddParameter("iss", "https://habitat.example")
-				resp.AddHeader("X-Custom", "kept")
-
-				rec := httptest.NewRecorder()
-				o.provider.WriteAuthorizeResponse(
-					t.Context(),
-					rec,
-					newRequest(mode, redirect, true),
-					resp,
-				)
-
-				ar := newRequest(mode, redirect, true)
-				got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-					func(*web.Request) *web.Response {
-						return authorizeRedirect(ar, resp)
-					})
-				defer func() { _ = got.Body.Close() }()
-				requireSameAuthorizeResponse(t, rec.Result(), got)
-				require.Equal(t, redirect, ar.GetRedirectURI().String(),
-					"pear must not change the request's redirect URI")
-			})
-
-			for errName, authErr := range errs {
-				for _, valid := range []bool{true, false} {
-					name := modeName + "/" + redirectName + "/" + errName
-					if !valid {
-						name += "/unregistered redirect uri"
-					}
-					t.Run(name, func(t *testing.T) {
-						rec := httptest.NewRecorder()
-						o.provider.WriteAuthorizeError(
-							t.Context(), rec, newRequest(mode, redirect, valid), authErr,
-						)
-
-						got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-							func(r *web.Request) *web.Response {
-								return o.authorizeError(
-									r.Context(),
-									newRequest(mode, redirect, valid),
-									authErr,
-								)
-							})
-						defer func() { _ = got.Body.Close() }()
-						want := rec.Result()
-						if valid {
-							// The one thing pear adds: fosite's errors don't name the issuer.
-							addToLocation(t, want, mode, "iss", o.issuer)
-						}
-						requireSameAuthorizeResponse(t, want, got)
-					})
-				}
-			}
-		}
-	}
-
+		answer := o.Refuse(t.Context(), req, denial)
+		query, _, _ := answerParams(t, answer.Location, plain)
+		require.Equal(t, "The person said no.", query.Get("error_hint"))
+		require.NotContains(t, answer.Location, "detail")
+	})
+	t.Run("a redirect URI its client didn't register", func(t *testing.T) {
+		ar := fosite.NewAuthorizeRequest()
+		var err error
+		ar.RedirectURI, err = url.Parse(plain)
+		require.NoError(t, err)
+		ar.Client = &fosite.DefaultClient{RedirectURIs: []string{"https://elsewhere.example/cb"}}
+		answer := newTestServer(t).Refuse(t.Context(), &Request{AuthorizeRequester: ar}, denial)
+		require.Empty(t, answer.Location)
+		require.Equal(t, http.StatusForbidden, answer.Error.CodeField)
+		body, err := json.Marshal(answer.Error)
+		require.NoError(t, err)
+		require.JSONEq(t,
+			`{"error":"access_denied","error_description":"`+denialText+`"}`, string(body))
+	})
 	t.Run("no request", func(t *testing.T) {
-		got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-			func(r *web.Request) *web.Response {
-				return o.authorizeError(r.Context(), nil, fosite.ErrInvalidRequest)
-			})
-		defer func() { _ = got.Body.Close() }()
-		require.Equal(t, http.StatusBadRequest, got.StatusCode)
-		require.Equal(t, "no-store", got.Header.Get("Cache-Control"))
-		var body map[string]any
-		require.NoError(t, json.NewDecoder(got.Body).Decode(&body))
-		require.Equal(t, "invalid_request", body["error"])
+		answer := newTestServer(t).Refuse(t.Context(), nil, fosite.ErrInvalidRequest)
+		require.Empty(t, answer.Location)
+		require.Equal(t, http.StatusBadRequest, answer.Error.CodeField)
+		require.Equal(t, "invalid_request", answer.Error.ErrorField)
 	})
 }
 
-// captureLogs returns what is logged from here to the end of the test.
-func captureLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &logs
+// Better no answer than a redirect to nowhere.
+func TestNoRedirectLocation(t *testing.T) {
+	_, err := redirectLocation(func(w http.ResponseWriter) { w.WriteHeader(http.StatusTeapot) })
+	require.ErrorContains(t, err, "418")
 }
 
 // The debug text is kept from clients, so the log is the only place for it.
 func TestAuthorizeErrorLogsDebugText(t *testing.T) {
-	o := newParityServer(t)
-	logs := captureLogs(t)
-	got := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody),
-		func(r *web.Request) *web.Response {
-			return o.authorizeError(
-				r.Context(), nil, fosite.ErrInvalidRequest.WithDebug("the detail"),
-			)
-		})
-	defer func() { _ = got.Body.Close() }()
-	body, err := io.ReadAll(got.Body)
+	o := newTestServer(t)
+	logs := testutil.CaptureLogs(t)
+	got := o.Refuse(t.Context(), nil, fosite.ErrInvalidRequest.WithDebug("the detail"))
+	body, err := json.Marshal(got.Error)
 	require.NoError(t, err)
 	require.NotContains(t, string(body), "the detail")
 	require.Contains(t, logs.String(), "the detail")
@@ -288,25 +183,10 @@ func TestAuthorizeErrorLogsDebugText(t *testing.T) {
 	require.NotContains(t, logs.String(), "token")
 }
 
-func TestLeaveUsesInertiaLocation(t *testing.T) {
-	const loc = "https://client.example/cb?code=abc"
-	handler := func(*web.Request) *web.Response {
-		return leave(loc)
-	}
-
-	t.Run("inertia visit", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
-		req.Header.Set("X-Inertia", "true")
-		res := serveWeb(t, req, handler)
-		defer func() { _ = res.Body.Close() }()
-		require.Equal(t, http.StatusConflict, res.StatusCode)
-		require.Equal(t, loc, res.Header.Get("X-Inertia-Location"))
-	})
-
-	t.Run("plain request", func(t *testing.T) {
-		res := serveWeb(t, httptest.NewRequest(http.MethodGet, "/", http.NoBody), handler)
-		defer func() { _ = res.Body.Close() }()
-		require.Equal(t, http.StatusSeeOther, res.StatusCode)
-		require.Equal(t, loc, res.Header.Get("Location"))
-	})
+// A person's no isn't a failure.
+func TestDenialIsNotLogged(t *testing.T) {
+	o := newTestServer(t)
+	logs := testutil.CaptureLogs(t)
+	o.Refuse(t.Context(), nil, fosite.ErrAccessDenied.WithDebug("the detail"))
+	require.Empty(t, logs.String())
 }

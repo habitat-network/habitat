@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -15,8 +14,7 @@ import (
 )
 
 const (
-	// flowNamespace is the keyval namespace holding connections in progress,
-	// which the OAuth server's sign-ins in progress share.
+	// flowNamespace is the keyval namespace holding connections in progress.
 	flowNamespace = "oauth_flows"
 	// flowTTL bounds how long connecting at a provider may take.
 	flowTTL = 10 * time.Minute
@@ -30,25 +28,22 @@ type flowRecord struct {
 
 func credentialStateKey(state string) string { return "cred:" + state }
 
-// credentialFlow is a connection a member started at a provider, during
-// consent or from the connection page.
+// credentialFlow is a credential connection a member started at a provider.
 type credentialFlow struct {
-	RequestKey string `json:"r"`
-	Provider   string `json:"p"`
-	// Return is the consent page's path. It is empty in a record from before
-	// it was added, and in one with a Page; see returnPath.
-	Return string `json:"t,omitempty"`
+	Org      syntax.DID `json:"o"`
+	Member   syntax.DID `json:"m"`
+	Provider string     `json:"p"`
+	// Return is the path on pear to go back to.
+	Return string `json:"t"`
 	// Used is set once the provider's redirect has come back, so a reload of
 	// it is not taken for a new one.
 	Used bool `json:"u,omitempty"`
-	// Page is set when the connection page started this, not consent.
+	// Page is set when the connection page started this.
 	Page *pageFlow `json:"g,omitempty"`
 }
 
-// pageFlow is a connection the member started from the connection page.
+// pageFlow is what the connection page needs to end a visit.
 type pageFlow struct {
-	Person   syntax.DID      `json:"n"` // who started it
-	Org      syntax.DID      `json:"o"`
 	Owner    connectionOwner `json:"w"`
 	ReturnTo string          `json:"t,omitempty"` // validated
 	// Outcome is how the first visit to the callback ended, for a reload;
@@ -62,14 +57,6 @@ type pageOutcome struct {
 	Code       returnCode               `json:"c,omitempty"` // "" on success
 	Connection credentials.ConnectionID `json:"i,omitempty"`
 	Provider   credentials.ProviderID   `json:"p,omitempty"`
-}
-
-// returnPath is the consent page the connection was started from.
-func (f credentialFlow) returnPath() string {
-	if f.Return != "" {
-		return f.Return
-	}
-	return "/ui/login/consent?" + url.Values{"request": {f.RequestKey}}.Encode()
 }
 
 // saveCredentialState remembers that the browser started flow, which the
@@ -111,6 +98,10 @@ func (s *Service) credentialState(
 	}
 	var rec flowRecord
 	if err := s.flows.Consume(ctx, credentialStateKey(state), &rec); err != nil {
+		return credentialFlow{}, false
+	}
+	if rec.Value.Member == "" {
+		// From before records said who connects.
 		return credentialFlow{}, false
 	}
 	// Put it back: used if its owner is the one asking, so a reload finds it;

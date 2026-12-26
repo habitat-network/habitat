@@ -207,14 +207,13 @@ If the provider can't start, `next` shows the account page again with the error.
 consent page and its submit check it again, since roles can change meanwhile.
 Those are the only places that check.
 
-- **Creating a group must happen once.** `next` claims the step with
-  `PutIfAbsent` on a key for the interaction before creating. One write then sets
+- **Creating a group** has no guard of its own (decided). One write then sets
   `Account` to the group, clears `NewGroup` and keeps `SignIn`, since the creator
-  has just signed in. A handle taken in the meantime releases the claim, clears
-  `NewGroup` and returns to the form with the message.
-- **Finishing must happen once.** After every check passes, `Consume` removes the
-  interaction, and only then is the code issued. Double-clicking Authorize shows the expired page rather than
-  issuing two codes.
+  has just signed in. A handle taken in the meantime clears `NewGroup` and returns
+  to the form with the message, which is also what the later of two tabs sees.
+- **Finishing must happen once.** After every check passes, the interaction is
+  deleted, which works once, and only then is the code issued. Double-clicking
+  Authorize shows the expired page rather than issuing two codes.
 
 ### Who the request starts with
 
@@ -282,9 +281,8 @@ chosen, moves here from `credential_consent.go`. `authorize` calls it.
   `request_uri`, because fosite otherwise keeps extra URL parameters beside the
   pushed ones. This keeps the rule PR 1887 set: a pushed request is used as it
   was pushed.
-- **Reloads.** fosite deletes a pushed request on first use. A keyval entry maps
-  the `request_uri` to its interaction, so a reload in the same browser carries
-  on. See [Behaviour changes](#behaviour-changes).
+- **Reloads.** fosite deletes a pushed request on first use, and pear adds nothing
+  to that. See [Behaviour changes](#behaviour-changes).
 - **Replaying.** The interaction stores the validated form. Finishing builds the
   request again with `NewAuthorizeRequest`, which validates it again.
 - **Responses.** Write fosite's response into an `httptest.ResponseRecorder` and
@@ -303,20 +301,24 @@ chosen, moves here from `credential_consent.go`. `authorize` calls it.
 ### Storage
 
 One stored shape, `grant`, covers codes and refresh tokens: request ID, client,
-door, subject, authorizer, granted scopes and audience, when the session began,
-the DPoP key thumbprint, and the client's authentication key. A code also holds
-its PKCE challenge and the redirect URI exactly as requested.
+door, subject, authorizer, granted scopes and audience, the
+DPoP key thumbprint, and the client's authentication key. A code also holds
+its PKCE challenge and the redirect URI, with a `localhost` that the client
+didn't register rewritten to `127.0.0.1`.
 
-- **The redirect URI** goes back into the request fosite reads at the token
-  endpoint. Today it is left out there, so fosite skips comparing it.
+- **The redirect URI** is compared by the server itself, and only when the token
+  request names one. fosite would refuse a request without it, but OAuth 2.1,
+  which MCP follows, has no such parameter there.
 - **Codes** are marked used with `PutIfAbsent`, not deleted, until they expire. Of
   two exchanges at once, one fails. A later replay makes fosite call the
   revocation methods.
 - **The client's authentication key** never reaches storage by itself. Wrap
   fosite's `ClientAuthenticationStrategy` so the client it returns carries the key
-  that signed the assertion.
+  that signed the assertion, picked from the published ones as fosite picks it.
 - **Refresh tokens** rotate with `Consume`, so two requests can't both succeed. A
-  used one leaves a marker holding its request ID.
+  used one leaves a marker holding its request ID. The marker is written first:
+  if the server stops in between, the token still works, since its record counts
+  for more than the marker.
 - **Reuse** revokes the family: `RevokeRefreshToken` writes `revoked/<request
   ID>`, which every refresh checks.
 - **Reuse within 60 seconds is refused without revoking. (call)** An app that
@@ -326,7 +328,8 @@ its PKCE challenge and the redirect URI exactly as requested.
   nothing, successfully, and they last until they expire. This is why they are
   short.
 - **Existing refresh tokens keep working.** The reader accepts today's
-  `refreshRecord`, giving it a request ID, door and start time on first use.
+  `refreshRecord`, giving it a door on first use, and its own
+  signature as its request ID, so two uses at once agree on it.
   `dropRetiredScopes` stays.
 
 ## Laravel
@@ -453,9 +456,9 @@ Found by reading the code against
 | Error redirects lack `iss` | Set where they are written | 0 |
 | Reusing a code or refresh token revokes nothing | [Storage](#storage) | 4 |
 | The redirect URI isn't compared when a code is exchanged | [Storage](#storage) | 4 |
-| Client assertions can be replayed | Record `jti` with `PutIfAbsent` until it expires | 4 |
+| Client assertions can be replayed | Record `jti` through fosite's storage methods until it expires | 4 |
 | A confidential client's session isn't tied to its key | Store the key in the grant and require it on refresh | 4 |
-| Public clients' sessions have no overall limit | Decided: not limited for now; only record when each began | 4 |
+| Public clients' sessions have no overall limit | Decided: not limited for now | 4 |
 | MCP clients aren't told they can use a metadata document, and the MCP door holds theirs to atproto's rules | Give them the check below; advertise it | 5 |
 | atproto requests are accepted without PAR | Log, then refuse in the atproto door. fosite's own setting would also refuse MCP requests and the replay at finish | 5 |
 | DPoP is advertised but never checked | [DPoP](#dpop) | 5 |
@@ -468,8 +471,9 @@ method), since indigo's demands atproto's scope and DPoP. Registration stays.
 Everything else should look the same to people and apps.
 
 - **A pushed request's link works once, as fosite does by default (decided).** The
-  first browser to open it keeps it, and a second one gets the "expired" page.
-  Today the latest browser takes over. Reloading in the first browser still works.
+  first browser to open it keeps it. Opening the link again, in any browser, gets
+  the "expired" page. Today it works again, and the latest browser takes over. The
+  pages it leads to can still be reloaded.
 - `/oauth/authorize` with a `request_uri` needs `client_id`, as fosite requires.
 - Signing in with a group's handle from an MCP client asks which member is
   signing in, as atproto does. Today it fails after sign-in.
@@ -478,6 +482,23 @@ Everything else should look the same to people and apps.
 - Access tokens last 15 minutes, so apps refresh four times as often.
 - An atproto token without an MCP scope stops working at `/mcp`.
 - An app that sends a different redirect URI when it exchanges a code is refused.
+- A code or refresh token used a second time signs the app out. For a refresh token
+  that is only so after a minute; until then it is just refused. Of two requests
+  at the same moment, only one gets tokens. If they used a code, the other gets a
+  500.
+- When a code can't be read, or its client's document can't be read again later in
+  the same request, the answer is a 500 and no longer `invalid_grant`. A document
+  that can't be fetched at all is still a 401 `invalid_client`.
+- Tokens for a client with a metadata document are `Bearer` for people who sign in
+  at the MCP endpoints after stage 4 deploys. Older sessions stay `DPoP`.
+- An app that signs its requests needs a new assertion for each, at `/oauth/par`
+  and the token endpoint alike, and also after a request that was refused. It must
+  keep the key of the session's first token request, or for an older session the
+  first it refreshes with. When it changes keys, its people sign in again.
+- An assertion must expire within 24 hours from now by pear's clock, give or take a
+  minute, or it is refused. So is one over 64 KiB or with a key in its header, and
+  so is such an access token or service auth token. RSA keys over 8192 bits at a
+  `jwks_uri` are ignored.
 - Sign-ins in progress when stage 3 deploys must be started again.
 
 ## Stages
@@ -537,8 +558,8 @@ atproto says they should, however active the person is. Today a session lasts 30
 days from its last refresh, and it stays that way for now. Habitat's own web apps
 are public clients (`token_endpoint_auth_method: "none"`), so everyone would sign
 in again every two weeks. If this is taken up later, the way around it is to make
-those apps confidential clients, which may stay signed in indefinitely. Stage 4
-records when each session began and enforces nothing.
+those apps confidential clients, which may stay signed in indefinitely. Nothing
+records when a session began, so a limit would count from when it is added.
 
 ## Left to the builder
 

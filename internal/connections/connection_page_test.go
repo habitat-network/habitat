@@ -18,6 +18,7 @@ import (
 	"github.com/habitat-network/habitat/internal/credentials"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/signin"
+	telemetry_testutil "github.com/habitat-network/habitat/internal/telemetry/testutil"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
 
@@ -862,7 +863,7 @@ func TestConnectPageCallbackFails(t *testing.T) {
 		f.store.State.CompleteErr = cause
 		b := f.signedInAs(t, didA)
 		f.startRedirect(t, b, f.slackReturning())
-		logs := captureLogs(t)
+		logs := telemetry_testutil.CaptureLogs(t)
 
 		f.requireSentBack(t, b.step(vendorCallback), errorCode(returnFailed))
 		require.NotContains(t, logs.String(), "code abc")

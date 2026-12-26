@@ -1,6 +1,7 @@
 package connections
 
 import (
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ import (
 
 func TestValidReturn(t *testing.T) {
 	const appClient = "return-app"
-	s := &Service{apps: fakeApps{
+	clients := &fakeClients{uris: map[string][]string{
 		appClient: {
 			"https://app.example/callback",
 			"https://ported.example:8443/callback",
@@ -20,8 +21,11 @@ func TestValidReturn(t *testing.T) {
 			"http://plain.example/callback",
 			"com.example.app:/callback",
 		},
-		"return-gone-app": nil,
 	}}
+	s := &Service{
+		roles:        pageRoles{apps: []string{appClient, "return-gone-app"}},
+		redirectURIs: clients.redirectURIs,
+	}
 
 	tests := []struct {
 		name     string
@@ -126,6 +130,29 @@ func TestValidReturn(t *testing.T) {
 			require.Equal(t, approved.Scheme, sent.Scheme)
 			require.Equal(t, approved.Host, sent.Host)
 			require.Equal(t, approved.EscapedPath(), sent.EscapedPath())
+		})
+	}
+}
+
+// Anyone can put any client in a link, so only one the org uses is looked up.
+func TestValidReturnLooksUpOnlyUsedApps(t *testing.T) {
+	for name, tc := range map[string]struct {
+		roles   pageRoles
+		want    string
+		lookups int
+	}{
+		"no app-access record": {pageRoles{}, "", 0},
+		"records unreadable": {
+			pageRoles{apps: []string{testApp}, appsErr: errors.New("db is down")}, "", 0,
+		},
+		"a record": {pageRoles{apps: []string{testApp}}, appReturn, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clients := &fakeClients{uris: map[string][]string{testApp: {appReturn}}}
+			s := &Service{roles: tc.roles, redirectURIs: clients.redirectURIs}
+
+			require.Equal(t, tc.want, s.validReturn(t.Context(), testGroup, testApp, appReturn))
+			require.Equal(t, tc.lookups, clients.lookups[testApp])
 		})
 	}
 }

@@ -1,9 +1,10 @@
 // Package connections offers, narrows and connects the credentials an app asks
-// for. It owns the form and provider callback that connect a credential during
-// consent, and the pages apps link to so that a member connects an account or
-// an org enters its own client for a provider's app. It knows nothing about
-// OAuth requests: it reaches a consent request through [Consents]. The
-// credential store itself is internal/credentials.
+// for. A page starts a connection with [Service.Connect], and this package
+// serves the callback providers send the browser back to. It also serves the
+// pages apps link to so that a member connects an account or an org enters its
+// own client for a provider's app. It knows nothing about OAuth requests, only
+// which path to go back to. The credential store itself is
+// internal/credentials.
 package connections
 
 import (
@@ -12,7 +13,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.laravel.com/routing"
-	"go.laravel.com/web"
 
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/credentials"
@@ -21,8 +21,7 @@ import (
 	"github.com/habitat-network/habitat/internal/signin"
 )
 
-// Store is what consent, the connection page and the client page need from the
-// credential store.
+// Store is what this package needs from the credential store.
 type Store interface {
 	ListConnections(ctx context.Context, org, member syntax.DID) ([]credentials.Connection, error)
 	GetConnection(
@@ -66,8 +65,8 @@ type Providers interface {
 	Requestable(id credentials.ProviderID) bool
 }
 
-// Roles answers who is in an org and what their roles there let them do with
-// credentials.
+// Roles answers who is in an org, what their roles there let them do with
+// credentials, and which apps it uses.
 type Roles interface {
 	// IsMember reports whether actor is a confirmed member of group.
 	IsMember(ctx context.Context, group, actor syntax.DID) (bool, error)
@@ -81,15 +80,13 @@ type Roles interface {
 		provider, connection string,
 		action scope.CredentialAction,
 	) (bool, error)
+	// HasAppAccess reports whether group has an app-access record for clientID.
+	HasAppAccess(ctx context.Context, group syntax.DID, clientID string) (bool, error)
 }
 
-// Apps answers which apps an org uses.
-type Apps interface {
-	// RedirectURIs returns the redirect URIs of the app clientID names, or none
-	// if org doesn't use that app. It must not resolve, or fetch, a client that
-	// org doesn't use: anyone can put any clientID in a link.
-	RedirectURIs(ctx context.Context, org syntax.DID, clientID string) ([]string, error)
-}
+// RedirectURIs returns the redirect URIs of the app clientID names. It may
+// fetch the URL that clientID is.
+type RedirectURIs func(ctx context.Context, clientID string) ([]string, error)
 
 // Grantable is the split of a request's scopes for one session.
 type Grantable struct {
@@ -100,27 +97,11 @@ type Grantable struct {
 	Withheld []string
 }
 
-// Consent is a consent request a connection is being made for.
-type Consent struct {
-	// Return is the consent page's path, with its request.
-	Return string
-	// Org is the org the connection is for, and Member who is making it.
+// Target is what a connection is made for, and where the browser goes after.
+type Target struct {
 	Org, Member syntax.DID
-	// Requested is the scopes the app asks for.
-	Requested []string
-}
-
-// Consents looks up consent requests. Temporary: stage 3 of the OAuth refactor
-// replaces it with a return path.
-type Consents interface {
-	// Consent returns the request key names if this browser's person may act
-	// on it. A non-nil response means stop. When only the request itself has
-	// expired, Org and Member are still set beside the response, so a
-	// connection already made at the provider can be kept.
-	Consent(r *web.Request, key string) (Consent, *web.Response)
-	// Grantable splits the scopes c asks for by what its member's roles hold.
-	// A non-nil response means stop.
-	Grantable(ctx context.Context, c Consent) (Grantable, *web.Response)
+	// Return is a path on pear. Its page shows TakeFailure when connecting failed.
+	Return string
 }
 
 // Service offers an org's credentials to the apps its members sign in to, and
@@ -133,10 +114,10 @@ type Service struct {
 	// nil allows none.
 	providers Providers
 	roles     Roles
-	apps      Apps
-	consents  Consents
-	// signin says who a page acts as.
-	signin *signin.Service
+	// redirectURIs looks up the client of an app a page may send people back to.
+	redirectURIs RedirectURIs
+	// people says who is signed in to a browser.
+	people *signin.Service
 	// flows holds the connections started at a provider, by state.
 	flows keyval.Store
 	// issuer is pear's origin, which providers send the browser back to.
@@ -149,34 +130,32 @@ type Service struct {
 //     granted
 //   - providers: the providers an app may request credential scopes for; nil
 //     makes every credential scope invalid
-//   - roles: says who is in an org, and who manages a provider's credentials
-//   - apps: says which apps a page may send people back to
-//   - consents: looks up the consent request a connection is made for
-//   - people: keeps who is signed in to a browser
-//   - kv: the store the OAuth server keeps its flow state in, before any
+//   - roles: says who is in an org, what their roles let them do with its
+//     credentials, and which apps it uses
+//   - redirectURIs: looks up where a page may send people back to
+//   - people: says who is signed in to a browser
+//   - kv: the store package authorize keeps its flow state in, before any
 //     namespace of its own
 //   - issuer: pear's origin
 func New(
-	store Store, providers Providers, roles Roles, apps Apps, consents Consents,
+	store Store, providers Providers, roles Roles, redirectURIs RedirectURIs,
 	people *signin.Service, kv keyval.Store, issuer string,
 ) *Service {
 	return &Service{
-		store:     store,
-		providers: providers,
-		roles:     roles,
-		apps:      apps,
-		consents:  consents,
-		signin:    people,
-		flows:     kv.Namespace(flowNamespace),
-		issuer:    issuer,
+		store:        store,
+		providers:    providers,
+		roles:        roles,
+		redirectURIs: redirectURIs,
+		people:       people,
+		flows:        kv.Namespace(flowNamespace),
+		issuer:       issuer,
 	}
 }
 
-// Routes registers connecting a credential during consent, the connection page
-// and the client page on rt, a router whose routes run with sessions, CSRF
-// protection and Inertia (see webui.New).
+// Routes registers the callback of providers, the connection page and the
+// client page on rt, a router whose routes run with sessions, CSRF protection
+// and Inertia (see webui.New).
 func (s *Service) Routes(rt *routing.Router) {
-	rt.Post("/oauth/consent/credential", s.connectCredential)
 	rt.Get(credentialCallbackPath, s.credentialCallback)
 
 	rt.Get(connectPagePath, s.connectPage)

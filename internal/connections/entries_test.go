@@ -2,6 +2,7 @@ package connections
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -18,16 +19,24 @@ const (
 	testMember = syntax.DID("did:plc:member")
 )
 
-// fakeRoles lets testMember use every credential, and manage them if manage is
-// set.
+// fakeRoles lets testMember use every credential of testGroup, and manage those
+// of the providers in manages.
 type fakeRoles struct {
-	manage bool
+	manages []string
+	// err is what asking fails with.
+	err error
 }
 
 func (f fakeRoles) AllowsCredential(
-	_ context.Context, _, actor syntax.DID, _, _ string, action scope.CredentialAction,
+	_ context.Context, group, actor syntax.DID, provider, _ string, action scope.CredentialAction,
 ) (bool, error) {
-	return actor == testMember && (f.manage || action != scope.CredentialManage), nil
+	if f.err != nil {
+		return false, f.err
+	}
+	if group != testGroup || actor != testMember {
+		return false, nil
+	}
+	return action != scope.CredentialManage || slices.Contains(f.manages, provider), nil
 }
 
 func (fakeRoles) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) {
@@ -36,6 +45,10 @@ func (fakeRoles) IsMember(_ context.Context, _, actor syntax.DID) (bool, error) 
 
 func (fakeRoles) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, error) {
 	return atgrp_api.OrgAtgrpAbout{}, nil
+}
+
+func (fakeRoles) HasAppAccess(context.Context, syntax.DID, string) (bool, error) {
+	return false, nil
 }
 
 func ids(connections []EntryConnection) []string {
@@ -71,7 +84,10 @@ func TestCredentialEntriesStates(t *testing.T) {
 		},
 		Withheld: []string{"credential:withheld.com?action=proxy"},
 	}
-	s := &Service{roles: fakeRoles{manage: true}, store: creds}
+	manager := fakeRoles{manages: []string{
+		"ready.com", "setup.com", "noclient.com", "nothing.com",
+	}}
+	s := &Service{roles: manager, store: creds}
 
 	got, err := s.Entries(t.Context(), testGroup, testMember, g)
 	require.NoError(t, err)
@@ -138,7 +154,7 @@ func TestCredentialEntriesStates(t *testing.T) {
 		creds.OptionErrs = map[credentials.ProviderID]error{
 			"ready.com": credentials.ErrNoClient,
 		}
-		s := &Service{roles: fakeRoles{manage: true}, store: creds}
+		s := &Service{roles: manager, store: creds}
 		got, err := s.Entries(t.Context(), testGroup, testMember,
 			Grantable{Granted: []string{"credential:ready.com?action=proxy"}})
 		require.NoError(t, err)

@@ -90,7 +90,7 @@ func (t connectTarget) member() syntax.DID {
 func (s *Service) checkLink(r *web.Request, q url.Values) (linkTarget, *web.Response) {
 	ctx := r.Context()
 	// Nothing about the link is judged, or shown, until a person is chosen.
-	person, stop := s.signin.Require(r)
+	person, stop := s.people.Require(r)
 	if stop != nil {
 		return linkTarget{}, stop
 	}
@@ -347,7 +347,7 @@ func (s *Service) linkProps(
 		returnHost = u.Host
 	}
 	return inertia.Props{
-		"person":     connectPerson{DID: t.Person, Handle: s.signin.HandleOf(ctx, t.Person)},
+		"person":     connectPerson{DID: t.Person, Handle: s.people.HandleOf(ctx, t.Person)},
 		"org":        connectOrg{DID: t.Org, Name: s.orgName(ctx, t.Org)},
 		"provider":   connectProvider{ID: t.Provider.ID, Name: providerName},
 		"returnHost": returnHost,
@@ -471,10 +471,8 @@ func (s *Service) startPageRedirect(
 		return s.finish(t.ReturnTo, credentials.Connection{}, returnFailed)
 	}
 	if err := s.saveCredentialState(ctx, signin.Browser(r), stateOf(authURL), credentialFlow{
-		Provider: string(t.Provider.ID),
-		Page: &pageFlow{
-			Person: t.Person, Org: t.Org, Owner: t.Owner, ReturnTo: t.ReturnTo,
-		},
+		Org: t.Org, Member: t.Person, Provider: string(t.Provider.ID),
+		Page: &pageFlow{Owner: t.Owner, ReturnTo: t.ReturnTo},
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect state: %w", err)
 	}
@@ -498,7 +496,7 @@ func (s *Service) connectPageCallback(
 			ID: page.Outcome.Connection, Provider: page.Outcome.Provider,
 		}, page.Outcome.Code)
 	}
-	conn, code := s.completePageConnection(r, credentials.ProviderID(flow.Provider), *page, state)
+	conn, code := s.completePageConnection(r, flow, state)
 	if err := s.setCredentialResult(r.Context(), signin.Browser(r), state, pageOutcome{
 		Code: code, Connection: conn.ID, Provider: conn.Provider,
 	}); err != nil {
@@ -508,15 +506,14 @@ func (s *Service) connectPageCallback(
 	return s.finish(page.ReturnTo, conn, code)
 }
 
-// completePageConnection completes the connection of provider that the
-// provider's redirect r is for, as the person who started page. A non-empty
-// code says why there is none.
+// completePageConnection completes the connection that the provider's redirect
+// r is for, as the person who started flow. A non-empty code says why there is
+// none.
 func (s *Service) completePageConnection(
-	r *web.Request, provider credentials.ProviderID, page pageFlow, state string,
+	r *web.Request, flow credentialFlow, state string,
 ) (credentials.Connection, returnCode) {
 	ctx := r.Context()
-	person := page.Person
-	if !s.signin.IsSignedIn(r, person) {
+	if !s.people.IsSignedIn(r, flow.Member) {
 		return credentials.Connection{}, returnExpired
 	}
 	query := r.URL.Query()
@@ -528,10 +525,10 @@ func (s *Service) completePageConnection(
 		return credentials.Connection{}, returnFailed
 	}
 	// The person may have lost the right since they left for the provider.
-	if code := s.stillMayConnect(ctx, provider, page); code != "" {
+	if code := s.stillMayConnect(ctx, flow); code != "" {
 		return credentials.Connection{}, code
 	}
-	conn, err := s.store.CompleteConnection(ctx, person, state, query)
+	conn, err := s.store.CompleteConnection(ctx, flow.Member, state, query)
 	if err != nil {
 		// The error may quote the callback, whose code is a secret.
 		slog.WarnContext(ctx, "complete connection from connection page",
@@ -542,18 +539,19 @@ func (s *Service) completePageConnection(
 }
 
 // stillMayConnect runs the page's membership and role checks again for a
-// connection of provider started as page says. A non-empty code refuses.
+// connection the page started. A non-empty code refuses.
 func (s *Service) stillMayConnect(
-	ctx context.Context, provider credentials.ProviderID, page pageFlow,
+	ctx context.Context, flow credentialFlow,
 ) returnCode {
-	allowed, err := s.roles.IsMember(ctx, page.Org, page.Person)
-	if err == nil && allowed && page.Owner == ownerOrg {
-		allowed, err = s.mayManage(ctx, page.Org, page.Person, provider)
+	allowed, err := s.roles.IsMember(ctx, flow.Org, flow.Member)
+	if err == nil && allowed && flow.Page.Owner == ownerOrg {
+		allowed, err = s.mayManage(
+			ctx, flow.Org, flow.Member, credentials.ProviderID(flow.Provider))
 	}
 	switch {
 	case err != nil:
 		slog.WarnContext(ctx, "recheck permission for connect callback",
-			"org", page.Org, "error", err)
+			"org", flow.Org, "error", err)
 		return returnFailed
 	case !allowed:
 		return returnDenied
@@ -617,7 +615,7 @@ func (s *Service) orgName(ctx context.Context, org syntax.DID) string {
 		slog.WarnContext(ctx, "get org profile for connection page", "org", org, "err", err)
 	}
 	if err != nil || about.DisplayName == "" {
-		return s.signin.HandleOf(ctx, org)
+		return s.people.HandleOf(ctx, org)
 	}
 	return about.DisplayName
 }

@@ -3,101 +3,126 @@ package connections
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"testing"
+	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/inertia"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/habitat-network/habitat/internal/connections/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
-	"github.com/habitat-network/habitat/internal/keyval"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
+	"github.com/habitat-network/habitat/internal/login"
+	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
+	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/signin"
+	telemetry_testutil "github.com/habitat-network/habitat/internal/telemetry/testutil"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
 )
 
 const (
 	testIssuer = "https://pear.test"
-	// testRequest is the one consent request fakeConsents knows.
-	testRequest = "req-1"
-	// returnPath is testRequest's consent page. It isn't pear's own, which is
-	// where a record without a return path leads.
-	returnPath  = "/ui/test/consent?request=req-1"
-	connectPath = "/oauth/consent/credential"
+	otherDID   = syntax.DID("did:plc:other")
+	// returnPath is a page that shows how connecting went.
+	returnPath  = "/ui/test/page?for=1"
+	connectPath = "/ui/test/connect"
+	signInPath  = "/ui/test/sign-in"
 	callbackURL = "/oauth/credential-callback?state=s1&code=abc"
 )
 
-// fakeConsents holds one consent request, testRequest. Once stopped, it answers
-// with that beside a stop, as Consents says of an expired request.
-type fakeConsents struct {
-	consent Consent
-	stopped bool
-}
-
-func (f *fakeConsents) Consent(_ *web.Request, key string) (Consent, *web.Response) {
-	if key != testRequest {
-		return Consent{}, web.Abortf(http.StatusNotFound, "no such request")
-	}
-	if f.stopped {
-		return f.consent, web.Abortf(http.StatusGone, "the request is over")
-	}
-	return f.consent, nil
-}
-
-func (f *fakeConsents) Grantable(_ context.Context, c Consent) (Grantable, *web.Response) {
-	return Grantable{Granted: c.Requested}, nil
-}
-
-// connectFixture serves a Service's routes to one browser, whose person may
-// connect openai.com for testGroup.
+// connectFixture serves a Service's routes and a page that uses Connect to one
+// browser. testMember is signed in to it and manages testGroup's credentials.
 type connectFixture struct {
-	consents *fakeConsents
-	roles    *fakeRoles
-	store    *testutil.ConnectState
-	kv       keyval.Store
-	client   *webtest.Client
-	// browser is the ID of whichever browser last loaded the consent page.
-	browser signin.BrowserID
+	service *Service
+	// target is what the page connects for.
+	target Target
+	roles  *fakeRoles
+	store  *testutil.ConnectState
+	logins *login_testutil.PassthroughProvider
+	client *webtest.Client
 }
 
 func newConnectFixture(t *testing.T, kind credentials.ConnectKind) *connectFixture {
 	t.Helper()
 	f := &connectFixture{
-		consents: &fakeConsents{consent: Consent{
-			Return: returnPath, Org: testGroup, Member: testMember,
-			Requested: []string{"credential:openai.com?action=proxy"},
-		}},
-		roles: &fakeRoles{manage: true},
-		store: &testutil.ConnectState{StartURL: "https://idp.example/auth?client_id=x&state=s1"},
-		kv:    keyval_testutil.New(t),
+		target: Target{Org: testGroup, Member: testMember, Return: returnPath},
+		roles:  &fakeRoles{manages: []string{"openai.com"}},
+		store:  &testutil.ConnectState{StartURL: "https://idp.example/auth?client_id=x&state=s1"},
+		logins: login_testutil.NewPassthroughProvider(t),
 	}
-	s := New(testutil.Store{
+	people, err := signin.New(
+		&login.Router{Pds: f.logins}, pdsoauth.NewDummyDirectory("https://pds.example"), nil,
+		func(context.Context, syntax.DID) (bool, error) { return false, nil },
+		keyval_testutil.New(t), noop.Meter{}, time.Now,
+	)
+	require.NoError(t, err)
+	f.service = New(testutil.Store{
 		Options: map[credentials.ProviderID]credentials.ConnectOption{"openai.com": {Kind: kind}},
 		State:   f.store,
-	}, nil, f.roles, nil, f.consents, nil, f.kv, testIssuer)
+	}, nil, f.roles, nil, people, keyval_testutil.New(t), testIssuer)
 	handler := webuitest.New(t, keyval_testutil.New(t), func(rt *routing.Router) {
-		s.Routes(rt)
-		rt.Get("/ui/test/consent", func(r *web.Request) *web.Response {
-			f.browser = signin.Browser(r)
+		f.service.Routes(rt)
+		people.Routes(rt)
+		rt.Get(signInPath, func(r *web.Request) *web.Response {
+			_, res, err := people.Start(r, syntax.DID(r.URL.Query().Get("did")), "/")
+			if err != nil {
+				return web.Abortf(http.StatusInternalServerError, "start sign-in: %w", err)
+			}
+			return res
+		})
+		rt.Post(connectPath, func(r *web.Request) *web.Response {
+			form, err := r.Bind[testForm]()
+			if err != nil {
+				return web.Fail(err)
+			}
+			return f.service.Connect(r, f.target, form.Provider, form.Values)
+		})
+		rt.Get("/ui/test/page", func(r *web.Request) *web.Response {
 			failure, failed := TakeFailure(r)
-			return inertia.Render("consent", inertia.Props{"failed": failed, "failure": failure})
+			return inertia.Render("page", inertia.Props{"failed": failed, "failure": failure})
 		})
 	})
 	f.client = webtest.New(t, handler).WithHeader("X-Inertia", "true").WithoutRedirects()
+	f.signIn(t, testMember)
 	return f
 }
 
-// connect posts the connect form for provider.
+// testForm is the page's form.
+type testForm struct {
+	Provider string            `json:"provider"`
+	Values   map[string]string `json:"values"`
+}
+
+// signIn signs did in to the browser, beside whoever already is.
+func (f *connectFixture) signIn(t *testing.T, did syntax.DID) {
+	t.Helper()
+	f.logins.LoginID = did.String()
+	started := f.get(signInPath + "?did=" + did.String())
+	provider, err := url.Parse(started.Header.Get("X-Inertia-Location"))
+	require.NoError(t, err)
+	requireSentTo(t, f.get(signin.CallbackPath+"?"+provider.RawQuery), "/")
+}
+
+func (f *connectFixture) signOut(t *testing.T, did syntax.DID) {
+	t.Helper()
+	requireSentTo(t, f.client.PostJSON(testIssuer+signin.SignOutPath, map[string]any{
+		"return": "/", "did": did.String(),
+	}), "/")
+}
+
+// connect posts the page's form for provider.
 func (f *connectFixture) connect(provider string, values map[string]string) *webtest.Response {
 	return f.client.PostJSON(testIssuer+connectPath, map[string]any{
-		"request": testRequest, "provider": provider, "values": values,
+		"provider": provider, "values": values,
 	})
 }
 
@@ -110,7 +135,7 @@ func (f *connectFixture) start() {
 	f.connect("openai.com", nil).AssertStatus(http.StatusConflict)
 }
 
-// requireFailure requires the consent page to show want, and returns the page.
+// requireFailure requires the page to show want, and returns the page.
 func (f *connectFixture) requireFailure(t *testing.T, want Failure) *webtest.Response {
 	t.Helper()
 	page := f.get(returnPath).AssertOK()
@@ -138,30 +163,41 @@ func TestConnectByForm(t *testing.T) {
 	require.False(t, f.get(returnPath).Prop[bool]("failed"))
 }
 
-func TestConnectNotOffered(t *testing.T) {
+func TestConnectRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
-		provider string
-		change   func(*connectFixture)
-		want     int
+		change func(*connectFixture)
+		want   int
 	}{
-		"a member who doesn't manage it": {
-			"openai.com", func(f *connectFixture) { f.roles.manage = false }, http.StatusForbidden,
+		"a member who doesn't manage the provider": {
+			func(f *connectFixture) { f.roles.manages = nil }, http.StatusForbidden,
 		},
-		"a provider the app didn't ask for": {
-			"other.com", func(*connectFixture) {}, http.StatusForbidden,
+		"someone else": {
+			func(f *connectFixture) { f.target.Member = otherDID }, http.StatusForbidden,
 		},
-		"a request that is over": {
-			"openai.com", func(f *connectFixture) { f.consents.stopped = true }, http.StatusGone,
+		"no store": {
+			func(f *connectFixture) { f.service.store = nil }, http.StatusForbidden,
+		},
+		"the role check fails": {
+			func(f *connectFixture) { f.roles.err = errors.New("db unreachable") },
+			http.StatusInternalServerError,
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			f := newConnectFixture(t, credentials.ConnectForm)
-			tc.change(f)
+		for _, kind := range []credentials.ConnectKind{
+			credentials.ConnectForm, credentials.ConnectRedirect,
+		} {
+			t.Run(name+" by "+string(kind), func(t *testing.T) {
+				f := newConnectFixture(t, kind)
+				tc.change(f)
 
-			f.connect(tc.provider, nil).AssertStatus(tc.want)
+				res := f.connect("openai.com", map[string]string{"apiKey": "sk-secret"})
 
-			require.Empty(t, f.store.Forms)
-		})
+				res.AssertStatus(tc.want)
+				require.NotContains(t, res.Body, "db unreachable")
+				require.NotContains(t, res.Body, "sk-secret")
+				require.Empty(t, f.store.Forms)
+				require.Empty(t, f.store.Starts)
+			})
+		}
 	}
 }
 
@@ -233,90 +269,95 @@ func TestCallbackInAnotherBrowser(t *testing.T) {
 	require.Len(t, f.store.Completes, 1)
 }
 
-// A stop keeps the connection only if Consents still vouches for the member.
-func TestCallbackStopped(t *testing.T) {
-	t.Run("with the member", func(t *testing.T) {
-		f := newConnectFixture(t, credentials.ConnectRedirect)
-		f.start()
-		f.consents.stopped = true
-		f.consents.consent = Consent{Org: testGroup, Member: testMember}
-
-		f.get(callbackURL).AssertStatus(http.StatusGone)
-
-		require.Len(t, f.store.Completes, 1)
-		require.Equal(t, testMember, f.store.Completes[0].Caller)
-	})
-
-	t.Run("without the member", func(t *testing.T) {
-		f := newConnectFixture(t, credentials.ConnectRedirect)
-		f.start()
-		f.consents.stopped = true
-		f.consents.consent = Consent{}
-
-		f.get(callbackURL).AssertStatus(http.StatusGone)
-
-		require.Empty(t, f.store.Completes)
-	})
-}
-
-// A connection started before records had a return path may finish after.
-func TestCallbackRecordWithoutReturnPath(t *testing.T) {
-	f := newConnectFixture(t, credentials.ConnectRedirect)
-	f.start()
-	f.get(returnPath).AssertOK()
-	record, err := json.Marshal(map[string]any{
-		"b": f.browser, "v": map[string]string{"r": testRequest, "p": "openai.com"},
-	})
-	require.NoError(t, err)
-	require.NoError(t, f.kv.Namespace("oauth_flows").Put(
-		t.Context(), "cred:s1", json.RawMessage(record), flowTTL,
-	))
-
-	requireSentTo(t, f.get(callbackURL), returnPath)
-	require.Len(t, f.store.Completes, 1)
-
-	// Only a reload needs the path from the record.
-	requireSentTo(t, f.get(callbackURL), "/ui/login/consent?request=req-1")
-	require.Len(t, f.store.Completes, 1)
-}
-
-// An admin can lose manage between leaving for the provider and returning.
-func TestCallbackRechecksManage(t *testing.T) {
+func TestCallbackRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
-		stopped bool
-		want    int
+		change func(*testing.T, *connectFixture)
+		want   int
 	}{
-		"at consent":                {false, http.StatusForbidden},
-		"after the request expired": {true, http.StatusGone},
+		"the member signed out": {
+			func(t *testing.T, f *connectFixture) {
+				// Someone else stays signed in, so the browser's session does too.
+				f.signIn(t, otherDID)
+				f.signOut(t, testMember)
+			},
+			http.StatusForbidden,
+		},
+		// This ends the session, so the browser is no longer the one that
+		// started it.
+		"everyone signed out": {
+			func(t *testing.T, f *connectFixture) { f.signOut(t, testMember) },
+			http.StatusBadRequest,
+		},
+		"the member no longer manages the provider": {
+			func(_ *testing.T, f *connectFixture) { f.roles.manages = nil },
+			http.StatusForbidden,
+		},
+		"the role check fails": {
+			func(_ *testing.T, f *connectFixture) { f.roles.err = errors.New("db unreachable") },
+			http.StatusInternalServerError,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newConnectFixture(t, credentials.ConnectRedirect)
 			f.start()
-			f.roles.manage = false
-			f.consents.stopped = tc.stopped
+			tc.change(t, f)
 
-			f.get(callbackURL).AssertStatus(tc.want)
+			res := f.get(callbackURL)
 
+			res.AssertStatus(tc.want)
+			require.NotContains(t, res.Body, "db unreachable")
 			require.Empty(t, f.store.Completes)
 		})
 	}
 }
 
+// The connection is the one that was started, though the page may since be gone
+// or be about something else.
+func TestCallbackCompletesWhatWasStarted(t *testing.T) {
+	f := newConnectFixture(t, credentials.ConnectRedirect)
+	f.target.Return = "/ui/test/gone"
+	f.start()
+	f.signIn(t, otherDID)
+	f.target = Target{Org: "did:plc:other-group", Member: otherDID, Return: returnPath}
+
+	requireSentTo(t, f.get(callbackURL), "/ui/test/gone")
+
+	require.Len(t, f.store.Completes, 1)
+	require.Equal(t, testMember, f.store.Completes[0].Caller)
+	require.Len(t, f.store.Added, 1)
+	require.Equal(t, testGroup, f.store.Added[0].Org)
+}
+
+func TestConnectReturnsOnlyToPear(t *testing.T) {
+	const elsewhere = "https://evil.example/ui"
+
+	t.Run("by form", func(t *testing.T) {
+		f := newConnectFixture(t, credentials.ConnectForm)
+		f.target.Return = elsewhere
+		requireSentTo(t, f.connect("openai.com", nil), "/")
+	})
+
+	t.Run("by redirect", func(t *testing.T) {
+		f := newConnectFixture(t, credentials.ConnectRedirect)
+		f.target.Return = elsewhere
+		f.start()
+		// The second is a reload.
+		for range 2 {
+			requireSentTo(t, f.get(callbackURL), "/")
+		}
+	})
+}
+
 // A provider's error may quote the callback, whose code is a secret.
 func TestCallbackDoesNotLogTheCode(t *testing.T) {
-	for name, stopped := range map[string]bool{"at consent": false, "request expired": true} {
-		t.Run(name, func(t *testing.T) {
-			f := newConnectFixture(t, credentials.ConnectRedirect)
-			f.store.CompleteErr = errors.New("exchange of code c0de-secret failed")
-			f.start()
-			f.consents.stopped = stopped
-			logs := captureLogs(t)
+	f := newConnectFixture(t, credentials.ConnectRedirect)
+	f.store.CompleteErr = errors.New("exchange of code c0de-secret failed")
+	f.start()
+	logs := telemetry_testutil.CaptureLogs(t)
 
-			f.get("/oauth/credential-callback?state=s1&code=c0de-secret")
+	f.get("/oauth/credential-callback?state=s1&code=c0de-secret")
 
-			require.Len(t, f.store.Completes, 1)
-			require.Contains(t, logs.String(), "exchange of code")
-			require.NotContains(t, logs.String(), "c0de-secret")
-		})
-	}
+	require.Len(t, f.store.Completes, 1)
+	require.Contains(t, logs.String(), "exchange of code")
+	require.NotContains(t, logs.String(), "c0de-secret")
 }

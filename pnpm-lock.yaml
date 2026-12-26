@@ -680,7 +680,7 @@ importers:
         version: 0.5.20
       '@atproto/space':
         specifier: ^0.1.0
-        version: 0.1.0
+        version: 0.1.3
       '@atproto/syntax':
         specifier: 'catalog:'
         version: 0.8.0
@@ -1134,12 +1134,12 @@ packages:
     resolution: {integrity: sha512-YuV6lG5IMDTxN1R2BhFlqRQY+k6Z2z21jr1CiZsMfT9+H7Rp2NdOfL+0I34exytwD+LQX+HIeZ9CHNzFycUr4w==}
     engines: {node: '>=22'}
 
-  '@atproto/space@0.1.0':
-    resolution: {integrity: sha512-23mnLl6guRWyWOYSDU5b6GGP98P4n5YyqunUO1u6Fe3Df7sjr8WWxkp91dsx6U9S6Qm++SQIxU7R56hFvRFDyw==}
+  '@atproto/space@0.1.3':
+    resolution: {integrity: sha512-eAYpql9SpxY00knttHMMkg7ARiE/doxCo9r2pGlcNLBTKQEux/Vh0eumehkzqED4f6lxoqV+q+kfgVpSVbtb2Q==}
     engines: {node: '>=22'}
 
-  '@atproto/star@0.1.0':
-    resolution: {integrity: sha512-Mk5dcvtFWhjhkSXVX2mp5mnqcCWK7GWfAAZDKLnEVDHH0ZGb3nX8w23jWmVrfdLwvY1MRFmtptkdZOgcw6Xemw==}
+  '@atproto/star@0.1.2':
+    resolution: {integrity: sha512-TwVsUg6c624UEWO8icUdkN0qZtXc8aioRyMXJnVOkbKefRGJmwJ55F+HEwE3IzrRiS3FXm2GPZbmDvY4+m9gsQ==}
     engines: {node: '>=22'}
 
   '@atproto/syntax@0.0.0-spaces-alpha-20261124235736':
@@ -12697,21 +12697,21 @@ snapshots:
       '@atproto/syntax': 0.8.0
       zod: 3.25.76
 
-  '@atproto/space@0.1.0':
+  '@atproto/space@0.1.3':
     dependencies:
       '@atproto/crypto': 0.5.9
-      '@atproto/lex-cbor': 0.1.11
-      '@atproto/lex-data': 0.1.11
-      '@atproto/lex-schema': 0.4.0
-      '@atproto/star': 0.1.0
+      '@atproto/lex-cbor': 0.1.13
+      '@atproto/lex-data': 0.1.13
+      '@atproto/lex-schema': 0.4.3
+      '@atproto/star': 0.1.2
       '@atproto/syntax': 0.8.0
       '@noble/hashes': 1.8.0
       structured-headers: 1.0.1
 
-  '@atproto/star@0.1.0':
+  '@atproto/star@0.1.2':
     dependencies:
-      '@atproto/lex-cbor': 0.1.11
-      '@atproto/lex-data': 0.1.11
+      '@atproto/lex-cbor': 0.1.13
+      '@atproto/lex-data': 0.1.13
 
   '@atproto/syntax@0.0.0-spaces-alpha-20261124235736':
     dependencies:

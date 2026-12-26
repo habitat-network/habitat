@@ -19,6 +19,7 @@ import (
 	"github.com/habitat-network/habitat/internal/encrypt"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
 	"github.com/habitat-network/habitat/internal/signin"
+	telemetry_testutil "github.com/habitat-network/habitat/internal/telemetry/testutil"
 )
 
 const driveID = credentials.ProviderID("drive.google.com")
@@ -310,7 +311,7 @@ func TestClientPageUnreadableSecrets(t *testing.T) {
 	store, db := f.realStore(t)
 	require.NoError(t, db.Exec("UPDATE credential_clients SET secret_enc = 'garbage'").Error)
 	b := f.signedInAs(t, didA)
-	logs := captureLogs(t)
+	logs := telemetry_testutil.CaptureLogs(t)
 
 	b.visit(clientLink()).
 		AssertInertia("connections/client").
@@ -389,7 +390,7 @@ func TestClientPageSaveFails(t *testing.T) {
 	f := newClientFixture(t)
 	f.store.State.PutErr = errors.New("database is down: cs-5ecret")
 	b := f.signedInAs(t, didA)
-	logs := captureLogs(t)
+	logs := telemetry_testutil.CaptureLogs(t)
 
 	back := requireRedirect(t, b.inertiaPostJSON(clientLink(), filledClient()))
 

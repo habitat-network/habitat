@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +26,8 @@ import (
 	"github.com/habitat-network/habitat/internal/connections/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
 	keyval_testutil "github.com/habitat-network/habitat/internal/keyval/testutil"
+	"github.com/habitat-network/habitat/internal/login"
+	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/scope"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
@@ -45,7 +47,7 @@ const (
 	testApp   = "https://app.example/client-metadata.json"
 	appReturn = "https://app.example/oauth-callback"
 
-	// signInAsPath signs in the person its did names.
+	// signInAsPath starts signing in the person its did names.
 	signInAsPath = "/ui/test/sign-in-as"
 	probePath    = "/ui/test/probe"
 )
@@ -53,7 +55,10 @@ const (
 // pageRoles is testGroup with the members given, each holding manage or not.
 // Any other org is one pear has never heard of.
 type pageRoles struct {
-	members   map[syntax.DID]bool
+	members map[syntax.DID]bool
+	// apps are the client IDs testGroup has app-access records for.
+	apps      []string
+	appsErr   error
 	aboutErr  error
 	manageErr error
 	// unmanaged are providers nobody may manage.
@@ -80,18 +85,26 @@ func (g pageRoles) About(context.Context, syntax.DID) (atgrp_api.OrgAtgrpAbout, 
 	return atgrp_api.OrgAtgrpAbout{DisplayName: "Gardeners"}, g.aboutErr
 }
 
-// fakeApps are the apps testGroup uses, with their redirect URIs. One with
-// none can't be looked up.
-type fakeApps map[string][]string
-
-func (f fakeApps) RedirectURIs(
+func (g pageRoles) HasAppAccess(
 	_ context.Context, org syntax.DID, clientID string,
-) ([]string, error) {
-	uris, ok := f[clientID]
-	if !ok || org != testGroup {
-		return nil, nil
+) (bool, error) {
+	return org == testGroup && slices.Contains(g.apps, clientID), g.appsErr
+}
+
+// fakeClients are the redirect URIs of clients, counting how often each is
+// looked up.
+type fakeClients struct {
+	uris    map[string][]string
+	lookups map[string]int
+}
+
+func (f *fakeClients) redirectURIs(_ context.Context, clientID string) ([]string, error) {
+	if f.lookups == nil {
+		f.lookups = map[string]int{}
 	}
-	if uris == nil {
+	f.lookups[clientID]++
+	uris, ok := f.uris[clientID]
+	if !ok {
 		return nil, errors.New("client is gone")
 	}
 	return uris, nil
@@ -105,6 +118,8 @@ type pageFixture struct {
 	handler http.Handler
 	store   testutil.Store
 	roles   pageRoles
+	clients *fakeClients
+	logins  *login_testutil.PassthroughProvider
 	now     time.Time
 
 	// What the probe route last saw.
@@ -130,24 +145,32 @@ func newPageFixture(t *testing.T) *pageFixture {
 			},
 			State: &testutil.ConnectState{},
 		},
-		roles: pageRoles{members: map[syntax.DID]bool{didA: true, didB: false}},
+		roles: pageRoles{
+			members: map[syntax.DID]bool{didA: true, didB: false}, apps: []string{testApp},
+		},
+		clients: &fakeClients{uris: map[string][]string{testApp: {appReturn}}},
+		logins:  login_testutil.NewPassthroughProvider(t),
 	}
 	directory := identity.NewMockDirectory()
 	directory.Insert(identity.Identity{DID: didA, Handle: handleA})
 	directory.Insert(identity.Identity{DID: didB, Handle: handleB})
 	people, err := signin.New(
-		directory, nil, noop.Meter{}, func() time.Time { return f.now },
+		&login.Router{Pds: f.logins}, directory, nil,
+		func(context.Context, syntax.DID) (bool, error) { return false, nil },
+		keyval_testutil.New(t), noop.Meter{}, func() time.Time { return f.now },
 	)
 	require.NoError(t, err)
-	f.s = New(f.store, nil, f.roles, fakeApps{testApp: {appReturn}}, &fakeConsents{},
+	f.s = New(f.store, nil, f.roles, f.clients.redirectURIs,
 		people, keyval_testutil.New(t), testIssuer)
 	f.handler = webuitest.New(t, keyval_testutil.New(t), func(rt *routing.Router) {
 		f.s.Routes(rt)
 		people.Routes(rt)
-		// What the OAuth server does once a login provider says who someone is.
 		rt.Get(signInAsPath, func(r *web.Request) *web.Response {
-			people.SignIn(r, syntax.DID(r.URL.Query().Get("did")))
-			return web.Text("ok")
+			_, res, err := people.Start(r, syntax.DID(r.URL.Query().Get("did")), "/")
+			if err != nil {
+				return web.Abortf(http.StatusInternalServerError, "start sign-in: %w", err)
+			}
+			return res
 		})
 		rt.Get(probePath, func(r *web.Request) *web.Response {
 			f.browser, f.signedIn = signin.Browser(r), []syntax.DID{}
@@ -181,7 +204,12 @@ func (f *pageFixture) newBrowser(t *testing.T) *testBrowser {
 // signInAs signs did in to b.
 func (f *pageFixture) signInAs(t *testing.T, b *testBrowser, did syntax.DID) {
 	t.Helper()
-	b.step(signInAsPath + "?" + url.Values{"did": {did.String()}}.Encode()).AssertOK()
+	f.logins.LoginID = did.String()
+	started := b.step(signInAsPath + "?" + url.Values{"did": {did.String()}}.Encode())
+	provider, err := url.Parse(started.Header.Get("Location"))
+	require.NoError(t, err)
+	callback := requireRedirect(t, b.step(signin.CallbackPath+"?"+provider.RawQuery))
+	require.Equal(t, "/", callback.Path)
 }
 
 // signedInAs is a new browser with dids signed in, in that order.
@@ -266,14 +294,4 @@ func requireRedirect(t *testing.T, res *webtest.Response) *url.URL {
 	loc, err := url.Parse(res.Header.Get("Location"))
 	require.NoError(t, err)
 	return loc
-}
-
-// captureLogs collects what is logged for the rest of the test.
-func captureLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &logs
 }

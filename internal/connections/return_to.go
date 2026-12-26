@@ -39,7 +39,16 @@ func (s *Service) validReturn(
 	if !ok {
 		return ""
 	}
-	redirects, err := s.apps.RedirectURIs(ctx, org, clientID)
+	// Anyone can put any client in a link, so one org doesn't use isn't looked up.
+	used, err := s.roles.HasAppAccess(ctx, org, clientID)
+	if err != nil {
+		slog.WarnContext(ctx, "check app access for return_to", "client_id", clientID, "err", err)
+		return ""
+	}
+	if !used {
+		return ""
+	}
+	redirects, err := s.redirectURIs(ctx, clientID)
 	if err != nil {
 		slog.WarnContext(ctx, "get redirect uris for return_to", "client_id", clientID, "err", err)
 		return ""

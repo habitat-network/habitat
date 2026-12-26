@@ -1,8 +1,7 @@
 // Package mcpserver exposes pear's data over the Model Context Protocol
 // (MCP, see https://modelcontextprotocol.io), authenticated with tokens from
-// internal/oauthserver's MCP-shaped endpoints (see OAuthServer.HandleMCPAuthorize
-// and friends). An MCP client discovers that authorization server via RFC 9728
-// protected resource metadata.
+// internal/oauthserver's MCP-shaped endpoints (see its mcp.go). An MCP client
+// discovers that authorization server via RFC 9728 protected resource metadata.
 package mcpserver
 
 import (
