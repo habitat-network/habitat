@@ -11,7 +11,7 @@ It may name the user with `login_hint`. Beside a `request_uri`, the URL must als
 `internal/oauthserver` parses the request (`OpenRequest`), and Habitat will stop the flow by responding with any errors.
 An app identified by a client metadata document has it checked against the atproto rules on every new request. Documents are fetched from public addresses only, unless pear runs with `--allow_private_networks`, and those of up to 16 KiB are cached for 5 minutes.
 
-The request then becomes an interaction (see below), which belongs to the browser that opened it. Loading the URL of a pushed request again carries on with it in that browser, and says it expired in any other.
+The request then becomes an interaction (see below), which belongs to the browser that opened it. The URL of a pushed request works once, as fosite does by default. Loading it again says it expired.
 
 ### 2. Habitat begins PDS OAuth Flow
 
@@ -50,9 +50,8 @@ Each authorization request is one record, the interaction (`interaction.go`): th
 Every page and form loads the interaction, changes it if it has something to add, saves it, and ends in `next`, which takes the browser to that step. So reloading, going back or changing an answer always leads somewhere sensible, and an answer that changes who signs in needs their sign-in.
 
 - The consent page and its forms go to `next` too, unless consent is all that is missing. They also check that a group's member still is one. Approving and connecting a credential say which account and member the page was shown for: if another tab changed that, nothing is approved or connected, and the page shows again for who it is now.
-- Approving or denying takes the interaction out of the store, which works once, before the App gets its answer. An approval only counts for the interaction as it was checked: if another tab changed it since, the request is over. A denial counts either way.
-- A pushed request belongs to the first browser that opens it, and opening it uses it up. One load does that, and finishes it even if its tab closes. Another load at the same moment says the request expired; loading it again after that carries on. If the app's document can't be fetched, the pushed request isn't used up, and the page says to try again.
-- Creating a group can't be undone, so the interaction is taken out of the store while its group is created. Only one load can do that, and it also finishes if its tab closes. Until it puts the interaction back, any other load says the request expired.
+- Approving or denying takes the interaction out of the store, which works once, before the App gets its answer.
+- Submitting the same `create-group` form from two tabs at once isn't guarded against. The group's handle can only be taken once, so the later one is told that it is taken.
 - An interaction lasts 10 minutes from its last change. When the last person signs out of a browser, its ID goes too, so its requests are over; someone who signs out while another person stays signed in is asked to sign in again.
 
 ## Browser sessions and flow state

@@ -135,6 +135,7 @@ func webLink(uri string) string {
 // a client under any name, and send someone a link that signs them in to it, so
 // they must see who is asking before it gets a code.
 func (s *Service) consent(r *web.Request) *web.Response {
+	ctx := r.Context()
 	form, err := r.Bind[consentForm]()
 	if err != nil {
 		return web.Fail(err)
@@ -144,19 +145,16 @@ func (s *Service) consent(r *web.Request) *web.Response {
 		return stop
 	}
 	grantable, stop := s.grantableScopes(
-		r.Context(), i.Account, i.Actor, req.GetRequestedScopes(),
+		ctx, i.Account, i.Actor, req.GetRequestedScopes(),
 	)
 	if stop != nil {
 		return stop
 	}
-	scopes, stop := s.narrowedScopes(r.Context(), i.Account, grantable, form.Credentials)
+	scopes, stop := s.narrowedScopes(ctx, i.Account, grantable, form.Credentials)
 	if stop != nil {
 		return stop
 	}
-	// Once the request is over there is no trying again, so a tab that closes
-	// now changes nothing.
-	ctx := context.WithoutCancel(r.Context())
-	if stop := s.ended(ctx, s.interactions.finish(ctx, i)); stop != nil {
+	if stop := s.end(ctx, i); stop != nil {
 		return stop
 	}
 	answer, err := s.server.Approve(ctx, req, oauthserver.Approval{
@@ -174,6 +172,7 @@ func (s *Service) consent(r *web.Request) *web.Response {
 // consent page. Unlike consent it doesn't check who is signed in: a request may
 // always be turned down in the browser it belongs to.
 func (s *Service) denyConsent(r *web.Request) *web.Response {
+	ctx := r.Context()
 	form, err := r.Bind[requestForm]()
 	if err != nil {
 		return web.Fail(err)
@@ -182,13 +181,11 @@ func (s *Service) denyConsent(r *web.Request) *web.Response {
 	if stop != nil {
 		return stop
 	}
-	req, stop := s.replay(r.Context(), i)
+	req, stop := s.replay(ctx, i)
 	if stop != nil {
 		return stop
 	}
-	ctx := context.WithoutCancel(r.Context())
-	// What another tab changed meanwhile makes no difference to a refusal.
-	if stop := s.ended(ctx, s.interactions.end(ctx, i)); stop != nil {
+	if stop := s.end(ctx, i); stop != nil {
 		return stop
 	}
 	return respond(s.server.Refuse(ctx, req, fosite.ErrAccessDenied.WithHint(
@@ -196,9 +193,10 @@ func (s *Service) denyConsent(r *web.Request) *web.Response {
 	)))
 }
 
-// ended turns what came of ending an interaction into a response. Only a caller
-// that gets none back may answer the client.
-func (s *Service) ended(ctx context.Context, err error) *web.Response {
+// end ends i. A non-nil response means stop: only a caller that gets none may
+// answer the client.
+func (s *Service) end(ctx context.Context, i interaction) *web.Response {
+	err := s.interactions.end(ctx, i)
 	if errors.Is(err, keyval.ErrNotFound) {
 		return expired()
 	}

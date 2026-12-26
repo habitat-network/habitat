@@ -122,20 +122,6 @@ func TestOpenPushedRequest(t *testing.T) {
 		_, err = open(o, uri, clientID)
 		require.ErrorIs(t, err, fosite.ErrInvalidRequestURI)
 	})
-	t.Run("not while its client can't be reached", func(t *testing.T) {
-		o := newTestServer(t, WithOutboundClient(&http.Client{Transport: &jwksHost{}}))
-		_, err := open(o, newRequestURI(), clientID)
-		require.ErrorIs(t, err, fosite.ErrInvalidRequestURI)
-
-		uri := newRequestURI()
-		const unreachable = "https://client.example/client-metadata.json"
-		require.NoError(t, o.storage.kv.Put(t.Context(), requestEntryKey(uri), pushedRequest{
-			Form: url.Values{"client_id": {unreachable}},
-		}, parSessionTTL))
-		_, err = open(o, uri, unreachable)
-		require.ErrorIs(t, err, ErrPushedUnavailable)
-		require.NotErrorIs(t, err, fosite.ErrInvalidRequestURI)
-	})
 	t.Run("only by its client", func(t *testing.T) {
 		o := newTestServer(t)
 		_, err := open(o, push(t, o), "https://another.example/client-metadata.json")

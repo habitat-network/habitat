@@ -2,7 +2,6 @@ package oauthserver
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,8 +11,6 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/ory/fosite"
-
-	"github.com/habitat-network/habitat/internal/keyval"
 )
 
 // Door is which set of authorization endpoints a request came through.
@@ -91,8 +88,7 @@ func (r *Request) Form() url.Values { return replayable(r.GetRequestForm()) }
 //
 // With a request_uri it opens the request pushed as that, and of the other
 // parameters reads only client_id. That works once: fosite.ErrInvalidRequestURI
-// means the request expired or was opened before. ErrPushedUnavailable means it
-// can be tried again.
+// means the request expired or was opened before.
 func (o *OAuthServer) OpenRequest(
 	ctx context.Context, door Door, params url.Values,
 ) (*Request, error) {
@@ -139,31 +135,15 @@ func (o *OAuthServer) OpenRequest(
 	return req, nil
 }
 
-// pushedRequestPrefix starts the name of every pushed request.
+// pushedRequestPrefix starts the request_uri of every pushed request.
 const pushedRequestPrefix = "urn:ietf:params:oauth:request_uri:"
-
-// IsPushedRequestURI reports whether uri looks like the name of a pushed
-// request. fosite makes them, from 32 random bytes.
-func IsPushedRequestURI(uri string) bool {
-	id, ok := strings.CutPrefix(uri, pushedRequestPrefix)
-	if !ok || len(id) != base64.RawURLEncoding.EncodedLen(32) {
-		return false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(id)
-	return err == nil && len(raw) == 32 // it skips line breaks
-}
-
-// ErrPushedUnavailable means a pushed request can't be opened right now, and is
-// still there to try again: its client's document can't be fetched, or the store
-// can't be read.
-var ErrPushedUnavailable = errors.New("pushed request unavailable")
 
 // takePushed returns the parameters of the request pushed as requestURI, which
 // is gone after that, also when clientID isn't the client that pushed it.
 func (o *OAuthServer) takePushed(
 	ctx context.Context, requestURI, clientID string,
 ) (url.Values, error) {
-	if !IsPushedRequestURI(requestURI) {
+	if !strings.HasPrefix(requestURI, pushedRequestPrefix) {
 		// fosite would ignore some of these, and read the other parameters
 		// instead.
 		return nil, fosite.ErrInvalidRequestURI
@@ -171,17 +151,10 @@ func (o *OAuthServer) takePushed(
 	pushed, err := o.provider.NewAuthorizeRequest(ctx, &http.Request{Form: url.Values{
 		"request_uri": {requestURI}, "client_id": {clientID},
 	}})
-	switch {
-	case errors.Is(err, fosite.ErrInvalidRequest):
+	if errors.Is(err, fosite.ErrInvalidRequest) {
 		return nil, fmt.Errorf("%w: %w", ErrClientMismatch, err)
-	case errors.Is(err, fosite.ErrInvalidRequestURI) && !errors.Is(err, keyval.ErrNotFound):
-		// fosite deletes a request only once it has read it. Its own error would
-		// say that this one is gone, so only the cause is kept.
-		if rfcErr, ok := errors.AsType[*fosite.RFC6749Error](err); ok {
-			err = rfcErr.Cause()
-		}
-		return nil, fmt.Errorf("%w: %w", ErrPushedUnavailable, err)
-	case err != nil:
+	}
+	if err != nil {
 		return nil, err
 	}
 	return replayable(pushed.GetRequestForm()), nil

@@ -1,39 +1,14 @@
 package authorize
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/sdk/metric"
 	"golang.org/x/oauth2"
 )
-
-// These hold for what a person or an app sees when a page is loaded or a form
-// sent more than once, however pear stores the request in between.
-
-func TestReloadingAuthorizeCarriesOn(t *testing.T) {
-	f := newBrowserFixture(t)
-	b := newTestBrowser(t, f.srv)
-	flow := f.newFlow("client-state")
-	start := f.par(t, flow)
-	redirectOf(t, b.step(start))
-
-	// The person reloads and finishes the sign-in the second load started.
-	consent := b.get(redirectOf(t, b.step(start)).String())
-	require.Equal(t, http.StatusOK, consent.status, consent.body)
-	require.Equal(t, consentPath, consent.url.Path, consent.body)
-	done := b.post(consentPath, consentFields(b, requestOf(t, consent.url)))
-
-	require.Equal(t, http.StatusOK, done.status, done.body)
-	require.Len(t, f.app.callbacks, 1)
-	require.Equal(t, flow.state, f.app.callbacks[0].Get("state"))
-	require.NotEmpty(t, f.exchange(t, flow, f.app.callbacks[0].Get("code")).AccessToken)
-}
 
 // Signing in to one app must not let the same browser approve another.
 func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
@@ -44,10 +19,8 @@ func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
 
 	flowA, flowB := first.newFlow("state-aaaa"), second.newFlow("state-bbbb")
 	toProviderA := redirectOf(t, b.step(first.par(t, flowA)))
-	startB, err := url.Parse(second.par(t, flowB))
-	require.NoError(t, err)
-	toProviderB := redirectOf(t, b.step(startB.String()))
-	requestB := startB.Query().Get("request_uri")
+	requestB := requestOf(t, b.get(second.parWith(t, flowB, noHint)).url)
+	toProviderB := submitAccount(b, requestB, testPerson).header.Get("X-Inertia-Location")
 
 	consentA := b.get(toProviderA.String())
 	require.Equal(t, consentPath, consentA.url.Path, consentA.body)
@@ -65,7 +38,7 @@ func TestTwoRequestsFromOneBrowserAreApart(t *testing.T) {
 	require.Empty(t, second.app.callbacks)
 
 	// The second request is still waiting for its own sign-in.
-	consentB := b.get(toProviderB.String())
+	consentB := b.get(toProviderB)
 	require.Equal(t, consentPath, consentB.url.Path, consentB.body)
 	done = b.post(consentPath, consentFields(b, requestOf(t, consentB.url)))
 	require.Equal(t, http.StatusOK, done.status, done.body)
@@ -145,7 +118,7 @@ func TestConsentIssuesOneCode(t *testing.T) {
 	form := consentFields(b, requestOf(t, consent.url))
 	var second landing
 	// Both submits have passed every check by the time either finishes.
-	hook.once("Consume", interactionNamespace, func() {
+	hook.once("Delete", interactionNamespace, func() {
 		second = b.inertiaPost(consentPath, form)
 	})
 
@@ -161,52 +134,6 @@ func requireExpired(t *testing.T, res landing) {
 	require.Equal(t, http.StatusBadRequest, res.status, res.body)
 	require.Empty(t, res.header.Get("X-Inertia-Location"))
 	res.res.AssertInertia("Error").AssertProp("error.message", msgRequestExpired)
-}
-
-// What is approved is what was checked: a page in another tab may name another
-// account after the checks.
-func TestConsentIsForTheAccountThatWasChecked(t *testing.T) {
-	kv, hook := newHookedStore(t)
-	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
-	b := newTestBrowser(t, f.srv)
-	consent := b.get(f.par(t, f.newFlow("client-state")))
-	request := requestOf(t, consent.url)
-	form := consentFields(b, request)
-	var other landing
-	hook.once("Consume", interactionNamespace, func() {
-		other = submitAccount(b, request, testAnother)
-	})
-
-	res := b.inertiaPost(consentPath, form)
-
-	require.Equal(t, http.StatusConflict, other.status, other.body)
-	requireExpired(t, res)
-	require.Empty(t, f.app.callbacks)
-}
-
-// Turning a request down counts whatever another tab changed: the client hears
-// of it, once.
-func TestDenyingCountsWhateverChanged(t *testing.T) {
-	kv, hook := newHookedStore(t)
-	f := newBrowserFixtureWith(t, pearSetup{kv: kv})
-	b := newTestBrowser(t, f.srv)
-	consent := b.get(f.par(t, f.newFlow("client-state")))
-	request := map[string]any{"request": requestOf(t, consent.url)}
-	var other landing
-	var changed atomic.Bool
-	hook.before = func(op, namespace string) {
-		if namespace == interactionNamespace && (op == "Consume" || op == "Delete") &&
-			changed.CompareAndSwap(false, true) {
-			other = submitAccount(b, requestOf(t, consent.url), testAnother)
-		}
-	}
-
-	res := b.inertiaPostJSON(denyPath, request)
-
-	require.Equal(t, http.StatusConflict, other.status, other.body)
-	require.Equal(t, http.StatusConflict, res.status, res.body)
-	require.Contains(t, res.header.Get("X-Inertia-Location"), "error=access_denied")
-	requireExpired(t, b.inertiaPostJSON(denyPath, request))
 }
 
 // An app whose document can't be fetched right now doesn't end the request.
@@ -231,26 +158,6 @@ func TestUnreachableAppCanBeTriedAgain(t *testing.T) {
 	f.app.down = false
 	done := b.inertiaPost(consentPath, form)
 	require.Contains(t, done.header.Get("X-Inertia-Location"), "code=")
-}
-
-// Closing the tab can't leave a request that is over, but has no answer.
-func TestApprovalOutlastsItsTab(t *testing.T) {
-	kv, hook := newHookedStore(t)
-	reader := metric.NewManualReader()
-	f := newBrowserFixtureWith(t, pearSetup{
-		kv: kv, meter: metric.NewMeterProvider(metric.WithReader(reader)).Meter(testMeter),
-	})
-	b := newTestBrowser(t, f.srv)
-	consent := b.get(f.par(t, f.newFlow("client-state")))
-	form := consentFields(b, requestOf(t, consent.url))
-	ctx, closeTab := context.WithCancel(t.Context())
-	hook.once("Consume", interactionNamespace, closeTab)
-	req := b.newRequest(http.MethodPost, consentPath, form)
-
-	b.do(req.WithContext(ctx), false)
-
-	require.Error(t, ctx.Err())
-	require.EqualValues(t, 1, countsOf(t, reader)["oauth.callback.success"])
 }
 
 func TestFinishedRequestStaysFinished(t *testing.T) {

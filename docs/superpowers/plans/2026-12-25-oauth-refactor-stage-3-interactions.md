@@ -10,6 +10,10 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-25-oauth-refactor-design.md` ("Structure", "Interactions", "Doors", "Connections", "What fosite takes back" (PAR, reloads, replaying), "Behaviour changes", "Stages" item 3, "Testing")
 
+> **Changed after this plan:** opening a pushed request again shows the "expired"
+> page in every browser, and creating a group takes no claim. The design has the
+> current rules; where tasks 2 to 5 say otherwise, it wins.
+
 ## Before starting
 
 Stage 2 must be on the branch this starts from (`internal/signin/attempts.go` exists).
@@ -27,7 +31,7 @@ Stage 2 must be on the branch this starts from (`internal/signin/attempts.go` ex
 
 ## What people could notice
 
-- A pushed request belongs to the first browser that opens it. A second one gets the "expired" page. Reloading in the first still works.
+- A pushed request belongs to the first browser that opens it. Opening its link again, in any browser, gets the "expired" page.
 - `/oauth/authorize` with a `request_uri` needs a `client_id` too.
 - A group's handle typed for an MCP client asks which member signs in, as it does for other apps.
 - The page that asks for an account is the same for every app. A handle that can't be found is answered beside the field; for atproto apps it was an error page.

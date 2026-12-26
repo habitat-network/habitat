@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
-	"reflect"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -19,8 +18,7 @@ import (
 // interaction is one authorization request on its way through a browser: what
 // the client asked for, and what is known so far about who it is for.
 type interaction struct {
-	// ID is the request_uri of a pushed request, and random for any other.
-	ID string
+	ID string // random
 	// Browser is the only one that may go on with the request.
 	Browser signin.BrowserID
 	// Door is where the browser came in, which Request.Door may differ from.
@@ -106,10 +104,9 @@ func newInteractionStore(kv keyval.Store) *interactionStore {
 	return &interactionStore{kv: kv.Namespace(interactionNamespace)}
 }
 
-// create keeps a new interaction, or puts back one that take took out. It fails
-// with keyval.ErrAlreadyExists if there is one with its ID.
+// create keeps a new interaction.
 func (s *interactionStore) create(ctx context.Context, i interaction) error {
-	return s.kv.PutIfAbsent(ctx, i.ID, i, interactionTTL)
+	return s.kv.Put(ctx, i.ID, i, interactionTTL)
 }
 
 // load returns the interaction id names, if it belongs to browser.
@@ -139,27 +136,8 @@ func (s *interactionStore) save(ctx context.Context, i interaction) error {
 	return s.kv.PutIfPresent(ctx, i.ID, i, interactionTTL)
 }
 
-// end ends i whatever another tab changed, for the one caller that goes on to
-// answer the client. It fails with keyval.ErrNotFound for any other.
+// end ends i, for the one caller that goes on to answer the client. It fails
+// with keyval.ErrNotFound for any other.
 func (s *interactionStore) end(ctx context.Context, i interaction) error {
 	return s.kv.Delete(ctx, i.ID)
-}
-
-// take takes the interaction id names out of the store, for one caller. It fails
-// with keyval.ErrNotFound for any other.
-func (s *interactionStore) take(ctx context.Context, id string) (interaction, error) {
-	var i interaction
-	err := s.kv.Consume(ctx, id, &i)
-	return i, err
-}
-
-// finish ends i, for the one caller that goes on to answer the client. It fails
-// with keyval.ErrNotFound for any other, and also if i isn't what is kept any
-// more: another tab may have changed who the request is for since i was checked.
-func (s *interactionStore) finish(ctx context.Context, i interaction) error {
-	kept, err := s.take(ctx, i.ID)
-	if err == nil && !reflect.DeepEqual(kept, i) {
-		return keyval.ErrNotFound
-	}
-	return err
 }

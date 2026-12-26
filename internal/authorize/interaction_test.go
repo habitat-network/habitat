@@ -28,16 +28,6 @@ func TestInteractionStore(t *testing.T) {
 		return s, i
 	}
 
-	t.Run("create refuses an ID that exists", func(t *testing.T) {
-		s, i := setup(t)
-		again := i
-		again.Browser = "another"
-		require.ErrorIs(t, s.create(t.Context(), again), keyval.ErrAlreadyExists)
-		got, ok := s.load(t.Context(), i.ID, i.Browser)
-		require.True(t, ok)
-		require.Equal(t, i, got)
-	})
-
 	t.Run("load refuses another browser", func(t *testing.T) {
 		s, i := setup(t)
 		got, ok := s.load(t.Context(), i.ID, "another")
@@ -56,26 +46,12 @@ func TestInteractionStore(t *testing.T) {
 		s, i := setup(t)
 		i.Actor = didB
 		require.NoError(t, s.save(t.Context(), i))
-		require.NoError(t, s.finish(t.Context(), i))
+		require.NoError(t, s.end(t.Context(), i))
 
 		require.ErrorIs(t, s.save(t.Context(), i), keyval.ErrNotFound)
 
 		_, ok := s.load(t.Context(), i.ID, i.Browser)
 		require.False(t, ok)
-	})
-
-	t.Run("finish succeeds once", func(t *testing.T) {
-		s, i := setup(t)
-		require.NoError(t, s.finish(t.Context(), i))
-		require.ErrorIs(t, s.finish(t.Context(), i), keyval.ErrNotFound)
-	})
-
-	t.Run("finish refuses one that changed since it was loaded", func(t *testing.T) {
-		s, i := setup(t)
-		changed := i
-		changed.Account, changed.Actor, changed.SignIn = didB, "", ""
-		require.NoError(t, s.save(t.Context(), changed))
-		require.ErrorIs(t, s.finish(t.Context(), i), keyval.ErrNotFound)
 	})
 
 	t.Run("end succeeds once", func(t *testing.T) {

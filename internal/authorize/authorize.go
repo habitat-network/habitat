@@ -11,14 +11,11 @@ package authorize
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/ory/fosite"
 	"go.laravel.com/web"
 	"go.opentelemetry.io/otel/metric"
 
@@ -90,13 +87,7 @@ func New(
 // are returned in the OAuth error format.
 func (s *Service) authorizeAt(door oauthserver.Door) web.Handler {
 	return func(r *web.Request) *web.Response {
-		var i interaction
-		var stop *web.Response
-		if door == oauthserver.ATProto && r.URL.Query().Get("request_uri") != "" {
-			i, stop = s.pushedInteraction(r)
-		} else {
-			i, stop = s.newInteraction(r, door)
-		}
+		i, stop := s.open(r, door)
 		if stop != nil {
 			return stop
 		}
@@ -104,124 +95,56 @@ func (s *Service) authorizeAt(door oauthserver.Door) web.Handler {
 	}
 }
 
-// newInteraction opens the request r's URL describes. A non-nil response means
-// stop.
-func (s *Service) newInteraction(
-	r *web.Request, door oauthserver.Door,
-) (interaction, *web.Response) {
+// open opens the request r's URL describes, or the pushed one it names, which
+// works once. A non-nil response means stop.
+//
+// Beside a pushed request only client_id counts, and login_hint, which may say
+// who is signing in for the account the client pushed.
+func (s *Service) open(r *web.Request, door oauthserver.Door) (interaction, *web.Response) {
 	ctx := r.Context()
 	params := r.URL.Query()
-	hint := params.Get("login_hint")
-	var did syntax.DID
-	if door == oauthserver.ATProto {
-		if params.Get("response_type") != "code" {
-			return interaction{}, expired()
-		}
-		hint = cmp.Or(hint, params.Get("handle"))
-		var err error
-		if did, err = s.signin.Resolve(ctx, hint); err != nil {
-			return interaction{}, web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
-		}
+	pushed := door == oauthserver.ATProto && params.Get("request_uri") != ""
+	if door == oauthserver.ATProto && !pushed && params.Get("response_type") != "code" {
+		return interaction{}, expired()
 	}
 	req, err := s.server.OpenRequest(ctx, door, params)
 	if err != nil {
 		return interaction{}, s.refuseUnopened(ctx, req, err)
 	}
-	i := interaction{
-		ID: utils.RandomNonce(24), Browser: signin.Browser(r),
-		Door: door, Form: req.Form(), Hint: hint,
+	form := req.Form()
+	hint, signer := form.Get("login_hint"), ""
+	if pushed {
+		signer = params.Get("login_hint")
+	} else if door == oauthserver.ATProto {
+		hint = cmp.Or(hint, params.Get("handle"))
 	}
-	if s.asksToCreate(i) {
-		i.Named = s.namedBy(ctx, cmp.Or(did.String(), hint))
-	} else {
-		i.Account = did
-	}
-	if err := s.interactions.create(ctx, i); err != nil {
-		return interaction{}, s.notCreated(ctx, err)
-	}
-	return i, nil
-}
-
-// pushedInteraction returns the interaction of the pushed request r's URL
-// names, which the first browser to load it opens. Loading it again carries on.
-// A non-nil response means stop.
-//
-// Of the URL's other parameters only client_id counts, and login_hint, which may
-// say who is signing in for the account the client pushed.
-func (s *Service) pushedInteraction(r *web.Request) (interaction, *web.Response) {
-	params := r.URL.Query()
-	id, clientID := params.Get("request_uri"), params.Get("client_id")
-	if clientID == "" {
-		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientMissing)
-	}
-	if !oauthserver.IsPushedRequestURI(id) {
-		return interaction{}, expired()
-	}
-	i, ok := s.interactions.load(r.Context(), id, signin.Browser(r))
-	if !ok {
-		var stop *web.Response
-		if i, stop = s.openPushed(r, id, clientID); stop != nil {
-			return interaction{}, stop
+	var did syntax.DID
+	if door == oauthserver.ATProto {
+		did, err = s.signin.Resolve(ctx, hint)
+		if err != nil && !pushed {
+			return interaction{}, web.Abortf(http.StatusBadRequest, signin.MsgAccountNotFound)
+		}
+		if err != nil {
+			// It named someone when it was pushed, so it is still worth showing.
+			slog.WarnContext(ctx, "resolve pushed login hint", "error", err)
 		}
 	}
-	if i.Form.Get("client_id") != clientID {
-		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientMismatch)
-	}
-	return i, nil
-}
-
-// openPushed opens the request pushed as id, which this browser has no
-// interaction of. A non-nil response means stop.
-func (s *Service) openPushed(
-	r *web.Request, id, clientID string,
-) (interaction, *web.Response) {
-	// The pushed request is gone once it is opened, so opening it is finished
-	// even if the browser gives up on this load.
-	ctx := context.WithoutCancel(r.Context())
-	req, err := s.server.OpenRequest(ctx, oauthserver.ATProto, url.Values{
-		"request_uri": {id}, "client_id": {clientID},
-	})
-	switch {
-	case errors.Is(err, fosite.ErrInvalidRequestURI):
-		return interaction{}, expired()
-	case errors.Is(err, oauthserver.ErrPushedUnavailable):
-		slog.WarnContext(ctx, "open pushed request", "client_id", clientID, "error", err)
-		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientUnavailable)
-	case errors.Is(err, oauthserver.ErrClientMismatch):
-		return interaction{}, web.Abortf(http.StatusBadRequest, msgClientMismatch)
-	case err != nil:
-		return interaction{}, s.refuseUnopened(ctx, req, err)
-	}
-	form := req.Form()
-	urlHint, hint := r.URL.Query().Get("login_hint"), form.Get("login_hint")
 	i := interaction{
-		ID: id, Browser: signin.Browser(r), Door: oauthserver.ATProto, Form: form,
-		Hint: cmp.Or(hint, urlHint),
-	}
-	did, err := s.signin.Resolve(ctx, hint)
-	if err != nil {
-		// It named someone when it was pushed, so it is still worth showing.
-		slog.WarnContext(ctx, "resolve pushed login hint", "error", err)
+		ID: utils.RandomNonce(24), Browser: signin.Browser(r),
+		Door: door, Form: form, Hint: cmp.Or(hint, signer),
 	}
 	if s.asksToCreate(i) {
-		i.Named = s.namedBy(ctx, cmp.Or(urlHint, did.String(), hint))
+		i.Named = s.namedBy(ctx, cmp.Or(signer, did.String(), hint))
 	} else {
-		i.Account, i.Named = did, s.namedBy(ctx, urlHint)
+		i.Account, i.Named = did, s.namedBy(ctx, signer)
 	}
-	err = s.interactions.create(ctx, i)
-	if errors.Is(err, keyval.ErrAlreadyExists) {
-		// Another load opened it at the same moment, and was first.
-		return interaction{}, expired()
-	}
-	if err != nil {
-		return interaction{}, s.notCreated(ctx, err)
+	if err := s.interactions.create(ctx, i); err != nil {
+		s.metrics.authorizeErr(ctx, err, "save_hint")
+		return interaction{}, web.Abortf(
+			http.StatusInternalServerError, "failed to save request: %w", err,
+		)
 	}
 	return i, nil
-}
-
-func (s *Service) notCreated(ctx context.Context, err error) *web.Response {
-	s.metrics.authorizeErr(ctx, err, "save_hint")
-	return web.Abortf(http.StatusInternalServerError, "failed to save request: %w", err)
 }
 
 // namedBy returns who hint, a login_hint, names. Only a handle or DID counts,

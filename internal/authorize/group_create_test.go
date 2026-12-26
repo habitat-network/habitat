@@ -38,8 +38,6 @@ type fakeCreator struct {
 	exists bool
 	// cannotStart, if set, is how sending the creator to sign in fails.
 	cannotStart error
-	// meanwhile, if set, runs while a group is being created.
-	meanwhile func()
 	// signsInAs, if set, is the account the creator signs in with instead of
 	// the one they named.
 	signsInAs syntax.DID
@@ -64,10 +62,6 @@ func (f *fakeCreator) GroupHandleAvailable(_ context.Context, handle string) (bo
 func (f *fakeCreator) CreateGroup(
 	ctx context.Context, in atgrp.CreateGroupInput,
 ) (syntax.DID, error) {
-	if run := f.meanwhile; run != nil {
-		f.meanwhile = nil
-		run()
-	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -461,72 +455,17 @@ func TestSignerIsNotTheGroup(t *testing.T) {
 	require.Equal(t, group, interaction{Named: group}.signer(), "shown on the create-group page")
 }
 
-func TestGroupIsCreatedOnce(t *testing.T) {
-	// start returns a browser whose creator just signed in, and the page that
-	// creates the group.
-	start := func(t *testing.T, creator *fakeCreator) (
-		b *testBrowser, hook *storeHook, request, resume string,
-	) {
-		t.Helper()
-		kv, hook := newHookedStore(t)
-		b, request, provider := startGroupCreateOn(t, creator, pearSetup{kv: kv})
-		callback := redirectOf(t, b.step(provider)).String()
-		return b, hook, request, redirectOf(t, b.step(callback)).String()
-	}
+func TestGroupFormSentAgainGoesOnWithTheFirstGroup(t *testing.T) {
+	creator := &fakeCreator{}
+	b, request, provider := startGroupCreate(t, creator)
+	requireAtConsent(t, b, provider, request)
 
-	t.Run("while another load creates it", func(t *testing.T) {
-		creator := &fakeCreator{}
-		b, _, request, resume := start(t, creator)
-		var page, form landing
-		creator.meanwhile = func() {
-			page, form = b.step(resume), submitGroup(b, request, "growers")
-		}
+	again := submitGroup(b, request, "growers")
 
-		requireAtConsent(t, b, resume, request)
-
-		requireExpired(t, page)
-		requireExpired(t, form)
-		requireAtConsent(t, b, resume, request)
-		require.Len(t, creator.created, 1)
-	})
-
-	t.Run("by one of two loads that start to", func(t *testing.T) {
-		creator := &fakeCreator{}
-		b, hook, request, resume := start(t, creator)
-		hook.once("Consume", interactionNamespace, func() {
-			requireAtConsent(t, b, resume, request)
-		})
-
-		requireAtConsent(t, b, resume, request)
-
-		require.Len(t, creator.created, 1)
-	})
-
-	t.Run("also when the tab closes as it starts to", func(t *testing.T) {
-		creator := &fakeCreator{}
-		b, hook, request, resume := start(t, creator)
-		ctx, closeTab := context.WithCancel(t.Context())
-		hook.once("Consume", interactionNamespace, closeTab)
-
-		b.do(b.newRequest(http.MethodGet, resume, nil).WithContext(ctx), false)
-
-		require.Error(t, ctx.Err())
-		requireAtConsent(t, b, resume, request)
-		require.Len(t, creator.created, 1)
-	})
-
-	t.Run("also when the form is sent again", func(t *testing.T) {
-		creator := &fakeCreator{}
-		b, _, request, resume := start(t, creator)
-		requireAtConsent(t, b, resume, request)
-
-		again := submitGroup(b, request, "growers")
-
-		requireAtConsent(t, b, redirectOf(t, again).String(), request)
-		require.Len(t, creator.created, 1)
-		// Nor does the page ask for another.
-		requireAtConsent(t, b, pagePath(createGroupPath, request), request)
-	})
+	requireAtConsent(t, b, redirectOf(t, again).String(), request)
+	require.Len(t, creator.created, 1)
+	// Nor does the page ask for another.
+	requireAtConsent(t, b, pagePath(createGroupPath, request), request)
 }
 
 func TestTakenHandleKeepsTheSignIn(t *testing.T) {

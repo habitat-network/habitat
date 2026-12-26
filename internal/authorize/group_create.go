@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -146,24 +145,9 @@ func validGroupHandle(handle string) bool {
 }
 
 // makeGroup creates the group i asks for, once its creator has signed in, with
-// them as its admin. The interaction is taken out of the store meanwhile, so
-// that only one load of the page creates the group: any other finds the request
-// expired until this one is done.
+// them as its admin.
 func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
-	// Finished even if the browser gives up on this load, or there would be a
-	// group that no request points at.
-	ctx := context.WithoutCancel(r.Context())
-	kept, err := s.interactions.take(ctx, i.ID)
-	if stop := s.ended(ctx, err); stop != nil {
-		return stop
-	}
-	if !reflect.DeepEqual(kept, i) {
-		// Another tab changed it since it was read, or had the group created.
-		if stop := s.putBack(ctx, kept); stop != nil {
-			return stop
-		}
-		return s.next(r, kept)
-	}
+	ctx := r.Context()
 	group, err := s.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  i.NewGroup.Handle,
 		Creator: i.Actor,
@@ -176,20 +160,12 @@ func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
 		return s.groupNotMade(ctx, i, err)
 	}
 	i.Account, i.NewGroup = group, nil
-	if stop := s.putBack(ctx, i); stop != nil {
+	if stop := s.save(ctx, i, func(err error) {
+		s.metrics.callbackErr(ctx, err, "save_proof")
+	}); stop != nil {
 		return stop
 	}
 	return s.next(r, i)
-}
-
-// putBack keeps i again once makeGroup is done with it. A non-nil response means
-// stop.
-func (s *Service) putBack(ctx context.Context, i interaction) *web.Response {
-	if err := s.interactions.create(ctx, i); err != nil {
-		s.metrics.callbackErr(ctx, err, "save_proof")
-		return web.Abortf(http.StatusInternalServerError, "failed to save request: %w", err)
-	}
-	return nil
 }
 
 // groupNotMade says why the group i asks for couldn't be created: on the
@@ -207,13 +183,10 @@ func (s *Service) groupNotMade(ctx context.Context, i interaction, err error) *w
 		field, message = "form", "pear couldn't create the group: "+err.Error()
 	default:
 		// Loading the page again tries again.
-		if stop := s.putBack(ctx, i); stop != nil {
-			return stop
-		}
 		return web.Abortf(http.StatusInternalServerError, "create group: %w", err)
 	}
 	i.NewGroup = nil
-	if stop := s.putBack(ctx, i); stop != nil {
+	if stop := s.save(ctx, i, nil); stop != nil {
 		return stop
 	}
 	return webui.FormError(pagePath(createGroupPath, i.ID), field, message)
