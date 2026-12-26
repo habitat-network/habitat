@@ -1,4 +1,4 @@
-import { useForm } from "@inertiajs/react";
+import { Form, usePage } from "@inertiajs/react";
 import {
   Button,
   Field,
@@ -6,8 +6,8 @@ import {
   FieldLabel,
   Input,
 } from "internal/components/ui";
-import type { FormEvent, ReactNode } from "react";
-import { fieldError, useFieldErrors } from "@/components/errors";
+import type { ReactNode } from "react";
+import { fieldError, type FieldErrors } from "@/components/errors";
 
 type HandleFormProps = {
   action: string; // where it posts
@@ -25,39 +25,37 @@ export function HandleForm({
   defaultHandle,
   children,
 }: HandleFormProps) {
-  const form = useForm<Record<string, string>>({
-    ...fields,
-    handle: defaultHandle,
-  });
-  const errors = useFieldErrors(form);
-
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    form.post(action);
-  };
+  // The page's errors rather than the form's: they also hold the ones pear
+  // sent a person back to the page with from elsewhere.
+  const { props } = usePage<{ errors?: FieldErrors }>();
+  const error = props.errors?.handle;
 
   return (
-    <form onSubmit={onSubmit}>
-      <fieldset disabled={form.processing} className="flex flex-col gap-4">
-        <Field data-invalid={!!errors.handle}>
-          <FieldLabel htmlFor="handle">Handle</FieldLabel>
-          <Input
-            id="handle"
-            name="handle"
-            placeholder="alice.example.com"
-            autoFocus
-            autoCapitalize="none"
-            value={form.data.handle}
-            onChange={(e) => form.setData("handle", e.target.value)}
-            aria-invalid={!!errors.handle}
-          />
-          <FieldError errors={fieldError(errors.handle)} />
-        </Field>
-        {children}
-        <Button type="submit">
-          {form.processing ? "Signing in..." : "Continue"}
-        </Button>
-      </fieldset>
-    </form>
+    <Form action={action} method="post">
+      {({ processing }) => (
+        <fieldset disabled={processing} className="flex flex-col gap-4">
+          {Object.entries(fields).map(([name, value]) => (
+            <input key={name} type="hidden" name={name} value={value} />
+          ))}
+          <Field data-invalid={!!error}>
+            <FieldLabel htmlFor="handle">Handle</FieldLabel>
+            <Input
+              id="handle"
+              name="handle"
+              placeholder="alice.example.com"
+              autoFocus
+              autoCapitalize="none"
+              defaultValue={defaultHandle}
+              aria-invalid={!!error}
+            />
+            <FieldError errors={fieldError(error)} />
+          </Field>
+          {children}
+          <Button type="submit">
+            {processing ? "Signing in..." : "Continue"}
+          </Button>
+        </fieldset>
+      )}
+    </Form>
   );
 }
