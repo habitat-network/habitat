@@ -170,7 +170,8 @@ func (s *Service) grantedEntry(
 				EntryConnection{ID: string(c.ID), Name: c.Name, Account: c.Account})
 		}
 	}
-	entry.MembersShare = s.membersShare(provider, actions)
+	entry.MembersShare = slices.Contains(actions, scope.CredentialProxy) &&
+		s.membersShare(provider, g)
 	entry.State = EntryNeedsManager
 	if len(entry.Connections) > 0 || entry.MembersShare {
 		entry.State = EntryReady
@@ -178,11 +179,12 @@ func (s *Service) grantedEntry(
 	return entry
 }
 
-// membersShare reports whether an app granted actions on provider may use
-// connections members share: only proxying does (see credentials.Provider).
-func (s *Service) membersShare(provider string, actions []scope.CredentialAction) bool {
+// membersShare reports whether an app granted g on provider may use the
+// connections members share: only proxying does (see credentials.Provider), and
+// only a scope that names no connection covers them.
+func (s *Service) membersShare(provider string, g *grantedCredentials) bool {
 	p, ok := s.store.Provider(credentials.ProviderID(provider))
-	return ok && p.Shareable && slices.Contains(actions, scope.CredentialProxy)
+	return ok && p.Shareable && g.everyConnection(scope.CredentialProxy)
 }
 
 // offerConnect adds to entry how authorizer may connect its provider here, the

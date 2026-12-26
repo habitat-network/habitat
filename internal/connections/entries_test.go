@@ -276,6 +276,10 @@ func TestCredentialEntriesShareableIsReadyWithoutOrgConnection(t *testing.T) {
 		"without proxying": {
 			credentials.Provider{Shareable: true}, "credential:x.com?action=verify", false,
 		},
+		"named connections only": {
+			credentials.Provider{Shareable: true},
+			"credential:x.com?action=proxy&connection=gone", false,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &Service{roles: fakeRoles{}, store: testutil.Store{

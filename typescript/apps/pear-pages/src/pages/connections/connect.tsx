@@ -22,6 +22,8 @@ type Props = {
   // whether that starts ticked.
   shareable: boolean;
   share: boolean;
+  // Whether the connection to reconnect is shared with them already.
+  alreadyShared: boolean;
   // Where they sign in when it isn't the provider's usual host; empty for that.
   loginHost: string;
   // The new connection's default name; empty for a reconnect.
@@ -50,6 +52,7 @@ export default function ConnectPage({
   reconnect,
   shareable,
   share,
+  alreadyShared,
   loginHost,
   name,
   kind,
@@ -146,6 +149,11 @@ export default function ConnectPage({
                 Let {org.name}'s connectors read with this account
               </label>
             </div>
+          )}
+          {alreadyShared && (
+            <p className="text-sm">
+              {`${org.name}'s connectors will read with the account you choose.`}
+            </p>
           )}
           <Button type="submit">
             {kind === "redirect" ? `Continue to ${provider.name}` : "Connect"}

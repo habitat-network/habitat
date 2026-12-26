@@ -68,6 +68,31 @@ const notionModule = () =>
     return { env, mod };
   });
 
+// notionConnectUrl is pear's page for did to connect their Notion, shared with
+// org's connectors unless they untick it, and to come back from.
+export function notionConnectUrl(
+  env: Pick<Env, "APP_BASE_URL" | "APP_HABITAT_URL">,
+  org: string,
+  did: string,
+): string {
+  // The app's client_id is its client metadata URL (src/server/oauth.ts).
+  const origin = trimTrailingSlashes(env.APP_BASE_URL);
+  return connectionPageUrl(
+    {
+      provider: PROVIDER,
+      org,
+      owner: "member",
+      share: true,
+      returnTo: `${origin}/g/${org}/connectors?connector=notion`,
+    },
+    {
+      serverUrl: env.APP_HABITAT_URL,
+      clientId: `${origin}${CLIENT_METADATA_PATH}`,
+      did,
+    },
+  );
+}
+
 export const getNotionConnector = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
@@ -79,22 +104,6 @@ export const getNotionConnector = createServerFn({ method: "GET" })
       const enabled = enabledConnectors(String(env.APP_CONNECTORS)).some(
         (c) => c.id === "notion",
       );
-      // The app's client_id is its client metadata URL (src/server/oauth.ts).
-      const origin = trimTrailingSlashes(env.APP_BASE_URL);
-      const connectUrl = connectionPageUrl(
-        {
-          provider: PROVIDER,
-          org,
-          owner: "member",
-          share: true,
-          returnTo: `${origin}/g/${org}/connectors?connector=notion`,
-        },
-        {
-          serverUrl: env.APP_HABITAT_URL,
-          clientId: `${origin}${CLIENT_METADATA_PATH}`,
-          did,
-        },
-      );
       const view: NotionConnectorView = {
         enabled,
         available: false,
@@ -104,7 +113,7 @@ export const getNotionConnector = createServerFn({ method: "GET" })
         sharedMembersError: null,
         myConnection: null,
         myConnectionError: null,
-        connectUrl,
+        connectUrl: notionConnectUrl(env, org, did),
       };
       if (!enabled) return view;
       view.available = yield* memberCanConnect(did, org, PROVIDER).pipe(

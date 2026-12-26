@@ -45,6 +45,7 @@ const base: Props = {
   reconnect: false,
   shareable: false,
   share: false,
+  alreadyShared: false,
   loginHost: "",
   name: "slack.com",
   kind: "redirect",
@@ -147,6 +148,17 @@ describe("connections/connect", () => {
       { name: "slack.com", shared: true, values: {} },
       { name: "slack.com", shared: false, values: {} },
     ]);
+  });
+
+  it("says that a shared connection stays shared on reconnecting", () => {
+    const { rerender } = render(<ConnectPage {...base} reconnect />);
+    expect(screen.queryByText(/connectors will read/)).toBeNull();
+    rerender(<ConnectPage {...base} reconnect alreadyShared />);
+    expect(
+      screen.getByText(
+        "Acme Co-op's connectors will read with the account you choose.",
+      ),
+    ).toBeTruthy();
   });
 
   it("offers no sharing where pear allows none", () => {

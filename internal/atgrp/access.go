@@ -276,9 +276,10 @@ func (s *Store) AuthorizeGroupScopes(
 }
 
 // fullyOffered reports whether this host offers every one of parts to a
-// group session and held covers each of them but its methods, space
-// operations in group's own spaces. RPC parts need no role here: a session calls a method only
-// when its authorizer's live roles allow it too (see [Store.SessionPermissions]).
+// group session and held covers each of them but its methods, space operations
+// in group's own spaces. RPC parts need no role here: a session calls a method
+// only when its authorizer's live roles allow it too (see
+// [Store.SessionPermissions]).
 func fullyOffered(group syntax.DID, parts, held []scope.Scope) bool {
 	set := scope.NewSet(held...)
 	for _, p := range parts {

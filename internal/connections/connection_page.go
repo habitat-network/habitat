@@ -86,7 +86,10 @@ type connectTarget struct {
 	// LoginHost is where to sign in instead of the provider's usual host, for a
 	// provider with several; "" is the usual one.
 	LoginHost string
-	Option    credentials.ConnectOption
+	// Shared is whether the connection to reconnect is shared with the org's
+	// connectors, which a reconnect keeps, whatever account it ends up with.
+	Shared bool
+	Option credentials.ConnectOption
 }
 
 // member is the member the connection belongs to, "" for the org's own.
@@ -278,6 +281,7 @@ func (s *Service) requireReconnectable(ctx context.Context, t *connectTarget) *w
 	if t.LoginHost == "" {
 		t.LoginHost = c.Params[credentials.LoginHostParam]
 	}
+	t.Shared = c.Shared
 	return nil
 }
 
@@ -372,6 +376,7 @@ func (s *Service) connectPage(r *web.Request) *web.Response {
 	props["name"] = name
 	props["shareable"] = t.shareable()
 	props["share"] = t.shareable() && share
+	props["alreadyShared"] = t.Shared
 	props["loginHost"] = t.LoginHost
 	props["kind"] = t.Option.Kind
 	props["fields"] = entryFields(t.Option.Fields)

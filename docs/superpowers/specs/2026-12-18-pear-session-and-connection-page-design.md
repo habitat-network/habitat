@@ -277,7 +277,8 @@ GET /ui/connections/connect
 - `share=1` ticks the box "Let <org>'s connectors read with this account"
   when the page opens. The box shows only for a new connection of the member's
   own, to a provider whose member connections can be shared, and what counts is
-  how the member leaves it.
+  how the member leaves it. Reconnecting keeps a connection shared or not, and
+  the page says so when it is shared.
 - `login_host` is where to sign in instead of the provider's usual host:
   `test.salesforce.com` for a Salesforce sandbox, or an org's My Domain. Case
   does not matter. The page shows the host, as whoever wrote the link chose it.

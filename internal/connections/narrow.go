@@ -158,18 +158,15 @@ func narrowProvider(
 	if !ok || entry.State != EntryReady || g == nil {
 		return nil, nil
 	}
-	if entry.MembersShare {
-		// Naming the org connections would shut out the members' own, which
-		// the scope has to cover as members share them.
-		return g.raws, nil
-	}
 	selected := offered
-	if chooses {
+	// Naming the org connections would shut out the members' own, which the
+	// scope has to cover as members share them.
+	if chooses && !entry.MembersShare {
 		selected = slices.DeleteFunc(slices.Clone(offered), func(id string) bool {
 			return !slices.Contains(chose, id)
 		})
 	}
-	if len(selected) == 0 {
+	if len(selected) == 0 && !entry.MembersShare {
 		return nil, nil
 	}
 	all := len(selected) == len(offered)

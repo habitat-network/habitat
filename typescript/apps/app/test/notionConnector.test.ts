@@ -10,6 +10,7 @@ import {
 import { setMemberShared } from "@/server/fns/connectorShared";
 import { AppEnv } from "@/server/effect/services";
 import { memberCanConnect, orgCanConnect } from "@/server/fns/orgClient";
+import { notionConnectUrl } from "@/server/fns/notionConnector";
 import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
 const ORG = "did:web:org.example" as DidString;
@@ -76,6 +77,28 @@ describe("provider availability", () => {
         ),
       ),
     ).toBe(false);
+  });
+});
+
+describe("notionConnectUrl", () => {
+  it("links to pear's page for the member's own, shared account", () => {
+    const env = {
+      APP_BASE_URL: "https://app.example/",
+      APP_HABITAT_URL: "https://pear.example",
+    } as Env;
+    const url = new URL(notionConnectUrl(env, ORG, ALICE));
+    expect(url.origin + url.pathname).toBe(
+      "https://pear.example/ui/connections/connect",
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      provider: "notion.com",
+      org: ORG,
+      owner: "member",
+      share: "1",
+      client_id: expect.stringContaining("https://app.example/"),
+      return_to: `https://app.example/g/${ORG}/connectors?connector=notion`,
+      login_hint: ALICE,
+    });
   });
 });
 

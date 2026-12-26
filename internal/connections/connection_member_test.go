@@ -154,3 +154,31 @@ func TestConnectPageMemberConnectsTheirOwnWay(t *testing.T) {
 		{Org: testGroup, Member: didA, Provider: slackID, Name: "work", Actor: didA},
 	}, f.store.State.Forms)
 }
+
+func TestConnectPageFormConnectIsShared(t *testing.T) {
+	f := newMemberFixture(t)
+	f.store.Options[notesID] = f.store.Options[openaiID]
+	f.use()
+	b := f.signedInAs(t, didB)
+	form := keyForm()
+	form.Shared = true
+
+	b.inertiaPostJSON(memberLink(notesID), form).AssertOK()
+
+	require.Len(t, f.store.State.Forms, 1)
+	require.True(t, f.store.State.Forms[0].Shared)
+}
+
+func TestConnectPageReconnectSaysItIsShared(t *testing.T) {
+	f := newMemberFixture(t)
+	f.store.Conns = []credentials.Connection{
+		{ID: "shared", Org: testGroup, Member: didB, Provider: notesID, Shared: true},
+		{ID: "kept", Org: testGroup, Member: didB, Provider: notesID},
+	}
+	f.use()
+	b := f.signedInAs(t, didB)
+
+	b.visit(memberLink(notesID, "reconnect", "shared")).AssertProp("alreadyShared", true)
+	b.visit(memberLink(notesID, "reconnect", "kept")).AssertProp("alreadyShared", false)
+	b.visit(memberLink(notesID)).AssertProp("alreadyShared", false)
+}

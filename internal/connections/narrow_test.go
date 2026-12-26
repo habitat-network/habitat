@@ -100,3 +100,13 @@ func TestNarrowCredentialsKeepsMembersShareScope(t *testing.T) {
 		})
 	}
 }
+
+func TestNarrowCredentialsMembersShareDropsUnsupportedActions(t *testing.T) {
+	entry := Entry{
+		Provider: "share.com", Actions: []string{"proxy"}, State: EntryReady, MembersShare: true,
+	}
+	got, err := narrowCredentials(
+		[]string{"credential:share.com?action=proxy&action=verify"}, []Entry{entry}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"credential:share.com?action=proxy"}, got)
+}
