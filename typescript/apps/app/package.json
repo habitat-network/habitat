@@ -76,7 +76,7 @@
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "jsdom": "catalog:",
-    "msw": "^2.11.5",
+    "msw": "^3.0.0",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "^4.1.11",
