@@ -24,7 +24,7 @@ const (
 // doorOf is the door of a request from client that came through door. A client
 // registered with pear is an MCP client, whichever endpoint it used.
 func doorOf(client fosite.Client, door Door) Door {
-	if _, registered := client.(*dynamicClient); registered {
+	if isRegistered(client) {
 		return MCP
 	}
 	return door
@@ -47,14 +47,11 @@ type ClientInfo struct {
 
 // Client is how the request's client presents itself.
 func (r *Request) Client() ClientInfo {
-	client := r.GetClient()
-	info := ClientInfo{ID: client.GetID()}
-	_, info.Registered = client.(*dynamicClient)
-	if c, ok := client.(clientDisplay); ok {
-		info.Name, info.URI, info.LogoURI = c.displayName(), c.displayURI(), c.logoURI()
-		info.TosURI, info.PolicyURI = c.tosURI(), c.policyURI()
+	if c, ok := r.GetClient().(*client); ok {
+		return c.info
 	}
-	return info
+	// fosite's stand-in, on a request whose client it couldn't get.
+	return ClientInfo{ID: r.GetClient().GetID()}
 }
 
 // ErrInvalidClient means the client's metadata document breaks the rules, so it
@@ -246,17 +243,23 @@ func (o *OAuthServer) Approve(ctx context.Context, req *Request, a Approval) (An
 	for _, audience := range o.Audience(req, a.Scopes) {
 		req.GrantAudience(audience)
 	}
-	resp, err := o.provider.NewAuthorizeResponse(ctx, req, &session{
-		Subject:    a.Subject.String(),
-		Authorizer: a.Authorizer.String(),
-		ClientID:   req.GetClient().GetID(),
-		Scopes:     a.Scopes,
-	})
+	sess := newSession()
+	sess.SetSubject(a.Subject.String())
+	sess.Authorizer = a.Authorizer.String()
+	sess.Door = req.Door
+	sess.RedirectURI = req.GetRequestForm().Get("redirect_uri")
+	resp, err := o.provider.NewAuthorizeResponse(ctx, req, sess)
 	if err != nil {
 		return Answer{}, err
 	}
 	resp.AddParameter("iss", o.issuerAt(req.Door)) // RFC 9207
-	return Answer{Location: successLocation(req, resp)}, nil
+	location, err := redirectLocation(func(w http.ResponseWriter) {
+		o.provider.WriteAuthorizeResponse(ctx, w, redirectRequest{req}, resp)
+	})
+	if err != nil {
+		return Answer{}, err
+	}
+	return Answer{Location: location}, nil
 }
 
 // Refuse answers the client that its request ends in err. req is nil when it
@@ -267,13 +270,21 @@ func (o *OAuthServer) Refuse(ctx context.Context, req *Request, err error) Answe
 	if !errors.Is(err, fosite.ErrAccessDenied) {
 		logError(ctx, err)
 	}
-	rfc := fosite.ErrorToRFC6749Error(err).
-		WithLegacyFormat(o.config.GetUseLegacyErrorFormat(ctx)).
-		WithExposeDebug(o.config.GetSendDebugMessagesToClients(ctx))
-	if req == nil || !req.IsRedirectURIValid() {
-		return Answer{Error: rfc}
+	if req != nil && req.IsRedirectURIValid() {
+		redirect := redirectRequest{req}
+		location, locationErr := redirectLocation(func(w http.ResponseWriter) {
+			o.provider.WriteAuthorizeError(ctx, w, redirect, err)
+		})
+		if locationErr == nil {
+			return Answer{
+				Location: withIssuer(location, o.issuerAt(req.Door), redirect.GetResponseMode()),
+			}
+		}
+		logError(ctx, locationErr)
 	}
-	return Answer{Location: errorLocation(req, rfc, o.issuerAt(req.Door))}
+	return Answer{Error: fosite.ErrorToRFC6749Error(err).
+		WithLegacyFormat(o.config.GetUseLegacyErrorFormat(ctx)).
+		WithExposeDebug(o.config.GetSendDebugMessagesToClients(ctx))}
 }
 
 // Audience is what a token for req would be meant for if scopes were granted.

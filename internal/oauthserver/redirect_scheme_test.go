@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"testing"
 
-	jose "github.com/go-jose/go-jose/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,12 +16,20 @@ const (
 // publicDocument is the document of a native app that has no keys, and may be
 // sent to any of uris.
 func publicDocument(uris ...string) map[string]any {
-	document := signingDocument(jose.ES256)
-	delete(document, "jwks_uri")
+	document := signingDocument(signingClientID)
+	delete(document, "jwks")
 	delete(document, "token_endpoint_auth_signing_alg")
 	document["token_endpoint_auth_method"] = "none"
 	document["redirect_uris"] = uris
 	return document
+}
+
+// newRedirectServer is a server with one client, an app with publicDocument.
+func newRedirectServer(t *testing.T, uris ...string) *OAuthServer {
+	t.Helper()
+	return newTestServer(t, WithOutboundClient(&http.Client{
+		Transport: documents{signingClientID: publicDocument(uris...)},
+	}))
 }
 
 func TestIsRefusedRedirect(t *testing.T) {
@@ -47,9 +54,9 @@ func TestIsRefusedRedirect(t *testing.T) {
 }
 
 func TestRefusedRedirectAtPAR(t *testing.T) {
-	o := newSigningServer(t, publicDocument(appURI, refusedURI), nil)
+	o := newRedirectServer(t, appURI, refusedURI)
 	push := func(uri string) (int, string) {
-		form := signingRequest("atproto")
+		form := signingRequest(signingClientID)
 		form.Set("redirect_uri", uri)
 		w := postBody(t, o.HandlePAR, "/", bodyEncodings["urlencoded"], form)
 		return w.Code, w.Body.String()
@@ -64,7 +71,7 @@ func TestRefusedRedirectAtPAR(t *testing.T) {
 
 // However a request got in, and whatever else is wrong with it.
 func TestRefusedRedirectIsNotAnswered(t *testing.T) {
-	o := newSigningServer(t, publicDocument(appURI, refusedURI), nil)
+	o := newRedirectServer(t, appURI, refusedURI)
 	for _, door := range []Door{ATProto, MCP} {
 		for name, open := range map[string]func(form url.Values) (*Request, error){
 			"open": func(form url.Values) (*Request, error) {
@@ -76,7 +83,8 @@ func TestRefusedRedirectIsNotAnswered(t *testing.T) {
 		} {
 			for _, scope := range []string{"atproto", "atproto transition:generic"} {
 				t.Run(name+" "+string(door)+" "+scope, func(t *testing.T) {
-					form := signingRequest(scope)
+					form := signingRequest(signingClientID)
+					form.Set("scope", scope)
 					form.Set("redirect_uri", refusedURI)
 					req, err := open(form)
 					require.ErrorIs(t, err, ErrInvalidClient)
@@ -93,9 +101,9 @@ func TestRefusedRedirectIsNotAnswered(t *testing.T) {
 
 // A pushed request may have been saved before its redirect URI was checked.
 func TestPushedRequestWithRefusedRedirect(t *testing.T) {
-	o := newSigningServer(t, publicDocument(appURI, refusedURI), nil)
+	o := newRedirectServer(t, appURI, refusedURI)
 	for uri, want := range map[string]error{appURI: nil, refusedURI: ErrInvalidClient} {
-		form, name := signingRequest("atproto"), newRequestURI()
+		form, name := signingRequest(signingClientID), newRequestURI()
 		form.Set("redirect_uri", uri)
 		require.NoError(t, o.storage.kv.Put(
 			t.Context(), requestEntryKey(name), pushedRequest{Form: form}, parSessionTTL,

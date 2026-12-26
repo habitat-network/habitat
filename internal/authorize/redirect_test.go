@@ -147,7 +147,9 @@ func TestRefusedRedirectsAtAuthorize(t *testing.T) {
 					"response mode":             {"response_mode": {"form_post"}},
 				} {
 					requireRedirectRefused(t, start(f, refusedURI, extra), msgClientInvalid)
-					require.Contains(t, sentTo(start(f, appURI, extra)), appURI+"?error=", name)
+					to := sentTo(start(f, appURI, extra))
+					require.True(t, strings.HasPrefix(to, appURI+"?"), "%s: %s", name, to)
+					require.Contains(t, to, "&error=", name)
 				}
 			})
 		}
@@ -239,11 +241,12 @@ func TestOtherRedirectsStillWork(t *testing.T) {
 			for _, uri := range uris {
 				t.Run(endpoint+" "+visit+" "+uri, func(t *testing.T) {
 					for path, want := range map[string]string{
-						consentPath: uri + "?code=", denyPath: uri + "?error=",
+						consentPath: "code=", denyPath: "&error=access_denied",
 					} {
 						b := newTestBrowser(t, f.srv)
 						request := f.consentAt(t, b, endpoint, f.redirectFlow(uri))
 						res := open(b, http.MethodPost, path, consentFields(b, request))
+						require.True(t, strings.HasPrefix(sentTo(res), uri+"?"), sentTo(res))
 						require.Contains(t, sentTo(res), want)
 					}
 				})

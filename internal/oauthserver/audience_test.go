@@ -60,8 +60,8 @@ func TestCanonicalResourceLogsFailedLookup(t *testing.T) {
 }
 
 func TestGrantedAudience(t *testing.T) {
-	registered := &dynamicClient{RegisteredClient: &RegisteredClient{}}
-	metadata := &client{&oauth.ClientMetadata{}}
+	registered := emptyRegisteredClient(t)
+	metadata := clientFromMetadata(&oauth.ClientMetadata{})
 	org := []string{mcpTestBase + "/did:plc:org"}
 	base := []string{mcpTestBase}
 
@@ -130,12 +130,13 @@ func TestRefreshGrantsMCPAudienceToOldSessions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			refresh, signature, err := strategy.GenerateRefreshToken(t.Context(), nil)
 			require.NoError(t, err)
-			require.NoError(t, o.storage.kv.Put(t.Context(), refreshKey(signature), refreshRecord{
+			old := oldRefreshRecord{
 				ClientID:  tt.clientID,
 				Subject:   "did:plc:person",
 				Scopes:    tt.scopes,
 				ExpiresAt: time.Now().Add(time.Hour),
-			}, time.Hour))
+			}
+			require.NoError(t, o.storage.kv.Put(t.Context(), refreshKey(signature), old, time.Hour))
 
 			r := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(url.Values{
 				"grant_type": {"refresh_token"}, "client_id": {tt.clientID},

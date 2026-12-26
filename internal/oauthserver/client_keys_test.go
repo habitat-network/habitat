@@ -1,15 +1,12 @@
 package oauthserver
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -26,35 +23,16 @@ import (
 	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
-const (
-	signingClientID = "https://client.example/client-metadata.json"
-	signingKeysURI  = "https://client.example/jwks.json"
-)
-
-// documents answers a request for one of its URLs with the document there.
-type documents map[string]any
-
-func (d documents) RoundTrip(r *http.Request) (*http.Response, error) {
-	w := httptest.NewRecorder()
-	document, ok := d[r.URL.String()]
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-	} else if err := json.NewEncoder(w).Encode(document); err != nil {
-		return nil, err
-	}
-	return w.Result(), nil
-}
-
 // rsaJWK is an RSA key of size bits, as a client publishes it. Nothing can sign
 // with it.
-func rsaJWK(t *testing.T, id string, bits int) map[string]string {
+func rsaJWK(t *testing.T, id string, bits int) map[string]any {
 	t.Helper()
 	top := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
 	n, err := rand.Int(rand.Reader, top)
 	require.NoError(t, err)
 	n.Add(n, top).SetBit(n, 0, 1)
 	require.Equal(t, bits, n.BitLen())
-	return map[string]string{
+	return map[string]any{
 		"kty": "RSA", "kid": id, "use": "sig", "e": "AQAB",
 		"n": base64.RawURLEncoding.EncodeToString(n.Bytes()),
 	}
@@ -70,23 +48,23 @@ func asJWK(t *testing.T, key jose.JSONWebKey) map[string]any {
 	return jwk
 }
 
-// Neither RSA keys that are too large nor private keys reach fosite.
+// Neither RSA keys that are too large nor private keys reach fosite, nor
+// signingKey, which asks the same fetcher.
 func TestUnusableKeysAreLeftOut(t *testing.T) {
 	small, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	signer := newClientKey(t, "ec")
 	zeros := rsaJWK(t, "zeros", 8192)
-	zeros["n"] = "AAAA" + zeros["n"]
+	zeros["n"] = "AAAA" + zeros["n"].(string)
 	padded := rsaJWK(t, "padded", 8192)
-	padded["n"] += "=="
+	padded["n"] = padded["n"].(string) + "=="
 	document := map[string]any{"keys": []any{
 		rsaJWK(t, "largest", 8192), rsaJWK(t, "too-large", 8193), rsaJWK(t, "larger", 16384),
 		zeros, padded,
 		asJWK(t, jose.JSONWebKey{Key: small.Public(), KeyID: "rsa", Use: "sig"}),
 		asJWK(t, jose.JSONWebKey{Key: small, KeyID: "rsa-private", Use: "sig"}),
-		asJWK(t, jose.JSONWebKey{Key: signer.Public(), KeyID: "ec", Use: "sig"}),
-		asJWK(t, jose.JSONWebKey{Key: signer, KeyID: "ec-private", Use: "sig"}),
+		asJWK(t, jose.JSONWebKey{Key: signer.key.Public(), KeyID: "ec", Use: "sig"}),
+		asJWK(t, jose.JSONWebKey{Key: signer.key, KeyID: "ec-private", Use: "sig"}),
 	}}
 	docs := documents{"/jwks.json": document, signingKeysURI: document}
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +108,7 @@ func TestUnreadableKeySets(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			asked, closed := 0, 0
 			o := newTestServer(t, WithOutboundClient(&http.Client{
-				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				Transport: roundTripper(func(*http.Request) (*http.Response, error) {
 					asked++
 					return keySetResponse(tt.body, &closed), nil
 				}),
@@ -153,7 +131,7 @@ func TestUnreadableKeySets(t *testing.T) {
 func TestKeySetBodyIsClosed(t *testing.T) {
 	closed := 0
 	o := newTestServer(t, WithOutboundClient(&http.Client{
-		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		Transport: roundTripper(func(*http.Request) (*http.Response, error) {
 			return keySetResponse(`{"keys":[]}`, &closed), nil
 		}),
 	}))
@@ -182,149 +160,112 @@ func (b *countedBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+type roundTripper func(*http.Request) (*http.Response, error)
 
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// signingDocument is the document of a client that signs its requests with alg,
-// and publishes its keys at a URL.
-func signingDocument(alg jose.SignatureAlgorithm) map[string]any {
-	return map[string]any{
-		"client_id":                       signingClientID,
-		"application_type":                "native",
-		"scope":                           "atproto",
-		"redirect_uris":                   []string{"http://127.0.0.1/callback"},
-		"grant_types":                     []string{"authorization_code", "refresh_token"},
-		"response_types":                  []string{"code"},
-		"dpop_bound_access_tokens":        true,
-		"token_endpoint_auth_method":      "private_key_jwt",
-		"token_endpoint_auth_signing_alg": alg,
-		"jwks_uri":                        signingKeysURI,
-	}
-}
-
-// newSigningServer is a server with one client, which published document, and
-// keys at signingKeysURI.
-func newSigningServer(t *testing.T, document map[string]any, keys any) *OAuthServer {
+// signedBy is form with an assertion by key of its client, which says it was
+// signed as alg by the key with id.
+func signedBy(
+	t *testing.T, form url.Values, key any, alg jose.SignatureAlgorithm, id string,
+) url.Values {
 	t.Helper()
-	return newTestServer(t, WithOutboundClient(&http.Client{Transport: documents{
-		signingClientID: document, signingKeysURI: keys,
-	}}))
-}
-
-// assertion is an assertion of the client about itself, that says the key with
-// id signed it. claims replace its own.
-func assertion(
-	t *testing.T, key any, alg jose.SignatureAlgorithm, id string, embedKey bool,
-	claims map[string]any,
-) string {
-	t.Helper()
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: alg, Key: jose.JSONWebKey{Key: key, KeyID: id}},
-		&jose.SignerOptions{EmbedJWK: embedKey},
-	)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key},
+		(&jose.SignerOptions{}).WithHeader("kid", id))
 	require.NoError(t, err)
-	all := map[string]any{
-		"iss": signingClientID, "sub": signingClientID, "aud": "https://habitat.example",
-		"jti": rand.Text(), "iat": time.Now().Unix(),
+	clientID := form.Get("client_id")
+	assertion, err := jwt.Signed(signer).Claims(map[string]any{
+		"iss": clientID, "sub": clientID, "aud": testIssuer, "jti": rand.Text(),
 		"exp": time.Now().Add(time.Minute).Unix(),
-	}
-	maps.Copy(all, claims)
-	signed, err := jwt.Signed(signer).Claims(all).CompactSerialize()
+	}).CompactSerialize()
 	require.NoError(t, err)
-	return signed
-}
-
-// signedForm is form with a client assertion.
-func signedForm(form url.Values, assertion string) url.Values {
-	form = maps.Clone(form)
-	form.Set("client_assertion", assertion)
-	form.Set("client_assertion_type", assertionJWTBearer)
-	return form
-}
-
-// signingRequest is an authorization request of the client.
-func signingRequest(scope string) url.Values {
-	return url.Values{
-		"client_id": {signingClientID}, "redirect_uri": {"http://127.0.0.1/callback"},
-		"response_type": {"code"}, "scope": {scope}, "state": {"state-aaaa"},
-		"code_challenge": {strings.Repeat("x", 43)}, "code_challenge_method": {"S256"},
-	}
-}
-
-// codeForm exchanges a code that doesn't exist, which fosite only finds out once
-// it has accepted the client.
-func codeForm() url.Values {
-	return url.Values{
-		"client_id": {signingClientID}, "grant_type": {"authorization_code"},
-		"code": {"unknown"}, "redirect_uri": {"http://127.0.0.1/callback"},
-	}
+	return signedForm(form, assertion)
 }
 
 func TestClientWithRSAKey(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 4096)
 	require.NoError(t, err)
-	o := newSigningServer(t, signingDocument(jose.RS256), map[string]any{"keys": []any{
-		rsaJWK(t, "too-large", 16384),
-		asJWK(t, jose.JSONWebKey{Key: key.Public(), KeyID: "rsa", Use: "sig"}),
-	}})
-	form := bodyEncodings["urlencoded"]
-	signed := func(form url.Values, id string) url.Values {
-		return signedForm(form, assertion(t, key, jose.RS256, id, false, nil))
-	}
+	doc := signingDocument(signingClientID)
+	delete(doc, "jwks")
+	doc["jwks_uri"] = signingKeysURI
+	doc["token_endpoint_auth_signing_alg"] = "RS256"
+	o := newTestServer(t, WithOutboundClient(&http.Client{Transport: documents{
+		signingClientID: doc,
+		signingKeysURI: map[string]any{"keys": []any{
+			rsaJWK(t, "too-large", 16384),
+			asJWK(t, jose.JSONWebKey{Key: key.Public(), KeyID: "rsa", Use: "sig"}),
+		}},
+	}}))
 
-	w := postBody(t, o.HandlePAR, "/", form, signed(signingRequest("atproto"), "too-large"))
+	w := postPAR(t, o, signedBy(t, signingRequest(signingClientID), key, jose.RS256, "too-large"))
 	requireOAuthError(t, w, http.StatusUnauthorized, "invalid_client")
 	require.NotContains(t, w.Body.String(), "integrity", "a signature was checked")
 
-	w = postBody(t, o.HandlePAR, "/", form, signed(signingRequest("atproto"), "rsa"))
-	require.Equal(t, http.StatusCreated, w.Code, w.Body)
-	w = postBody(t, o.HandleToken, "/", form, signed(codeForm(), "rsa"))
-	requireOAuthError(t, w, http.StatusBadRequest, "invalid_grant")
+	pushRequest(t, o, signedBy(t, signingRequest(signingClientID), key, jose.RS256, "rsa"))
+	tokens := requestTokens(t, o,
+		signedBy(t, newCodeForm(t, o, signingClientID), key, jose.RS256, "rsa"))
+	requestTokens(t, o, signedBy(
+		t, refreshForm(signingClientID, tokens.Refresh), key, jose.RS256, "rsa",
+	))
 }
 
 // go-jose decodes a key in a token's header while it parses the token, before
 // anything is known about who sent it. No client puts one there.
 func TestUnsuitableTokensAreRefused(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	doc := signingDocument(jose.ES256)
-	delete(doc, "jwks_uri") // a service's keys are only taken from its document
-	doc["jwks"] = map[string]any{"keys": []any{
-		asJWK(t, jose.JSONWebKey{Key: key.Public(), KeyID: "key-1", Use: "sig"}),
-	}}
-	o := newSigningServer(t, doc, nil)
-	o.storage.approvedJwtBearerClients = NewJWTBearerStore(signingClientID)
+	key := newClientKey(t, "key-1")
+	o := newSigningServer(t, key)
 	// Each is signed right, so that nothing else is wrong with it.
-	token := func(embedKey bool, claims map[string]any) string {
-		return assertion(t, key, jose.ES256, "key-1", embedKey, claims)
+	token := func(t *testing.T, opts jose.SignerOptions, claims map[string]any) string {
+		t.Helper()
+		all := map[string]any{
+			"iss": signingClientID, "sub": signingClientID, "aud": testIssuer,
+			"jti": rand.Text(), "iat": time.Now().Unix(),
+			"exp": time.Now().Add(time.Minute).Unix(),
+		}
+		for name, value := range claims {
+			all[name] = value
+		}
+		signer, err := jose.NewSigner(
+			jose.SigningKey{
+				Algorithm: jose.ES256, Key: jose.JSONWebKey{Key: key.key, KeyID: key.id},
+			}, &opts,
+		)
+		require.NoError(t, err)
+		raw, err := jwt.Signed(signer).Claims(all).CompactSerialize()
+		require.NoError(t, err)
+		return raw
 	}
-	good := func() string { return token(false, nil) }
-	bearerForm := func(assertion string) url.Values {
-		return url.Values{"grant_type": {grantJWTBearer}, "assertion": {assertion}}
-	}
+	service := map[string]any{"sub": testService}
 
 	for encoding, encode := range bodyEncodings {
 		t.Run("fine as "+encoding, func(t *testing.T) {
 			w := postBody(t, o.HandlePAR, "/", encode,
-				signedForm(signingRequest("atproto"), good()))
+				key.signed(t, signingRequest(signingClientID)))
 			require.Equal(t, http.StatusCreated, w.Code, w.Body)
-			w = postBody(t, o.HandleToken, "/", encode, signedForm(codeForm(), good()))
-			requireOAuthError(t, w, http.StatusBadRequest, "invalid_grant")
+			tokensOf(t, postBody(t, o.HandleToken, "/", encode,
+				key.signed(t, newCodeForm(t, o, signingClientID))))
 		})
 	}
 
-	parts := strings.Split(good(), ".")
-	full, err := json.Marshal(map[string]any{
-		"protected": parts[0], "payload": parts[1], "signature": parts[2],
-	})
-	require.NoError(t, err)
-	for name, unsuitable := range map[string]string{
-		"a key in the header": token(true, nil),
-		"very long": token(false, map[string]any{
-			"padding": strings.Repeat("x", signedtoken.MaxLength),
-		}),
-		"JSON instead of a compact token": string(full),
+	for name, make := range map[string]func(t *testing.T, claims map[string]any) string{
+		"a key in the header": func(t *testing.T, claims map[string]any) string {
+			return token(t, jose.SignerOptions{EmbedJWK: true}, claims)
+		},
+		"very long": func(t *testing.T, claims map[string]any) string {
+			long := map[string]any{"padding": strings.Repeat("x", signedtoken.MaxLength)}
+			for name, value := range claims {
+				long[name] = value
+			}
+			return token(t, jose.SignerOptions{}, long)
+		},
+		"JSON instead of a compact token": func(t *testing.T, claims map[string]any) string {
+			parts := strings.Split(token(t, jose.SignerOptions{}, claims), ".")
+			raw, err := json.Marshal(map[string]any{
+				"protected": parts[0], "payload": parts[1], "signature": parts[2],
+			})
+			require.NoError(t, err)
+			return string(raw)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refused := func(
@@ -336,35 +277,41 @@ func TestUnsuitableTokensAreRefused(t *testing.T) {
 			}
 			for encoding, encode := range bodyEncodings {
 				t.Run(encoding, func(t *testing.T) {
-					refused(t, postBody(t, o.HandleToken, "/", encode,
-						signedForm(codeForm(), unsuitable)),
-						http.StatusUnauthorized, "invalid_client")
-					refused(t, postBody(t, o.HandlePAR, "/", encode,
-						signedForm(signingRequest("atproto"), unsuitable)),
-						http.StatusUnauthorized, "invalid_client")
+					refused(t, postBody(t, o.HandleToken, "/", encode, signedForm(
+						newCodeForm(t, o, signingClientID), make(t, nil),
+					)), http.StatusUnauthorized, "invalid_client")
+					refused(t, postBody(t, o.HandlePAR, "/", encode, signedForm(
+						signingRequest(signingClientID), make(t, nil),
+					)), http.StatusUnauthorized, "invalid_client")
 					if encoding == "JSON" {
 						return // which has no field for the others
 					}
 
-					refused(t, postBody(t, o.HandleToken, "/", encode, bearerForm(unsuitable)),
-						http.StatusBadRequest, "invalid_grant")
+					refused(
+						t,
+						postBody(t, o.HandleToken, "/", encode, bearerForm(make(t, service))),
+						http.StatusBadRequest,
+						"invalid_grant",
+					)
 					// OpenID's request object. fosite reads it only at the scope openid,
 					// but one that is no good is refused without.
 					for _, scope := range []string{"atproto openid", "atproto"} {
-						params := signedForm(signingRequest(scope), good())
+						params := signingRequest(signingClientID)
+						params.Set("scope", scope)
 						// fosite also reads it from the URL.
-						target := "/?" + url.Values{"request": {unsuitable}}.Encode()
-						refused(t, postBody(t, o.HandlePAR, target, encode, params),
+						target := "/?" + url.Values{"request": {make(t, nil)}}.Encode()
+						refused(t, postBody(t, o.HandlePAR, target, encode, key.signed(t, params)),
 							http.StatusBadRequest, "invalid_request_object")
-						params.Set("request", unsuitable)
-						refused(t, postBody(t, o.HandlePAR, "/", encode, params),
+						params.Set("request", make(t, nil))
+						refused(t, postBody(t, o.HandlePAR, "/", encode, key.signed(t, params)),
 							http.StatusBadRequest, "invalid_request_object")
 					}
 				})
 			}
 
-			params := signingRequest("atproto openid")
-			params.Set("request", unsuitable)
+			params := signingRequest(signingClientID)
+			params.Set("scope", "atproto openid")
+			params.Set("request", make(t, nil))
 			for _, door := range []Door{ATProto, MCP} {
 				_, err := o.OpenRequest(t.Context(), door, params)
 				requireUnsuitable(t, err)
@@ -374,11 +321,6 @@ func TestUnsuitableTokensAreRefused(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a service's own, fine", func(t *testing.T) {
-		w := postBody(t, o.HandleToken, "/", bodyEncodings["multipart"], bearerForm(good()))
-		require.Equal(t, http.StatusOK, w.Code, w.Body)
-	})
 }
 
 // requireUnsuitable checks that err is the answer to an unsuitable request object.

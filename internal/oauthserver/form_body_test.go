@@ -58,17 +58,6 @@ func postBody(
 	return w
 }
 
-// requireOAuthError checks that w is the error want.
-func requireOAuthError(
-	t *testing.T, w *httptest.ResponseRecorder, status int, want string,
-) {
-	t.Helper()
-	require.Equal(t, status, w.Code, w.Body)
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	require.Equal(t, want, body["error"], w.Body)
-}
-
 // What pear checks about a pushed request is what fosite goes on to read,
 // however it was sent.
 func TestPushedRequestBodies(t *testing.T) {
@@ -84,13 +73,12 @@ func TestPushedRequestBodies(t *testing.T) {
 				return nil
 			}
 			registerTestClient(t, o, "native", []string{"http://127.0.0.1/callback"})
-			params := url.Values{
-				"client_id": {"native"}, "response_type": {"code"}, "state": {"state-aaaa"},
-				"code_challenge": {strings.Repeat("x", 43)}, "code_challenge_method": {"S256"},
-				// Rewritten to the address the client registered.
-				"redirect_uri": {"http://localhost:4321/callback"},
-				"login_hint":   {"person.example.com"},
-			}
+			params := newRequestForm()
+			params.Set("client_id", "native")
+			params.Del("scope") // it has none
+			// Rewritten to the address the client registered.
+			params.Set("redirect_uri", "http://localhost:4321/callback")
+			params.Set("login_hint", "person.example.com")
 			// The second has a query that can't be read, which doesn't matter.
 			for _, target := range []string{"/", "/?a;b"} {
 				w := postBody(t, o.HandlePAR, target, encode, params)

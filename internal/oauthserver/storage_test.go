@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ func TestGetClient(t *testing.T) {
 		nil,
 		clientmetadata.NewResolver(),
 		keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 
@@ -60,6 +62,7 @@ func TestGetClientRedirectUriPortNotMatched(t *testing.T) {
 		nil,
 		clientmetadata.NewResolver(),
 		keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 
@@ -82,6 +85,7 @@ func TestGetClientRedirectUriPortNotMatched(t *testing.T) {
 func TestStorePARSessionRoundTrip(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -115,6 +119,7 @@ func TestStorePARSessionRoundTrip(t *testing.T) {
 func TestStorePARSessionWithoutFormIsExpired(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	require.NoError(t, store.kv.Put(t.Context(), requestEntryKey("urn:req:1"), map[string]string{
@@ -132,6 +137,7 @@ func TestStorePARSessionWithoutFormIsExpired(t *testing.T) {
 func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -140,24 +146,22 @@ func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 	client, err := store.GetClient(ctx, clientID)
 	require.NoError(t, err)
 	expiresAt := time.Now().Add(time.Hour).Truncate(time.Second)
+	sess := newSession()
+	sess.SetSubject("did:plc:one")
+	sess.SetExpiresAt(fosite.RefreshToken, expiresAt)
 	req := &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:               "did:plc:one",
-			Scopes:                []string{"a", "b"},
-			RefreshTokenExpiresAt: expiresAt,
-		},
+		Client: client, Session: sess, GrantedScope: fosite.Arguments{"a", "b"},
 	}
 
 	require.NoError(t, store.CreateRefreshTokenSession(ctx, "rt-sig", "at-sig", req))
 
 	got, err := store.GetRefreshTokenSession(ctx, "rt-sig", nil)
 	require.NoError(t, err)
-	gotSession, ok := got.GetSession().(*session)
-	require.True(t, ok)
-	require.Equal(t, "did:plc:one", gotSession.Subject)
-	require.Equal(t, []string{"a", "b"}, gotSession.Scopes)
-	require.WithinDuration(t, expiresAt, gotSession.RefreshTokenExpiresAt, time.Second)
+	require.Equal(t, "did:plc:one", got.GetSession().GetSubject())
+	require.Equal(t, fosite.Arguments{"a", "b"}, got.GetGrantedScopes())
+	require.WithinDuration(
+		t, expiresAt, got.GetSession().GetExpiresAt(fosite.RefreshToken), time.Second,
+	)
 
 	require.NoError(t, store.RotateRefreshToken(ctx, "request-id", "rt-sig"))
 	_, err = store.GetRefreshTokenSession(ctx, "rt-sig", nil)
@@ -168,6 +172,7 @@ func TestStoreRefreshTokenSessionRoundTrip(t *testing.T) {
 func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 	store, err := newStore(
 		testutil.NewDB(t, Models()), nil, clientmetadata.NewResolver(), keyval_testutil.New(t),
+		&fosite.Config{},
 	)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -175,13 +180,10 @@ func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 	clientID := "http://localhost/?redirect_uri=" + url.QueryEscape("http://127.0.0.1/callback")
 	client, err := store.GetClient(ctx, clientID)
 	require.NoError(t, err)
-	req := &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:               "did:plc:one",
-			RefreshTokenExpiresAt: time.Now().Add(-time.Minute),
-		},
-	}
+	sess := newSession()
+	sess.SetSubject("did:plc:one")
+	sess.SetExpiresAt(fosite.RefreshToken, time.Now().Add(-time.Minute))
+	req := &fosite.Request{Client: client, Session: sess}
 	require.NoError(t, store.CreateRefreshTokenSession(ctx, "rt-sig", "at-sig", req))
 
 	_, err = store.GetRefreshTokenSession(ctx, "rt-sig", nil)
@@ -193,26 +195,36 @@ func TestStoreRefreshTokenSessionExpired(t *testing.T) {
 func TestDropRetiredScopes(t *testing.T) {
 	scopes := []string{"atproto", "transition:generic", "space:*?authority=*&action=read"}
 
-	narrowed := &dynamicClient{RegisteredClient: &RegisteredClient{}}
+	narrowed := emptyRegisteredClient(t)
 	require.Equal(t,
 		[]string{"atproto", "space:*?authority=*&action=read"},
 		dropRetiredScopes(narrowed, scopes))
 
-	still := &client{ClientMetadata: &oauth.ClientMetadata{Scope: "atproto transition:generic"}}
+	still := clientFromMetadata(&oauth.ClientMetadata{Scope: "atproto transition:generic"})
 	require.Equal(t, scopes, dropRetiredScopes(still, scopes))
 }
 
-func TestGroupSessionCarriesItsAuthorizer(t *testing.T) {
-	record := codeRecord{
-		ClientID: "https://client", Subject: "did:plc:group",
-		Authorizer: "did:plc:member", Scopes: "atproto rpc:a",
-	}
-	rebuilt := record.toRequest(nil)
-	require.Equal(t, "did:plc:member", authorizerOf(rebuilt.GetSession()))
+// A marker is there for as long as what it refuses can be.
+func TestMarkersOutliveWhatTheyRefuse(t *testing.T) {
+	o := newTestServer(t)
+	o.config.AuthorizeCodeLifespan = 2 * time.Hour
+	o.config.RefreshTokenLifespan = 90 * 24 * time.Hour
+	advance := moveClock(o)
+	lasts := map[string]time.Duration{}
+	o.storage.kv = hookedStore{o.storage.kv, func(_, key string, ttl time.Duration) error {
+		if ttl != 0 {
+			kind, _, _ := strings.Cut(key, "/")
+			lasts[kind] = ttl
+		}
+		return nil
+	}}
+	clientID, tokens := signInTokens(t, o)
+	requestTokens(t, o, refreshForm(clientID, tokens.Refresh))
+	advance(pastGrace)
+	requireInvalidGrant(t, o, refreshForm(clientID, tokens.Refresh), refreshWasUsed)
 
-	claims := (&session{Authorizer: "did:plc:member"}).GetJWTClaims().ToMapClaims()
-	require.Equal(t, "did:plc:member", claims[authorizerClaim])
-
-	plain := (&session{Subject: "did:plc:person"}).GetJWTClaims().ToMapClaims()
-	require.NotContains(t, plain, authorizerClaim)
+	require.Greater(t, lasts["code-used"], o.config.AuthorizeCodeLifespan)
+	require.Greater(t, lasts["refresh-used"], o.config.RefreshTokenLifespan)
+	// A refresh in progress may write its token after the family is revoked.
+	require.Greater(t, lasts["revoked"], o.config.RefreshTokenLifespan+time.Minute)
 }

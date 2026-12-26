@@ -26,12 +26,21 @@ For it, this package reads the App's request (`OpenRequest`) and ends it (`Appro
 
 It keeps only the requests Apps push to `/oauth/par`, for 10 minutes, as the parameters that were validated without the App's credentials. A pushed request can be opened once.
 
-A request comes through one of two doors, the atproto endpoints or the MCP ones. The door decides which issuer answers it and what its tokens are for. A client registered with pear always counts as an MCP client.
+A request comes through one of two doors, the atproto endpoints or the MCP ones. The door decides which issuer answers it, what its tokens are for and which type they have: `Bearer` for MCP, `DPoP` for atproto. A client registered with pear always counts as an MCP client.
 
 ### 5. App issues a `/token` request
 
 The App now calls the `/oauth/token` endpoint to receive a Habitat Token.
-Habitat looks up the request the authorization code stands for and responds with an access token, which lasts 15 minutes, and a refresh token.
+Habitat looks up the request the authorization code stands for and responds with an access token, which lasts 15 minutes, and a refresh token, which lasts 30 days.
+If the App names a redirect URI, it must be the one its request named, or it gets `invalid_grant` and can try again with the right one. It may leave it out, as OAuth 2.1 does.
+
+What a code or refresh token stands for is stored as a `grant`. A code and every refresh token that comes from it hold the same request ID and door. A record from before those were stored gets them the first time it is used, with its own signature as the ID.
+
+A code and a refresh token each work once. Of two requests at once, one gets tokens and the other an error, which is a 500 for a code. A used code or refresh token leaves a marker, and using it again signs the App out: the request ID is marked as revoked, and no refresh token with it works any more. An access token that was already issued lasts until it expires. A second use of a refresh token within a minute of the first is only refused, since an App may refresh from two places at once.
+
+An App that signs its requests sends an assertion with each one, here and to `/oauth/par`, and so does a service that gets tokens for itself (the JWT bearer grant). An assertion works once, and must expire within 24 hours, since pear remembers it until then. It has at most 64 KiB and no key in its header, and an RSA key has at most 8192 bits: anyone can publish a client, and larger ones would keep pear busy.
+
+A session belongs to the key its App signed the first token request with. A request signed with another key, or with none, gets `invalid_grant`, and the person must sign in again. An App may rename its keys or move them to a `jwks_uri`, since a key is known by its thumbprint. A session from before keys were stored takes the first one it is used with.
 
 ### 6. App can now make authenticated resource requests to Habitat
 

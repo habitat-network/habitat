@@ -18,8 +18,9 @@ import (
 	"github.com/habitat-network/habitat/internal/signedtoken"
 )
 
-// newKeyFetcher is what fosite gets the keys at a client's jwks_uri from. It
-// fetches them with c, and leaves out those that isUsable refuses.
+// newKeyFetcher is what fosite and signingKey get the keys at a client's
+// jwks_uri from. It fetches them with c, and leaves out those that isUsable
+// refuses.
 func newKeyFetcher(c *http.Client) fosite.JWKSFetcherStrategy {
 	documents := httpx.NewDocumentClient(c)
 	documents.Transport = keySetTransport{documents.Transport}

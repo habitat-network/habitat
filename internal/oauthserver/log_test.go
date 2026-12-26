@@ -1,16 +1,13 @@
 package oauthserver
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
-	jose "github.com/go-jose/go-jose/v3"
 	"github.com/ory/fosite"
 	"github.com/stretchr/testify/require"
 
@@ -20,21 +17,32 @@ import (
 // fosite answers a pushed request with an error of its own around the cause,
 // which says only what kind of error that was.
 func TestPushedRequestLogsTheCause(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	o := newSigningServer(t, signingDocument(jose.ES256), "no key set")
-	signed := assertion(t, key, jose.ES256, "key-1", false, map[string]any{"jti": "secret-jti"})
+	key := newClientKey(t, "key-1")
+	doc := signingDocument(signingClientID)
+	delete(doc, "jwks")
+	doc["jwks_uri"] = signingKeysURI
+	docs := documents{signingClientID: doc}
+	o := newTestServer(t, WithOutboundClient(&http.Client{
+		Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != signingKeysURI {
+				return docs.RoundTrip(r)
+			}
+			w := httptest.NewRecorder()
+			_, err := w.WriteString("<html>")
+			return w.Result(), err
+		}),
+	}))
+	assertion := key.assertion(t, signingClientID, "secret-jti", nil)
 
 	logs := testutil.CaptureLogs(t)
-	w := postBody(t, o.HandlePAR, "/", bodyEncodings["urlencoded"],
-		signedForm(signingRequest("atproto"), signed))
+	w := postPAR(t, o, signedForm(signingRequest(signingClientID), assertion))
 	requireOAuthError(t, w, http.StatusUnauthorized, "invalid_client")
-	require.NotContains(t, w.Body.String(), "cannot unmarshal", "clients aren't told")
+	require.NotContains(t, w.Body.String(), "invalid character", "clients aren't told")
 
 	require.Contains(t, logs.String(), "could not be authenticated")
 	require.Contains(t, logs.String(), "Unable to decode JSON Web Keys")
-	require.Contains(t, logs.String(), "cannot unmarshal string")
-	for _, part := range append(strings.Split(signed, "."), "secret-jti") {
+	require.Contains(t, logs.String(), "invalid character '<'")
+	for _, part := range append(strings.Split(assertion, "."), "secret-jti", key.thumbprint(t)) {
 		require.NotContains(t, logs.String(), part)
 	}
 }
