@@ -347,8 +347,8 @@ parameters and the form values.
     path on pear to go back to. For consent that is the consent page. For the
     connection page it is a finish step, `/ui/connections/finish`, whose URL
     carries the link's `client_id` and `return_to`.
-  - The callback keeps how it ended in that record and goes to that path. The
-    finish step reads it, only in the browser that started the connection,
+  - The callback keeps how it ended beside that record and goes to that path.
+    The finish step reads it, only in the browser that started the connection,
     checks `return_to` again (check 7, against the record's org), and
     finishes as below. So an app whose access was removed meanwhile doesn't
     get the member back: they end on "Done".

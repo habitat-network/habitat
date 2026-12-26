@@ -8,8 +8,8 @@ import {
 import { SignedInAs } from "@/components/SignedInAs";
 
 // The connection page: an app links a person here to connect an account, for
-// an org or for themselves. pear (internal/oauthserver,
-// OAuthServer.connectPage) has checked everything the link asked for.
+// an org or for themselves. pear (internal/connections,
+// Service.connectPage) has checked everything the link asked for.
 type Props = {
   person: { did: string; handle: string };
   org: { did: string; name: string };

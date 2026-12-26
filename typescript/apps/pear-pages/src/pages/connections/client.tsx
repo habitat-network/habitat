@@ -9,7 +9,7 @@ import { SignedInAs } from "@/components/SignedInAs";
 
 // The client page: an org admin enters the org's own app at a
 // vendor, which its connections then sign in through. pear
-// (internal/oauthserver, OAuthServer.clientPage) has checked everything the
+// (internal/connections, Service.clientPage) has checked everything the
 // link asked for.
 type Props = {
   person: { did: string; handle: string };

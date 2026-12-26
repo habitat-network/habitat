@@ -1,6 +1,6 @@
 // Links to pear's pages for connecting an account and for entering an org's own
 // OAuth client, and reads the answer pear puts on the URL it sends the member
-// back to (internal/oauthserver/connection_page.go, client_page.go and
+// back to (internal/connections/connection_page.go, client_page.go and
 // return_to.go).
 
 export interface ConnectionLink {

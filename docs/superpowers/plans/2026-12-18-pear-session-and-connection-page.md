@@ -36,7 +36,7 @@ Trying the merge with `main`'s side of every conflict, only `internal/connection
 
 ### One record
 
-`main`'s record gains three fields, and both callers use it:
+`main`'s record gains two fields, and both callers use it:
 
 ```go
 type credentialFlow struct {
@@ -51,10 +51,10 @@ type credentialFlow struct {
 	// Reports is set when Return shows how connecting ended, refusals too.
 	// Otherwise the callback answers those itself.
 	Reports bool `json:"x,omitempty"`
-	// Outcome is how it ended; nil until it has.
-	Outcome *outcome `json:"e,omitempty"`
 }
 ```
+
+How connecting ended is kept under a key of its own, with the org and the browser. A second hit of the callback rewrites the flow's record, and would lose an outcome kept inside it. (Changed while building; the first draft kept it in the record.)
 
 - The app's `return_to` is not stored. The submit checks it, puts it in the finish step's own URL, and the finish step checks it again. So an app whose access was removed while the member was at the vendor no longer gets them back, and they end on pear's "Done" page. The same happens if the app's metadata can't be fetched at that moment.
 - `Reports` is there because consent and the pages answer refusals differently: consent shows a 403, the page sends the app an error code. Consent's answers don't change.
@@ -152,9 +152,9 @@ func(ctx context.Context, clientID string) ([]string, error) {
 ```
   `authorize/setup_test.go`'s `newPear` does the same with `p.OAuthServer`.
 
-- [ ] **Step 1: Merge** with `git merge --no-commit origin/main`, take and delete the files listed above, and resolve the rest as described.
-- [ ] **Step 2: Move the fixtures over.** `newPageFixture` builds `signin.New(&login.Router{Pds: …}, directory, nil, isOrganization, kv, noop.Meter{}, now)`. Its `signInAs` goes through `people.Start` and `signin.CallbackPath`, as `connectFixture.signIn` in `connect_test.go` does, since `SignIn` is private now. `fakeApps` becomes a `RedirectURIs` function, and `pageRoles` gains `HasAppAccess`. `fakeRoles` and `authorize`'s `fakeGroups` gain it too (`fakeGroups` answers from a new `apps []string`), as does any other fake of `Roles` the build names. Use `telemetry/testutil.CaptureLogs` in place of `captureLogs`.
-- [ ] **Step 3: Write the tests for the new seam**
+- [x] **Step 1: Merge** with `git merge --no-commit origin/main`, take and delete the files listed above, and resolve the rest as described.
+- [x] **Step 2: Move the fixtures over.** `newPageFixture` builds `signin.New(&login.Router{Pds: …}, directory, nil, isOrganization, kv, noop.Meter{}, now)`. Its `signInAs` goes through `people.Start` and `signin.CallbackPath`, as `connectFixture.signIn` in `connect_test.go` does, since `SignIn` is private now. `fakeApps` becomes a `RedirectURIs` function, and `pageRoles` gains `HasAppAccess`. `fakeRoles` and `authorize`'s `fakeGroups` gain it too (`fakeGroups` answers from a new `apps []string`), as does any other fake of `Roles` the build names. Use `telemetry/testutil.CaptureLogs` in place of `captureLogs`.
+- [x] **Step 3: Write the tests for the new seam**
 ```go
 // return_to_test.go. The function counts its calls.
 func TestValidReturnLooksUpOnlyUsedApps(t *testing.T)
@@ -166,10 +166,10 @@ func TestRedirectURIs(t *testing.T)
 // a client registered with pear and one with a metadata document both answer
 // with their URIs; an unknown one is an error
 ```
-- [ ] **Step 4: Run** `go build ./... && go vet ./internal/... ./cmd/pear/... ./pkg/...`, then `go test ./internal/connections/ ./internal/authorize/ ./internal/oauthserver/ ./internal/signin/ ./internal/atgrp/ ./internal/credentials/... ./internal/pear/... ./pkg/oauthclient/`. Expected: PASS, with no expectation changed in a test that is also on `main`.
-- [ ] **Step 5: Check nothing was lost.** Every `func Test` in `internal/connections` before the merge, on either side, is still there, except this branch's tests of what `main` removed: `TestConnectNotOffered`, `TestCallbackStopped`, `TestCallbackRecordWithoutReturnPath`, `TestFlowReadsTodaysRecord`. `TestCallbackRechecksManage` is now a case of `main`'s `TestCallbackRefused`, and `TestAppsRedirectURIs` is the two tests of Step 3.
-- [ ] **Step 6: Run** `pnpm install --frozen-lockfile`, `pnpm --filter pear-pages test` and `pnpm --filter pear-pages exec tsc --noEmit`. Expected: PASS.
-- [ ] **Step 7: Commit the merge** as `Merge main, which split the OAuth server into packages`
+- [x] **Step 4: Run** `go build ./... && go vet ./internal/... ./cmd/pear/... ./pkg/...`, then `go test ./internal/connections/ ./internal/authorize/ ./internal/oauthserver/ ./internal/signin/ ./internal/atgrp/ ./internal/credentials/... ./internal/pear/... ./pkg/oauthclient/`. Expected: PASS, with no expectation changed in a test that is also on `main`.
+- [x] **Step 5: Check nothing was lost.** Every `func Test` in `internal/connections` before the merge, on either side, is still there, except this branch's tests of what `main` removed: `TestConnectNotOffered`, `TestCallbackStopped`, `TestCallbackRecordWithoutReturnPath`, `TestFlowReadsTodaysRecord`. `TestCallbackRechecksManage` is now a case of `main`'s `TestCallbackRefused`, and `TestAppsRedirectURIs` is the two tests of Step 3.
+- [x] **Step 6: Run** `pnpm install --frozen-lockfile`, `pnpm --filter pear-pages test` and `pnpm --filter pear-pages exec tsc --noEmit`. Expected: PASS.
+- [x] **Step 7: Commit the merge** as `Merge main, which split the OAuth server into packages`
 
 ### Task 2: One record, and a finish step
 
@@ -181,16 +181,18 @@ func TestRedirectURIs(t *testing.T)
 **Interfaces:**
 - Produces, in `flow.go`: `credentialFlow` as under "One record" above, and
 ```go
-// outcome is how connecting at a provider ended.
+// outcome is how connecting for org at a provider ended.
 type outcome struct {
+	Org        syntax.DID               `json:"o"`
 	Code       returnCode               `json:"c,omitempty"` // "" on success
 	Connection credentials.ConnectionID `json:"i,omitempty"`
+	Provider   credentials.ProviderID   `json:"p,omitempty"`
 }
-// setOutcome records how the flow under state ended, for its Return to read.
+// setOutcome keeps how the flow under state ended, for its Return to read.
 func (s *Service) setOutcome(ctx context.Context, browser signin.BrowserID, state string, o outcome) error
-// ended returns the flow under state once it has an outcome, if browser
-// started it. Unlike credentialState it changes nothing.
-func (s *Service) ended(ctx context.Context, browser signin.BrowserID, state string) (credentialFlow, bool)
+// ended returns how the flow under state ended, if it has and browser started
+// it. It uses nothing up.
+func (s *Service) ended(ctx context.Context, browser signin.BrowserID, state string) (outcome, bool)
 ```
 - Produces, in `connect.go`:
 ```go
@@ -217,7 +219,7 @@ func (s *Service) mayComplete(r *web.Request, flow credentialFlow) error
 - `finishStep`: `ended(…, state)`; if there is none, 400 `msgRequestExpired`. Otherwise `finish(s.validReturn(ctx, flow.Org, client_id, return_to), …)`. The org is the record's, never the URL's. It doesn't ask for a signed-in person: an `expired` visit has to get back to its app too.
 - A form provider, and Cancel, call `finish` directly, as now.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 ```go
 // finish_test.go
 func TestFinishStep(t *testing.T)
@@ -231,18 +233,19 @@ func TestFinishStepAppLostAccess(t *testing.T) // access removed while at the ve
 func TestCallbackOutcomeNotSaved(t *testing.T) // the store fails on setOutcome → 500, no store error in the body
 
 // flow_test.go, replacing TestSetCredentialResult
-func TestSetOutcome(t *testing.T) // another browser's or an unknown state is an error; ended returns it without using it up
+func TestSetOutcome(t *testing.T) // ended refuses another browser and an unknown state, and uses nothing up
+func TestOutcomeSurvivesASecondHit(t *testing.T)
 
 // connect_test.go
 func TestCallbackOfARecordWithoutOwner(t *testing.T)
 // a record as main writes it, with no "w": completes for a manager, 403 for someone who isn't
 ```
   In `connection_page_test.go`, only the helper changes: `requireSentBack` and the callback's `requireError` first follow the 303 to `finishPath`. The table of codes and messages each test expects stays as it is.
-- [ ] **Step 2: Run** `go test ./internal/connections/`. Expected: FAIL to build, `finishPath` undefined.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `go test ./internal/connections/ ./internal/authorize/`. Expected: PASS, with `internal/authorize` unedited.
-- [ ] **Step 5: Check the guards are tested.** Take each of these out in turn and see a test fail: the browser check in `ended`, `validReturn` in `finishStep`, the signed-in check and the role check in `mayComplete`.
-- [ ] **Step 6: Commit** `Return from a provider the same way for consent and the connection page`
+- [x] **Step 2: Run** `go test ./internal/connections/`. Expected: FAIL to build, `finishPath` undefined.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `go test ./internal/connections/ ./internal/authorize/`. Expected: PASS, with `internal/authorize` unedited.
+- [x] **Step 5: Check the guards are tested.** Take each of these out in turn and see a test fail: the browser check in `ended`, `validReturn` in `finishStep`, the signed-in check and the role check in `mayComplete`.
+- [x] **Step 6: Commit** `Return from a provider the same way for consent and the connection page`
 
 ### Task 3: The pages through the whole server
 
@@ -252,7 +255,7 @@ func TestCallbackOfARecordWithoutOwner(t *testing.T)
 **Interfaces:**
 - Consumes: `newPear` with `pearSetup{credentials, groups}`, `newSessionFixture`, `finishSignIn`, `signInAs`, `redirectOf`, `testClientApp`. `newSessionFixture` takes no setup, so let it accept one, or build the fixture with `newBrowserFixtureWith`; don't replace a service's fields after it is built.
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
 ```go
 // An app's link works from signed out to back at the app.
 func TestConnectionPageThroughTheServer(t *testing.T)
@@ -269,19 +272,19 @@ func TestConnectionPageSignInDoesNotAuthorize(t *testing.T)
 // sign in through the link, then start an authorization request for the same
 // person: it goes to their login provider
 ```
-- [ ] **Step 2: Run** `go test ./internal/authorize/ -run ConnectionPage -v`. Expected: PASS. A failure is a bug in Task 1 or 2: fix it there.
-- [ ] **Step 3: Commit** `Test the connection page through the whole server`
+- [x] **Step 2: Run** `go test ./internal/authorize/ -run ConnectionPage -v`. Expected: PASS. A failure is a bug in Task 1 or 2: fix it there.
+- [x] **Step 3: Commit** `Test the connection page through the whole server`
 
 ### Task 4: Docs, checks and the PR
 
 **Files:**
 - Modify: `internal/authorize/README.md`, the package comments of `internal/connections/connections.go` and `internal/webui/webui.go`, the body of PR 1885
 
-- [ ] **Step 1: Update the text.** In `internal/authorize/README.md`: the bullet on `internal/connections` says it also serves the pages apps link to; `oauth_flows` also keeps how a connection ended; "Signed-in people" no longer ends in "No page calls it yet", and gains a bullet on the connection pages (this branch's `internal/oauthserver/README.md` has the words, before the merge). The comment in `connections.go` names both pages and what the package knows nothing about: OAuth requests and clients.
-- [ ] **Step 2: Run everything**, the slow ones side by side: `go test ./...` (needs Docker), `golangci-lint run ./internal/... ./pkg/...`, `moon run root:format-check pear-pages:lint-check pear-pages:format-check typescript/internal:lint-check app:lint-check`, and the tests of `pear-pages`, `typescript/internal` and `app`. Expected: PASS. `tsc` in `app` shows only the errors `main` has.
-- [ ] **Step 3: Check the boundary.** `go list -f '{{join .Imports "\n"}}' ./internal/connections | grep -E 'fosite|oauthserver|authorize|internal/atgrp|internal/login'`. Expected: no output.
-- [ ] **Step 4: Commit** `Describe the connection pages`, then push to `claude/pear-session-plan-179763573921001`.
-- [ ] **Step 5: Update the PR body.** It names #1895; add stages 2 to 4, the finish step, and that an app that loses access mid-way doesn't get the member back. Keep "Deploying", "Known limits" and the note that nothing was tried in a real browser.
+- [x] **Step 1: Update the text.** In `internal/authorize/README.md`: the bullet on `internal/connections` says it also serves the pages apps link to; `oauth_flows` also keeps how a connection ended; "Signed-in people" no longer ends in "No page calls it yet", and gains a bullet on the connection pages (this branch's `internal/oauthserver/README.md` has the words, before the merge). The comment in `connections.go` names both pages and what the package knows nothing about: OAuth requests and clients.
+- [x] **Step 2: Run everything**, the slow ones side by side: `go test ./...` (needs Docker), `golangci-lint run ./internal/... ./pkg/...`, `moon run root:format-check pear-pages:lint-check pear-pages:format-check typescript/internal:lint-check app:lint-check`, and the tests of `pear-pages`, `typescript/internal` and `app`. Expected: PASS. `tsc` in `app` shows only the errors `main` has.
+- [x] **Step 3: Check the boundary.** `go list -f '{{join .Imports "\n"}}' ./internal/connections | grep -E 'fosite|oauthserver|authorize|internal/atgrp|internal/login'`. Expected: no output.
+- [x] **Step 4: Commit** `Describe the connection pages`, then push to `claude/pear-session-plan-179763573921001`.
+- [x] **Step 5: Update the PR body.** It names #1895; add stages 2 to 4, the finish step, and that an app that loses access mid-way doesn't get the member back. Keep "Deploying", "Known limits" and the note that nothing was tried in a real browser.
 
 ---
 

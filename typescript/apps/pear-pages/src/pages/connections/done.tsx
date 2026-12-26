@@ -1,7 +1,7 @@
 import { Head } from "@inertiajs/react";
 
 // Where the connection page ends when there is no app to go back to (see
-// internal/oauthserver).
+// internal/connections).
 export default function DonePage({
   heading,
   message,
