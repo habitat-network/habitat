@@ -53,7 +53,6 @@ var (
 	fSemanticRatio              = "search_semantic_ratio"
 	fSearchMinScore             = "search_min_score"
 	fMCPTextOverrides           = "mcp_text_overrides"
-	fLoginHintCookieDomain      = "login_hint_cookie_domain"
 	fCredentialGoogleID         = "credential_google_client_id"
 	fCredentialGoogleSecret     = "credential_google_client_secret"
 	fCredentialSlackID          = "credential_slack_client_id"
@@ -160,7 +159,7 @@ func getFlags() []cli.Flag {
 		},
 		&cli.BoolFlag{
 			Name:    fAllowPrivateNets,
-			Usage:   "Let pear reach loopback and private-network addresses (and syncer notification endpoints over http) on outbound calls to hosts that callers and org admins choose: notification endpoints, MCP servers, LLM connections, the sources apps reach through the credential store, the authorities of spaces hosted elsewhere, and the PDSes and services pear forwards XRPC calls to. Pear refuses these by default. For test beds and local development",
+			Usage:   "Let pear reach loopback and private-network addresses (and syncer notification endpoints over http) on outbound calls to hosts that callers and org admins choose: notification endpoints, MCP servers, LLM connections, the sources apps reach through the credential store, the authorities of spaces hosted elsewhere, the PDSes and services pear forwards XRPC calls to, and the metadata and keys of OAuth clients. Pear refuses these by default. For test beds and local development",
 			Sources: getSources(fAllowPrivateNets),
 		},
 		&cli.BoolFlag{
@@ -258,11 +257,6 @@ func getFlags() []cli.Flag {
 			Name:    fMCPTextOverrides,
 			Usage:   "Development only: let MCP requests reword the server instructions and search tool description with the " + mcpserver.TextOverridesHeader + " header, for integration/mcp-evals.",
 			Sources: getSources(fMCPTextOverrides),
-		},
-		&cli.StringFlag{
-			Name:    fLoginHintCookieDomain,
-			Usage:   "Parent domain (e.g. habitat.network) to scope the signed-in user's login-hint cookie to, so apps on its subdomains can read it and skip asking for a handle. Must cover --domain. Empty keeps the cookie on pear's own host",
-			Sources: getSources(fLoginHintCookieDomain),
 		},
 		&cli.StringFlag{
 			Name:    fCredentialGoogleID,
@@ -468,7 +462,6 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 		UIDevProxy:              cmd.String(fUiDevProxy),
 		UIPublicDir:             cmd.String(fUiPublicDir),
 		TrustedProxies:          proxies,
-		LoginHintCookieDomain:   cmd.String(fLoginHintCookieDomain),
 		HostKey:                 hostKey,
 		OAuthServerSecret:       oauthServerSecret,
 		OAuthClientSecret:       cmd.String(fOauthClientSecret),

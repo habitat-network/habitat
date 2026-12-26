@@ -112,6 +112,7 @@ func New(cfg Config) credentials.Provider {
 		},
 		Authorizer: c,
 		Redirect:   c,
+		ClientForm: helpers.OAuth2ClientForm{},
 		Refresher:  c,
 	}
 }

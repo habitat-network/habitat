@@ -21,6 +21,13 @@ const base: CredentialEntry = {
   connections: [],
 };
 
+// What every form sends along.
+const fields = {
+  request: "req-1",
+  account: "did:plc:org",
+  member: "did:plc:alice",
+};
+
 type Posted = { url: string; data: unknown };
 
 // mockForm stands in for useForm: transform records the payload builder and
@@ -45,7 +52,7 @@ function renderSection(
 ) {
   return render(
     <CredentialSection
-      request="req-1"
+      fields={fields}
       entries={entries}
       ticked={{}}
       onTick={vi.fn()}
@@ -56,14 +63,7 @@ function renderSection(
 
 describe("CredentialSection", () => {
   it("says members' shared accounts serve a shareable provider", () => {
-    render(
-      <CredentialSection
-        request="r"
-        entries={[{ ...base, membersShare: true }]}
-        ticked={{}}
-        onTick={() => {}}
-      />,
-    );
+    renderSection([{ ...base, membersShare: true }]);
     expect(
       screen.getByText(/Members' own accounts, as each member shares theirs/),
     ).toBeTruthy();
@@ -226,9 +226,9 @@ describe("CredentialSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
+        url: "/ui/authorize/consent/credential",
         data: {
-          request: "req-1",
+          ...fields,
           provider: "openai.com",
           values: { apiKey: "sk-2" },
         },
@@ -250,8 +250,8 @@ describe("CredentialSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect another" }));
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
-        data: { request: "req-1", provider: "github.com", values: {} },
+        url: "/ui/authorize/consent/credential",
+        data: { ...fields, provider: "github.com", values: {} },
       },
     ]);
   });
@@ -287,9 +287,9 @@ describe("CredentialSection", () => {
 
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
+        url: "/ui/authorize/consent/credential",
         data: {
-          request: "req-1",
+          ...fields,
           provider: "openai.com",
           values: { label: "Work", apiKey: "sk-1" },
         },
@@ -312,8 +312,8 @@ describe("CredentialSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(posted).toEqual([
       {
-        url: "/oauth/consent/credential",
-        data: { request: "req-1", provider: "github.com", values: {} },
+        url: "/ui/authorize/consent/credential",
+        data: { ...fields, provider: "github.com", values: {} },
       },
     ]);
   });

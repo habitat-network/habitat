@@ -12,6 +12,7 @@ import {
   CircleHelp,
   ImageUp,
   Users,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -31,6 +32,7 @@ const ICONS: Record<ScopeSection["kind"], LucideIcon> = {
   rpc: BadgeCheck,
   blob: ImageUp,
   repo: BookOpen,
+  mcp: Wrench,
   other: CircleHelp,
 };
 

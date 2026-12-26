@@ -44,6 +44,10 @@
       "types": "./src/brand.ts",
       "import": "./src/brand.ts"
     },
+    "./connectionPage": {
+      "types": "./src/connectionPage.ts",
+      "import": "./src/connectionPage.ts"
+    },
     "./styles.css": "./src/styles.css",
     "./oauthClient": {
       "types": "./src/oauthClient/index.ts",

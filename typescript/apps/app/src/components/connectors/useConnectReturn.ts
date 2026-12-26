@@ -9,14 +9,12 @@ import { returnFrom, type ConnectReturn } from "@/lib/connectReturn";
 export function useConnectReturn({
   org,
   source,
-  provider,
   name,
   returned,
   onReturnHandled,
 }: {
   org: string;
   source: "notion" | "salesforce";
-  provider: string;
   name: string;
   returned?: ConnectReturn;
   onReturnHandled?: () => void;
@@ -24,16 +22,16 @@ export function useConnectReturn({
   const queryClient = useQueryClient();
   const handled = useRef(false);
   useEffect(() => {
-    const outcome = returnFrom(returned, provider);
+    const outcome = returnFrom(returned, source);
     if (!outcome || handled.current) return;
     handled.current = true;
-    if (outcome.error) {
+    if (outcome.status === "failed") {
       toast.add({
         type: "error",
         title: `Couldn't connect ${name}`,
-        description: outcome.error,
+        description: outcome.message,
       });
-    } else {
+    } else if (outcome.status === "connected") {
       toast.add({
         type: "success",
         title: `${name} connected`,
@@ -44,5 +42,5 @@ export function useConnectReturn({
       queryKey: ["connectors", source, org],
     });
     onReturnHandled?.();
-  }, [returned, org, source, provider, name, queryClient, onReturnHandled]);
+  }, [returned, org, source, name, queryClient, onReturnHandled]);
 }

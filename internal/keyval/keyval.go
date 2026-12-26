@@ -53,6 +53,10 @@ type Store interface {
 	// and the write are one statement, so concurrent callers of the same key
 	// yield exactly one success.
 	PutIfAbsent(ctx context.Context, key string, value any, ttl time.Duration) error
+	// PutIfPresent is Put that only replaces a live entry, returning
+	// [ErrNotFound] if there is none. The check and the write are one
+	// statement, so it never brings back an entry deleted meanwhile.
+	PutIfPresent(ctx context.Context, key string, value any, ttl time.Duration) error
 	// Delete removes the entry under key, returning [ErrNotFound] if there is
 	// no live entry for it.
 	Delete(ctx context.Context, key string) error

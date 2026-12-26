@@ -27,6 +27,7 @@ import {
   workerStore,
 } from "@habitat-network/connector-salesforce/worker";
 import { Effect } from "effect";
+import { connectionPageUrl } from "internal/connectionPage";
 import {
   CLIENT_METADATA_PATH,
   trimTrailingSlashes,
@@ -62,7 +63,6 @@ import {
 import { enabledConnectors } from "./catalog";
 import { hostConnector, withConnectorSession } from "./host";
 import { connectorStatus, reach } from "./setup";
-import { memberConnectUrl } from "./memberConnect";
 
 // The Salesforce connector (typescript/connectors/salesforce), hosted in
 // this Worker (./host.ts). As Notion's it reads with each member's own
@@ -202,17 +202,21 @@ export const salesforceView = Effect.fn("salesforceView")(function* (
   // The app's client_id is its client metadata URL (src/server/oauth.ts).
   const origin = trimTrailingSlashes(env.APP_BASE_URL);
   const connectUrl = (loginHost?: string) =>
-    memberConnectUrl({
-      habitatUrl: env.APP_HABITAT_URL,
-      provider: SALESFORCE_PROVIDER,
-      org,
-      clientId: `${origin}${CLIENT_METADATA_PATH}`,
-      // It names the provider, as pear's errors do not (connectReturn.ts).
-      returnTo: `${origin}/g/${org}/connectors?provider=${SALESFORCE_PROVIDER}`,
-      member: did,
-      share: true,
-      loginHost,
-    });
+    connectionPageUrl(
+      {
+        provider: SALESFORCE_PROVIDER,
+        org,
+        owner: "member",
+        share: true,
+        loginHost,
+        returnTo: `${origin}/g/${org}/connectors?connector=salesforce`,
+      },
+      {
+        serverUrl: env.APP_HABITAT_URL,
+        clientId: `${origin}${CLIENT_METADATA_PATH}`,
+        did,
+      },
+    );
   const view: SalesforceConnectorView = {
     enabled: enabledConnectors(String(env.APP_CONNECTORS)).some(
       (c) => c.id === "salesforce",

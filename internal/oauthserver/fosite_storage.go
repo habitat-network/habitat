@@ -1,16 +1,17 @@
 package oauthserver
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
-	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	jose "github.com/go-jose/go-jose/v3"
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/keyval"
@@ -23,152 +24,73 @@ import (
 	"gorm.io/gorm"
 )
 
+// tracer's spans never hold the signature of a code or refresh token, nor a
+// request ID, which can be one. fosite looks a token up by its signature before
+// it checks the rest, so the signature of a used one is enough to end its session.
 var tracer = otel.Tracer("github.com/habitat-network/habitat/internal/oauthserver")
 
 type store struct {
 	db                       *gorm.DB
 	approvedJwtBearerClients ApprovedClientStore
 	clientMeta               *clientmetadata.Resolver
-	// kv holds the short-lived OAuth flow state (pushed authorization requests,
-	// in-flight requests, authorization codes). It must already be namespaced.
+	// kv holds pushed authorization requests, authorization codes and refresh
+	// tokens, and the markers of those that were used, of used assertions, and of
+	// the sessions that were revoked. It must already be namespaced.
 	kv keyval.Store
+	// mcpResource is the MCP server's base URL, the audience a refresh token
+	// issued before audiences were stored may gain.
+	mcpResource string
+	lifespans   tokenLifespans
+	// now is the clock that tells a refresh token's reuse from two uses at once.
+	now func() time.Time
 }
 
-// requestRecord is the serialized value of one in-flight OAuth flow: pushed
-// authorization requests, requests bridging the PDS redirect, and issued
-// authorization codes. fosite types are not serialized directly because they
-// embed a Client and Session whose unexported state does not survive a JSON
-// round trip.
-type requestRecord struct {
-	ClientID string `json:"client_id"`
-	// Subject is the resolved DID this flow authenticates. Empty until the login
-	// hint is resolved (at PAR time) or the handle is resolved (at authorize time).
-	Subject string `json:"subject"`
-	// Authorizer is the personal account that authorized a group session.
-	Authorizer          string `json:"authorizer,omitempty"`
-	Scopes              string `json:"scopes"` // space-separated
-	CodeChallenge       string `json:"code_challenge"`
-	CodeChallengeMethod string `json:"code_challenge_method"`
-	RedirectURI         string `json:"redirect_uri"`
-	State               string `json:"state"` // the client's own OAuth state param
-	ResponseType        string `json:"response_type"`
-	ResponseMode        string `json:"response_mode"`
-	// Prompt is the client's OIDC prompt param; prompt=login/select_account
-	// stops a remembered login from skipping the account prompt.
-	Prompt string `json:"prompt,omitempty"`
+// tokenLifespans is how long the codes and refresh tokens fosite issues last.
+type tokenLifespans interface {
+	fosite.AuthorizeCodeLifespanProvider
+	fosite.RefreshTokenLifespanProvider
 }
 
-// toAuthorizeRequest rebuilds the fosite.AuthorizeRequest this row was stored
-// from. The redirect URI is parsed rather than left in the form because
-// WriteAuthorizeResponse reads the struct field, not the form.
-//
-// A pushed request has been granted nothing yet: its stored scopes are the
-// ones requested, and finishAuthorize grants the narrowed set. An issued
-// authorization code stores the scopes granted, so granted is true for it.
-func (r *requestRecord) toAuthorizeRequest(
-	client fosite.Client, granted bool,
-) *fosite.AuthorizeRequest {
-	scopes := fosite.Arguments(strings.Fields(r.Scopes))
-	var grantedScopes, sessionScopes fosite.Arguments
-	if granted {
-		grantedScopes, sessionScopes = scopes, scopes
-	}
-	var redirectURI *url.URL
-	redirectURI, _ = url.Parse(r.RedirectURI)
-	return &fosite.AuthorizeRequest{
-		ResponseTypes:        fosite.Arguments(strings.Fields(r.ResponseType)),
-		ResponseMode:         fosite.ResponseModeType(r.ResponseMode),
-		HandledResponseTypes: fosite.Arguments{},
-		RedirectURI:          redirectURI,
-		State:                r.State,
-		Request: fosite.Request{
-			Client: client,
-			Session: &session{
-				Subject:    r.Subject,
-				Authorizer: r.Authorizer,
-				ClientID:   r.ClientID,
-				Scopes:     sessionScopes,
-			},
-			RequestedScope: scopes,
-			GrantedScope:   grantedScopes,
-			Form: url.Values{
-				"code_challenge":        {r.CodeChallenge},
-				"code_challenge_method": {r.CodeChallengeMethod},
-				"prompt":                {r.Prompt},
-			},
-			RequestedAt: time.Now().UTC(),
-		},
-	}
+// pushedRequest is a pushed authorization request. It is kept as the form that
+// was validated, which opening it validates again.
+type pushedRequest struct {
+	// Form is nil in a record from before forms were stored, which counts as
+	// expired.
+	Form url.Values `json:"form"`
 }
 
-// requestRecordFrom populates a requestRecord from a fosite.Requester.
-//
-// An issued authorization code (granted) stores only the scopes that were
-// granted, which may be fewer than those requested, or none. A pushed request
-// has granted none yet, so it stores those requested.
-func requestRecordFrom(requester fosite.Requester, granted bool) requestRecord {
-	form := requester.GetRequestForm()
-	scopes := requester.GetGrantedScopes()
-	if !granted {
-		scopes = requester.GetRequestedScopes()
-	}
-	return requestRecord{
-		ClientID:            requester.GetClient().GetID(),
-		Authorizer:          authorizerOf(requester.GetSession()),
-		Scopes:              strings.Join(scopes, " "),
-		CodeChallenge:       form.Get("code_challenge"),
-		CodeChallengeMethod: form.Get("code_challenge_method"),
-		RedirectURI:         form.Get("redirect_uri"),
-		State:               form.Get("state"),
-		ResponseType:        form.Get("response_type"),
-		ResponseMode:        form.Get("response_mode"),
-		Prompt:              form.Get("prompt"),
-		Subject:             requester.GetSession().GetSubject(),
-	}
-}
+// The keys below separate the kinds of entry in the OAuth server's keyval
+// namespace. Browsers and clients name entries of each kind, so none may be
+// reachable by the name of another.
 
-// authorizerSession is a session that records who authorized it.
-type authorizerSession interface {
-	GetAuthorizer() string
-}
+// requestEntryKey is the entry of the request pushed as requestURI.
+func requestEntryKey(requestURI string) string { return "request/" + requestURI }
 
-// authorizerOf returns the account that authorized sess, or "" if none did.
-func authorizerOf(sess fosite.Session) string {
-	if a, ok := sess.(authorizerSession); ok {
-		return a.GetAuthorizer()
-	}
-	return ""
-}
+// codeKey is the entry of the authorization code with signature.
+func codeKey(signature string) string { return "code/" + signature }
 
-// pkceForm reconstructs the code_challenge/code_challenge_method form values
-// for the PKCE handler from a stored request record.
-func (r *requestRecord) pkceForm() url.Values {
-	v := url.Values{}
-	if r.CodeChallenge != "" {
-		v.Set("code_challenge", r.CodeChallenge)
-	}
-	if r.CodeChallengeMethod != "" {
-		v.Set("code_challenge_method", r.CodeChallengeMethod)
-	}
-	return v
-}
-
-// refreshRecord is what a refresh token's keyval entry holds: enough to
-// rebuild the session the token endpoint reads back. The entry expires with the
-// token, so ExpiresAt is only echoed back to fosite.
-type refreshRecord struct {
-	ClientID string `json:"client_id"`
-	Subject  string `json:"subject"`
-	// Authorizer is the personal account that authorized a group session.
-	Authorizer string    `json:"authorizer,omitempty"`
-	Scopes     string    `json:"scopes"` // space-separated
-	ExpiresAt  time.Time `json:"expires_at"`
-}
-
-// refreshKey namespaces refresh token signatures among the other entries in the
-// OAuth server's keyval namespace, which are keyed by authorize code signature
-// and PAR request URI.
+// refreshKey is the entry of the refresh token with signature.
 func refreshKey(signature string) string { return "refresh/" + signature }
+
+// usedCodeKey and usedRefreshKey are the markers of the used code and of the
+// used refresh token with signature.
+func usedCodeKey(signature string) string    { return "code-used/" + signature }
+func usedRefreshKey(signature string) string { return "refresh-used/" + signature }
+
+// revokedKey is the marker of a session that was revoked: every refresh token
+// with requestID.
+func revokedKey(requestID string) string { return "revoked/" + requestID }
+
+// assertionKey is the marker of the used assertion named jti, which can be of
+// any length.
+func assertionKey(jti string) string {
+	sum := sha256.Sum256([]byte(jti))
+	return "jti/" + hex.EncodeToString(sum[:])
+}
+
+// markerSlack is how much longer a marker lasts than what it refuses. A refresh
+// in progress when its session is revoked may store its token a little later.
+const markerSlack = time.Hour
 
 // RegisteredClient is an OAuth client registered through RFC 7591 dynamic
 // client registration (the MCP endpoints; see HandleMCPRegister). Clients
@@ -187,12 +109,15 @@ func newStore(
 	approvedJwtBearerClients ApprovedClientStore,
 	clientMeta *clientmetadata.Resolver,
 	kv keyval.Store,
+	lifespans tokenLifespans,
 ) (*store, error) {
 	return &store{
 		db:                       db,
 		approvedJwtBearerClients: approvedJwtBearerClients,
 		clientMeta:               clientMeta,
 		kv:                       kv,
+		lifespans:                lifespans,
+		now:                      time.Now,
 	}, nil
 }
 
@@ -205,72 +130,46 @@ var (
 	_ rfc7523.RFC7523KeyStorage     = (*store)(nil)
 )
 
-// parSessionTTL bounds how long an in-flight authorization request — pushed or
-// mid-PDS-redirect — stays resumable.
+// parSessionTTL bounds how long a client may take to send a browser to the
+// request it pushed.
 const parSessionTTL = 10 * time.Minute
 
-// CreatePARSession implements fosite.PARStorage. It also doubles as the
-// re-store step the authorize flow uses to persist an in-flight request under
-// a fresh key while it bridges the PDS redirect; Put upserts, so re-storing the
-// same key (e.g. once the login hint resolves to a DID) is not an error.
+// CreatePARSession implements fosite.PARStorage.
 func (s *store) CreatePARSession(
 	ctx context.Context,
 	requestURI string,
 	request fosite.AuthorizeRequester,
 ) error {
-	return s.kv.Put(ctx, requestURI, requestRecordFrom(request, false), parSessionTTL)
+	return s.kv.Put(ctx, requestEntryKey(requestURI),
+		pushedRequest{Form: replayable(request.GetRequestForm())}, parSessionTTL)
 }
 
-// GetPARSession implements fosite.PARStorage.
+// GetPARSession implements fosite.PARStorage. The request it returns has only
+// its client and its form.
 func (s *store) GetPARSession(
 	ctx context.Context,
 	requestURI string,
 ) (fosite.AuthorizeRequester, error) {
-	return s.getAuthorizeRequest(ctx, requestURI, false)
-}
-
-// getAuthorizeRequest rebuilds the AuthorizeRequest stored under key, as a
-// PAR session or (granted) an authorization code.
-func (s *store) getAuthorizeRequest(
-	ctx context.Context,
-	key string,
-	granted bool,
-) (*fosite.AuthorizeRequest, error) {
-	var r requestRecord
-	if err := s.kv.Get(ctx, key, &r); err != nil {
+	var r pushedRequest
+	if err := s.kv.Get(ctx, requestEntryKey(requestURI), &r); err != nil {
 		return nil, errors.Join(fosite.ErrNotFound, err)
 	}
-	client, err := s.GetClient(ctx, r.ClientID)
+	if r.Form == nil {
+		return nil, errors.Join(fosite.ErrNotFound, keyval.ErrNotFound)
+	}
+	client, err := s.GetClient(ctx, r.Form.Get("client_id"))
 	if err != nil {
 		return nil, errors.Join(fosite.ErrNotFound, err)
 	}
-	return r.toAuthorizeRequest(client, granted), nil
-}
-
-// UpdatePARSessionSubject rewrites the subject on a stored PAR session. A
-// missing or expired session is a no-op, as the row update it replaces was. The
-// entry gets a fresh parSessionTTL: the store cannot report the remaining TTL,
-// and this runs at most once, moments after the session was created.
-func (s *store) UpdatePARSessionSubject(
-	ctx context.Context,
-	requestURI string,
-	subject syntax.DID,
-) error {
-	var r requestRecord
-	if err := s.kv.Get(ctx, requestURI, &r); err != nil {
-		if errors.Is(err, keyval.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	r.Subject = subject.String()
-	return s.kv.Put(ctx, requestURI, r, parSessionTTL)
+	request := fosite.NewAuthorizeRequest()
+	request.Client, request.Form = client, r.Form
+	return request, nil
 }
 
 // DeletePARSession implements fosite.PARStorage. Deleting a session that is
 // already gone is not an error.
 func (s *store) DeletePARSession(ctx context.Context, requestURI string) error {
-	return ignoreNotFound(s.kv.Delete(ctx, requestURI))
+	return ignoreNotFound(s.kv.Delete(ctx, requestEntryKey(requestURI)))
 }
 
 // ignoreNotFound treats an absent entry as already deleted.
@@ -281,8 +180,8 @@ func ignoreNotFound(err error) error {
 	return err
 }
 
-// ClientAssertionJWTValid implements fosite.Storage. Client assertion JWTs are
-// never checked (see SetClientAssertionJWT), so there is nothing to validate.
+// ClientAssertionJWTValid implements fosite.Storage. SetClientAssertionJWT
+// refuses used ones, in one step with recording them.
 func (s *store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
 	return nil
 }
@@ -291,6 +190,15 @@ func (s *store) ClientAssertionJWTValid(ctx context.Context, jti string) error {
 // registered client (RFC 7591, used by the MCP endpoints), then falls back to
 // resolving id as an atproto client-id metadata document URL.
 func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error) {
+	c, err := s.findClient(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// findClient is GetClient with the client's own type.
+func (s *store) findClient(ctx context.Context, id string) (*client, error) {
 	ctx, span := tracer.Start(ctx, "GetClient")
 	defer span.End()
 	span.SetAttributes(attribute.String("client_id", id))
@@ -299,14 +207,7 @@ func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	err := s.db.WithContext(ctx).First(&row, "client_id = ?", id).Error
 	switch {
 	case err == nil:
-		dc := &dynamicClient{RegisteredClient: &row}
-		if err := json.Unmarshal(row.RedirectURIs, &dc.redirectURIs); err != nil {
-			return nil, fmt.Errorf("decode redirect uris: %w", err)
-		}
-		if err := json.Unmarshal(row.GrantTypes, &dc.grantTypes); err != nil {
-			return nil, fmt.Errorf("decode grant types: %w", err)
-		}
-		return dc, nil
+		return clientFromRow(&row)
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		return nil, err
 	}
@@ -315,7 +216,7 @@ func (s *store) GetClient(ctx context.Context, id string) (fosite.Client, error)
 	if err != nil {
 		return nil, err
 	}
-	return &client{metadata}, nil
+	return clientFromMetadata(metadata), nil
 }
 
 // createRegisteredClient persists a client registered through RFC 7591
@@ -397,21 +298,41 @@ func (s *store) GetPublicKeyScopes(
 	return cl.GetScopes(), nil
 }
 
-// IsJWTUsed implements rfc7523.RFC7523KeyStorage. Assertion JTIs are never
-// tracked (see SetClientAssertionJWT), so none are ever considered used.
+// IsJWTUsed implements rfc7523.RFC7523KeyStorage.
 func (s *store) IsJWTUsed(ctx context.Context, jti string) (bool, error) {
-	return false, nil
+	return s.isMarked(ctx, assertionKey(jti))
 }
 
 // MarkJWTUsedForTime implements rfc7523.RFC7523KeyStorage.
 func (s *store) MarkJWTUsedForTime(ctx context.Context, jti string, exp time.Time) error {
-	return nil
+	return s.SetClientAssertionJWT(ctx, jti, exp)
 }
 
-// SetClientAssertionJWT implements fosite.Storage. Client assertion JWTs are
-// never checked by this server (see ClientAssertionJWTValid), so tracking
-// them is unnecessary.
+const (
+	// maxAssertionLife is how far ahead an assertion may expire. Anyone can
+	// publish a client, and used assertions are stored until they expire.
+	maxAssertionLife = 24 * time.Hour
+	// clockSlack is how far apart two clocks may be.
+	clockSlack = time.Minute
+)
+
+// SetClientAssertionJWT implements fosite.Storage. It uses up the assertion
+// named jti, and refuses one that was used before.
 func (s *store) SetClientAssertionJWT(ctx context.Context, jti string, exp time.Time) error {
+	// fosite takes an exp of 0 for an assertion that never expires.
+	left := time.Until(exp)
+	if left <= 0 || left > maxAssertionLife+clockSlack {
+		return fosite.ErrInvalidClient.WithHintf(
+			"An assertion must expire within %s.", maxAssertionLife,
+		)
+	}
+	err := s.kv.PutIfAbsent(ctx, assertionKey(jti), s.now(), left+clockSlack)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		return fosite.ErrJTIKnown
+	}
+	if err != nil {
+		return fosite.ErrServerError.WithWrap(err).WithDebug(err.Error())
+	}
 	return nil
 }
 
@@ -423,13 +344,7 @@ func (s *store) CreateAuthorizeCodeSession(
 ) (err error) {
 	ctx, span := tracer.Start(ctx, "CreateAuthorizeCodeSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("auth_signature", signature))
-	return s.kv.Put(
-		ctx,
-		signature,
-		requestRecordFrom(requester, true),
-		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
-	)
+	return s.putGrant(ctx, codeKey(signature), grantFrom(requester, fosite.AuthorizeCode))
 }
 
 // GetAuthorizeCodeSession implements oauth2.CoreStorage.
@@ -440,47 +355,100 @@ func (s *store) GetAuthorizeCodeSession(
 ) (request fosite.Requester, err error) {
 	ctx, span := tracer.Start(ctx, "GetAuthorizeCodeSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("auth_signature", signature))
 
-	return s.getAuthorizeRequest(ctx, signature, true)
-}
-
-// InvalidateAuthorizeCodeSession implements oauth2.CoreStorage.
-func (s *store) InvalidateAuthorizeCodeSession(ctx context.Context, signature string) (err error) {
-	return ignoreNotFound(s.kv.Delete(ctx, signature))
-}
-
-// CreatePKCERequestSession implements pkce.PKCERequestStorage. It writes the
-// challenge onto the authorize code's row: this is the only point in the flow
-// where fosite hands us the challenge un-sanitized.
-func (s *store) CreatePKCERequestSession(
-	ctx context.Context,
-	signature string,
-	requester fosite.Requester,
-) error {
-	var r requestRecord
-	if err := s.kv.Get(ctx, signature, &r); err != nil {
-		if errors.Is(err, keyval.ErrNotFound) {
-			return nil
-		}
-		return err
+	g, err := s.readGrant(ctx, codeKey, signature)
+	if err != nil {
+		return nil, err
 	}
-	form := requester.GetRequestForm()
-	r.CodeChallenge = form.Get("code_challenge")
-	r.CodeChallengeMethod = form.Get("code_challenge_method")
-	// Re-put with the authorize code's own lifetime so the update does not
-	// extend it.
-	return s.kv.Put(
-		ctx,
-		signature,
-		r,
-		time.Until(requester.GetSession().GetExpiresAt(fosite.AuthorizeCode)),
+	used, err := s.isMarked(ctx, usedCodeKey(signature))
+	if err != nil {
+		return nil, err
+	}
+	if used {
+		slog.WarnContext(ctx, "authorization code used again, or by two requests at once",
+			"client_id", g.ClientID)
+		return reusedRequest(g.RequestID, g.ClientID), fosite.ErrInvalidatedAuthorizeCode
+	}
+	client, err := s.findClient(ctx, g.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	r := g.request(client, s.mcpResource)
+	r.GetSession().SetExpiresAt(fosite.AuthorizeCode, g.ExpiresAt)
+	return r, nil
+}
+
+// putGrant stores g at key until it expires.
+func (s *store) putGrant(ctx context.Context, key string, g grant) error {
+	return s.kv.Put(ctx, key, g, time.Until(g.ExpiresAt))
+}
+
+// readGrant returns the grant of the code or refresh token with signature,
+// which keyOf gives the key of. The error is fosite.ErrNotFound only if there is
+// none. Any other means that it can't be read now, which must not look to the
+// client like a bad code or token.
+func (s *store) readGrant(
+	ctx context.Context, keyOf func(signature string) string, signature string,
+) (grant, error) {
+	var g grant
+	if err := s.kv.Get(ctx, keyOf(signature), &g); err != nil {
+		return grant{}, orNotFound(err)
+	}
+	// Two uses at once of a record without an ID must agree on one, or reuse
+	// could revoke the session of the one that lost.
+	g.RequestID = cmp.Or(g.RequestID, signature)
+	return g, nil
+}
+
+// orNotFound makes the store's error for an absent entry fosite's.
+func orNotFound(err error) error {
+	if errors.Is(err, keyval.ErrNotFound) {
+		return errors.Join(fosite.ErrNotFound, err)
+	}
+	return err
+}
+
+// isMarked reports whether there is a marker at key.
+func (s *store) isMarked(ctx context.Context, key string) (bool, error) {
+	var at time.Time
+	err := s.kv.Get(ctx, key, &at)
+	if errors.Is(err, keyval.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// reusedRequest is what fosite needs of the request behind a used code or
+// refresh token to revoke its session.
+func reusedRequest(requestID, clientID string) fosite.Requester {
+	return &fosite.Request{ID: requestID, Client: &fosite.DefaultClient{ID: clientID}}
+}
+
+// InvalidateAuthorizeCodeSession implements oauth2.CoreStorage. The code's
+// grant stays, since a second use needs its ID to revoke the session. Of two
+// uses at once, the one that loses gets fosite.ErrInvalidatedAuthorizeCode.
+func (s *store) InvalidateAuthorizeCodeSession(ctx context.Context, signature string) (err error) {
+	err = s.kv.PutIfAbsent(
+		ctx, usedCodeKey(signature), s.now(), s.lifespans.GetAuthorizeCodeLifespan(ctx)+markerSlack,
 	)
+	if errors.Is(err, keyval.ErrAlreadyExists) {
+		return fosite.ErrInvalidatedAuthorizeCode
+	}
+	return err
+}
+
+// CreatePKCERequestSession implements pkce.PKCERequestStorage. The challenge is
+// already in the code's grant (see SanitationWhiteList in NewOAuthServer).
+func (s *store) CreatePKCERequestSession(
+	_ context.Context,
+	_ string,
+	_ fosite.Requester,
+) error {
+	return nil
 }
 
 // DeletePKCERequestSession implements pkce.PKCERequestStorage. The challenge
-// lives on the authorize code's row, which InvalidateAuthorizeCodeSession
-// already deletes.
+// goes with the code's grant, when it expires.
 func (s *store) DeletePKCERequestSession(ctx context.Context, signature string) error {
 	return nil
 }
@@ -492,15 +460,15 @@ func (s *store) GetPKCERequestSession(
 	signature string,
 	_ fosite.Session,
 ) (fosite.Requester, error) {
-	var r requestRecord
-	if err := s.kv.Get(ctx, signature, &r); err != nil {
-		return nil, errors.Join(fosite.ErrNotFound, err)
-	}
-	client, err := s.GetClient(ctx, r.ClientID)
+	g, err := s.readGrant(ctx, codeKey, signature)
 	if err != nil {
-		return nil, errors.Join(fosite.ErrNotFound, err)
+		return nil, err
 	}
-	return &fosite.Request{Client: client, Form: r.pkceForm()}, nil
+	client, err := s.findClient(ctx, g.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	return &fosite.Request{Client: client, Form: g.pkceForm()}, nil
 }
 
 // CreateAccessTokenSession implements oauth2.CoreStorage.
@@ -526,52 +494,36 @@ func (s *store) DeleteAccessTokenSession(_ context.Context, _ string) error {
 	return nil
 }
 
-// RevokeAccessToken implements oauth2.TokenRevocationStorage.
-func (s *store) RevokeAccessToken(ctx context.Context, requestID string) error {
-	return fmt.Errorf("access token revocation not supported")
+// RevokeAccessToken implements oauth2.TokenRevocationStorage. Access tokens
+// aren't stored, so they last until they expire, which is soon.
+func (s *store) RevokeAccessToken(_ context.Context, _ string) error {
+	return nil
 }
 
 // CreateRefreshTokenSession implements oauth2.CoreStorage.
 func (s *store) CreateRefreshTokenSession(
 	ctx context.Context,
 	signature string,
-	accessSignature string,
+	_ string,
 	request fosite.Requester,
 ) error {
 	ctx, span := tracer.Start(ctx, "CreateRefreshTokenSession")
 	defer span.End()
-	span.SetAttributes(
-		attribute.String("refresh_signature", signature),
-		attribute.String("access_signature", accessSignature),
-		attribute.String("client_id", request.GetClient().GetID()),
-	)
+	span.SetAttributes(attribute.String("client_id", request.GetClient().GetID()))
 
-	sess := request.GetSession().(*session)
-	oauthSession := refreshRecord{
-		ClientID:   request.GetClient().GetID(),
-		Subject:    sess.Subject,
-		Authorizer: sess.Authorizer,
-		Scopes:     strings.Join(sess.Scopes, " "),
-		ExpiresAt:  sess.GetExpiresAt(fosite.RefreshToken),
-	}
-
-	return s.kv.Put(
-		ctx,
-		refreshKey(signature),
-		oauthSession,
-		time.Until(oauthSession.ExpiresAt),
-	)
+	return s.putGrant(ctx, refreshKey(signature), grantFrom(request, fosite.RefreshToken))
 }
 
 // DeleteRefreshTokenSession implements oauth2.CoreStorage.
 func (s *store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
 	ctx, span := tracer.Start(ctx, "DeleteRefreshTokenSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("refresh_signature", signature))
 	return ignoreNotFound(s.kv.Delete(ctx, refreshKey(signature)))
 }
 
-// GetRefreshTokenSession implements oauth2.CoreStorage.
+// GetRefreshTokenSession implements oauth2.CoreStorage. For a token that was
+// used, the error is fosite.ErrInactiveToken, which makes fosite revoke its
+// session, unless that was so recently that it may be the same app.
 func (s *store) GetRefreshTokenSession(
 	ctx context.Context,
 	signature string,
@@ -579,58 +531,80 @@ func (s *store) GetRefreshTokenSession(
 ) (fosite.Requester, error) {
 	ctx, span := tracer.Start(ctx, "GetRefreshTokenSession")
 	defer span.End()
-	span.SetAttributes(attribute.String("refresh_signature", signature))
 
-	var oauthSession refreshRecord
-	if err := s.kv.Get(ctx, refreshKey(signature), &oauthSession); err != nil {
-		if errors.Is(err, keyval.ErrNotFound) {
-			return nil, errors.Join(fosite.ErrNotFound, err)
-		}
-		return nil, err
+	g, err := s.readGrant(ctx, refreshKey, signature)
+	if errors.Is(err, fosite.ErrNotFound) {
+		return s.usedRefreshToken(ctx, signature)
 	}
-
-	client, err := s.GetClient(ctx, oauthSession.ClientID)
 	if err != nil {
 		return nil, err
 	}
-
-	scopes := fosite.Arguments{}
-	if oauthSession.Scopes != "" {
-		scopes = dropRetiredScopes(client, strings.Split(oauthSession.Scopes, " "))
+	revoked, err := s.isMarked(ctx, revokedKey(g.RequestID))
+	if err != nil {
+		return nil, err
 	}
-
-	return &fosite.Request{
-		Client: client,
-		Session: &session{
-			Subject:               oauthSession.Subject,
-			Authorizer:            oauthSession.Authorizer,
-			ClientID:              oauthSession.ClientID,
-			Scopes:                scopes,
-			RefreshTokenExpiresAt: oauthSession.ExpiresAt,
-		},
-		RequestedScope: scopes,
-		GrantedScope:   scopes,
-	}, nil
+	if revoked {
+		return nil, fosite.ErrNotFound
+	}
+	client, err := s.findClient(ctx, g.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	g.Scopes = strings.Join(dropRetiredScopes(client, strings.Fields(g.Scopes)), " ")
+	r := g.request(client, s.mcpResource)
+	r.GetSession().SetExpiresAt(fosite.RefreshToken, g.ExpiresAt)
+	return r, nil
 }
 
-// RotateRefreshToken implements oauth2.CoreStorage.
+// usedRefreshToken answers GetRefreshTokenSession for a token without a record.
+func (s *store) usedRefreshToken(ctx context.Context, signature string) (fosite.Requester, error) {
+	var used usedGrant
+	if err := s.kv.Get(ctx, usedRefreshKey(signature), &used); err != nil {
+		return nil, orNotFound(err)
+	}
+	if s.now().Sub(used.At) <= reuseGrace {
+		return nil, fosite.ErrNotFound
+	}
+	slog.WarnContext(ctx, "refresh token used again, revoking its session",
+		"client_id", used.ClientID)
+	return reusedRequest(used.RequestID, used.ClientID), fosite.ErrInactiveToken
+}
+
+// RotateRefreshToken implements oauth2.CoreStorage. Of two uses at once, the
+// one that loses gets fosite.ErrNotFound.
 func (s *store) RotateRefreshToken(
 	ctx context.Context,
-	requestID string,
+	_ string,
 	refreshTokenSignature string,
 ) (err error) {
 	ctx, span := tracer.Start(ctx, "RotateRefreshToken")
 	defer span.End()
-	span.SetAttributes(
-		attribute.String("request_id", requestID),
-		attribute.String("refresh_signature", refreshTokenSignature),
-	)
-	return s.DeleteRefreshTokenSession(ctx, refreshTokenSignature)
+	g, err := s.readGrant(ctx, refreshKey, refreshTokenSignature)
+	if err != nil {
+		return err
+	}
+	// The marker comes first: if this stops in between, the token still works,
+	// since its record counts for more. The other way round it would be used
+	// without a trace.
+	if err := s.kv.Put(ctx, usedRefreshKey(refreshTokenSignature),
+		usedGrant{RequestID: g.RequestID, ClientID: g.ClientID, At: s.now()},
+		s.refreshMarkerTTL(ctx),
+	); err != nil {
+		return err
+	}
+	return orNotFound(s.kv.Consume(ctx, refreshKey(refreshTokenSignature), &g))
 }
 
-// RevokeRefreshToken implements oauth2.TokenRevocationStorage.
-func (s *store) RevokeRefreshToken(_ context.Context, _ string) error {
-	return fmt.Errorf("refresh token revocation not supported")
+// refreshMarkerTTL is how long the markers of used refresh tokens and revoked
+// sessions last: longer than any refresh token there is by now.
+func (s *store) refreshMarkerTTL(ctx context.Context) time.Duration {
+	return s.lifespans.GetRefreshTokenLifespan(ctx) + markerSlack
+}
+
+// RevokeRefreshToken implements oauth2.TokenRevocationStorage. It revokes every
+// refresh token with requestID, also one that is being issued.
+func (s *store) RevokeRefreshToken(ctx context.Context, requestID string) error {
+	return s.kv.Put(ctx, revokedKey(requestID), s.now(), s.refreshMarkerTTL(ctx))
 }
 
 // Models returns the GORM models this package persists. Their tables are

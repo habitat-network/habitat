@@ -16,8 +16,8 @@ import (
 type Description struct {
 	Scope string `json:"scope"`
 	// Resource is the scope's kind: "atproto", "transition", "include",
-	// "space", "rpc", "credential", "blob", "repo", "account" or "identity". It is empty
-	// for a scope that does not parse.
+	// "space", "rpc", "credential", "blob", "repo", "account", "identity" or "mcp".
+	// It is empty for a scope that does not parse.
 	Resource    string            `json:"resource"`
 	NSID        string            `json:"nsid,omitempty"`
 	Title       string            `json:"title,omitempty"`
@@ -79,6 +79,9 @@ func describe(raw string) Description {
 		return d
 	case strings.HasPrefix(raw, "transition:"):
 		d.Resource = "transition"
+		return d
+	case IsMCP(raw):
+		d.Resource = "mcp"
 		return d
 	}
 	if generic, err := auth.ParseGenericScope(raw); err == nil && generic.Resource == "credential" {

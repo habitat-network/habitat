@@ -47,7 +47,13 @@ function MessagePage({
 // ErrorPage is what a page shows when it can't load, e.g. a sign-in request
 // that expired. It keeps the brand frame instead of the router's bare
 // default.
-export function ErrorPage({ message }: { message?: string }) {
+export function ErrorPage({
+  message,
+  children,
+}: {
+  message?: string;
+  children?: ReactNode;
+}) {
   return (
     <MessagePage
       title="Something went wrong"
@@ -56,6 +62,7 @@ export function ErrorPage({ message }: { message?: string }) {
       <p className="text-sm text-muted-foreground">
         Go back to the app you came from and try again.
       </p>
+      {children}
     </MessagePage>
   );
 }

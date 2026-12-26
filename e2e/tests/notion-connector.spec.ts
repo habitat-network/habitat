@@ -136,7 +136,7 @@ test("members connect their own Notion and each reads the pages they reach", asy
       await who.app.pdsSignIn(who.account);
       await expect(connectPage).toBeVisible({ timeout: 30_000 });
     }
-    await expect(p.getByText("you", { exact: true })).toBeVisible();
+    await expect(p.getByText("For: you", { exact: true })).toBeVisible();
     await expect(
       p.getByLabel(/connectors read with this account/),
     ).toBeChecked();

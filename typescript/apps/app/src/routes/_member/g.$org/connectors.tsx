@@ -46,8 +46,8 @@ import {
 // Notion and Salesforce read with the members' own connections, so every
 // member sees their sections, admin or not: they connect their account on
 // pear's connection page, which comes back here with the connection it made
-// (connection, provider) or why it couldn't (error). Only admins see the
-// rest.
+// (connection, provider) or why it couldn't (error), and the connector it was
+// for. Only admins see the rest.
 
 export const Route = createFileRoute("/_member/g/$org/connectors")({
   validateSearch: z.object({
@@ -66,16 +66,17 @@ export const Route = createFileRoute("/_member/g/$org/connectors")({
 
 function ConnectorsPage() {
   const { org } = Route.useParams();
-  const { connection, provider, error, ...notice } = Route.useSearch();
+  const { connector, problem, connection, error } = Route.useSearch();
   const { data: group } = useSuspenseQuery(groupQuery({ org }));
   const navigate = Route.useNavigate();
-  const returned: ConnectReturn = { connection, provider, error };
+  const returned: ConnectReturn = { connector, connection, error };
   // Drop pear's answer from the URL once shown, so a reload doesn't show it
   // again.
   const onReturnHandled = () =>
     void navigate({
       search: (s) => ({
         ...s,
+        connector: undefined,
         connection: undefined,
         provider: undefined,
         error: undefined,
@@ -101,7 +102,7 @@ function ConnectorsPage() {
           <ConnectorSections
             key={org}
             org={org}
-            returnedNotice={notice}
+            returnedNotice={{ connector, problem }}
             onNoticeShown={onNoticeShown}
             member={memberProps}
           />

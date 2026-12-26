@@ -12,9 +12,10 @@ import { getDb } from "@/db";
 // every call made on a member's behalf gets its credentials.
 
 // Space scopes per proposal 0016: read every space (members list their orgs
-// and search them).
+// and search them). `mcp` is there because pear's /mcp endpoint requires it.
 export const OAUTH_SCOPE = [
   "atproto",
+  "mcp",
   "transition:generic",
   "space:*?authority=*&action=read",
 ].join(" ");

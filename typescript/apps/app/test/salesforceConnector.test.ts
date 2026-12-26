@@ -7,7 +7,6 @@ import { FakeSalesforce } from "@habitat-network/connector-salesforce/testing";
 import { env } from "cloudflare:workers";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { returnFrom } from "@/lib/connectReturn";
 import {
   memberLabel,
   orgLabel,
@@ -488,30 +487,6 @@ describe("a change of the choice", () => {
   });
 });
 
-describe("returnFrom", () => {
-  it("is for the connector whose provider the answer names", () => {
-    const made = { connection: "c1", provider: "salesforce.com" };
-    expect(returnFrom(made, "salesforce.com")).toEqual({ error: undefined });
-    expect(returnFrom(made, "notion.com")).toBeUndefined();
-  });
-
-  it("is Notion's when it names none, as pear's errors do not", () => {
-    const failed = { error: "cancelled" };
-    expect(returnFrom(failed, "notion.com")).toEqual(failed);
-    expect(returnFrom(failed, "salesforce.com")).toBeUndefined();
-    const own = { ...failed, provider: "salesforce.com" };
-    expect(returnFrom(own, "salesforce.com")).toEqual(failed);
-    expect(returnFrom(own, "notion.com")).toBeUndefined();
-  });
-
-  it("is nothing when nobody comes back", () => {
-    expect(returnFrom(undefined, "notion.com")).toBeUndefined();
-    expect(
-      returnFrom({ provider: "salesforce.com" }, "salesforce.com"),
-    ).toBeUndefined();
-  });
-});
-
 const ADMIN = "did:plc:admin" as DidString;
 const MEMBER = "did:plc:member" as DidString;
 const OTHER = "did:plc:other" as DidString;
@@ -827,8 +802,7 @@ describe("the Salesforce connector's server functions", () => {
       owner: "member",
       share: "1",
       client_id: expect.stringContaining("https://app.example/"),
-      // Pear adds only the error to it, and not whose that is.
-      return_to: `https://app.example/g/${org}/connectors?provider=salesforce.com`,
+      return_to: `https://app.example/g/${org}/connectors?connector=salesforce`,
       login_hint: MEMBER,
     });
     expect(sandbox.searchParams.get("login_host")).toBe("test.salesforce.com");

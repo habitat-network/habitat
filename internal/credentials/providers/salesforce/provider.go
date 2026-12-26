@@ -105,6 +105,7 @@ func New(cfg Config) credentials.Provider {
 		},
 		Authorizer:   helpers.OAuth2{},
 		Redirect:     c,
+		ClientForm:   helpers.OAuth2ClientForm{},
 		Refresher:    c,
 		AfterConnect: c,
 		CheckLoginHost: func(host string) error {

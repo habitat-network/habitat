@@ -15,61 +15,37 @@ Habitat uses a user's atproto PDS as an identity provider to provide a brokered 
 
 ## Authentication Flow
 
-### 1. App issues an `/authorize` request beginning Habitat OAuth Flow
+`internal/authorize` serves the part a browser visits, and its README describes those steps:
 
-App navigates the user to Habitat's `/authorize` endpoint.
-The request's query includes the user's handle along with standard OAuth authorize parameters.
-Habitat parses the request and will stop the flow by responding with any errors.
+1. App issues an `/authorize` request beginning Habitat OAuth Flow
+2. Habitat begins PDS OAuth Flow
+3. User authenticates with PDS
+4. Habitat completes the PDS OAuth Flow, and the user approves the App's request
 
-### 2. Habitat begins PDS OAuth Flow
+For it, this package reads the App's request (`OpenRequest`) and ends it (`Approve` or `Refuse`). `internal/authorize` keeps the request in between, as the parameters `Request.Form` returns, and `ReplayRequest` validates them again whenever it is needed. What this package needs to know from the rest of pear, it asks through `Hooks`.
 
-If the request is valid, Habtiat will initiate the PDS OAuth Flow.
-It will resolves the handle and create a DPop key needed for the PDS OAuth Flow.
-It calls `auth.OAuthClient.Authorize` which returns a url where the User can enter their credentials.
-The `/authorize` response redirects the User to this url.
-Before redirecting, Habitat saves what it needs to continue both the Habitat OAuth Flow and the PDS OAuth Flow in the response cookie.
-This includes the `/authorize` params, the DPop key, and the PDS OAuth Flow state.
+It keeps only the requests Apps push to `/oauth/par`, for 10 minutes, as the parameters that were validated without the App's credentials. A pushed request can be opened once.
 
-### 3. User authenticates with PDS
-
-The user enters their credentials and the PDS redirects to Habitat's `/oauth-callback` endpoint which was encoded in the redirect url.
-The `/oauth-callback` request includes information needed to complete the PDS OAuth flow (authorization code).
-
-### 4. Habitat completes the PDS OAuth Flow
-
-Habitat retrieves the `/authorize` params, the DPop key, and the PDS OAuth Flow state from the request cookie.
-Habitat calls auth.OAuthClient.ExchangeCode with the necessary arguments (DPop key, PDS OAuth Flow state, and authorization code) to retrieve the PDS Token.
-Using the `/authorize` params, it continues the Habitat OAuth Flow and redirects to the App with an authorization code.
-The PDS Token is encoded in the authorization code.
+A request comes through one of two doors, the atproto endpoints or the MCP ones. The door decides which issuer answers it, what its tokens are for and which type they have: `Bearer` for MCP, `DPoP` for atproto. A client registered with pear always counts as an MCP client.
 
 ### 5. App issues a `/token` request
 
-The App now calls the `/token` endpoint to receive a Habitat Token.
-Habitat retrieves the PDS Token from decoding the request's authorization code.
-Habitat creates a Habitat Token which encodes the PDS Token.
-Finally, it responds to the App with the Habitat Token.
+The App now calls the `/oauth/token` endpoint to receive a Habitat Token.
+Habitat looks up the request the authorization code stands for and responds with an access token, which lasts 15 minutes, and a refresh token, which lasts 30 days.
+If the App names a redirect URI, it must be the one its request named, or it gets `invalid_grant` and can try again with the right one. It may leave it out, as OAuth 2.1 does.
+
+What a code or refresh token stands for is stored as a `grant`. A code and every refresh token that comes from it hold the same request ID and door. A record from before those were stored gets them the first time it is used, with its own signature as the ID.
+
+A code and a refresh token each work once. Of two requests at once, one gets tokens and the other an error, which is a 500 for a code. A used code or refresh token leaves a marker, and using it again signs the App out: the request ID is marked as revoked, and no refresh token with it works any more. An access token that was already issued lasts until it expires. A second use of a refresh token within a minute of the first is only refused, since an App may refresh from two places at once.
+
+An App that signs its requests sends an assertion with each one, here and to `/oauth/par`, and so does a service that gets tokens for itself (the JWT bearer grant). An assertion works once, and must expire within 24 hours, since pear remembers it until then. It has at most 64 KiB and no key in its header, and an RSA key has at most 8192 bits: anyone can publish a client, and larger ones would keep pear busy.
+
+A session belongs to the key its App signed the first token request with. A request signed with another key, or with none, gets `invalid_grant`, and the person must sign in again. An App may rename its keys or move them to a `jwks_uri`, since a key is known by its thumbprint. A session from before keys were stored takes the first one it is used with.
 
 ### 6. App can now make authenticated resource requests to Habitat
 
-Whenever Habitat receieves a request for some resource, it can validate the attached Habitat Token and decode it to get the PDS Token.
-Habitat can then use the PDS Token in its handlers to make authenticated requests to the PDS.
+Whenever Habitat receives a request for some resource, it can validate the attached Habitat Token to learn who it is for.
+For someone who signed in through their PDS, Habitat can then use the PDS Token it keeps to make authenticated requests to the PDS.
 
-## Browser sessions and flow state
-
-The browser half of these flows (`/oauth/authorize`, `/oauth-callback`, and the `/ui/login/*` pages for consent, handle entry, disambiguation and group creation) is served by a standalone Laravel for Go `web.Kernel` built in `internal/webui`, with Inertia rendering the pear-pages React app. The Kernel is mounted on pear's router ahead of the `/mcp/` prefix, and the handlers are `web.Handler`s registered in `browser.go`.
-
-- **Session**: the Kernel's session middleware keeps a server-side session in the `pear_session` cookie (`HttpOnly`, `Secure`, `SameSite=Lax` so the PDS and Google callbacks, which are top-level GET navigations from another site, carry it). Payloads live in the keyval namespace `ui_sessions` (`internal/webui/sessions.go`) and expire after 30 minutes idle. CSRF protection applies to every route; `/oauth/authorize` is exempt because other sites POST to it.
-- **Flow state**: a session is saved whole at the end of each request, so two sign-ins in one browser (two tabs, or opensocial's nested PDS login) would overwrite each other if their state lived there. In-progress state is therefore stored per request in the keyval namespace `oauth_flows` (`flows.go`) with a 10 minute TTL. Each record carries the ID of the session that owns it, so a request key or provider state copied into another browser is refused.
-- **Assets**: pear-pages is built by Vite into `internal/webui/public/ui` and read from disk (`--ui_public_dir`, default `/app/public`, so `/app/public/ui/.vite/manifest.json`); it is no longer embedded in the binary. `pear serve` fails at startup without a manifest unless `--ui_dev_proxy` is set; migrate and the tasks don't build the UI, so they don't need it.
-- **Development**: with `--ui_dev_proxy` (env `HABITAT_UI_DEV_PROXY`), unrouted `/ui/` paths are reverse-proxied to the pear-pages Vite dev server, and pear writes a Vite hot file containing `/ui` so the client loads from `/ui/@vite/client` through that proxy and HMR works.
-
-## Remembered login (login-hint cookie)
-
-Once the PDS OAuth Flow completes in `/oauth-callback`, Habitat sets a `habitat_login_hint` cookie naming the user who just signed in (their DID, plus their handle for display).
-It is a hint of who to sign in as, never a credential: it holds no tokens, and every use of it still sends the user through their real login.
-
-- **Scope**: `--login_hint_cookie_domain` (env `HABITAT_LOGIN_HINT_COOKIE_DOMAIN`) sets its `Domain`, e.g. `habitat.network` so every `*.habitat.network` app sees it. It must cover Habitat's own host. Unset, the cookie is host-only.
-- **Attributes**: `Secure`, `SameSite=Lax`, 30-day `Max-Age` refreshed on every sign-in, and deliberately not `HttpOnly` so sibling apps can read it from JavaScript (`readRememberedLogin` in `typescript/internal`). Any script on the cookie's domain can therefore see who last signed in.
-- **Signing**: the value is `base64url(JSON).base64url(HMAC-SHA256)`, keyed off the OAuth server secret. JavaScript readers ignore the signature; Habitat only acts on a cookie it signed, so a sibling subdomain can't plant one that steers the next sign-in.
-- **Use in Habitat**: an `/authorize` request with no login hint signs in as the remembered DID instead of redirecting to the handle prompt, unless it carries `prompt=login` or `prompt=select_account`. If that DID can no longer sign in, the cookie is cleared and the prompt is shown. The MCP sign-in page (`/ui/login/mcp`) is prefilled with it.
-- **Forgetting**: `POST /oauth/forget-login` clears it, and so can any app on its domain from JavaScript (`forgetRememberedLogin`, which `AuthManager.logout` calls).
+Tokens for MCP also carry an audience, `<origin>/mcp` or `<origin>/mcp/<org DID>`.
+`/mcp` logs, but doesn't yet refuse, tokens without a matching one.

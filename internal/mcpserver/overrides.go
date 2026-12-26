@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/habitat-network/habitat/internal/fedsearch"
 )
 
@@ -69,6 +71,7 @@ type options struct {
 	textOverrides bool
 	search        *fedsearch.Service
 	selector      ToolSelector
+	meter         metric.Meter
 }
 
 // WithSearch makes get_context search with s, which federates the search
@@ -82,6 +85,12 @@ func WithSearch(s *fedsearch.Service) Option {
 // query. The default is LexicalSelector.
 func WithToolSelector(s ToolSelector) Option {
 	return func(o *options) { o.selector = s }
+}
+
+// WithMeter counts with meter the tokens presented to an endpoint they weren't
+// issued for. Without it they are only logged.
+func WithMeter(meter metric.Meter) Option {
+	return func(o *options) { o.meter = meter }
 }
 
 // WithTextOverrides lets requests override the instructions and the search

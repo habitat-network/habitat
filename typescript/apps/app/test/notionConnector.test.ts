@@ -7,7 +7,6 @@ import {
   covers,
   enabledConnectors,
 } from "@/server/connectors/catalog";
-import { memberConnectUrl } from "@/server/connectors/memberConnect";
 import { setMemberShared } from "@/server/fns/connectorShared";
 import { AppEnv } from "@/server/effect/services";
 import { memberCanConnect, orgCanConnect } from "@/server/fns/orgClient";
@@ -31,69 +30,6 @@ describe("the Notion connector in the catalog", () => {
     expect(enabledConnectors("slack,drive").map((c) => c.id)).not.toContain(
       "notion",
     );
-  });
-});
-
-describe("memberConnectUrl", () => {
-  it("is pear's connection page for the member's own shared connection", () => {
-    const url = new URL(
-      memberConnectUrl({
-        habitatUrl: "https://pear.example/",
-        provider: "notion.com",
-        org: ORG,
-        clientId: "https://app.example/oauth/client-metadata.json",
-        returnTo: `https://app.example/g/${ORG}/connectors`,
-        member: ALICE,
-        share: true,
-      }),
-    );
-    expect(url.origin + url.pathname).toBe(
-      "https://pear.example/ui/connections/connect",
-    );
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      provider: "notion.com",
-      org: ORG,
-      owner: "member",
-      share: "1",
-      client_id: "https://app.example/oauth/client-metadata.json",
-      return_to: `https://app.example/g/${ORG}/connectors`,
-      login_hint: ALICE,
-    });
-  });
-
-  it("names another host to sign in at only when given one", () => {
-    const url = (loginHost?: string) =>
-      new URL(
-        memberConnectUrl({
-          habitatUrl: "https://pear.example",
-          provider: "salesforce.com",
-          org: ORG,
-          clientId: "c",
-          returnTo: "r",
-          member: ALICE,
-          share: true,
-          loginHost,
-        }),
-      );
-    expect(url("test.salesforce.com").searchParams.get("login_host")).toBe(
-      "test.salesforce.com",
-    );
-    expect(url().searchParams.has("login_host")).toBe(false);
-  });
-
-  it("leaves share out when not asked", () => {
-    const url = new URL(
-      memberConnectUrl({
-        habitatUrl: "https://pear.example",
-        provider: "notion.com",
-        org: ORG,
-        clientId: "c",
-        returnTo: "r",
-        member: ALICE,
-        share: false,
-      }),
-    );
-    expect(url.searchParams.has("share")).toBe(false);
   });
 });
 

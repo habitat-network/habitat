@@ -214,7 +214,8 @@ func bindPolicyPermission(space habitat_syntax.SpaceURI, perm scope.Scope) (scop
 }
 
 // AuthorizeGroupScopes returns the intersection of the requested scopes and
-// the authorizer's current role union. Use the returned scopes as the token's
+// the authorizer's current role union, and any MCP scopes requested, which
+// every member holds. Use the returned scopes as the token's
 // ceiling at issuance, then apply this same ceiling or concrete operation
 // checks again against live roles at request time.
 func (s *Store) AuthorizeGroupScopes(
@@ -252,7 +253,8 @@ func (s *Store) AuthorizeGroupScopes(
 	}
 	var scopes []string
 	for _, raw := range requested {
-		if raw == "atproto" {
+		// Every member holds the MCP scopes.
+		if raw == "atproto" || scope.IsMCP(raw) {
 			scopes = append(scopes, raw)
 			continue
 		}

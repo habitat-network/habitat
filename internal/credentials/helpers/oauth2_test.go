@@ -185,3 +185,39 @@ func TestOAuth2CompleteProviderError(t *testing.T) {
 }
 
 var _ = oauth2.AuthStyleInParams
+
+func TestOAuth2ClientForm(t *testing.T) {
+	var f credentials.ClientForm = helpers.OAuth2ClientForm{Extra: []credentials.Field{
+		{Name: "extra", Label: "Extra", Secret: true, Optional: true},
+	}}
+	require.Equal(t, []credentials.Field{
+		{Name: "client_id", Label: "Client ID"},
+		{Name: "client_secret", Label: "Client secret", Secret: true, Optional: true},
+		{Name: "extra", Label: "Extra", Secret: true, Optional: true},
+	}, f.Fields())
+
+	got, err := f.Client(map[string]string{"client_id": "a", "client_secret": "s"})
+	require.NoError(t, err)
+	require.Equal(t, credentials.Client{
+		ID: "a", Secrets: map[string]string{helpers.ClientSecretKey: "s"},
+	}, got)
+
+	// Values are trimmed, and only the form's fields are taken.
+	got, err = f.Client(map[string]string{
+		"client_id": " a\n", "client_secret": " s ", "extra": "\te ", "other": "o",
+	})
+	require.NoError(t, err)
+	require.Equal(t, credentials.Client{
+		ID: "a", Secrets: map[string]string{helpers.ClientSecretKey: "s", "extra": "e"},
+	}, got)
+
+	// An empty secret is left out, so PutClient keeps the stored ones.
+	got, err = f.Client(map[string]string{"client_id": "a", "client_secret": "  ", "extra": ""})
+	require.NoError(t, err)
+	require.Empty(t, got.Secrets)
+
+	for _, id := range []string{"", " \t"} {
+		_, err = f.Client(map[string]string{"client_id": id, "client_secret": "s"})
+		require.EqualError(t, err, "client ID is required")
+	}
+}

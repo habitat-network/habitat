@@ -1,6 +1,6 @@
 // The consent page's "Connected accounts" data: one entry per credential:
-// scope an app requested (see credentialConsentEntry in
-// internal/oauthserver), and the helpers that turn the member's choices back
+// scope an app requested (see Entry in
+// internal/connections), and the helpers that turn the member's choices back
 // into the POST body.
 
 export type CredentialEntry = {

@@ -1,10 +1,27 @@
 package oauthserver
 
 import (
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
+
+	"github.com/ory/fosite"
 )
+
+// parseForm parses the body of r as fosite does, multipart ones included. It
+// must run before anything reads the form, or pear could check another form than
+// the one fosite reads. fosite wouldn't see its error a second time.
+func parseForm(r *http.Request) error {
+	_ = r.ParseForm() // fosite goes on without a query that can't be read
+	err := r.ParseMultipartForm(1 << 20)
+	if err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		return fosite.ErrInvalidRequest.WithWrap(err).WithDebug(err.Error()).WithHint(
+			"Unable to parse HTTP body, make sure to send a properly formatted form request body.",
+		)
+	}
+	return nil
+}
 
 type parRequestBody struct {
 	ClientID     string `json:"client_id"`

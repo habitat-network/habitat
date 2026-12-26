@@ -36,7 +36,7 @@ func Run(ctx context.Context, s *services.Services) error {
 		DevServer: s.Config.UIDevProxy,
 		PublicDir: s.Config.UIPublicDir,
 		Sessions:  s.UISessions,
-		Routes:    s.OAuthServer.BrowserRoutes,
+		Routes:    s.Authorize.Routes,
 		Proxies:   s.Config.TrustedProxies,
 	})
 	if err != nil {

@@ -194,6 +194,7 @@ func newProvider(p product, cfg Config) credentials.Provider {
 		MCPURL:       mcpURL,
 		Authorizer:   tokens,
 		Redirect:     c,
+		ClientForm:   helpers.OAuth2ClientForm{},
 		Refresher:    tokens,
 		Exporter:     tokens,
 		AfterConnect: accountHook{url: ep.userinfo},

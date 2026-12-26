@@ -61,7 +61,6 @@ export function SalesforceConnector({
   useConnectReturn({
     org,
     source: "salesforce",
-    provider: "salesforce.com",
     name: "Salesforce",
     returned,
     onReturnHandled,

@@ -3,7 +3,6 @@ package webui
 import (
 	"context"
 	"errors"
-	"time"
 
 	"go.laravel.com/session"
 
@@ -16,15 +15,14 @@ import (
 // the full-app scope that pear doesn't build.
 //
 // The caller passes kv already bound to its namespace (pear uses
-// "ui_sessions"). Each write renews the entry's TTL to lifetime, so lifetime
-// is how long an idle session lives.
-func KeyvalSessions(kv keyval.Store, lifetime time.Duration) session.Store {
-	return keyvalSessions{kv: kv, lifetime: lifetime}
+// "ui_sessions"). Each write renews the entry's TTL, so a session lasts
+// sessionLifetime after its last request, as its cookie does.
+func KeyvalSessions(kv keyval.Store) session.Store {
+	return keyvalSessions{kv: kv}
 }
 
 type keyvalSessions struct {
-	kv       keyval.Store
-	lifetime time.Duration
+	kv keyval.Store
 }
 
 func (s keyvalSessions) Read(ctx context.Context, id string) ([]byte, error) {
@@ -49,19 +47,14 @@ func (s keyvalSessions) Write(
 	if write.Existing {
 		// session.Store's contract: a session that was there when the request
 		// started but has since been destroyed (such as by a concurrent
-		// sign-out) must stay destroyed. The read and the Put are not atomic,
-		// since keyval has no conditional update, but the window is one
-		// request's save, and losing that race only keeps a session the
-		// visitor already held.
-		var stored []byte
-		if err := s.kv.Get(ctx, id, &stored); err != nil {
-			if errors.Is(err, keyval.ErrNotFound) {
-				return nil
-			}
-			return err
+		// sign-out) must stay destroyed.
+		err := s.kv.PutIfPresent(ctx, id, payload, sessionLifetime)
+		if errors.Is(err, keyval.ErrNotFound) {
+			return nil
 		}
+		return err
 	}
-	return s.kv.Put(ctx, id, payload, s.lifetime)
+	return s.kv.Put(ctx, id, payload, sessionLifetime)
 }
 
 func (s keyvalSessions) Destroy(ctx context.Context, id string) error {

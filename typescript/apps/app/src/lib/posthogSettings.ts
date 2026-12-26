@@ -1,5 +1,5 @@
 // PostHog's settings, shared by the browser SDK
-// (src/integrations/posthog/provider.tsx) and the Worker's proxy
+// (src/integrations/posthog/client.ts) and the Worker's proxy
 // (src/server/posthogProxy.ts). Kept apart from posthog-js so the Worker
 // doesn't bundle the SDK.
 

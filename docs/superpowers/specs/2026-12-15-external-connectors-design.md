@@ -230,9 +230,12 @@ credential:slack.com?action=proxy&action=verify
   choice yet. The ID is stored in the group's state, as before.
 - **The app registered at the source is not set at consent.** Consent uses
   the org's saved integration for the provider, or pear's preset. With
-  neither, consent says "set this provider up in settings first". For Slack,
-  where each org registers its own app, the admin saves the app's client ID
-  and secrets (an integration) before installing the connector.
+  neither, consent says "set this provider up in settings first". An org that
+  uses its own Slack, Google, Notion, Salesforce or Gong app enters its client
+  ID and secrets on pear's client page
+  ([design](./2026-12-18-pear-session-and-connection-page-design.md)) before
+  setting the connector up. A GitHub App can't be entered there yet: its
+  private key takes a field of several lines.
 
 **First-party connectors in the Habitat app.** Each is an OAuth client of its
 own at pear ([design](./2026-12-24-connector-clients-design.md)), with a

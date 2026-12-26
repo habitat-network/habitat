@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/google/uuid"
@@ -39,8 +42,11 @@ type NewClient struct {
 	App      AppID
 	Name     string // "" for a vendor app's one client
 	ClientID string
-	Secrets  map[string]string // empty keeps the stored secrets on update
-	Config   Params
+	// Secrets are laid over the stored ones on update: a secret that is absent
+	// or empty here keeps its stored value, but only while ClientID is
+	// unchanged. A new ID drops the stored secrets.
+	Secrets map[string]string
+	Config  Params
 	// Actor is who makes the change, for the audit event.
 	Actor syntax.DID
 }
@@ -48,6 +54,8 @@ type NewClient struct {
 var (
 	ErrNoClient    = errors.New("credentials: no client for this provider's app")
 	ErrClientInUse = errors.New("credentials: client is in use by a connection")
+	// ErrSecretUnreadable: a client's stored secrets cannot be opened.
+	ErrSecretUnreadable = errors.New("credentials: open client secret")
 )
 
 // WithClients sets Habitat's own client for each app, used by an org that
@@ -75,8 +83,9 @@ func (r clientRow) orgClient() (OrgClient, error) {
 
 // PutClient creates the org's client for (in.App, in.Name), or updates it in
 // place. Changing the client ID of a client a connection uses fails with
-// ErrClientInUse: its refresh tokens belong to the old ID. Rotating the
-// secret is always allowed.
+// ErrClientInUse: its refresh tokens belong to the old ID. A new client ID
+// is another app at the vendor, so no stored secret is kept. Rotating a
+// secret is always allowed, and keeps the others.
 func (s *Store) PutClient(ctx context.Context, org syntax.DID, in NewClient) (OrgClient, error) {
 	if in.App == "" {
 		return OrgClient{}, errors.New("credentials: a client needs an app")
@@ -111,16 +120,13 @@ func (s *Store) PutClient(ctx context.Context, org syntax.DID, in NewClient) (Or
 			if inUse {
 				return ErrClientInUse
 			}
+			row.SecretEnc = ""
 		}
 		row.ClientID = in.ClientID
 		row.Config = config
 		row.UpdatedAt = s.now()
-		if len(in.Secrets) > 0 {
-			enc, err := s.sealer.Seal(clientAAD(row.ID), in.Secrets)
-			if err != nil {
-				return fmt.Errorf("credentials: seal client secret: %w", err)
-			}
-			row.SecretEnc = enc
+		if err := s.overlaySecrets(ctx, &row, in.Secrets); err != nil {
+			return err
 		}
 		if err := tx.Save(&row).Error; err != nil {
 			return err
@@ -139,6 +145,38 @@ func (s *Store) PutClient(ctx context.Context, org syntax.DID, in NewClient) (Or
 		Org: org, Actor: in.Actor, Action: action, Outcome: outcomeOK, Detail: out.ID,
 	})
 	return out.orgClient()
+}
+
+// overlaySecrets seals into row its stored secrets with each non-empty one of
+// secrets laid over them. Stored secrets that cannot be opened are replaced,
+// so that a client can be repaired.
+func (s *Store) overlaySecrets(
+	ctx context.Context, row *clientRow, secrets map[string]string,
+) error {
+	added := maps.Clone(secrets)
+	maps.DeleteFunc(added, func(_, v string) bool { return v == "" })
+	if len(added) == 0 {
+		return nil
+	}
+	c, err := s.openClient(*row)
+	switch {
+	case errors.Is(err, ErrSecretUnreadable):
+		slog.ErrorContext(ctx, "credentials: replacing unreadable client secrets",
+			"client", row.ID, "error", err)
+		c.Secrets = nil
+	case err != nil:
+		return err
+	}
+	if c.Secrets == nil {
+		c.Secrets = map[string]string{}
+	}
+	maps.Copy(c.Secrets, added)
+	enc, err := s.sealer.Seal(clientAAD(row.ID), c.Secrets)
+	if err != nil {
+		return fmt.Errorf("credentials: seal client secret: %w", err)
+	}
+	row.SecretEnc = enc
+	return nil
 }
 
 func clientInUse(tx *gorm.DB, id ClientID) (bool, error) {
@@ -223,6 +261,20 @@ func (s *Store) ListClientConnections(
 	return out, nil
 }
 
+// OrgClientSecretNames names, in order, the secrets stored with the org's
+// client id, never their values.
+func (s *Store) OrgClientSecretNames(
+	ctx context.Context,
+	org syntax.DID,
+	id ClientID,
+) ([]string, error) {
+	c, err := s.loadClient(ctx, org, id, "")
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(c.Secrets)), nil
+}
+
 // connectClient resolves the client a new connection of p uses, and the ID
 // recorded on it. A named client must be the org's row of p's app (any app
 // for a provider with none). Otherwise a provider with no app gets the zero
@@ -297,7 +349,7 @@ func (s *Store) openClient(row clientRow) (Client, error) {
 	}
 	if row.SecretEnc != "" {
 		if err := s.sealer.Open(clientAAD(row.ID), row.SecretEnc, &c.Secrets); err != nil {
-			return Client{}, fmt.Errorf("credentials: open client secret: %w", err)
+			return Client{}, fmt.Errorf("%w: %w", ErrSecretUnreadable, err)
 		}
 	}
 	return c, nil

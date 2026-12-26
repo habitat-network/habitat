@@ -11,12 +11,12 @@ import {
 import { memberCanConnect } from "@/server/fns/orgClient";
 import { enabledConnectors } from "@/server/connectors/catalog";
 import { connectorStatus, reach } from "@/server/connectors/setup";
-import { memberConnectUrl } from "@/server/connectors/memberConnect";
 import {
   myConnections,
   setMemberShared,
   type MemberConnectionView,
 } from "@/server/fns/connectorShared";
+import { connectionPageUrl } from "internal/connectionPage";
 import {
   CLIENT_METADATA_PATH,
   trimTrailingSlashes,
@@ -81,15 +81,20 @@ export const getNotionConnector = createServerFn({ method: "GET" })
       );
       // The app's client_id is its client metadata URL (src/server/oauth.ts).
       const origin = trimTrailingSlashes(env.APP_BASE_URL);
-      const connectUrl = memberConnectUrl({
-        habitatUrl: env.APP_HABITAT_URL,
-        provider: PROVIDER,
-        org,
-        clientId: `${origin}${CLIENT_METADATA_PATH}`,
-        returnTo: `${origin}/g/${org}/connectors`,
-        member: did,
-        share: true,
-      });
+      const connectUrl = connectionPageUrl(
+        {
+          provider: PROVIDER,
+          org,
+          owner: "member",
+          share: true,
+          returnTo: `${origin}/g/${org}/connectors?connector=notion`,
+        },
+        {
+          serverUrl: env.APP_HABITAT_URL,
+          clientId: `${origin}${CLIENT_METADATA_PATH}`,
+          did,
+        },
+      );
       const view: NotionConnectorView = {
         enabled,
         available: false,

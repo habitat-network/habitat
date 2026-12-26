@@ -1,8 +1,7 @@
 // Package mcpserver exposes pear's data over the Model Context Protocol
 // (MCP, see https://modelcontextprotocol.io), authenticated with tokens from
-// internal/oauthserver's MCP-shaped endpoints (see OAuthServer.HandleMCPAuthorize
-// and friends). An MCP client discovers that authorization server via RFC 9728
-// protected resource metadata.
+// internal/oauthserver's MCP-shaped endpoints (see its mcp.go). An MCP client
+// discovers that authorization server via RFC 9728 protected resource metadata.
 package mcpserver
 
 import (
@@ -19,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/habitat-network/habitat/internal/authn"
 )
@@ -109,6 +109,10 @@ func New(
 	if o.selector == nil {
 		o.selector = LexicalSelector{}
 	}
+	if o.meter == nil {
+		o.meter = noop.Meter{}
+	}
+	adm := newAdmission(origin, dir, o.meter)
 	impl := &mcp.Implementation{Name: "habitat-pear", Version: "0.1.0"}
 	newMCPServer := func(org syntax.DID, text TextOverrides) *mcp.Server {
 		serverOpts := &mcp.ServerOptions{
@@ -216,7 +220,8 @@ func New(
 			r = r.Clone(r.Context())
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
-		auth.RequireBearerToken(verifyToken(tokens), &auth.RequireBearerTokenOptions{
+		verify := verifyToken(tokens, adm, org)
+		auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{
 			ResourceMetadataURL: origin + ProtectedResourceMetadataPath + "/" + org.String(),
 			// VerifyToken already enforces token expiry (via fosite's
 			// IntrospectToken) before naming a caller, so there is no separate
@@ -254,11 +259,18 @@ func (s *Server) ProtectedResourceMetadataHandler() http.Handler {
 // names who it identifies (in production, *oauthserver.OAuthServer).
 type TokenVerifier interface {
 	VerifyToken(ctx context.Context, token string) (authn.Caller, error)
+	// TokenAudience returns the audience of a token VerifyToken accepted: the
+	// URLs of the resources it was issued for.
+	TokenAudience(token string) []string
 }
 
 // verifyToken adapts a TokenVerifier to the go-sdk's auth.TokenVerifier
-// shape. The MCP endpoint acts as the account the token identifies.
-func verifyToken(tokens TokenVerifier) auth.TokenVerifier {
+// shape, for requests to org's endpoint. The MCP endpoint acts as the account
+// the token identifies. A token that wasn't issued for the endpoint is
+// reported, but still accepted.
+func verifyToken(
+	tokens TokenVerifier, adm admission, org syntax.AtIdentifier,
+) auth.TokenVerifier {
 	return func(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 		caller, err := tokens.VerifyToken(ctx, token)
 		if err != nil {
@@ -269,6 +281,7 @@ func verifyToken(tokens TokenVerifier) auth.TokenVerifier {
 		if !ok {
 			return nil, auth.ErrInvalidToken
 		}
+		adm.report(ctx, tokens, token, org)
 		return &auth.TokenInfo{UserID: subject.String()}, nil
 	}
 }

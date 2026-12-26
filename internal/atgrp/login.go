@@ -43,28 +43,6 @@ func (s *Store) About(ctx context.Context, group syntax.DID) (atgrp_api.OrgAtgrp
 	return about, nil
 }
 
-// HasAppAccess reports whether clientID was approved to act as group: the
-// group's members space holds its app-access record.
-func (s *Store) HasAppAccess(
-	ctx context.Context, group syntax.DID, clientID string,
-) (bool, error) {
-	rkey, err := habitat_syntax.AppAccessRkey(clientID)
-	if err != nil {
-		// No record can have this key.
-		return false, nil
-	}
-	_, err = s.spaces.GetRecord(
-		ctx, MembersSpace(group), group, habitat_syntax.AppAccessCollection, rkey,
-	)
-	switch {
-	case errors.Is(err, spaces.ErrRecordNotFound):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("get app access record: %w", err)
-	}
-	return true, nil
-}
-
 // RecordAppAccess notes, in the group's members space, that clientID was
 // approved to act as group with scopes, overwriting any earlier note. It is
 // for display: space access is decided by each space's policy.
@@ -89,4 +67,24 @@ func (s *Store) RecordAppAccess(
 		return fmt.Errorf("put app access record: %w", err)
 	}
 	return nil
+}
+
+// HasAppAccess reports whether group has an app-access record for clientID.
+func (s *Store) HasAppAccess(
+	ctx context.Context, group syntax.DID, clientID string,
+) (bool, error) {
+	rkey, err := habitat_syntax.AppAccessRkey(clientID)
+	if err != nil {
+		return false, fmt.Errorf("construct app access rkey: %w", err)
+	}
+	_, err = s.spaces.GetRecord(
+		ctx, MembersSpace(group), group, habitat_syntax.AppAccessCollection, rkey,
+	)
+	switch {
+	case errors.Is(err, spaces.ErrRecordNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("get app access record: %w", err)
+	}
+	return true, nil
 }

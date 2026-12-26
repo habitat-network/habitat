@@ -29,7 +29,6 @@ export function NotionConnector({
   useConnectReturn({
     org,
     source: "notion",
-    provider: "notion.com",
     name: "Notion",
     returned,
     onReturnHandled,
