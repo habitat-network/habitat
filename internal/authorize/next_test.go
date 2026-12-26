@@ -1,9 +1,7 @@
 package authorize
 
 import (
-	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -59,14 +57,4 @@ func TestNextStep(t *testing.T) {
 			require.Equal(t, tt.want, nextStep(tt.i, tt.create, tt.group, tt.signedIn))
 		})
 	}
-}
-
-func TestPoll(t *testing.T) {
-	never := func() bool { return false }
-	require.True(t, poll(t.Context(), time.Minute, func() bool { return true }))
-	require.False(t, poll(t.Context(), time.Millisecond, never), "it gives up")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.False(t, poll(ctx, time.Hour, never), "it stops with its request")
 }

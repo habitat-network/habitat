@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"go.laravel.com/web"
 
@@ -176,24 +175,4 @@ func (s *Service) save(
 		return web.Abortf(http.StatusInternalServerError, "failed to save request: %w", err)
 	}
 	return nil
-}
-
-// pollInterval is how often poll looks.
-const pollInterval = 200 * time.Millisecond
-
-// poll calls done until it reports true, for at most limit or until ctx ends,
-// and reports whether it did.
-func poll(ctx context.Context, limit time.Duration, done func() bool) bool {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	tick := time.NewTicker(pollInterval)
-	defer tick.Stop()
-	for !done() {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-tick.C:
-		}
-	}
-	return true
 }

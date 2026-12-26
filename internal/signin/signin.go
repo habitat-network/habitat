@@ -95,13 +95,6 @@ func Browser(r *web.Request) BrowserID {
 	return id
 }
 
-// HasBrowser reports whether Browser would return an ID the browser came with. A
-// new one is only of use once the browser has taken the cookie of the answer.
-func HasBrowser(r *web.Request) bool {
-	id, ok := r.Session().Value[BrowserID](browserKey)
-	return ok && id != ""
-}
-
 // ErrOrganization is what Start fails with for an organization's account.
 var ErrOrganization = errors.New("an organization can't sign in as a person")
 

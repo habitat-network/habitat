@@ -117,19 +117,15 @@ type hookedStore struct {
 
 // storeHook is what a hookedStore calls, if set. Set it between requests only.
 type storeHook struct {
-	// store is the one below, which calls nothing.
-	store  keyval.Store
 	before func(op, namespace string)
-	// after is for Delete only.
-	after func(namespace string)
 }
 
 // newHookedStore returns a store and the hook of it and every store derived
 // from it.
 func newHookedStore(t *testing.T) (keyval.Store, *storeHook) {
 	t.Helper()
-	hook := &storeHook{store: keyval_testutil.New(t)}
-	return hookedStore{Store: hook.store, hook: hook}, hook
+	hook := &storeHook{}
+	return hookedStore{Store: keyval_testutil.New(t), hook: hook}, hook
 }
 
 // once makes the next op in namespace run do first. What do asks of the store
@@ -158,13 +154,6 @@ func (s hookedStore) Get(ctx context.Context, key string, dst any) error {
 	return s.Store.Get(ctx, key, dst)
 }
 
-func (s hookedStore) PutIfAbsent(
-	ctx context.Context, key string, value any, ttl time.Duration,
-) error {
-	s.call("PutIfAbsent")
-	return s.Store.PutIfAbsent(ctx, key, value, ttl)
-}
-
 func (s hookedStore) PutIfPresent(
 	ctx context.Context, key string, value any, ttl time.Duration,
 ) error {
@@ -174,31 +163,10 @@ func (s hookedStore) PutIfPresent(
 
 func (s hookedStore) Delete(ctx context.Context, key string) error {
 	s.call("Delete")
-	err := s.Store.Delete(ctx, key)
-	if s.hook.after != nil {
-		s.hook.after(s.namespace)
-	}
-	return err
+	return s.Store.Delete(ctx, key)
 }
 
 func (s hookedStore) Consume(ctx context.Context, key string, dst any) error {
 	s.call("Consume")
 	return s.Store.Consume(ctx, key, dst)
-}
-
-// raceTimeout is how long a test waits for the other side of a race. It is
-// shorter than pear lets a load wait for another.
-const raceTimeout = 5 * time.Second
-
-// receive returns what ch gives, failing the test if it doesn't in time.
-func receive[T any](t *testing.T, ch <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(raceTimeout):
-		t.Error("nothing happened in time")
-		var zero T
-		return zero
-	}
 }

@@ -18,12 +18,10 @@ func (f *sessionFixture) startRequest(
 	t *testing.T, b *testBrowser, did syntax.DID,
 ) (requestKey, callbackURL string) {
 	t.Helper()
-	start, err := url.Parse(f.parWith(
-		t, f.newFlow("client-state"), url.Values{"login_hint": {did.String()}},
-	))
-	require.NoError(t, err)
-	provider := redirectOf(t, b.open(start.String()))
-	return start.Query().Get("request_uri"), redirectOf(t, b.step(provider.String())).String()
+	page := b.get(f.parWith(t, f.newFlow("client-state"), noHint))
+	requestKey = requestOf(t, page.url)
+	provider := submitAccount(b, requestKey, did.String()).header.Get("X-Inertia-Location")
+	return requestKey, redirectOf(t, b.step(provider)).String()
 }
 
 // requireAtConsent requires that loading u leads b to consent for requestKey.

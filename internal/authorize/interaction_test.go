@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -29,16 +28,6 @@ func TestInteractionStore(t *testing.T) {
 		return s, i
 	}
 
-	t.Run("create refuses an ID that exists", func(t *testing.T) {
-		s, i := setup(t)
-		again := i
-		again.Browser = "another"
-		require.ErrorIs(t, s.create(t.Context(), again), keyval.ErrAlreadyExists)
-		got, ok := s.load(t.Context(), i.ID, i.Browser)
-		require.True(t, ok)
-		require.Equal(t, i, got)
-	})
-
 	t.Run("load refuses another browser", func(t *testing.T) {
 		s, i := setup(t)
 		got, ok := s.load(t.Context(), i.ID, "another")
@@ -57,7 +46,7 @@ func TestInteractionStore(t *testing.T) {
 		s, i := setup(t)
 		i.Actor = didB
 		require.NoError(t, s.save(t.Context(), i))
-		require.NoError(t, s.finish(t.Context(), i))
+		require.NoError(t, s.end(t.Context(), i))
 
 		require.ErrorIs(t, s.save(t.Context(), i), keyval.ErrNotFound)
 
@@ -65,93 +54,11 @@ func TestInteractionStore(t *testing.T) {
 		require.False(t, ok)
 	})
 
-	t.Run("finish succeeds once", func(t *testing.T) {
-		s, i := setup(t)
-		require.NoError(t, s.finish(t.Context(), i))
-		require.ErrorIs(t, s.finish(t.Context(), i), keyval.ErrNotFound)
-	})
-
-	t.Run("finish refuses one that changed since it was loaded", func(t *testing.T) {
-		s, i := setup(t)
-		changed := i
-		changed.Account, changed.Actor, changed.SignIn = didB, "", ""
-		require.NoError(t, s.save(t.Context(), changed))
-		require.ErrorIs(t, s.finish(t.Context(), i), keyval.ErrNotFound)
-	})
-
-	t.Run("the group made for it outlasts the claim", func(t *testing.T) {
-		s, i := setup(t)
-		_, err := s.group(t.Context(), i.ID)
-		require.ErrorIs(t, err, keyval.ErrNotFound)
-		made := madeGroup{Group: testGroup, Creator: didA}
-		claim, err := s.creations.take(t.Context(), i.ID)
-		require.NoError(t, err)
-		require.NoError(t, s.saveGroup(t.Context(), i.ID, made))
-
-		claim.release(t.Context())
-
-		got, err := s.group(t.Context(), i.ID)
-		require.NoError(t, err)
-		require.Equal(t, made, got)
-	})
-
 	t.Run("end succeeds once", func(t *testing.T) {
 		s, i := setup(t)
 		require.NoError(t, s.end(t.Context(), i))
 		require.ErrorIs(t, s.end(t.Context(), i), keyval.ErrNotFound)
 	})
-}
-
-func TestClaims(t *testing.T) {
-	kv := keyval_testutil.New(t)
-	c := claims{kv: kv, ttl: time.Minute}
-	ctx := t.Context()
-	require.False(t, c.taken(ctx, "request"))
-	first, err := c.take(ctx, "request")
-	require.NoError(t, err)
-	_, err = c.take(ctx, "request")
-	require.ErrorIs(t, err, keyval.ErrAlreadyExists)
-	require.True(t, c.taken(ctx, "request"))
-
-	first.release(ctx)
-	require.False(t, c.taken(ctx, "request"))
-
-	second, err := c.take(ctx, "request")
-	require.NoError(t, err)
-	first.release(ctx)
-	require.True(t, c.taken(ctx, "request"), "the second one's")
-	second.release(ctx)
-	require.False(t, c.taken(ctx, "request"))
-
-	unread := claims{kv: brokenStore{kv}, ttl: time.Minute}
-	require.True(t, unread.taken(ctx, "request"), "it may be")
-
-	abandoned := claims{kv: kv, ttl: -1}
-	_, err = abandoned.take(ctx, "another")
-	require.NoError(t, err)
-	_, err = c.take(ctx, "another")
-	require.NoError(t, err, "the first one ran out")
-}
-
-// The work a claim is for ends before the claim does, however long the store
-// took to write it.
-func TestClaimLimitCountsFromBeforeItIsTaken(t *testing.T) {
-	kv, hook := newHookedStore(t)
-	var writing time.Time
-	hook.before = func(string, string) {
-		time.Sleep(50 * time.Millisecond)
-		writing = time.Now()
-	}
-	const ttl = 100 * time.Millisecond
-
-	c, err := claims{kv: kv, ttl: ttl}.take(t.Context(), "request")
-
-	require.NoError(t, err)
-	ctx, cancel := c.limit(t.Context())
-	defer cancel()
-	deadline, ok := ctx.Deadline()
-	require.True(t, ok)
-	require.Less(t, deadline.Sub(writing), ttl*4/5-40*time.Millisecond)
 }
 
 // A sign-in only ever counts for whoever it was started for.

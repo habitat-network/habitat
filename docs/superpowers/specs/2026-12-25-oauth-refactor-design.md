@@ -207,14 +207,13 @@ If the provider can't start, `next` shows the account page again with the error.
 consent page and its submit check it again, since roles can change meanwhile.
 Those are the only places that check.
 
-- **Creating a group must happen once.** `next` claims the step with
-  `PutIfAbsent` on a key for the interaction before creating. One write then sets
+- **Creating a group** has no guard of its own (decided). One write then sets
   `Account` to the group, clears `NewGroup` and keeps `SignIn`, since the creator
-  has just signed in. A handle taken in the meantime releases the claim, clears
-  `NewGroup` and returns to the form with the message.
-- **Finishing must happen once.** After every check passes, `Consume` removes the
-  interaction, and only then is the code issued. Double-clicking Authorize shows the expired page rather than
-  issuing two codes.
+  has just signed in. A handle taken in the meantime clears `NewGroup` and returns
+  to the form with the message, which is also what the later of two tabs sees.
+- **Finishing must happen once.** After every check passes, the interaction is
+  deleted, which works once, and only then is the code issued. Double-clicking
+  Authorize shows the expired page rather than issuing two codes.
 
 ### Who the request starts with
 
@@ -282,9 +281,8 @@ chosen, moves here from `credential_consent.go`. `authorize` calls it.
   `request_uri`, because fosite otherwise keeps extra URL parameters beside the
   pushed ones. This keeps the rule PR 1887 set: a pushed request is used as it
   was pushed.
-- **Reloads.** fosite deletes a pushed request on first use. A keyval entry maps
-  the `request_uri` to its interaction, so a reload in the same browser carries
-  on. See [Behaviour changes](#behaviour-changes).
+- **Reloads.** fosite deletes a pushed request on first use, and pear adds nothing
+  to that. See [Behaviour changes](#behaviour-changes).
 - **Replaying.** The interaction stores the validated form. Finishing builds the
   request again with `NewAuthorizeRequest`, which validates it again.
 - **Responses.** Write fosite's response into an `httptest.ResponseRecorder` and
@@ -474,8 +472,9 @@ method), since indigo's demands atproto's scope and DPoP. Registration stays.
 Everything else should look the same to people and apps.
 
 - **A pushed request's link works once, as fosite does by default (decided).** The
-  first browser to open it keeps it, and a second one gets the "expired" page.
-  Today the latest browser takes over. Reloading in the first browser still works.
+  first browser to open it keeps it. Opening the link again, in any browser, gets
+  the "expired" page. Today it works again, and the latest browser takes over. The
+  pages it leads to can still be reloaded.
 - `/oauth/authorize` with a `request_uri` needs `client_id`, as fosite requires.
 - Signing in with a group's handle from an MCP client asks which member is
   signing in, as atproto does. Today it fails after sign-in.

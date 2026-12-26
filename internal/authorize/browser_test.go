@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/auth/oauth"
-	"github.com/bluesky-social/indigo/atproto/identity"
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 	"go.laravel.com/webtest"
 	"golang.org/x/oauth2"
@@ -23,7 +21,6 @@ import (
 	"github.com/habitat-network/habitat/internal/login"
 	login_testutil "github.com/habitat-network/habitat/internal/login/testutil"
 	"github.com/habitat-network/habitat/internal/oauthserver"
-	"github.com/habitat-network/habitat/internal/pdsoauth"
 	"github.com/habitat-network/habitat/internal/signin"
 	"github.com/habitat-network/habitat/internal/telemetry/testutil"
 	"github.com/habitat-network/habitat/internal/webui/webuitest"
@@ -213,17 +210,6 @@ func (b *testBrowser) get(u string) landing {
 func (b *testBrowser) step(u string) landing {
 	b.t.Helper()
 	return b.do(b.newRequest(http.MethodGet, u, nil), false)
-}
-
-// open loads the request pushed at start without following where it leads,
-// other than back to itself: that is how a new browser gets its cookie.
-func (b *testBrowser) open(start string) landing {
-	b.t.Helper()
-	res := b.step(start)
-	if loc := res.header.Get("Location"); strings.Contains(loc, cookieCheck+"=") {
-		return b.step(loc)
-	}
-	return res
 }
 
 // post submits a native form and follows redirects.
@@ -796,24 +782,12 @@ func TestInertiaFormsAcceptJSON(t *testing.T) {
 	})
 }
 
-// unknownHandles is an identity.Directory that resolves nothing.
-type unknownHandles struct {
-	identity.Directory
-}
-
-func (unknownHandles) Lookup(context.Context, syntax.AtIdentifier) (*identity.Identity, error) {
-	return nil, identity.ErrHandleNotFound
-}
-
 func TestAuthorizeUnknownLoginHintShowsPlainMessage(t *testing.T) {
-	o := newPear(t, pearSetup{
-		logins:    &login.Router{Pds: login_testutil.NewPassthroughProvider(t)},
-		directory: unknownHandles{pdsoauth.NewDummyDirectory("http://pds.url")},
-	})
-	b := newTestBrowser(t, newOAuthTestServer(t, o, nil))
+	f := newSessionFixture(t)
 
-	b.get("/oauth/authorize?response_type=code&login_hint=nobody.example.com").res.
-		AssertBadRequest().
-		AssertInertia("Error").
-		AssertProp("error.message", signin.MsgAccountNotFound)
+	requireError(
+		newTestBrowser(t, f.srv),
+		unpushedURL(t, f.newFlow("client-state"), url.Values{"login_hint": {unknownHandle}}),
+		http.StatusBadRequest, signin.MsgAccountNotFound,
+	)
 }

@@ -3,11 +3,9 @@ package authorize
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -17,7 +15,6 @@ import (
 	atgrp_api "github.com/habitat-network/habitat/api/atgrp"
 	"github.com/habitat-network/habitat/internal/atgrp"
 	"github.com/habitat-network/habitat/internal/hive"
-	"github.com/habitat-network/habitat/internal/keyval"
 	"github.com/habitat-network/habitat/internal/oauthserver"
 	"github.com/habitat-network/habitat/internal/webui"
 )
@@ -147,35 +144,11 @@ func validGroupHandle(handle string) bool {
 	return err == nil
 }
 
-// groupWait is how long a page waits for another load of it to create the group.
-const groupWait = 10 * time.Second
-
 // makeGroup creates the group i asks for, once its creator has signed in, with
-// them as its admin. People can load the page that leads here more than once,
-// so one load creates the group and the others wait for it.
+// them as its admin.
 func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
-	// Finished even if the browser gives up on this load, or there would be a
-	// group that no request points at.
-	ctx := context.WithoutCancel(r.Context())
-	claim, err := s.interactions.creations.take(ctx, i.ID)
-	if errors.Is(err, keyval.ErrAlreadyExists) {
-		return s.awaitGroup(r, i)
-	}
-	if err != nil {
-		return web.Abortf(http.StatusInternalServerError, "claim group: %w", err)
-	}
-	// The claim is only given up if there is no group.
-	made, err := s.interactions.group(ctx, i.ID)
-	if err == nil {
-		return s.useGroup(r, i, made)
-	}
-	if !errors.Is(err, keyval.ErrNotFound) {
-		claim.release(ctx)
-		return web.Abortf(http.StatusInternalServerError, "read created group: %w", err)
-	}
-	creating, cancel := claim.limit(ctx)
-	defer cancel()
-	group, err := s.groupCreator.CreateGroup(creating, atgrp.CreateGroupInput{
+	ctx := r.Context()
+	group, err := s.groupCreator.CreateGroup(ctx, atgrp.CreateGroupInput{
 		Handle:  i.NewGroup.Handle,
 		Creator: i.Actor,
 		About: atgrp_api.OrgAtgrpAbout{
@@ -184,47 +157,9 @@ func (s *Service) makeGroup(r *web.Request, i interaction) *web.Response {
 		},
 	})
 	if err != nil {
-		defer claim.release(ctx)
 		return s.groupNotMade(ctx, i, err)
 	}
-	made = madeGroup{Group: group, Creator: i.Actor}
-	if err := s.interactions.saveGroup(ctx, i.ID, made); err != nil {
-		// The interaction still gets the group. This only guards against another
-		// tab undoing that.
-		slog.WarnContext(ctx, "save group made for an interaction", "error", err)
-	}
-	return s.useGroup(r, i, made)
-}
-
-// awaitGroup goes on with the group another load of the page creates, or
-// decides again if none comes of it.
-func (s *Service) awaitGroup(r *web.Request, i interaction) *web.Response {
-	ctx := r.Context()
-	var made madeGroup
-	poll(ctx, groupWait, func() bool {
-		// The claim is read first, so that once it is gone, so is any chance of
-		// a group this doesn't find.
-		taken := s.interactions.creations.taken(ctx, i.ID)
-		var err error
-		made, err = s.interactions.group(ctx, i.ID)
-		if err != nil && !errors.Is(err, keyval.ErrNotFound) {
-			slog.WarnContext(ctx, "read created group", "error", err)
-			return false
-		}
-		return err == nil || !taken
-	})
-	if made.Group == "" {
-		return webui.SeeOther(pagePath(resumePath, i.ID))
-	}
-	return s.useGroup(r, i, made)
-}
-
-// useGroup makes i a request for the group made for it.
-func (s *Service) useGroup(r *web.Request, i interaction, made madeGroup) *web.Response {
-	ctx := context.WithoutCancel(r.Context())
-	i.Account, i.NewGroup = made.Group, nil
-	// Another tab may have named another creator since.
-	i.setActor(made.Creator)
+	i.Account, i.NewGroup = group, nil
 	if stop := s.save(ctx, i, func(err error) {
 		s.metrics.callbackErr(ctx, err, "save_proof")
 	}); stop != nil {

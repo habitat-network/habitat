@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
-	"reflect"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -19,8 +18,7 @@ import (
 // interaction is one authorization request on its way through a browser: what
 // the client asked for, and what is known so far about who it is for.
 type interaction struct {
-	// ID is the request_uri of a pushed request, and random for any other.
-	ID string
+	ID string // random
 	// Browser is the only one that may go on with the request.
 	Browser signin.BrowserID
 	// Door is where the browser came in, which Request.Door may differ from.
@@ -91,42 +89,24 @@ func (i *interaction) setActor(did syntax.DID) {
 
 const (
 	interactionNamespace = "interactions"
-	// groupNamespace holds the groups made for interactions, under their IDs. It
-	// is apart from them since anyone can put any ID in a URL.
-	groupNamespace = "interaction_groups"
 	// interactionTTL is how long an interaction lasts from its last change.
 	interactionTTL = 10 * time.Minute
-
-	// The claims on opening a pushed request and on creating a group have
-	// namespaces of their own, so that giving one up can't delete a record.
-	openingClaimNamespace = "interaction_opening_claims"
-	groupClaimNamespace   = "interaction_group_claims"
-	openingClaimTTL       = 10 * time.Second
-	groupClaimTTL         = time.Minute
 )
 
 // interactionStore keeps interactions apart from the browser's Laravel session.
 // That is saved whole after each request, so two tabs would overwrite each
 // other's there.
 type interactionStore struct {
-	kv, groups keyval.Store
-	// openings are claims on opening a pushed request, creations on creating a
-	// group.
-	openings, creations claims
+	kv keyval.Store
 }
 
 func newInteractionStore(kv keyval.Store) *interactionStore {
-	return &interactionStore{
-		kv: kv.Namespace(interactionNamespace), groups: kv.Namespace(groupNamespace),
-		openings:  claims{kv.Namespace(openingClaimNamespace), openingClaimTTL},
-		creations: claims{kv.Namespace(groupClaimNamespace), groupClaimTTL},
-	}
+	return &interactionStore{kv: kv.Namespace(interactionNamespace)}
 }
 
-// create keeps a new interaction. It fails with keyval.ErrAlreadyExists if there
-// is one with its ID.
+// create keeps a new interaction.
 func (s *interactionStore) create(ctx context.Context, i interaction) error {
-	return s.kv.PutIfAbsent(ctx, i.ID, i, interactionTTL)
+	return s.kv.Put(ctx, i.ID, i, interactionTTL)
 }
 
 // load returns the interaction id names, if it belongs to browser.
@@ -156,40 +136,8 @@ func (s *interactionStore) save(ctx context.Context, i interaction) error {
 	return s.kv.PutIfPresent(ctx, i.ID, i, interactionTTL)
 }
 
-// end ends i whatever another tab changed, for the one caller that goes on to
-// answer the client. It fails with keyval.ErrNotFound for any other.
+// end ends i, for the one caller that goes on to answer the client. It fails
+// with keyval.ErrNotFound for any other.
 func (s *interactionStore) end(ctx context.Context, i interaction) error {
 	return s.kv.Delete(ctx, i.ID)
-}
-
-// finish ends i, for the one caller that goes on to answer the client. It fails
-// with keyval.ErrNotFound for any other, and also if i isn't what is kept any
-// more: another tab may have changed who the request is for since i was checked.
-func (s *interactionStore) finish(ctx context.Context, i interaction) error {
-	var kept interaction
-	if err := s.kv.Consume(ctx, i.ID, &kept); err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(kept, i) {
-		return keyval.ErrNotFound
-	}
-	return nil
-}
-
-// madeGroup is the group made for an interaction.
-type madeGroup struct {
-	Group, Creator syntax.DID
-}
-
-// saveGroup keeps the group made for the interaction id names.
-func (s *interactionStore) saveGroup(ctx context.Context, id string, made madeGroup) error {
-	return s.groups.Put(ctx, id, made, interactionTTL)
-}
-
-// group returns the group made for the interaction id names. It fails with
-// keyval.ErrNotFound if there is none.
-func (s *interactionStore) group(ctx context.Context, id string) (madeGroup, error) {
-	var made madeGroup
-	err := s.groups.Get(ctx, id, &made)
-	return made, err
 }

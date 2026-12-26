@@ -29,17 +29,12 @@ const (
 	// msgClientMismatch is shown when an authorize request names a different
 	// app than the one that started it.
 	msgClientMismatch = "This sign-in request belongs to a different app. Go back to the app you came from and try again."
-	// msgClientMissing is shown when an authorize request with a request_uri
-	// doesn't say which app it is for.
-	msgClientMissing = "This sign-in link is incomplete. Go back to the app you came from and try again."
 	// msgClientInvalid is shown when the app's client metadata breaks the
 	// rules for atproto clients.
 	msgClientInvalid = "This app isn't set up correctly, so you can't sign in to it. Contact the app's developer."
 	// msgClientUnavailable is shown when a request that is still there can't go on
 	// because its app can't be looked up, which may be only for now.
 	msgClientUnavailable = "pear couldn't load this app's details. Reload this page in a moment to try again."
-	// msgNeedsCookies is shown to a browser that didn't send its cookie back.
-	msgNeedsCookies = "Signing in needs cookies. Allow them for this site, then go back to the app you came from and try again."
 )
 
 // Routes registers the authorization endpoints and pages, and those of signin
@@ -69,18 +64,28 @@ func (s *Service) Routes(rt *routing.Router) {
 }
 
 // refuseUnopened answers a request OpenRequest failed on with err. A client
-// whose document is wrong isn't one to redirect to, so that is the Error page.
+// whose document is wrong, or that didn't push the request, isn't one to
+// redirect to, so that is the Error page.
 func (s *Service) refuseUnopened(
 	ctx context.Context,
 	req *oauthserver.Request,
 	err error,
 ) *web.Response {
-	if errors.Is(err, oauthserver.ErrInvalidClient) {
+	switch {
+	case errors.Is(err, fosite.ErrInvalidRequestURI):
+		// It may also be the store's fault, or the client's.
+		slog.WarnContext(ctx, "open pushed request",
+			"error", fosite.ErrorToRFC6749Error(err).Debug())
+		return expired()
+	case errors.Is(err, oauthserver.ErrClientMismatch):
+		return web.Abortf(http.StatusBadRequest, msgClientMismatch)
+	case errors.Is(err, oauthserver.ErrInvalidClient):
 		slog.WarnContext(ctx, "refuse client with invalid metadata",
 			"client_id", req.Client().ID, "err", err)
 		return web.Abortf(http.StatusBadRequest, msgClientInvalid)
+	default:
+		return respond(s.server.Refuse(ctx, req, err))
 	}
-	return respond(s.server.Refuse(ctx, req, err))
 }
 
 // resumePath is where people come back to a request after signing in for it.
