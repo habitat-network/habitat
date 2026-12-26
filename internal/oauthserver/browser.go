@@ -103,6 +103,9 @@ func (o *OAuthServer) pageRequest(
 	if err != nil {
 		return nil, web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
+	if stop := refuseRedirect(ctx, requester); stop != nil {
+		return nil, stop
+	}
 	return requester, nil
 }
 
@@ -149,6 +152,15 @@ func display(requester fosite.AuthorizeRequester) clientDisplay {
 		return c
 	}
 	return noDisplay{}
+}
+
+// webLink is uri if a page can link to it as another site's, or else nothing.
+func webLink(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || isRefusedRedirect(uri) {
+		return ""
+	}
+	return uri
 }
 
 type noDisplay struct{}
@@ -244,8 +256,8 @@ func (o *OAuthServer) consentPage(r *web.Request) *web.Response {
 		"clientName":  c.displayName(),
 		"clientUri":   c.displayURI(),
 		"logoUri":     c.logoURI(),
-		"tosUri":      c.tosURI(),
-		"policyUri":   c.policyURI(),
+		"tosUri":      webLink(c.tosURI()),
+		"policyUri":   webLink(c.policyURI()),
 
 		"redirectTarget": target,
 	}

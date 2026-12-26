@@ -136,7 +136,8 @@ func validateRedirectURI(raw string) error {
 			return nil
 		}
 		return fmt.Errorf("http redirect uris must be loopback: %q", raw)
-	case "javascript", "data", "file", "ftp", "blob", "about":
+	}
+	if isRefusedRedirect(raw) {
 		return fmt.Errorf("unsupported redirect uri scheme %q", u.Scheme)
 	}
 	return nil
@@ -158,9 +159,9 @@ func (o *OAuthServer) mcpAuthorize(r *web.Request) *web.Response {
 			"The 'request_uri' parameter is not supported.",
 		))
 	}
-	ar, err := o.provider.NewAuthorizeRequest(ctx, r.Request)
-	if err != nil {
-		return o.authorizeError(ctx, ar, err)
+	ar, stop := o.newAuthorizeRequest(ctx, r.Form)
+	if stop != nil {
+		return stop
 	}
 	// A client named by its document's URL must follow atproto's rules here
 	// too, until MCP metadata documents get a rule of their own (stage 5 of the
