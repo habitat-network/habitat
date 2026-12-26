@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-jose/go-jose/v3"
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,7 +27,7 @@ func newSigner(t *testing.T, opts jose.SignerOptions) (jose.Signer, *ecdsa.Publi
 
 func sign(t *testing.T, signer jose.Signer, claims map[string]any) string {
 	t.Helper()
-	token, err := jwt.Signed(signer).Claims(claims).CompactSerialize()
+	token, err := jwt.Signed(signer).Claims(claims).Serialize()
 	require.NoError(t, err)
 	return token
 }
@@ -46,7 +46,7 @@ func TestParse(t *testing.T) {
 
 	for name, token := range map[string]string{
 		"short": short, "long": long,
-		// go-jose takes these too.
+		// fosite takes these too.
 		"after a space": " " + short,
 		"wrapped":       header[:8] + "\r\n\t" + header[8:] + "\n ." + rest + "\n",
 		"padded":        header + "==." + rest,
@@ -60,6 +60,17 @@ func TestParse(t *testing.T) {
 			require.NoError(t, parsed.Claims(key, &claims))
 			require.Equal(t, "someone", claims.Subject)
 		})
+	}
+}
+
+// Whoever checks the signature decides which of these it takes. Many accounts sign
+// service auth with ES256K, which go-jose has no name for.
+func TestParseReadsEveryAlgorithm(t *testing.T) {
+	for _, alg := range []string{"ES256", "ES256K", "RS256", "PS512"} {
+		header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"` + alg + `"}`))
+		parsed, err := Parse(header + ".e30.AAAA")
+		require.NoError(t, err)
+		require.Equal(t, alg, parsed.Headers[0].Algorithm)
 	}
 }
 
@@ -97,6 +108,12 @@ func TestRefused(t *testing.T) {
 			require.ErrorIs(t, err, ErrRefused)
 			require.NotContains(t, err.Error(), parts[1])
 			require.NotContains(t, err.Error(), "private")
+		})
+	}
+	for _, alg := range []string{"none", "HS256", "EdDSA", ""} {
+		t.Run("signed with "+alg, func(t *testing.T) {
+			_, err := Parse(header(`{"alg":"` + alg + `"}`))
+			require.Error(t, err)
 		})
 	}
 	t.Run("a part missing", func(t *testing.T) {
