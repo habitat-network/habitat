@@ -1,6 +1,7 @@
 package connections
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -694,7 +695,8 @@ func TestConnectPageCallbackRechecksPermission(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newPageFixture(t)
 			b := f.signedInAs(t, didA)
-			f.startRedirect(t, b, f.slackReturning()+"&owner="+tc.owner)
+			f.startRedirect(t, b,
+				link("owner", tc.owner, "client_id", testApp, "return_to", appReturn))
 			tc.change(f)
 			f.use()
 
@@ -702,6 +704,21 @@ func TestConnectPageCallbackRechecksPermission(t *testing.T) {
 			require.Empty(t, f.store.State.Completes)
 		})
 	}
+}
+
+// Any member may connect their own account, without manage.
+func TestConnectPageCallbackOwnConnection(t *testing.T) {
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didB)
+	f.startRedirect(t, b,
+		link("owner", "member", "client_id", testApp, "return_to", appReturn))
+	require.Equal(t, []credentials.ConnectInput{
+		{Org: testGroup, Member: didB, Provider: slackID, Name: "work", Actor: didB},
+	}, f.store.State.Starts)
+
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), connected())
+	require.Len(t, f.store.State.Completes, 1)
+	require.Equal(t, didB, f.store.State.Completes[0].Caller)
 }
 
 func TestConnectPageCallbackDeniedWithoutReturn(t *testing.T) {
@@ -810,8 +827,23 @@ func TestConnectPageCallbackStillCompleting(t *testing.T) {
 	_, ok := f.s.credentialState(t.Context(), f.browser, "s1")
 	require.True(t, ok)
 
-	requireError(b, fromVendor(t, b, vendorCallback), http.StatusBadRequest, msgRequestExpired)
+	requireError(b, fromVendor(t, b, vendorCallback), http.StatusConflict, msgStillConnecting)
 	require.Empty(t, f.store.State.Completes)
+}
+
+// Reloading while the first visit is still connecting drops that visit's
+// request, but not what it is doing.
+func TestConnectPageCallbackDropped(t *testing.T) {
+	f := newPageFixture(t)
+	b := f.signedInAs(t, didA)
+	f.startRedirect(t, b, f.slackReturning())
+	ctx, drop := context.WithCancel(t.Context())
+	f.store.State.OnComplete = drop
+
+	b.client.Do(b.newRequest(http.MethodGet, vendorCallback, nil).WithContext(ctx))
+
+	f.requireSentBack(t, b.step(fromVendor(t, b, vendorCallback)), connected())
+	require.Len(t, f.store.State.Completes, 1)
 }
 
 func TestConnectPageRedirectNeedsName(t *testing.T) {

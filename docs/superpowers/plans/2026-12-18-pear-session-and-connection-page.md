@@ -216,7 +216,7 @@ func (s *Service) mayComplete(r *web.Request, flow credentialFlow) error
   4. `CompleteConnection` fails → `failed`, logged with `redact` and `callbackSecrets`;
   5. `setOutcome`, then 303 to `Return` with `state` added. If the outcome can't be saved, a 500: the finish step would have nothing to show.
 - Without `Reports`, as on `main`: `errSignedOut` and `errMayNotConnect` → 403 `MsgCannotConnect`, any other error from `mayComplete` → 500, and a failed `CompleteConnection` → `credentialFailed`.
-- `finishStep`: `ended(…, state)`; if there is none, 400 `msgRequestExpired`. Otherwise `finish(s.validReturn(ctx, flow.Org, client_id, return_to), …)`. The org is the record's, never the URL's. It doesn't ask for a signed-in person: an `expired` visit has to get back to its app too.
+- `finishStep`: `ended(…, state)`; if there is none, 409 `msgStillConnecting` while the callback is at work, else 400 `msgRequestExpired`. (The callback runs on when its browser reloads or leaves; added after the final review.) Otherwise `finish(s.validReturn(ctx, flow.Org, client_id, return_to), …)`. The org is the record's, never the URL's. It doesn't ask for a signed-in person: an `expired` visit has to get back to its app too.
 - A form provider, and Cancel, call `finish` directly, as now.
 
 - [x] **Step 1: Write the failing tests**

@@ -366,11 +366,12 @@ func TestCallbackDoesNotLogTheCode(t *testing.T) {
 // it. Those were all the org's.
 func TestCallbackOfARecordWithoutOwner(t *testing.T) {
 	for name, tc := range map[string]struct {
-		manages []string
-		want    int
+		manages   []string
+		want      int
+		connected int
 	}{
-		"a manager":     {[]string{"openai.com"}, http.StatusSeeOther},
-		"not a manager": {nil, http.StatusForbidden},
+		"a manager":     {[]string{"openai.com"}, http.StatusSeeOther, 1},
+		"not a manager": {nil, http.StatusForbidden, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newConnectFixture(t, credentials.ConnectRedirect)
@@ -387,6 +388,7 @@ func TestCallbackOfARecordWithoutOwner(t *testing.T) {
 			f.roles.manages = tc.manages
 
 			f.get(callbackURL).AssertStatus(tc.want)
+			require.Len(t, f.store.Added, tc.connected)
 		})
 	}
 }

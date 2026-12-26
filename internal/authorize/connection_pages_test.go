@@ -58,7 +58,7 @@ func (f *sessionFixture) openSignedOut(t *testing.T, b *testBrowser, link string
 }
 
 // An app's link to the connection page works from signed out to back at the
-// app, through pear's own sign-in, groups and clients.
+// app, through pear's own sign-in and its lookup of the app's client.
 func TestConnectionPageThroughTheServer(t *testing.T) {
 	f, state := newConnectionPageFixture(t, credentials.ConnectForm)
 	b := newTestBrowser(t, f.srv)

@@ -214,7 +214,7 @@ func (s *Service) credentialCallback(r *web.Request) *web.Response {
 	if flow.Reports {
 		return s.reportCallback(r, state, flow)
 	}
-	err := s.mayComplete(r, flow)
+	err := s.mayComplete(ctx, r, flow)
 	switch {
 	case errors.Is(err, errSignedOut), errors.Is(err, errMayNotConnect):
 		return web.Abortf(http.StatusForbidden, MsgCannotConnect)
@@ -236,8 +236,9 @@ var (
 
 // mayComplete checks again that flow's member is signed in and may make the
 // connection. They may have signed out, or lost the role, while at the provider.
-func (s *Service) mayComplete(r *web.Request, flow credentialFlow) error {
-	ctx := r.Context()
+func (s *Service) mayComplete(
+	ctx context.Context, r *web.Request, flow credentialFlow,
+) error {
 	if !s.people.IsSignedIn(r, flow.Member) {
 		return errSignedOut
 	}

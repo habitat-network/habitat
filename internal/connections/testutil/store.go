@@ -42,6 +42,9 @@ type ConnectState struct {
 	StartURL    string
 	StartErr    error
 	CompleteErr error
+	// OnComplete, when set, runs as a CompleteConnection call starts, which
+	// then fails if its context is done.
+	OnComplete func()
 
 	Forms      []credentials.ConnectInput
 	FormValues []map[string]string
@@ -184,12 +187,18 @@ func (f Store) StartConnection(
 }
 
 func (f Store) CompleteConnection(
-	_ context.Context, caller syntax.DID, state string, query url.Values,
+	ctx context.Context, caller syntax.DID, state string, query url.Values,
 ) (credentials.Connection, error) {
 	if f.State == nil {
 		return credentials.Connection{}, credentials.ErrNotSupported
 	}
 	f.State.Completes = append(f.State.Completes, CompleteCall{caller, state, query})
+	if f.State.OnComplete != nil {
+		f.State.OnComplete()
+	}
+	if err := ctx.Err(); err != nil {
+		return credentials.Connection{}, err
+	}
 	if f.State.CompleteErr != nil {
 		return credentials.Connection{}, f.State.CompleteErr
 	}

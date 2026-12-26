@@ -366,7 +366,9 @@ parameters and the form values.
     starter was the last person, signing out dropped the browser ID, and the
     callback answers a fixed 400.
   - Reloading the callback after it was used goes to the same place the
-    first visit did, through the finish step. It connects nothing twice.
+    first visit did, through the finish step. It connects nothing twice. A
+    reload doesn't stop the first visit, and until that has ended the finish
+    step says pear is still connecting.
 
 ### Finishing
 

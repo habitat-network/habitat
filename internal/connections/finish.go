@@ -1,9 +1,11 @@
 package connections
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
@@ -17,13 +19,24 @@ import (
 // ends. Apps don't link to it.
 const finishPath = "/ui/connections/finish"
 
+// completeTimeout bounds completing a connection for a browser that may be gone.
+const completeTimeout = time.Minute
+
+// msgStillConnecting is what the finish step says while the callback is still
+// at the provider, which a reload of it can find.
+const msgStillConnecting = "We're still connecting this account. Reload this page in a moment, or start again from the app if this keeps showing."
+
 // reportCallback completes flow, or doesn't, and sends the browser to flow's
 // page to say which.
 func (s *Service) reportCallback(
 	r *web.Request, state string, flow credentialFlow,
 ) *web.Response {
-	conn, code := s.completeReported(r, state, flow)
-	if err := s.setOutcome(r.Context(), signin.Browser(r), state, outcome{
+	// The provider answers a callback once, and only this visit keeps what came
+	// of it. So it carries on if the browser reloads or leaves.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), completeTimeout)
+	defer cancel()
+	conn, code := s.completeReported(ctx, r, state, flow)
+	if err := s.setOutcome(ctx, signin.Browser(r), state, outcome{
 		Org: flow.Org, Code: code, Connection: conn.ID, Provider: conn.Provider,
 	}); err != nil {
 		return web.Abortf(http.StatusInternalServerError, "failed to save connect outcome: %w", err)
@@ -34,10 +47,9 @@ func (s *Service) reportCallback(
 // completeReported completes the connection that the provider's redirect r is
 // for, as the person who started flow. A non-empty code says why there is none.
 func (s *Service) completeReported(
-	r *web.Request, state string, flow credentialFlow,
+	ctx context.Context, r *web.Request, state string, flow credentialFlow,
 ) (credentials.Connection, returnCode) {
-	ctx := r.Context()
-	err := s.mayComplete(r, flow)
+	err := s.mayComplete(ctx, r, flow)
 	switch {
 	case errors.Is(err, errSignedOut):
 		return credentials.Connection{}, returnExpired
@@ -73,8 +85,12 @@ func (s *Service) completeReported(
 func (s *Service) finishStep(r *web.Request) *web.Response {
 	ctx := r.Context()
 	q := r.URL.Query()
-	end, ok := s.ended(ctx, signin.Browser(r), q.Get("state"))
+	browser, state := signin.Browser(r), q.Get("state")
+	end, ok := s.ended(ctx, browser, state)
 	if !ok {
+		if s.completing(ctx, browser, state) {
+			return web.Abortf(http.StatusConflict, msgStillConnecting)
+		}
 		return web.Abortf(http.StatusBadRequest, msgRequestExpired)
 	}
 	return s.finish(

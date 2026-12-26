@@ -149,3 +149,16 @@ func (s *Service) credentialState(
 	}
 	return rec.Value, true
 }
+
+// completing reports whether the provider has sent browser back for the flow
+// under state. Until it has ended, that visit is still at work on it.
+func (s *Service) completing(ctx context.Context, browser signin.BrowserID, state string) bool {
+	var rec flowRecord
+	if err := s.flows.Get(ctx, credentialStateKey(state), &rec); err != nil {
+		if !errors.Is(err, keyval.ErrNotFound) {
+			slog.WarnContext(ctx, "read connection in progress", "error", err)
+		}
+		return false
+	}
+	return rec.Browser == browser && rec.Value.Used
+}
