@@ -57,8 +57,10 @@ const lacksPermission = ({ status, error }: HabitatError) =>
 
 // failureOf is what a failed call means to the reader. Whatever isn't an answer
 // of the service's own is that it can't be reached: no answer in time, one that
-// doesn't fit, or a PDS that can't find it.
-function failureOf(e: HabitatError): ConnectorsFailure {
+// doesn't fit, or a PDS that can't find it. The PDS calls that InvalidRequest,
+// as the service calls what it doesn't accept. Neither changes anything, which
+// is what there is to say of a call that was to (isChange).
+function failureOf(e: HabitatError, isChange: boolean): ConnectorsFailure {
   if (lacksPermission(e)) return "signIn";
   switch (e.error) {
     case "Forbidden":
@@ -73,6 +75,8 @@ function failureOf(e: HabitatError): ConnectorsFailure {
       return "returnTo";
     case "InvalidSince":
       return "invalidSince";
+    case "InvalidRequest":
+      return isChange ? "notAccepted" : "unreachable";
     default:
       return "unreachable";
   }
@@ -110,7 +114,9 @@ export const callConnectors = <const M extends Query | Procedure>(
         // The page gets a sentence, so what went wrong is only in the log.
         Effect.catchTag("HabitatError", (e) =>
           Effect.logWarning("a call to the connectors service failed", e).pipe(
-            Effect.andThen(Effect.fail(connectorsError(failureOf(e)))),
+            Effect.andThen(
+              Effect.fail(connectorsError(failureOf(e, "body" in options))),
+            ),
           ),
         ),
       );

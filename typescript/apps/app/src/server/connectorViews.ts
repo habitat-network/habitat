@@ -569,8 +569,9 @@ export const setMyShared = Effect.fn("setMyShared")(function* (
 
 // ---- The choice of what Salesforce mirrors ----
 
-// Records are counted before a choice is saved, which takes a while. Pear gives
-// up on a silent service after 30 seconds, so its answer comes before this.
+// Records are counted before a choice is saved, which takes a while. The member's
+// PDS gives up on a service that is silent: the reference PDS after 10 seconds,
+// pear after 30. This is longer than both, so that no answer is missed.
 const COUNTING = "35 seconds";
 
 // Without an answer the choice may be saved all the same.

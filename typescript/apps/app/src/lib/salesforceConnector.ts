@@ -394,7 +394,7 @@ export const notSavedLine = (why: string) =>
 
 // defaultsLine says why nothing is mirrored though an org was picked.
 export const defaultsLine = (why: string) =>
-  `The usual objects were not chosen for you, so nothing is mirrored yet. ${why}`;
+  `The organization is picked, but the usual objects were not chosen for you, so nothing is mirrored yet. ${why}`;
 
 // defaultsRefused is that line for the org it was said of, for as long as
 // it shows on the page with no object chosen.

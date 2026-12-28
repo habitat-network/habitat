@@ -10,7 +10,11 @@ import {
   UNREACHABLE,
   UNREAD_ROLES,
 } from "@/lib/connectors";
-import { PICK_ORG, UNSURE_SAVED } from "@/lib/salesforceConnector";
+import {
+  notSavedLine,
+  PICK_ORG,
+  UNSURE_SAVED,
+} from "@/lib/salesforceConnector";
 import { connectorsUrl } from "@/server/connectors";
 import {
   chooseGongSince,
@@ -30,6 +34,7 @@ import { type AppError, userMessage } from "@/server/effect/errors";
 import {
   ADMIN,
   CONNECTORS_URL,
+  done,
   FakeConnectors,
   MEMBER,
   ORG,
@@ -142,8 +147,8 @@ describe("the service", () => {
     getConnector: RUNNING,
     linkUsers: { linked: 1 },
     sync: {},
-    refreshConnections: {},
-    "gong.setSince": {},
+    refreshConnections: done,
+    "gong.setSince": done,
     "salesforce.setOrg": {},
     "salesforce.setObjects": { hours: 3 },
   };
@@ -267,6 +272,26 @@ describe("a call that fails", () => {
     }).pipe(Effect.provide(fake.layer()));
   });
 
+  it("says that a request was not accepted, with the reason in the log", async () => {
+    const reason = "identities must not repeat a sourceUser";
+    const fake = new FakeConnectors();
+    fake.answers.linkUsers = refuse("InvalidRequest", 400, reason);
+    const logged: string[] = [];
+    const logger = Logger.map(Logger.formatJson, (line) => {
+      logged.push(line);
+    });
+    const error = await Effect.runPromise(
+      Effect.flip(linkUsers(ADMIN, ORG, "slack", {})).pipe(
+        Effect.provide(fake.layer()),
+        Effect.provide(Logger.layer([logger])),
+      ),
+    );
+    expect(userMessage(error)).toBe(
+      "Habitat didn't accept this request. Nothing changed.",
+    );
+    expect(logged.join()).toContain(reason);
+  });
+
   it("tells a member whose session lacks the permission to sign in again", async () => {
     const { said } = setup({ list: refuse("ScopeMissingError", 403) });
     expect(await said(list)).toBe(SIGN_IN_AGAIN);
@@ -366,11 +391,11 @@ describe("a source's connector", () => {
 
   it("says why its users could not be listed, and shows the rest", async () => {
     const { run } = setup({
-      getConnector: { ...RUNNING, usersError: "slack: ratelimited" },
+      getConnector: { ...RUNNING, usersError: "the source asked for a pause" },
     });
     expect(await run(view)).toMatchObject({
       status: "running",
-      usersError: "listing the workspace's users: slack: ratelimited",
+      usersError: "listing the workspace's users: the source asked for a pause",
     });
   });
 
@@ -665,7 +690,7 @@ describe("the Salesforce connector", () => {
       "salesforce.setOrg": refused("tooLong", { hours: 15 }),
     });
     expect((await run(pick)).refused).toMatch(
-      /^The usual objects were not chosen for you, .* about 15 hours /,
+      /^The organization is picked, but the usual objects were not chosen for you, .* about 15 hours /,
     );
     expect(await setup({ "salesforce.setOrg": {} }).run(pick)).toEqual({
       refused: null,
@@ -683,6 +708,38 @@ describe("the Salesforce connector", () => {
     expect(
       await answered(refused("notOffered", { objects: ["Feed"] })).said(choose),
     ).toBe("These can't be mirrored: Feed.");
+  });
+
+  // How the member's PDS answers a call whose service sends nothing for too
+  // long: the reference PDS as when it can't be reached at all, and pear.
+  it.each([
+    ["UpstreamFailure", 502, "Upstream service unreachable"],
+    ["UpstreamTimeout", 504, "Upstream service timed out"],
+  ])(
+    "may have saved a choice that the PDS cut off: %s",
+    async (error, status, message) => {
+      const cutOff = refuse(error, status, message);
+      const { said } = setup({
+        "salesforce.setOrg": cutOff,
+        "salesforce.setObjects": cutOff,
+      });
+      expect(await said(pick)).toBe(UNSURE_SAVED);
+      expect(await said(choose)).toBe(UNSURE_SAVED);
+    },
+  );
+
+  it("says what is saved when the records were not counted in time", async () => {
+    const { run, said } = setup({
+      "salesforce.setOrg": refused("notCounted"),
+      "salesforce.setObjects": refused("notCounted"),
+    });
+    expect(await run(pick)).toEqual({
+      refused:
+        "The organization is picked, but the usual objects were not chosen for you, so nothing is mirrored yet. The records could not be counted now. Try again later.",
+    });
+    expect(notSavedLine(await said(choose))).toBe(
+      "Not saved. The records could not be counted now. Try again later.",
+    );
   });
 
   it("does not run: says to start it first", async () => {
@@ -721,7 +778,7 @@ describe("sharing one's own connection", () => {
   it.each([true, false])(
     "is set at pear to %s, and the connector told",
     async (shared) => {
-      const { fake, run } = setup({ refreshConnections: {} });
+      const { fake, run } = setup({ refreshConnections: done });
       let set: unknown;
       fake.pear[SET_SHARED] = (req) => {
         expect(fake.asked).toEqual([]);
@@ -752,7 +809,7 @@ describe("sharing one's own connection", () => {
   });
 
   it("tells the connector nothing when pear refuses", async () => {
-    const { fake, said } = setup({ refreshConnections: {} });
+    const { fake, said } = setup({ refreshConnections: done });
     fake.pear[SET_SHARED] = refuse("ConnectionNotFound");
     expect(await said(share(true))).toBe(SHARING_NOT_SAVED);
     expect(fake.asked).toEqual([]);

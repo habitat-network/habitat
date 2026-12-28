@@ -26,6 +26,9 @@ export const refuse =
   () =>
     Response.json({ error, message }, { status });
 
+// done answers a method that has no output.
+export const done = () => new Response(null, { status: 200 });
+
 export const paramsOf = (req: FakeRequest) =>
   Object.fromEntries(new URL(req.path, "https://pds.test").searchParams);
 

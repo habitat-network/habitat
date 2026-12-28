@@ -357,7 +357,7 @@ describe("the choice of objects", () => {
     expect(
       defaultsLine(refusalLine({ reason: "tooLong", objects: [], hours: 15 })),
     ).toBe(
-      "The usual objects were not chosen for you, so nothing is mirrored yet. These objects would take about 15 hours to check each time. Pick fewer: the limit is 12.",
+      "The organization is picked, but the usual objects were not chosen for you, so nothing is mirrored yet. These objects would take about 15 hours to check each time. Pick fewer: the limit is 12.",
     );
   });
 

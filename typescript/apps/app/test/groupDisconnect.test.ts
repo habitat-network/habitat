@@ -6,7 +6,14 @@ import { SIGN_IN_AGAIN } from "@/lib/connectors";
 import { type AppError, userMessage } from "@/server/effect/errors";
 import { Database, OAuth } from "@/server/effect/services";
 import { disconnectGroup } from "@/server/group/connection";
-import { ADMIN, FakeConnectors, MEMBER, ORG, refuse } from "./fakeConnectors";
+import {
+  ADMIN,
+  done,
+  FakeConnectors,
+  MEMBER,
+  ORG,
+  refuse,
+} from "./fakeConnectors";
 
 const NOT_STOPPED =
   "The group's connectors couldn't be stopped, so it is still connected. Try again.";
@@ -55,7 +62,7 @@ describe("disconnecting a group", () => {
     fake.answers.stop = async () => {
       expect(await isConnected()).toBe(true);
       log.push("stop");
-      return Response.json({});
+      return done();
     };
     expect(await disconnect()).toBe("done");
     expect(log).toEqual(["stop", `revoke ${ORG}`]);

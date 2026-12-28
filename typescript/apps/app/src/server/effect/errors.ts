@@ -65,6 +65,8 @@ const ConnectorsFailure = Schema.Literals([
   "unknownOrg",
   "returnTo",
   "invalidSince",
+  // It did not accept a request to change something.
+  "notAccepted",
 ]);
 export type ConnectorsFailure = typeof ConnectorsFailure.Type;
 

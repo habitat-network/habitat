@@ -60,6 +60,7 @@ export const FAILURES: Record<ConnectorsFailure, string> = {
     "Connectors can't be set up for this group, as another Habitat hosts it.",
   returnTo: "Connectors can't be set up from this address of the app.",
   invalidSince: "Choose a date from 2015 on that isn't in the future.",
+  notAccepted: "Habitat didn't accept this request. Nothing changed.",
 };
 
 // failureText is error in the app's words, or otherwise when it is anything
