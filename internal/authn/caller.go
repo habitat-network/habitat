@@ -20,6 +20,12 @@ var (
 	// ErrDenied means the caller is authenticated but may not do what was
 	// asked (HTTP 403). It is wrapped with the reason.
 	ErrDenied = errors.New("access denied")
+	// ErrScopeMissing is the [ErrDenied] of an account whose token was not
+	// granted the scope for what was asked. Clients are told by name, since
+	// signing in again for more scopes is what helps. Where the space's
+	// policy decides, it is asked first, so this never gives away a space
+	// that does not admit the account.
+	ErrScopeMissing = fmt.Errorf("%w: the token's scopes do not cover this", ErrDenied)
 	// ErrSessionRefused is the [ErrDenied] of a group session asked about a
 	// space of its own group that its token and its authorizer's current
 	// roles do not both let it act on. Whoever answers it may say so, where

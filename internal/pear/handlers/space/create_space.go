@@ -80,7 +80,7 @@ func CreateSpace(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	// grant for any key covers it.
 	asked := habitat_syntax.ConstructSpaceURI(subject, spaceType, skey)
 	err = caller.ManageSpace(ctx, asked, authn.ManageCreate)
-	if errors.Is(err, authn.ErrDenied) {
+	if errors.Is(err, authn.ErrDenied) && !errors.Is(err, authn.ErrScopeMissing) {
 		// There is no space yet whose existence a denial could give away.
 		httpx.WriteError(ctx, w, "NotAuthorized", err.Error(), http.StatusForbidden)
 		return

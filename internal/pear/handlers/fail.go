@@ -22,6 +22,7 @@ import (
 //	space missing, deleted or hosted elsewhere  400 SpaceNotFound
 //	space credential for another space          401 Unauthorized
 //	group session refused in its group's space  403 NotAuthorized
+//	scope the token lacks                       403 ScopeMissingError
 //	denied                                      400 SpaceNotFound
 //	anything else                               500 ServerError
 //
@@ -48,6 +49,8 @@ func Fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.WriteError(
 			ctx, w, "NotAuthorized", authn.ErrSessionRefused.Error(), http.StatusForbidden,
 		)
+	case errors.Is(err, authn.ErrScopeMissing):
+		authnhttp.WriteScopeMissing(w, r, err)
 	case errors.Is(err, authn.ErrDenied):
 		httpx.WriteSpaceNotFound(ctx, w, err)
 	default:

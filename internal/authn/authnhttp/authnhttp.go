@@ -51,14 +51,27 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // WriteMintError answers a request with the error
-// [authn.Caller.MintServiceAuth] returned for it: 403 Forbidden, with the
-// reason, when the caller may not have service auth signed, and a server
+// [authn.Caller.MintServiceAuth] returned for it: as [WriteScopeMissing] does
+// when the token lacks the scope, 403 Forbidden, with the reason, when the
+// caller may not have service auth signed for any other reason, and a server
 // error when that could not be decided.
 func WriteMintError(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
-	if errors.Is(err, authn.ErrDenied) {
+	switch {
+	case errors.Is(err, authn.ErrScopeMissing):
+		WriteScopeMissing(w, r, err)
+	case errors.Is(err, authn.ErrDenied):
 		httpx.WriteError(ctx, w, "Forbidden", err.Error(), http.StatusForbidden)
-		return
+	default:
+		httpx.WriteServerError(ctx, w, err)
 	}
-	httpx.WriteServerError(ctx, w, err)
+}
+
+// WriteScopeMissing answers a request with err, an [authn.ErrScopeMissing]:
+// 403 ScopeMissingError, as the reference PDS answers a session that was not
+// granted the scope for what it asked.
+func WriteScopeMissing(w http.ResponseWriter, r *http.Request, err error) {
+	httpx.WriteError(
+		r.Context(), w, "ScopeMissingError", err.Error(), http.StatusForbidden,
+	)
 }

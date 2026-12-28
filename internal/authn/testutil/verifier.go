@@ -44,6 +44,15 @@ func AuthenticatesAs(caller authn.Caller, groups ...Group) *authn.Authenticator 
 	return authn.NewAuthenticator(access, &Verifier{Caller: caller}, nil, nil)
 }
 
+// AuthenticatesAsScoped is [AuthenticatesAs] on a host that enforces the
+// scopes of an account's token.
+func AuthenticatesAsScoped(caller authn.Caller, groups ...Group) *authn.Authenticator {
+	access := authn.NewAccess(
+		nothing{}, nothing{}, hostGroups(groups), authn.EnforceAccountScopes(),
+	)
+	return authn.NewAuthenticator(access, &Verifier{Caller: caller}, nil, nil)
+}
+
 // Group is a group account and its current members, for [AuthenticatesAs].
 type Group struct {
 	DID     syntax.DID

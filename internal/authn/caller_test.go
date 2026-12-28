@@ -620,7 +620,7 @@ func TestAccountScopesAreEnforcedOnlyWhenAsked(t *testing.T) {
 		)
 		require.ErrorIs(
 			t, q.ask(ctx, h.enforced.Account(alice, granted(alice, q.lacking...)), h.personal),
-			authn.ErrDenied, q.name,
+			authn.ErrScopeMissing, q.name,
 		)
 	}
 	require.NoError(
@@ -630,7 +630,7 @@ func TestAccountScopesAreEnforcedOnlyWhenAsked(t *testing.T) {
 		t,
 		h.enforced.Account(alice, granted(alice, readScope, writeScope)).
 			ManageSpace(ctx, fresh, authn.ManageCreate),
-		authn.ErrDenied,
+		authn.ErrScopeMissing,
 	)
 	require.NoError(
 		t,
@@ -640,13 +640,17 @@ func TestAccountScopesAreEnforcedOnlyWhenAsked(t *testing.T) {
 		t,
 		h.enforced.Account(admin, granted(admin, "atproto")).
 			GroupMethod(ctx, h.group, configureMethod),
-		authn.ErrDenied,
+		authn.ErrScopeMissing,
 	)
 	// Scopes never widen what the policy allows.
-	require.ErrorIs(
-		t, h.enforced.Account(outsider, fullScopes(outsider)).ReadSpace(ctx, h.personal),
-		authn.ErrDenied,
-	)
+	refused := h.enforced.Account(outsider, fullScopes(outsider)).ReadSpace(ctx, h.personal)
+	require.ErrorIs(t, refused, authn.ErrDenied)
+	require.NotErrorIs(t, refused, authn.ErrScopeMissing)
+	// A space that does not admit the account says so before its scopes are
+	// looked at, so a missing scope tells nobody that a space exists.
+	refused = h.enforced.Account(outsider, scope.Set{}).ReadSpace(ctx, h.personal)
+	require.ErrorIs(t, refused, authn.ErrDenied)
+	require.NotErrorIs(t, refused, authn.ErrScopeMissing)
 }
 
 // TestDelegateRead checks who may be signed a delegation token, with which an
@@ -1265,12 +1269,12 @@ func TestMintServiceAuth(t *testing.T) {
 		} {
 			require.ErrorIs(
 				t, h.enforced.Account(alice, holds).MintServiceAuth(ctx, aud, ask),
-				authn.ErrDenied, name,
+				authn.ErrScopeMissing, name,
 			)
 		}
 		require.ErrorIs(
 			t, h.enforced.Account(alice, granted(alice, "atproto")).MintServiceAuth(ctx, aud, lxm),
-			authn.ErrDenied,
+			authn.ErrScopeMissing,
 		)
 	})
 

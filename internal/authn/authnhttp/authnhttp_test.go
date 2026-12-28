@@ -90,6 +90,18 @@ func TestWriteMintError(t *testing.T) {
 			errorName: "Forbidden",
 		},
 		{
+			name:      "the session was not granted the scope",
+			err:       fmt.Errorf("%w: calling com.example.method", authn.ErrScopeMissing),
+			status:    http.StatusForbidden,
+			errorName: "ScopeMissingError",
+		},
+		{
+			name:      "a group session refused in its group",
+			err:       fmt.Errorf("%w: calling com.example.method", authn.ErrSessionRefused),
+			status:    http.StatusForbidden,
+			errorName: "Forbidden",
+		},
+		{
 			name:      "it could not be decided",
 			err:       errors.New("database is down"),
 			status:    http.StatusInternalServerError,

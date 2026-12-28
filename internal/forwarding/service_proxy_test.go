@@ -492,6 +492,39 @@ func TestServiceProxyNotHostedCaller_Returns403(t *testing.T) {
 	require.Contains(t, body.Message, "did:plc:12345")
 }
 
+// An app whose session lacks the scope for a method is told so by name, as a
+// reference PDS tells it, so that it can ask its user to sign in again.
+func TestServiceProxyNamesAMissingScope(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a refused call must not be forwarded")
+	}))
+	t.Cleanup(target.Close)
+	const targetDID = "did:web:host.example.com"
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID:      targetDID,
+		Services: map[string]identity.ServiceEndpoint{"atgrp": {URL: target.URL}},
+	})
+	const alice = syntax.DID("did:plc:alice")
+	sp := NewServiceProxy(
+		authntest.AuthenticatesAsScoped(authn.Account{
+			DID: alice, Scopes: scope.Granted([]string{"atproto"}, alice),
+		}),
+		newTestServiceProxyHive(t), dir, httpx.NewClient(),
+	)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(
+		http.MethodGet, "/xrpc/network.habitat.mcp.listServers", http.NoBody,
+	)
+	r.Header.Set("Atproto-Proxy", targetDID+"#atgrp")
+	sp(neverNext(t)).ServeHTTP(w, r)
+
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	var body struct{ Error string }
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+	require.Equal(t, "ScopeMissingError", body.Error)
+}
+
 // Pear signs as a group only for a session one of its current members
 // authorized, and only for a method the session holds: not for the group's
 // own account, and not once the member who authorized the session has left.

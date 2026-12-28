@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel/attribute"
@@ -44,10 +45,11 @@ func (c Account) spanAttributes() []attribute.KeyValue {
 	return []attribute.KeyValue{telemetry.EndUser(c.DID)}
 }
 
-// scoped denies when token scopes are enforced and allowed is false.
+// scoped answers [ErrScopeMissing] when token scopes are enforced and allowed
+// is false.
 func (c Account) scoped(access *Access, allowed bool, what string) error {
 	if access.accountScopes && !allowed {
-		return denied("the token's scopes do not cover %s", what)
+		return fmt.Errorf("%w: %s", ErrScopeMissing, what)
 	}
 	return nil
 }
