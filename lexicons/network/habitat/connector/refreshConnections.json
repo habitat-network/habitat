@@ -1,0 +1,42 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.refreshConnections",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Have a connector that reads with its members' connections look again at which of them are shared, rather than when it next would. To be called after a member shares a connection or stops sharing it. Any other connector is an InvalidRequest. Requires service-auth. Callable by any member of the group.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org", "connector"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the group."
+            },
+            "connector": {
+              "type": "string",
+              "description": "ID of the connector, as list gives it."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no member of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        },
+        {
+          "name": "UnknownConnector",
+          "description": "There is no such connector here."
+        }
+      ]
+    }
+  }
+}

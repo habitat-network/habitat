@@ -1,0 +1,164 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.getStatus",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get how far the Gong connector is in a group, and what keeps it from going on. Requires service-auth. Callable by the group's admins.",
+      "parameters": {
+        "type": "params",
+        "required": ["org"],
+        "properties": {
+          "org": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the group."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["since", "firstSyncDone", "requestsToday", "passes"],
+          "properties": {
+            "since": {
+              "type": "string",
+              "format": "datetime",
+              "description": "How far back calls are wanted."
+            },
+            "backfilledTo": {
+              "type": "string",
+              "format": "datetime",
+              "description": "How far back calls were read so far. Absent until the first of them were. Recent calls are read apart from these, and may be there before."
+            },
+            "firstSyncDone": {
+              "type": "boolean",
+              "description": "Whether all that was wanted at first was read once."
+            },
+            "olderCalls": {
+              "type": "boolean",
+              "description": "Whether, after the first sync, older calls are being read because since was set further back."
+            },
+            "oldestTasksAt": {
+              "type": "string",
+              "format": "datetime",
+              "description": "Of the tasks that are due to be read again, when those that wait the longest were last read. Absent if none are due."
+            },
+            "requestsToday": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How many requests were made to Gong this UTC day."
+            },
+            "held": {
+              "type": "ref",
+              "ref": "#held"
+            },
+            "pause": {
+              "type": "ref",
+              "ref": "#pause"
+            },
+            "passes": {
+              "type": "array",
+              "description": "The kinds of reading that began at least once, in the order they first did.",
+              "items": {
+                "type": "ref",
+                "ref": "#pass"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        }
+      ]
+    },
+    "held": {
+      "type": "object",
+      "description": "Spaces that get nothing new, as who may read them has yet to be changed in Habitat. Present only once that takes too long.",
+      "required": ["spaces", "since"],
+      "properties": {
+        "spaces": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many spaces."
+        },
+        "since": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Since when."
+        }
+      }
+    },
+    "pause": {
+      "type": "object",
+      "description": "A pause in the connector's requests. One whose end has passed is over.",
+      "required": ["by", "until"],
+      "properties": {
+        "by": {
+          "type": "string",
+          "knownValues": ["gong", "pear"],
+          "description": "Who asked for it."
+        },
+        "until": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the connector goes on."
+        }
+      }
+    },
+    "pass": {
+      "type": "object",
+      "description": "One kind of reading, which is done again and again.",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "knownValues": [
+            "people",
+            "recent",
+            "month",
+            "scorecards",
+            "catalog",
+            "stats",
+            "coaching",
+            "tasks",
+            "all",
+            "firstTasks",
+            "backfill"
+          ],
+          "description": "What it reads. people: users and what they may see. recent: the latest calls. month: the calls of the last weeks again. scorecards, stats, coaching, tasks: these. catalog: workspaces, trackers and other settings. all: every call again. firstTasks: tasks, for the first time. backfill: older calls, for the first time."
+        },
+        "finishedAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When it last came to its end."
+        },
+        "tookMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How long it took then, in milliseconds."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why it failed last, if it did. Several errors are separated by \"; \". One about an answer of Gong's begins with \"gong \" and the path that was asked for, then \": HTTP \" and the status if that was the error."
+        },
+        "refused": {
+          "type": "boolean",
+          "description": "Whether it failed because pear refused the connection or the group, so that an admin has to authorize Gong again."
+        },
+        "noRequestsLeft": {
+          "type": "boolean",
+          "description": "Whether it used up its requests to Gong for this UTC day, and has more to read."
+        }
+      }
+    }
+  }
+}

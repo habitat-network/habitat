@@ -1,0 +1,75 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.getOwnStatus",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get how the caller's own Salesforce connection does in a group's Salesforce connector. Tells nothing of other members' connections, nor names what Salesforce may hide from the caller. Requires service-auth. Callable by any member of the group.",
+      "parameters": {
+        "type": "params",
+        "required": ["org"],
+        "properties": {
+          "org": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the group."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["isLoading"],
+          "properties": {
+            "isLoading": {
+              "type": "boolean",
+              "description": "Whether many records are still to be loaded, so that some the caller may see are not there yet."
+            },
+            "own": {
+              "type": "ref",
+              "ref": "#own"
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no member of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        }
+      ]
+    },
+    "own": {
+      "type": "object",
+      "description": "The caller's shared connection, the one that does best if there are several. Absent if they share none.",
+      "required": ["state"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "knownValues": ["reading", "waiting", "otherOrg", "failed"],
+          "description": "reading: Habitat reads with it. waiting: it is not read with yet, or Salesforce asked for a pause, or an older connection of the member is used. otherOrg: it belongs to another Salesforce org than the one mirrored. failed: Habitat could not read with it, see error."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why Habitat could not read with it, as Salesforce's error code or \"HTTP \" and the status, or Unknown. API_DISABLED_FOR_ORG: the caller's Salesforce profile does not allow API access."
+        },
+        "failing": {
+          "type": "array",
+          "description": "Labels of the mirrored objects that can't be read with it. Absent if there are none to name.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "failsOthers": {
+          "type": "boolean",
+          "description": "Whether there are others that can't be read with it, which Salesforce may hide from the caller."
+        }
+      }
+    }
+  }
+}

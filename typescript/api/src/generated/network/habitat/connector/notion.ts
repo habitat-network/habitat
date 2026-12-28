@@ -3,5 +3,6 @@
  */
 
 export * as auth from "./notion/auth.js";
+export * as getStatus from "./notion/getStatus.js";
 export * as page from "./notion/page.js";
 export * as pages from "./notion/pages.js";

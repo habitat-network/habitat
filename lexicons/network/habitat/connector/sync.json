@@ -1,0 +1,80 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.sync",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Have a connector look for changes at its source now, rather than when it next would. Requires service-auth. Callable by the group's admins.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org", "connector"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the group."
+            },
+            "connector": {
+              "type": "string",
+              "description": "ID of the connector, as list gives it."
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "waits": {
+              "type": "ref",
+              "ref": "#wait",
+              "description": "Why nothing is read yet. Absent if the sync begins right away."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        },
+        {
+          "name": "UnknownConnector",
+          "description": "There is no such connector here."
+        }
+      ]
+    },
+    "wait": {
+      "type": "object",
+      "description": "What keeps a sync from beginning.",
+      "required": ["reason"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "knownValues": [
+            "gongPause",
+            "pearPause",
+            "noRequestsLeft",
+            "notAuthorized",
+            "budget",
+            "salesforceBusy",
+            "salesforceLimit"
+          ],
+          "description": "gongPause, pearPause: Gong, or pear, asked for a pause, which ends at until. noRequestsLeft: today's requests to Gong are used up for some of the data, and there are new ones after midnight UTC. notAuthorized: an admin has to authorize Salesforce again. budget: the connector's own share of Salesforce API calls is used up for now. salesforceBusy: Salesforce asked for a pause. salesforceLimit: the org has used most of its daily Salesforce API calls, and the rest is left to its other tools."
+        },
+        "until": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When it goes on, if that is known."
+        }
+      }
+    }
+  }
+}

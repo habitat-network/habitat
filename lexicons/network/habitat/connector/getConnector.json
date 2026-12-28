@@ -1,0 +1,109 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.getConnector",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get where a connector stands in a group, with its connection and the users of its source. Requires service-auth. Callable by the group's admins.",
+      "parameters": {
+        "type": "params",
+        "required": ["org", "connector"],
+        "properties": {
+          "org": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the group."
+          },
+          "connector": {
+            "type": "string",
+            "description": "ID of the connector, as list gives it."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["status", "users", "identities"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "knownValues": [
+                "running",
+                "noConnection",
+                "notStarted",
+                "notSetUp"
+              ],
+              "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again."
+            },
+            "connection": {
+              "type": "string",
+              "description": "ID of the group's connection that the connector reads with. Absent if it does not run, and for a connector that reads with its members' connections."
+            },
+            "webhookUrl": {
+              "type": "string",
+              "format": "uri",
+              "description": "Where the org's own app at the source should send its events. Absent if the source sends none."
+            },
+            "sharedApp": {
+              "type": "boolean",
+              "description": "Whether the group connected through Habitat's own app at the source, so that nobody has to set webhookUrl there. Absent if the source sends no events."
+            },
+            "users": {
+              "type": "array",
+              "description": "The users of the source, to link to members. Empty if the connector does not run or its users are not linked by hand.",
+              "items": {
+                "type": "ref",
+                "ref": "#user"
+              }
+            },
+            "usersError": {
+              "type": "string",
+              "description": "Why the users could not be listed. The rest of the answer holds all the same."
+            },
+            "identities": {
+              "type": "array",
+              "description": "The users that an admin linked to members.",
+              "items": {
+                "type": "ref",
+                "ref": "network.habitat.connector.defs#identity"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The group has no connector set up, or does not exist. If only this connector is not set up, status says so instead."
+        },
+        {
+          "name": "UnknownConnector",
+          "description": "There is no such connector here."
+        }
+      ]
+    },
+    "user": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The user's ID at the source."
+        },
+        "name": {
+          "type": "string",
+          "description": "The user's name, or else what the source calls them by."
+        },
+        "email": {
+          "type": "string",
+          "description": "The user's email address, if the source tells it."
+        }
+      }
+    }
+  }
+}

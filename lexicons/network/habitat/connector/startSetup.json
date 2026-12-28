@@ -1,0 +1,61 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.startSetup",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Begin to set a connector up for a group, also one that is set up already. Answers a link where the caller, in their browser, signs in as an admin of the group and grants the connector what it needs. The browser then comes back to returnTo, with the connector's ID in the query parameter connector and, if something went wrong, the reason in problem: kept (the new grant falls short, and the connector keeps its previous one), notGranted (the grant falls short), noConnection (no connection to the source was granted), notStarted (all was granted, but starting the connector failed), notAdmin (the caller is no admin of the group), cancelled or failed. Requires service-auth. Callable by the group's admins, and by anyone for a group with no connector set up: whether they are an admin is then checked at the end.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org", "connector", "returnTo"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the group."
+            },
+            "connector": {
+              "type": "string",
+              "description": "ID of the connector, as list gives it."
+            },
+            "returnTo": {
+              "type": "string",
+              "format": "uri",
+              "description": "Where the browser goes at the end. Only pages of apps that this service knows are allowed."
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["url"],
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "description": "The link to send the caller's browser to. It works once, for a few minutes."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "UnknownConnector",
+          "description": "There is no such connector here."
+        },
+        {
+          "name": "ReturnToNotAllowed",
+          "description": "returnTo is not a page of an app that this service knows."
+        }
+      ]
+    }
+  }
+}

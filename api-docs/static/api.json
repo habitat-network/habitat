@@ -3966,6 +3966,1765 @@
         }
       }
     },
+    "/network.habitat.connector.getConnector": {
+      "get": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.getConnector",
+        "description": "Get where a connector stands in a group, with its connection and the users of its source. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.getConnector",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the group.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the group.",
+              "format": "did"
+            }
+          },
+          {
+            "name": "connector",
+            "in": "query",
+            "description": "ID of the connector, as list gives it.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the connector, as list gives it."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "users",
+                    "identities"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again.",
+                      "enum": [
+                        "running",
+                        "noConnection",
+                        "notStarted",
+                        "notSetUp"
+                      ]
+                    },
+                    "connection": {
+                      "type": "string",
+                      "description": "ID of the group's connection that the connector reads with. Absent if it does not run, and for a connector that reads with its members' connections."
+                    },
+                    "webhookUrl": {
+                      "type": "string",
+                      "description": "Where the org's own app at the source should send its events. Absent if the source sends none.",
+                      "format": "uri"
+                    },
+                    "sharedApp": {
+                      "type": "boolean",
+                      "description": "Whether the group connected through Habitat's own app at the source, so that nobody has to set webhookUrl there. Absent if the source sends no events."
+                    },
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.getConnector.user"
+                      }
+                    },
+                    "usersError": {
+                      "type": "string",
+                      "description": "Why the users could not be listed. The rest of the answer holds all the same."
+                    },
+                    "identities": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.defs.identity"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        },
+                        {
+                          "const": "UnknownConnector"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.gong.getStatus": {
+      "get": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.gong.getStatus",
+        "description": "Get how far the Gong connector is in a group, and what keeps it from going on. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.gong.getStatus",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the group.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the group.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "since",
+                    "firstSyncDone",
+                    "requestsToday",
+                    "passes"
+                  ],
+                  "properties": {
+                    "since": {
+                      "type": "string",
+                      "description": "How far back calls are wanted.",
+                      "format": "date-time"
+                    },
+                    "backfilledTo": {
+                      "type": "string",
+                      "description": "How far back calls were read so far. Absent until the first of them were. Recent calls are read apart from these, and may be there before.",
+                      "format": "date-time"
+                    },
+                    "firstSyncDone": {
+                      "type": "boolean",
+                      "description": "Whether all that was wanted at first was read once."
+                    },
+                    "olderCalls": {
+                      "type": "boolean",
+                      "description": "Whether, after the first sync, older calls are being read because since was set further back."
+                    },
+                    "oldestTasksAt": {
+                      "type": "string",
+                      "description": "Of the tasks that are due to be read again, when those that wait the longest were last read. Absent if none are due.",
+                      "format": "date-time"
+                    },
+                    "requestsToday": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "held": {
+                      "$ref": "#/components/schemas/network.habitat.connector.gong.getStatus.held"
+                    },
+                    "pause": {
+                      "$ref": "#/components/schemas/network.habitat.connector.gong.getStatus.pause"
+                    },
+                    "passes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.gong.getStatus.pass"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.gong.setSince": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.gong.setSince",
+        "description": "Set how far back the Gong connector mirrors a group's calls. With an earlier date than before it goes on to older calls. With a later one, nothing is removed. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.gong.setSince",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "since"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  },
+                  "since": {
+                    "type": "string",
+                    "description": "The date calls are wanted from, from 2015-01-01 to now.",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        },
+                        {
+                          "const": "InvalidSince"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.linkUsers": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.linkUsers",
+        "description": "Set which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.linkUsers",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "connector",
+                  "identities"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  },
+                  "connector": {
+                    "type": "string",
+                    "description": "ID of the connector, as list gives it."
+                  },
+                  "identities": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/network.habitat.connector.defs.identity"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "linked"
+                  ],
+                  "properties": {
+                    "linked": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        },
+                        {
+                          "const": "UnknownConnector"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.list": {
+      "get": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.list",
+        "description": "List the connectors that can be set up here, and where each stands in a group. Requires service-auth. Callable by any member of the group. For a group with no connector set up, anyone is told that none is.",
+        "operationId": "network.habitat.connector.list",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the group.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the group.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "connectors"
+                  ],
+                  "properties": {
+                    "connectors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.list.connector"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.notion.getStatus": {
+      "get": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.notion.getStatus",
+        "description": "Get which members share their Notion connection with the group's Notion connector, which reads with those. Requires service-auth. Callable by any member of the group.",
+        "operationId": "network.habitat.connector.notion.getStatus",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the group.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the group.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sharedMembers"
+                  ],
+                  "properties": {
+                    "sharedMembers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.notion.getStatus.sharedMember"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.refreshConnections": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.refreshConnections",
+        "description": "Have a connector that reads with its members' connections look again at which of them are shared, rather than when it next would. To be called after a member shares a connection or stops sharing it. Any other connector is an InvalidRequest. Requires service-auth. Callable by any member of the group.",
+        "operationId": "network.habitat.connector.refreshConnections",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "connector"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  },
+                  "connector": {
+                    "type": "string",
+                    "description": "ID of the connector, as list gives it."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        },
+                        {
+                          "const": "UnknownConnector"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.salesforce.getOwnStatus": {
+      "get": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.salesforce.getOwnStatus",
+        "description": "Get how the caller's own Salesforce connection does in a group's Salesforce connector. Tells nothing of other members' connections, nor names what Salesforce may hide from the caller. Requires service-auth. Callable by any member of the group.",
+        "operationId": "network.habitat.connector.salesforce.getOwnStatus",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the group.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the group.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "isLoading"
+                  ],
+                  "properties": {
+                    "isLoading": {
+                      "type": "boolean",
+                      "description": "Whether many records are still to be loaded, so that some the caller may see are not there yet."
+                    },
+                    "own": {
+                      "$ref": "#/components/schemas/network.habitat.connector.salesforce.getOwnStatus.own"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.salesforce.getStatus": {
+      "get": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.salesforce.getStatus",
+        "description": "Get what the Salesforce connector mirrors into a group, what it could mirror, and how far it is. Names orgs, objects and members, some of which Salesforce may hide from other members. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.salesforce.getStatus",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org",
+            "in": "query",
+            "description": "DID of the group.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "DID of the group.",
+              "format": "did"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "orgs",
+                    "objects",
+                    "connections",
+                    "isLoading",
+                    "calls"
+                  ],
+                  "properties": {
+                    "orgs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.salesforce.getStatus.salesforceOrg"
+                      }
+                    },
+                    "org": {
+                      "type": "string",
+                      "description": "ID of the Salesforce org that is mirrored. Absent until an admin picks one."
+                    },
+                    "objects": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.salesforce.getStatus.object"
+                      }
+                    },
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/network.habitat.connector.salesforce.getStatus.connection"
+                      }
+                    },
+                    "isLoading": {
+                      "type": "boolean",
+                      "description": "Whether many records are still to be loaded: of the org, of an object chosen since, or for a new member."
+                    },
+                    "round": {
+                      "$ref": "#/components/schemas/network.habitat.connector.salesforce.getStatus.round"
+                    },
+                    "polledAt": {
+                      "type": "string",
+                      "description": "When changes were last looked for.",
+                      "format": "date-time"
+                    },
+                    "calls": {
+                      "$ref": "#/components/schemas/network.habitat.connector.salesforce.getStatus.calls"
+                    },
+                    "paused": {
+                      "type": "string",
+                      "description": "What the connector waits for, if anything. notAuthorized: an admin has to authorize Salesforce again. budget: the connector's own share of Salesforce API calls is used up for now. salesforceBusy: Salesforce asked for a pause. salesforceLimit: the org has used most of its daily Salesforce API calls, and the rest is left to its other tools.",
+                      "enum": [
+                        "notAuthorized",
+                        "budget",
+                        "salesforceBusy",
+                        "salesforceLimit"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.salesforce.setObjects": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.salesforce.setObjects",
+        "description": "Choose the Salesforce objects to mirror into a group, in place of those chosen before. Their records are counted first, so this can take a while. If refused is present, nothing changed. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.salesforce.setObjects",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "mirrored",
+                  "objects",
+                  "removes"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  },
+                  "mirrored": {
+                    "type": "string",
+                    "description": "ID of the Salesforce org that the caller saw as picked. If another is picked by now, the answer is changed."
+                  },
+                  "objects": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "removes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "hours": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "refused": {
+                      "$ref": "#/components/schemas/network.habitat.connector.defs.refusal"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.salesforce.setOrg": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.salesforce.setOrg",
+        "description": "Pick the Salesforce org to mirror into a group, and choose its standard objects. The records of the org picked before are removed. If refused is changed or orgGone, nothing was picked. With any other reason the org is picked, but its standard objects were not chosen, so nothing is mirrored until an admin chooses some. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.salesforce.setOrg",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "id"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "ID of the Salesforce org, one of those in getStatus."
+                  },
+                  "replaces": {
+                    "type": "string",
+                    "description": "ID of the Salesforce org that the caller saw as picked. Absent if they saw none. If another is picked by now, the answer is changed, so that nobody removes records they did not know of."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "refused": {
+                      "$ref": "#/components/schemas/network.habitat.connector.defs.refusal"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.startSetup": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.startSetup",
+        "description": "Begin to set a connector up for a group, also one that is set up already. Answers a link where the caller, in their browser, signs in as an admin of the group and grants the connector what it needs. The browser then comes back to returnTo, with the connector's ID in the query parameter connector and, if something went wrong, the reason in problem: kept (the new grant falls short, and the connector keeps its previous one), notGranted (the grant falls short), noConnection (no connection to the source was granted), notStarted (all was granted, but starting the connector failed), notAdmin (the caller is no admin of the group), cancelled or failed. Requires service-auth. Callable by the group's admins, and by anyone for a group with no connector set up: whether they are an admin is then checked at the end.",
+        "operationId": "network.habitat.connector.startSetup",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "connector",
+                  "returnTo"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  },
+                  "connector": {
+                    "type": "string",
+                    "description": "ID of the connector, as list gives it."
+                  },
+                  "returnTo": {
+                    "type": "string",
+                    "description": "Where the browser goes at the end. Only pages of apps that this service knows are allowed.",
+                    "format": "uri"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "description": "The link to send the caller's browser to. It works once, for a few minutes.",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "UnknownConnector"
+                        },
+                        {
+                          "const": "ReturnToNotAllowed"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.stop": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.stop",
+        "description": "Stop every connector of a group and end their access to it, as before the group is disconnected. It succeeds if there is none, and can be called again if it fails. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.stop",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/network.habitat.connector.sync": {
+      "post": {
+        "tags": [
+          "network.habitat.connector"
+        ],
+        "summary": "network.habitat.connector.sync",
+        "description": "Have a connector look for changes at its source now, rather than when it next would. Requires service-auth. Callable by the group's admins.",
+        "operationId": "network.habitat.connector.sync",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "org",
+                  "connector"
+                ],
+                "properties": {
+                  "org": {
+                    "type": "string",
+                    "description": "DID of the group.",
+                    "format": "did"
+                  },
+                  "connector": {
+                    "type": "string",
+                    "description": "ID of the connector, as list gives it."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "waits": {
+                      "$ref": "#/components/schemas/network.habitat.connector.sync.wait"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "InvalidRequest"
+                        },
+                        {
+                          "const": "ExpiredToken"
+                        },
+                        {
+                          "const": "InvalidToken"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotSetUp"
+                        },
+                        {
+                          "const": "UnknownConnector"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "error": {
+                      "const": "AuthMissing"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/network.habitat.credential.deleteClient": {
       "post": {
         "tags": [
@@ -9634,6 +11393,79 @@
           }
         }
       },
+      "network.habitat.connector.defs.identity": {
+        "type": "object",
+        "description": "A user at a connector's source who is linked to a member of the group.",
+        "required": [
+          "sourceUser",
+          "member"
+        ],
+        "properties": {
+          "sourceUser": {
+            "type": "string",
+            "description": "The user's ID at the source, as getConnector lists it."
+          },
+          "member": {
+            "type": "string",
+            "description": "The member that this user is.",
+            "format": "did"
+          }
+        }
+      },
+      "network.habitat.connector.defs.refusal": {
+        "type": "object",
+        "description": "Why a choice of what to mirror from Salesforce was not made.",
+        "required": [
+          "reason",
+          "objects"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "notOffered: objects can't be mirrored. tooLarge: Salesforce could not count the records of objects. tooLong: checking who may see what would take too long each time, see hours. changed: someone else changed what is mirrored since the caller looked. noOrg: no Salesforce org is picked yet. orgGone: no shared connection belongs to that Salesforce org any more. notCounted: the records could not be counted now, for another reason.",
+            "enum": [
+              "notOffered",
+              "tooLarge",
+              "tooLong",
+              "changed",
+              "noOrg",
+              "orgGone",
+              "notCounted"
+            ]
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hours": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "network.habitat.connector.getConnector.user": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The user's ID at the source."
+          },
+          "name": {
+            "type": "string",
+            "description": "The user's name, or else what the source calls them by."
+          },
+          "email": {
+            "type": "string",
+            "description": "The user's email address, if the source tells it."
+          }
+        }
+      },
       "network.habitat.connector.gong.aggregateActivity": {
         "type": "object",
         "required": [
@@ -11038,6 +12870,95 @@
           }
         }
       },
+      "network.habitat.connector.gong.getStatus.held": {
+        "type": "object",
+        "description": "Spaces that get nothing new, as who may read them has yet to be changed in Habitat. Present only once that takes too long.",
+        "required": [
+          "spaces",
+          "since"
+        ],
+        "properties": {
+          "spaces": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "since": {
+            "type": "string",
+            "description": "Since when.",
+            "format": "date-time"
+          }
+        }
+      },
+      "network.habitat.connector.gong.getStatus.pause": {
+        "type": "object",
+        "description": "A pause in the connector's requests. One whose end has passed is over.",
+        "required": [
+          "by",
+          "until"
+        ],
+        "properties": {
+          "by": {
+            "type": "string",
+            "description": "Who asked for it.",
+            "enum": [
+              "gong",
+              "pear"
+            ]
+          },
+          "until": {
+            "type": "string",
+            "description": "When the connector goes on.",
+            "format": "date-time"
+          }
+        }
+      },
+      "network.habitat.connector.gong.getStatus.pass": {
+        "type": "object",
+        "description": "One kind of reading, which is done again and again.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "What it reads. people: users and what they may see. recent: the latest calls. month: the calls of the last weeks again. scorecards, stats, coaching, tasks: these. catalog: workspaces, trackers and other settings. all: every call again. firstTasks: tasks, for the first time. backfill: older calls, for the first time.",
+            "enum": [
+              "people",
+              "recent",
+              "month",
+              "scorecards",
+              "catalog",
+              "stats",
+              "coaching",
+              "tasks",
+              "all",
+              "firstTasks",
+              "backfill"
+            ]
+          },
+          "finishedAt": {
+            "type": "string",
+            "description": "When it last came to its end.",
+            "format": "date-time"
+          },
+          "tookMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "error": {
+            "type": "string",
+            "description": "Why it failed last, if it did. Several errors are separated by \"; \". One about an answer of Gong's begins with \"gong \" and the path that was asked for, then \": HTTP \" and the status if that was the error."
+          },
+          "refused": {
+            "type": "boolean",
+            "description": "Whether it failed because pear refused the connection or the group, so that an admin has to authorize Gong again."
+          },
+          "noRequestsLeft": {
+            "type": "boolean",
+            "description": "Whether it used up its requests to Gong for this UTC day, and has more to read."
+          }
+        }
+      },
       "network.habitat.connector.gong.identity": {
         "type": "object",
         "required": [
@@ -12428,6 +14349,59 @@
           },
           "description": {
             "type": "string"
+          }
+        }
+      },
+      "network.habitat.connector.list.connector": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "ID of the connector, which the other methods take.",
+            "enum": [
+              "slack",
+              "github",
+              "drive",
+              "notion",
+              "gong",
+              "salesforce"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, to show to people."
+          },
+          "status": {
+            "type": "string",
+            "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again.",
+            "enum": [
+              "running",
+              "noConnection",
+              "notStarted",
+              "notSetUp"
+            ]
+          }
+        }
+      },
+      "network.habitat.connector.notion.getStatus.sharedMember": {
+        "type": "object",
+        "required": [
+          "member"
+        ],
+        "properties": {
+          "member": {
+            "type": "string",
+            "description": "The member.",
+            "format": "did"
+          },
+          "account": {
+            "type": "string",
+            "description": "The Notion account they connected, such as its email address, if it is known."
           }
         }
       },
@@ -16731,6 +18705,208 @@
           "Territory2Id": {
             "type": "string",
             "description": "A Salesforce record id."
+          }
+        }
+      },
+      "network.habitat.connector.salesforce.getOwnStatus.own": {
+        "type": "object",
+        "description": "The caller's shared connection, the one that does best if there are several. Absent if they share none.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "reading: Habitat reads with it. waiting: it is not read with yet, or Salesforce asked for a pause, or an older connection of the member is used. otherOrg: it belongs to another Salesforce org than the one mirrored. failed: Habitat could not read with it, see error.",
+            "enum": [
+              "reading",
+              "waiting",
+              "otherOrg",
+              "failed"
+            ]
+          },
+          "error": {
+            "type": "string",
+            "description": "Why Habitat could not read with it, as Salesforce's error code or \"HTTP \" and the status, or Unknown. API_DISABLED_FOR_ORG: the caller's Salesforce profile does not allow API access."
+          },
+          "failing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failsOthers": {
+            "type": "boolean",
+            "description": "Whether there are others that can't be read with it, which Salesforce may hide from the caller."
+          }
+        }
+      },
+      "network.habitat.connector.salesforce.getStatus.salesforceOrg": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "sandbox",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The org's ID at Salesforce."
+          },
+          "name": {
+            "type": "string",
+            "description": "The org's name. A sandbox has that of the org it was copied from."
+          },
+          "sandbox": {
+            "type": "boolean",
+            "description": "Whether it is a sandbox."
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "network.habitat.connector.salesforce.getStatus.object": {
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "custom",
+          "chosen",
+          "standard"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The object's API name, such as Account or Invoice__c."
+          },
+          "label": {
+            "type": "string",
+            "description": "Its name as people see it in Salesforce."
+          },
+          "custom": {
+            "type": "boolean",
+            "description": "Whether the org made it, rather than Salesforce."
+          },
+          "chosen": {
+            "type": "boolean",
+            "description": "Whether it is mirrored."
+          },
+          "standard": {
+            "type": "boolean",
+            "description": "Whether it is one of those chosen for an org at first, when the org is picked."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why it could not be read last, if so, as Salesforce's error code or \"HTTP \" and the status, or Unknown. It is tried again."
+          }
+        }
+      },
+      "network.habitat.connector.salesforce.getStatus.connection": {
+        "type": "object",
+        "required": [
+          "member",
+          "state"
+        ],
+        "properties": {
+          "member": {
+            "type": "string",
+            "description": "The member whose connection it is.",
+            "format": "did"
+          },
+          "user": {
+            "type": "string",
+            "description": "The ID of their user at Salesforce, if it is known."
+          },
+          "state": {
+            "type": "string",
+            "description": "reading: Habitat reads with it. waiting: it is not read with yet, or Salesforce asked for a pause, or an older connection of the member is used. otherOrg: it belongs to another Salesforce org than the one mirrored. failed: Habitat could not read with it, see error.",
+            "enum": [
+              "reading",
+              "waiting",
+              "otherOrg",
+              "failed"
+            ]
+          },
+          "error": {
+            "type": "string",
+            "description": "Why Habitat could not read with it, as Salesforce's error code or \"HTTP \" and the status, or Unknown. API_DISABLED_FOR_ORG: the member's Salesforce profile does not allow API access."
+          },
+          "failing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/network.habitat.connector.salesforce.getStatus.failingObject"
+            }
+          }
+        }
+      },
+      "network.habitat.connector.salesforce.getStatus.failingObject": {
+        "type": "object",
+        "required": [
+          "label",
+          "error",
+          "known"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The object's label."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why, as Salesforce's error code or \"HTTP \" and the status, or Unknown. SHOWS_TOO_LITTLE: Salesforce does not show fields that the connector needs."
+          },
+          "known": {
+            "type": "boolean",
+            "description": "Whether Salesforce showed the member the object. If not, they are not to be told of it, not even its name."
+          }
+        }
+      },
+      "network.habitat.connector.salesforce.getStatus.round": {
+        "type": "object",
+        "description": "The latest check of who may see what. Absent until the first one begins.",
+        "required": [
+          "startedAt",
+          "loads"
+        ],
+        "properties": {
+          "startedAt": {
+            "type": "string",
+            "description": "When it began.",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": "string",
+            "description": "When it ended. Absent while it goes on.",
+            "format": "date-time"
+          },
+          "loads": {
+            "type": "boolean",
+            "description": "Whether records were loaded beside it, which makes it slow whatever is chosen."
+          },
+          "tookMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "network.habitat.connector.salesforce.getStatus.calls": {
+        "type": "object",
+        "description": "The connector's calls to Salesforce's API.",
+        "required": [
+          "today",
+          "allowed"
+        ],
+        "properties": {
+          "today": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "allowed": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -22191,6 +24367,33 @@
           },
           "ts": {
             "type": "string"
+          }
+        }
+      },
+      "network.habitat.connector.sync.wait": {
+        "type": "object",
+        "description": "What keeps a sync from beginning.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "gongPause, pearPause: Gong, or pear, asked for a pause, which ends at until. noRequestsLeft: today's requests to Gong are used up for some of the data, and there are new ones after midnight UTC. notAuthorized: an admin has to authorize Salesforce again. budget: the connector's own share of Salesforce API calls is used up for now. salesforceBusy: Salesforce asked for a pause. salesforceLimit: the org has used most of its daily Salesforce API calls, and the rest is left to its other tools.",
+            "enum": [
+              "gongPause",
+              "pearPause",
+              "noRequestsLeft",
+              "notAuthorized",
+              "budget",
+              "salesforceBusy",
+              "salesforceLimit"
+            ]
+          },
+          "until": {
+            "type": "string",
+            "description": "When it goes on, if that is known.",
+            "format": "date-time"
           }
         }
       },

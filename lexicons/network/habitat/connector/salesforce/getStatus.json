@@ -1,0 +1,241 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.getStatus",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get what the Salesforce connector mirrors into a group, what it could mirror, and how far it is. Names orgs, objects and members, some of which Salesforce may hide from other members. Requires service-auth. Callable by the group's admins.",
+      "parameters": {
+        "type": "params",
+        "required": ["org"],
+        "properties": {
+          "org": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the group."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["orgs", "objects", "connections", "isLoading", "calls"],
+          "properties": {
+            "orgs": {
+              "type": "array",
+              "description": "The Salesforce orgs that the shared connections belong to.",
+              "items": {
+                "type": "ref",
+                "ref": "#salesforceOrg"
+              }
+            },
+            "org": {
+              "type": "string",
+              "description": "ID of the Salesforce org that is mirrored. Absent until an admin picks one."
+            },
+            "objects": {
+              "type": "array",
+              "description": "The objects of the mirrored org that can be chosen, and those that are.",
+              "items": {
+                "type": "ref",
+                "ref": "#object"
+              }
+            },
+            "connections": {
+              "type": "array",
+              "description": "The connections that members share with the connector.",
+              "items": {
+                "type": "ref",
+                "ref": "#connection"
+              }
+            },
+            "isLoading": {
+              "type": "boolean",
+              "description": "Whether many records are still to be loaded: of the org, of an object chosen since, or for a new member."
+            },
+            "round": {
+              "type": "ref",
+              "ref": "#round"
+            },
+            "polledAt": {
+              "type": "string",
+              "format": "datetime",
+              "description": "When changes were last looked for."
+            },
+            "calls": {
+              "type": "ref",
+              "ref": "#calls"
+            },
+            "paused": {
+              "type": "string",
+              "knownValues": [
+                "notAuthorized",
+                "budget",
+                "salesforceBusy",
+                "salesforceLimit"
+              ],
+              "description": "What the connector waits for, if anything. notAuthorized: an admin has to authorize Salesforce again. budget: the connector's own share of Salesforce API calls is used up for now. salesforceBusy: Salesforce asked for a pause. salesforceLimit: the org has used most of its daily Salesforce API calls, and the rest is left to its other tools."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        }
+      ]
+    },
+    "salesforceOrg": {
+      "type": "object",
+      "required": ["id", "name", "sandbox", "members"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The org's ID at Salesforce."
+        },
+        "name": {
+          "type": "string",
+          "description": "The org's name. A sandbox has that of the org it was copied from."
+        },
+        "sandbox": {
+          "type": "boolean",
+          "description": "Whether it is a sandbox."
+        },
+        "members": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many members share a connection to it."
+        }
+      }
+    },
+    "object": {
+      "type": "object",
+      "required": ["name", "label", "custom", "chosen", "standard"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The object's API name, such as Account or Invoice__c."
+        },
+        "label": {
+          "type": "string",
+          "description": "Its name as people see it in Salesforce."
+        },
+        "custom": {
+          "type": "boolean",
+          "description": "Whether the org made it, rather than Salesforce."
+        },
+        "chosen": {
+          "type": "boolean",
+          "description": "Whether it is mirrored."
+        },
+        "standard": {
+          "type": "boolean",
+          "description": "Whether it is one of those chosen for an org at first, when the org is picked."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why it could not be read last, if so, as Salesforce's error code or \"HTTP \" and the status, or Unknown. It is tried again."
+        }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "required": ["member", "state"],
+      "properties": {
+        "member": {
+          "type": "string",
+          "format": "did",
+          "description": "The member whose connection it is."
+        },
+        "user": {
+          "type": "string",
+          "description": "The ID of their user at Salesforce, if it is known."
+        },
+        "state": {
+          "type": "string",
+          "knownValues": ["reading", "waiting", "otherOrg", "failed"],
+          "description": "reading: Habitat reads with it. waiting: it is not read with yet, or Salesforce asked for a pause, or an older connection of the member is used. otherOrg: it belongs to another Salesforce org than the one mirrored. failed: Habitat could not read with it, see error."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why Habitat could not read with it, as Salesforce's error code or \"HTTP \" and the status, or Unknown. API_DISABLED_FOR_ORG: the member's Salesforce profile does not allow API access."
+        },
+        "failing": {
+          "type": "array",
+          "description": "The chosen objects that can't be read with it. Absent if there are none.",
+          "items": {
+            "type": "ref",
+            "ref": "#failingObject"
+          }
+        }
+      }
+    },
+    "failingObject": {
+      "type": "object",
+      "required": ["label", "error", "known"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "The object's label."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why, as Salesforce's error code or \"HTTP \" and the status, or Unknown. SHOWS_TOO_LITTLE: Salesforce does not show fields that the connector needs."
+        },
+        "known": {
+          "type": "boolean",
+          "description": "Whether Salesforce showed the member the object. If not, they are not to be told of it, not even its name."
+        }
+      }
+    },
+    "round": {
+      "type": "object",
+      "description": "The latest check of who may see what. Absent until the first one begins.",
+      "required": ["startedAt", "loads"],
+      "properties": {
+        "startedAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When it began."
+        },
+        "finishedAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When it ended. Absent while it goes on."
+        },
+        "loads": {
+          "type": "boolean",
+          "description": "Whether records were loaded beside it, which makes it slow whatever is chosen."
+        },
+        "tookMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How long the last round that ended took, in milliseconds. Absent if records were loaded beside that one."
+        }
+      }
+    },
+    "calls": {
+      "type": "object",
+      "description": "The connector's calls to Salesforce's API.",
+      "required": ["today", "allowed"],
+      "properties": {
+        "today": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many the connector made in the last 24 hours."
+        },
+        "allowed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many it may make in 24 hours. 0 until that is known."
+        }
+      }
+    }
+  }
+}

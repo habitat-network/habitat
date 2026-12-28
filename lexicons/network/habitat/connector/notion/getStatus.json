@@ -1,0 +1,62 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.notion.getStatus",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get which members share their Notion connection with the group's Notion connector, which reads with those. Requires service-auth. Callable by any member of the group.",
+      "parameters": {
+        "type": "params",
+        "required": ["org"],
+        "properties": {
+          "org": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the group."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["sharedMembers"],
+          "properties": {
+            "sharedMembers": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#sharedMember"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no member of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        }
+      ]
+    },
+    "sharedMember": {
+      "type": "object",
+      "required": ["member"],
+      "properties": {
+        "member": {
+          "type": "string",
+          "format": "did",
+          "description": "The member."
+        },
+        "account": {
+          "type": "string",
+          "description": "The Notion account they connected, such as its email address, if it is known."
+        }
+      }
+    }
+  }
+}

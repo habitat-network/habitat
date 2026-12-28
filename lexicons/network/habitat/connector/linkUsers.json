@@ -1,0 +1,64 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.linkUsers",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Set which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Requires service-auth. Callable by the group's admins.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org", "connector", "identities"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the group."
+            },
+            "connector": {
+              "type": "string",
+              "description": "ID of the connector, as list gives it."
+            },
+            "identities": {
+              "type": "array",
+              "description": "All the links. Those set before that are not among them are removed.",
+              "items": {
+                "type": "ref",
+                "ref": "network.habitat.connector.defs#identity"
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["linked"],
+          "properties": {
+            "linked": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How many users are linked now."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        },
+        {
+          "name": "UnknownConnector",
+          "description": "There is no such connector here."
+        }
+      ]
+    }
+  }
+}

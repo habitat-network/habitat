@@ -1,0 +1,43 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.setSince",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Set how far back the Gong connector mirrors a group's calls. With an earlier date than before it goes on to older calls. With a later one, nothing is removed. Requires service-auth. Callable by the group's admins.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org", "since"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the group."
+            },
+            "since": {
+              "type": "string",
+              "format": "datetime",
+              "description": "The date calls are wanted from, from 2015-01-01 to now."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        },
+        {
+          "name": "InvalidSince",
+          "description": "since is before 2015-01-01, or in the future."
+        }
+      ]
+    }
+  }
+}

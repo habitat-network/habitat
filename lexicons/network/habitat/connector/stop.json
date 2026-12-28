@@ -1,0 +1,30 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.stop",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Stop every connector of a group and end their access to it, as before the group is disconnected. It succeeds if there is none, and can be called again if it fails. Requires service-auth. Callable by the group's admins.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the group."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        }
+      ]
+    }
+  }
+}

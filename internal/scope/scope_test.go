@@ -447,6 +447,37 @@ func TestScopeHabitatPermissionSets(t *testing.T) {
 	require.False(t, member.AllowsManage(doc, ActionCreate))
 }
 
+// The app calls these through the member's PDS, which signs only for methods
+// that the member's session holds.
+func TestScopeMemberSetCallsConnectors(t *testing.T) {
+	const service = Selector("did:web:connectors.habitat.network#habitat_connectors")
+	member := Granted([]string{"include:network.habitat.authMember"}, alice)
+	groupSet := Granted([]string{"include:network.habitat.authGroup"}, group)
+	for _, method := range []Selector{
+		"getConnector",
+		"gong.getStatus",
+		"gong.setSince",
+		"linkUsers",
+		"list",
+		"notion.getStatus",
+		"refreshConnections",
+		"salesforce.getOwnStatus",
+		"salesforce.getStatus",
+		"salesforce.setObjects",
+		"salesforce.setOrg",
+		"startSetup",
+		"stop",
+		"sync",
+	} {
+		lxm := "network.habitat.connector." + method
+		// For any audience, as Habitat may be hosted elsewhere.
+		require.Contains(t, member.Scopes(), Scope(RPC{Method: lxm, Aud: Any}), lxm)
+		require.True(t, member.Allows(RPC{Method: lxm, Aud: service}), lxm)
+		// These are for a person: the connectors refuse the group itself.
+		require.False(t, groupSet.Allows(RPC{Method: lxm, Aud: service}), lxm)
+	}
+}
+
 func TestScopeGroupSetGrantsNothingOfConnectors(t *testing.T) {
 	granted := Granted([]string{"include:network.habitat.authGroup"}, group).Scopes()
 	require.NotEmpty(t, granted)

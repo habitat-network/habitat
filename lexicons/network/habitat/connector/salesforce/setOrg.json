@@ -1,0 +1,54 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.setOrg",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Pick the Salesforce org to mirror into a group, and choose its standard objects. The records of the org picked before are removed. If refused is changed or orgGone, nothing was picked. With any other reason the org is picked, but its standard objects were not chosen, so nothing is mirrored until an admin chooses some. Requires service-auth. Callable by the group's admins.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["org", "id"],
+          "properties": {
+            "org": {
+              "type": "string",
+              "format": "did",
+              "description": "DID of the group."
+            },
+            "id": {
+              "type": "string",
+              "description": "ID of the Salesforce org, one of those in getStatus."
+            },
+            "replaces": {
+              "type": "string",
+              "description": "ID of the Salesforce org that the caller saw as picked. Absent if they saw none. If another is picked by now, the answer is changed, so that nobody removes records they did not know of."
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "refused": {
+              "type": "ref",
+              "ref": "network.habitat.connector.defs#refusal"
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "NotSetUp",
+          "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.defs",
+  "defs": {
+    "identity": {
+      "type": "object",
+      "description": "A user at a connector's source who is linked to a member of the group.",
+      "required": ["sourceUser", "member"],
+      "properties": {
+        "sourceUser": {
+          "type": "string",
+          "description": "The user's ID at the source, as getConnector lists it."
+        },
+        "member": {
+          "type": "string",
+          "format": "did",
+          "description": "The member that this user is."
+        }
+      }
+    },
+    "refusal": {
+      "type": "object",
+      "description": "Why a choice of what to mirror from Salesforce was not made.",
+      "required": ["reason", "objects"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "knownValues": [
+            "notOffered",
+            "tooLarge",
+            "tooLong",
+            "changed",
+            "noOrg",
+            "orgGone",
+            "notCounted"
+          ],
+          "description": "notOffered: objects can't be mirrored. tooLarge: Salesforce could not count the records of objects. tooLong: checking who may see what would take too long each time, see hours. changed: someone else changed what is mirrored since the caller looked. noOrg: no Salesforce org is picked yet. orgGone: no shared connection belongs to that Salesforce org any more. notCounted: the records could not be counted now, for another reason."
+        },
+        "objects": {
+          "type": "array",
+          "description": "The objects that are the reason, by label where that is known and by API name otherwise. Empty when the reason is not about some of them.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hours": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "With tooLong, about how many hours each check would take."
+        }
+      }
+    }
+  }
+}

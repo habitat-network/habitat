@@ -1,0 +1,70 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.list",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List the connectors that can be set up here, and where each stands in a group. Requires service-auth. Callable by any member of the group. For a group with no connector set up, anyone is told that none is.",
+      "parameters": {
+        "type": "params",
+        "required": ["org"],
+        "properties": {
+          "org": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the group."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["connectors"],
+          "properties": {
+            "connectors": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#connector"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is no member of the group."
+        }
+      ]
+    },
+    "connector": {
+      "type": "object",
+      "required": ["id", "name", "status"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "knownValues": [
+            "slack",
+            "github",
+            "drive",
+            "notion",
+            "gong",
+            "salesforce"
+          ],
+          "description": "ID of the connector, which the other methods take."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its name, to show to people."
+        },
+        "status": {
+          "type": "string",
+          "knownValues": ["running", "noConnection", "notStarted", "notSetUp"],
+          "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again."
+        }
+      }
+    }
+  }
+}
