@@ -68,6 +68,7 @@ var (
 	fCredentialGitHubKey        = "credential_github_private_key"
 	fCredentialGitHubWebhook    = "credential_github_webhook_secret"
 	fCredentialGitHubSlug       = "credential_github_slug"
+	fCredentialGitHubSecret     = "credential_github_client_secret"
 	fSlackHost                  = "slack_host"
 	fGitHubWebHost              = "github_web_host"
 	fGitHubAPIHost              = "github_api_host"
@@ -334,6 +335,11 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fCredentialGitHubSlug),
 		},
 		&cli.StringFlag{
+			Name:    fCredentialGitHubSecret,
+			Usage:   "Client secret of the GitHub App (--" + fCredentialGitHubID + "), which pear checks with that whoever installs it owns the account. Without it no install is taken",
+			Sources: getSources(fCredentialGitHubSecret),
+		},
+		&cli.StringFlag{
 			Name:    fSlackHost,
 			Usage:   "Host serving Slack's OAuth pages and Web API. A fake Slack's host in test beds",
 			Value:   slack.DefaultHost,
@@ -341,7 +347,7 @@ func getFlags() []cli.Flag {
 		},
 		&cli.StringFlag{
 			Name:    fGitHubWebHost,
-			Usage:   "Host serving GitHub's app install pages. A fake GitHub's host in test beds",
+			Usage:   "Host serving GitHub's app install pages and sign-in. A fake GitHub's host in test beds",
 			Value:   github.DefaultWebHost,
 			Sources: getSources(fGitHubWebHost),
 		},
@@ -497,6 +503,7 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			PrivateKey:    cmd.String(fCredentialGitHubKey),
 			WebhookSecret: cmd.String(fCredentialGitHubWebhook),
 			Slug:          cmd.String(fCredentialGitHubSlug),
+			ClientSecret:  cmd.String(fCredentialGitHubSecret),
 		},
 		SourceHosts: services.SourceHosts{
 			Slack:      cmd.String(fSlackHost),

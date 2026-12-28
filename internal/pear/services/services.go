@@ -719,8 +719,12 @@ func habitatCredentialClients(cfg Config) map[credentials.AppID]credentials.Clie
 		}}
 	}
 	if gh := cfg.CredentialGitHub; gh.ClientID != "" {
+		if gh.ClientSecret == "" {
+			slog.Warn("GitHub can't be connected: its App has no client secret")
+		}
 		clients[github.App] = credentials.Client{ID: gh.ClientID, Secrets: github.AppSecret{
 			PrivateKey: gh.PrivateKey, WebhookSecret: gh.WebhookSecret, Slug: gh.Slug,
+			ClientSecret: gh.ClientSecret,
 		}.Secrets()}
 	}
 	return clients

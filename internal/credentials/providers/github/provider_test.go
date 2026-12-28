@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
@@ -16,9 +17,11 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/credentials"
+	"github.com/habitat-network/habitat/internal/credentials/helpers"
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
 )
 
@@ -38,43 +41,133 @@ func newApp(t *testing.T) testApp {
 	})
 	secret := github.AppSecret{
 		PrivateKey: string(pemKey), WebhookSecret: "whsec", Slug: "acme-habitat",
+		ClientSecret: "app-secret",
 	}
 	return testApp{key: key, client: credentials.Client{ID: "Iv1.abc", Secrets: secret.Secrets()}}
 }
 
-func newProvider(api string) credentials.Provider {
-	return github.New(github.Config{APIHost: api, Now: func() time.Time { return now }})
+func newProvider(host string) credentials.Provider {
+	return github.New(github.Config{
+		WebHost: host, APIHost: host, Now: func() time.Time { return now },
+	})
 }
 
-// apiServer is GitHub's API for installation 42: it checks the app's JWT and
-// mints tokens, or answers 404 once uninstalled.
-func apiServer(t *testing.T, app testApp, installed *bool) *httptest.Server {
+// fakeGitHub is GitHub for installation 42 of the app. It checks the app's
+// JWT and its client's secret, and knows one person, who signs in with the
+// code "good". The zero value of what a test doesn't set is an answer 404.
+type fakeGitHub struct {
+	*httptest.Server
+	app testApp
+
+	account    string // the installation's account; "" once uninstalled
+	user       string // GET /user
+	membership string // GET /user/memberships/orgs/acme
+	failing    string // a path that answers 500
+
+	minted  int      // installation tokens
+	revoked []string // user tokens
+}
+
+const (
+	orgAccount  = `{"id":7,"login":"acme","type":"Organization"}`
+	ownerOfAcme = `{"state":"active","role":"admin","organization":{"id":7,"login":"acme"}}`
+)
+
+func newGitHub(t *testing.T, app testApp) *fakeGitHub {
 	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		require.True(t, ok)
-		claims := jwt.RegisteredClaims{}
-		_, err := jwt.ParseWithClaims(bearer, &claims, func(*jwt.Token) (any, error) {
-			return &app.key.PublicKey, nil
-		}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithTimeFunc(func() time.Time { return now }))
-		require.NoError(t, err)
-		require.Equal(t, "Iv1.abc", claims.Issuer)
-		if !*installed {
-			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	g := &fakeGitHub{
+		app: app, account: orgAccount, membership: ownerOfAcme, user: `{"id":1,"login":"ann"}`,
+	}
+	g.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == g.failing {
+			http.Error(w, "{}", http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/42":
-			_, _ = w.Write([]byte(`{"id":42,"account":{"login":"acme","type":"Organization"}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
-			_, _ = w.Write([]byte(`{"token":"ghs_1","expires_at":"2026-12-17T13:00:00Z"}`))
+		answer := func(body string) {
+			if body == "" {
+				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /login/oauth/access_token":
+			// GitHub answers refusals with HTTP 200 too.
+			switch {
+			case r.PostFormValue("client_id") != "Iv1.abc",
+				r.PostFormValue("client_secret") != "app-secret":
+				answer(`{"error":"incorrect_client_credentials"}`)
+			case r.PostFormValue("code") != "good":
+				answer(`{"error":"bad_verification_code"}`)
+			default:
+				answer(`{"access_token":"ghu_1","token_type":"bearer","expires_in":28800}`)
+			}
+		case "DELETE /applications/Iv1.abc/token":
+			id, secret, _ := r.BasicAuth()
+			assert.Equal(t, "Iv1.abc app-secret", id+" "+secret)
+			var body struct {
+				AccessToken string `json:"access_token"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			g.revoked = append(g.revoked, body.AccessToken)
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /user":
+			assert.Equal(t, "Bearer ghu_1", r.Header.Get("Authorization"))
+			answer(g.user)
+		case "GET /user/memberships/orgs/acme":
+			assert.Equal(t, "Bearer ghu_1", r.Header.Get("Authorization"))
+			answer(g.membership)
+		case "GET /app/installations/42":
+			g.checkJWT(t, r)
+			if g.account == "" {
+				answer("")
+				return
+			}
+			answer(`{"id":42,"account":` + g.account + `}`)
+		case "POST /app/installations/42/access_tokens":
+			g.checkJWT(t, r)
+			if g.account == "" {
+				answer("")
+				return
+			}
+			g.minted++
+			answer(`{"token":"ghs_1","expires_at":"2026-12-17T13:00:00Z"}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(srv.Close)
-	return srv
+	t.Cleanup(g.Close)
+	return g
+}
+
+func (g *fakeGitHub) checkJWT(t *testing.T, r *http.Request) {
+	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	assert.True(t, ok)
+	claims := jwt.RegisteredClaims{}
+	_, err := jwt.ParseWithClaims(bearer, &claims, func(*jwt.Token) (any, error) {
+		return &g.app.key.PublicKey, nil
+	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithTimeFunc(func() time.Time { return now }))
+	assert.NoError(t, err)
+	assert.Equal(t, "Iv1.abc", claims.Issuer)
+}
+
+// complete finishes a connect with what GitHub sent the browser back with.
+func (g *fakeGitHub) complete(
+	t *testing.T, callback url.Values,
+) (credentials.Credential, credentials.Params, error) {
+	t.Helper()
+	return newProvider(g.Listener.Addr().String()).Redirect.Complete(
+		t.Context(), credentials.CompleteInput{
+			Callback: callback, Client: g.app.client, HTTPClient: g.Client(),
+		})
+}
+
+// installed is the callback of someone who installed the app and signed in.
+func installed() url.Values {
+	return url.Values{
+		"installation_id": {"42"}, "setup_action": {"install"}, "code": {"good"},
+	}
 }
 
 func TestGitHubProviderFields(t *testing.T) {
@@ -116,7 +209,7 @@ func TestGitHubProviderMemberTokenIsABearerToken(t *testing.T) {
 }
 
 func TestGitHubProviderBeginSendsAnOrgToTheAppsInstallPage(t *testing.T) {
-	p := newProvider("api.github.com")
+	p := newProvider("github.com")
 	authURL, _, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
 		State: "st", RedirectURI: "https://pear.example/cb", Client: newApp(t).client,
 	})
@@ -141,58 +234,147 @@ func TestGitHubProviderBeginRefusesAMemberOrAnAppWithNoSlug(t *testing.T) {
 }
 
 func TestGitHubProviderCompleteMintsAnInstallationToken(t *testing.T) {
-	app := newApp(t)
-	installed := true
-	srv := apiServer(t, app, &installed)
-	p := newProvider(srv.Listener.Addr().String())
-	cred, params, err := p.Redirect.Complete(t.Context(), credentials.CompleteInput{
-		Callback:   url.Values{"installation_id": {"42"}, "setup_action": {"install"}},
-		Client:     app.client,
-		HTTPClient: srv.Client(),
-	})
+	g := newGitHub(t, newApp(t))
+	cred, params, err := g.complete(t, installed())
 	require.NoError(t, err)
 	require.Equal(t, time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC), cred.ExpiresAt)
 	require.Equal(t, credentials.Params{
 		github.InstallationParam: "42", credentials.AccountParam: "acme",
 		github.AccountTypeParam: "Organization",
 	}, params)
+	require.Equal(t, "ghs_1", string(cred.Data))
+	// The person's own token is not needed again.
+	require.Equal(t, []string{"ghu_1"}, g.revoked)
 
 	req := httptest.NewRequest(http.MethodGet, "https://api.github.com/orgs/acme", http.NoBody)
+	p := github.New(github.Config{})
 	require.NoError(t, p.Authorizer.Authorize(req, credentials.Source{Credential: cred}))
 	require.Equal(t, "Bearer ghs_1", req.Header.Get("Authorization"))
 }
 
-func TestGitHubProviderCompleteRefusesAPendingOrMissingInstall(t *testing.T) {
-	app := newApp(t)
-	installed := true
-	srv := apiServer(t, app, &installed)
-	p := newProvider(srv.Listener.Addr().String())
-	for _, cb := range []url.Values{
-		{"setup_action": {"install"}},
-		{"installation_id": {"42"}, "setup_action": {"request"}},
-		{"installation_id": {"../x"}, "setup_action": {"install"}},
+func TestGitHubProviderCompleteTakesThePersonsOwnAccount(t *testing.T) {
+	g := newGitHub(t, newApp(t))
+	g.account, g.membership = `{"id":1,"login":"ann","type":"User"}`, ""
+	callback := installed()
+	callback.Set("setup_action", "update")
+	_, params, err := g.complete(t, callback)
+	require.NoError(t, err)
+	require.Equal(t, "ann", params[credentials.AccountParam])
+	require.Equal(t, "User", params[github.AccountTypeParam])
+}
+
+// Anyone can name an installation in the callback's URL, so only an owner of
+// the account it is on may connect it.
+func TestGitHubProviderCompleteRefusesWhoIsNoOwnerOfTheAccount(t *testing.T) {
+	for name, set := range map[string]func(g *fakeGitHub){
+		// GitHub lists the installation to them in GET /user/installations.
+		"an outside collaborator": func(g *fakeGitHub) { g.membership = "" },
+		"a member": func(g *fakeGitHub) {
+			g.membership = strings.Replace(ownerOfAcme, "admin", "member", 1)
+		},
+		"a billing manager": func(g *fakeGitHub) {
+			g.membership = strings.Replace(ownerOfAcme, "admin", "billing_manager", 1)
+		},
+		"an owner who hasn't accepted yet": func(g *fakeGitHub) {
+			g.membership = strings.Replace(ownerOfAcme, "active", "pending", 1)
+		},
+		"an owner of another organization that took the name": func(g *fakeGitHub) {
+			g.membership = strings.Replace(ownerOfAcme, `"id":7`, `"id":8`, 1)
+		},
+		"another person's account": func(g *fakeGitHub) {
+			g.account = `{"id":2,"login":"bo","type":"User"}`
+		},
+		"an account of a kind nobody can be checked for": func(g *fakeGitHub) {
+			g.account = `{"id":7,"slug":"acme"}`
+		},
+		"an answer that names nobody": func(g *fakeGitHub) {
+			g.account, g.user = `{"login":"acme","type":"User"}`, `{}`
+		},
 	} {
-		_, _, err := p.Redirect.Complete(t.Context(), credentials.CompleteInput{
-			Callback: cb, Client: app.client, HTTPClient: srv.Client(),
+		t.Run(name, func(t *testing.T) {
+			g := newGitHub(t, newApp(t))
+			set(g)
+			_, _, err := g.complete(t, installed())
+			require.ErrorIs(t, err, github.ErrNotOwner)
+			require.Zero(t, g.minted)
+			require.Equal(t, []string{"ghu_1"}, g.revoked)
 		})
-		require.Error(t, err, "callback %v", cb)
 	}
 }
 
-func TestGitHubProviderRefreshMintsAgainUntilUninstalled(t *testing.T) {
-	app := newApp(t)
-	installed := true
-	srv := apiServer(t, app, &installed)
-	p := newProvider(srv.Listener.Addr().String())
-	src := credentials.Source{
-		Params: credentials.Params{github.InstallationParam: "42"}, Client: app.client,
+func TestGitHubProviderCompleteRefusesWhenItCannotCheck(t *testing.T) {
+	for name, path := range map[string]string{
+		"who the person is":     "/login/oauth/access_token",
+		"the installation":      "/app/installations/42",
+		"the person's own role": "/user/memberships/orgs/acme",
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGitHub(t, newApp(t))
+			g.failing = path
+			_, _, err := g.complete(t, installed())
+			require.Error(t, err)
+			require.Zero(t, g.minted)
+		})
 	}
-	cred, err := p.Refresher.Refresh(t.Context(), srv.Client(), src)
+	g := newGitHub(t, newApp(t))
+	g.account, g.failing = `{"id":1,"login":"ann","type":"User"}`, "/user"
+	_, _, err := g.complete(t, installed())
+	require.Error(t, err)
+	require.Zero(t, g.minted)
+}
+
+func TestGitHubProviderCompleteRefusesAnIncompleteCallback(t *testing.T) {
+	for name, change := range map[string]func(url.Values){
+		"no code":                   func(v url.Values) { v.Del("code") },
+		"a code GitHub didn't give": func(v url.Values) { v.Set("code", "guessed") },
+		"no sign-in":                func(v url.Values) { v.Set("error", "access_denied") },
+		"no installation":           func(v url.Values) { v.Del("installation_id") },
+		"no number":                 func(v url.Values) { v.Set("installation_id", "../x") },
+		"an owner has yet to agree": func(v url.Values) { v.Set("setup_action", "request") },
+		"no action":                 func(v url.Values) { v.Del("setup_action") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGitHub(t, newApp(t))
+			callback := installed()
+			change(callback)
+			_, _, err := g.complete(t, callback)
+			require.Error(t, err)
+			require.Zero(t, g.minted)
+		})
+	}
+}
+
+// Without the client secret nobody can be checked, so nothing is installed.
+func TestGitHubProviderRefusesAnInstallWithNoClientSecret(t *testing.T) {
+	g := newGitHub(t, newApp(t))
+	delete(g.app.client.Secrets, helpers.ClientSecretKey)
+	_, _, err := newProvider("github.com").Redirect.Begin(
+		t.Context(), credentials.BeginInput{State: "st", Client: g.app.client})
+	require.ErrorIs(t, err, github.ErrNoClientSecret)
+	_, _, err = g.complete(t, installed())
+	require.ErrorIs(t, err, github.ErrNoClientSecret)
+	require.Zero(t, g.minted)
+}
+
+func TestGitHubProviderCompleteOutlivesAFailedRevocation(t *testing.T) {
+	g := newGitHub(t, newApp(t))
+	g.failing = "/applications/Iv1.abc/token"
+	_, _, err := g.complete(t, installed())
+	require.NoError(t, err)
+}
+
+func TestGitHubProviderRefreshMintsAgainUntilUninstalled(t *testing.T) {
+	g := newGitHub(t, newApp(t))
+	p := newProvider(g.Listener.Addr().String())
+	src := credentials.Source{
+		Params: credentials.Params{github.InstallationParam: "42"}, Client: g.app.client,
+	}
+	cred, err := p.Refresher.Refresh(t.Context(), g.Client(), src)
 	require.NoError(t, err)
 	require.Equal(t, "ghs_1", string(cred.Data))
 
-	installed = false
-	_, err = p.Refresher.Refresh(t.Context(), srv.Client(), src)
+	g.account = ""
+	_, err = p.Refresher.Refresh(t.Context(), g.Client(), src)
 	require.ErrorIs(t, err, credentials.ErrReauthRequired)
 }
 
