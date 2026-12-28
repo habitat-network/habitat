@@ -103,6 +103,24 @@ func TestServer_ApplyWrites(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, code)
 	})
 
+	t.Run("names the write whose record is invalid", func(t *testing.T) {
+		create := func(rkey string, x any) comatproto.ComAtprotoSpaceApplyWritesCreate {
+			return comatproto.ComAtprotoSpaceApplyWritesCreate{
+				Collection: "network.habitat.note", Rkey: rkey, Value: map[string]any{"x": x},
+			}
+		}
+		var out struct{ Error, Message string }
+		code := client.Procedure(ts.Handler(spacehandler.ApplyWrites),
+			comatproto.ComAtprotoSpaceApplyWritesInput{
+				Space: uri.String(), Repo: "did:plc:owner",
+				Writes: []any{create("good", 1), create("bad", 0.15)},
+			}, &out)
+		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, "InvalidRequest", out.Error)
+		// The connectors rely on this wording to leave out that record alone.
+		require.Regexp(t, `^writes\[1\]: invalid record: `, out.Message)
+	})
+
 	t.Run("rejects writing to another repo", func(t *testing.T) {
 		var out struct{}
 		code := client.Procedure(ts.Handler(spacehandler.ApplyWrites),

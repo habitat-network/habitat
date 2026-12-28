@@ -56,7 +56,12 @@ func holdsAccess(
 	space habitat_syntax.SpaceURI,
 	a habitat_syntax.Access,
 ) (bool, error) {
-	err := caller.HoldAccess(ctx, space, a)
+	return decided(caller.HoldAccess(ctx, space, a))
+}
+
+// decided reads err, from [authn.Caller.HoldAccess], as [holdsAccess]
+// reports it.
+func decided(err error) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
@@ -74,14 +79,21 @@ func holdsAccess(
 // anyone else may neither grant nor remove manage:delete (touchesOwner names
 // which) nor change the relation of a subject who holds it.
 func authorizeOwnerChange(
-	s *services.Services,
-	ctx context.Context,
 	w http.ResponseWriter,
+	r *http.Request,
 	caller authn.Caller,
 	space habitat_syntax.SpaceURI,
 	touchesOwner string,
 ) bool {
-	isCallerOwner, err := holdsAccess(ctx, caller, space, habitat_syntax.AccessManageDelete)
+	ctx := r.Context()
+	held := caller.HoldAccess(ctx, space, habitat_syntax.AccessManageDelete)
+	if touchesOwner != "" && errors.Is(held, authn.ErrSessionRefused) {
+		// The group owns the space; it is this session that may not act as
+		// its owner now.
+		handlers.Fail(w, r, held)
+		return false
+	}
+	isCallerOwner, err := decided(held)
 	if err != nil {
 		httpx.WriteServerError(ctx, w, fmt.Errorf("check owner: %w", err))
 		return false

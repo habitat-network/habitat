@@ -268,6 +268,45 @@ func TestGroupSessionIsBoundedByItsAuthorizer(t *testing.T) {
 		}
 	}
 
+	// The refusal is the session's own, told apart from every other denial,
+	// only in its group's spaces, and whether or not the space exists.
+	t.Run("only its own group's spaces refuse the session", func(t *testing.T) {
+		missing := habitat_syntax.ConstructSpaceURI(h.group, docsType, "missing")
+		for _, q := range spaceQuestions(h.group) {
+			for name, session := range map[string]authn.GroupSession{
+				"roles":         h.access.GroupSession(h.group, member, full),
+				"token":         h.access.GroupSession(h.group, admin, granted(h.group, q.lacking...)),
+				"left":          h.access.GroupSession(h.group, former, full),
+				"no authorizer": h.access.GroupSession(h.group, "", full),
+			} {
+				for _, space := range []habitat_syntax.SpaceURI{h.docs, h.inbox, missing} {
+					require.ErrorIs(
+						t, q.ask(ctx, session, space), authn.ErrSessionRefused,
+						"%s: %s in %s", name, q.name, space,
+					)
+				}
+				err := q.ask(ctx, session, h.personal)
+				require.ErrorIs(t, err, authn.ErrDenied, "%s: %s", name, q.name)
+				require.NotErrorIs(t, err, authn.ErrSessionRefused, "%s: %s", name, q.name)
+			}
+			allowed := h.access.GroupSession(h.group, admin, full)
+			require.NotErrorIs(t, q.ask(ctx, allowed, missing), authn.ErrDenied, q.name)
+			err := q.ask(ctx, h.access.Account(h.group, full), h.docs)
+			require.ErrorIs(t, err, authn.ErrDenied, q.name)
+			require.NotErrorIs(t, err, authn.ErrSessionRefused, q.name)
+		}
+		session := h.access.GroupSession(h.group, member, full)
+		for name, err := range map[string]error{
+			"another repo":  session.WriteRepo(ctx, h.docs, alice),
+			"a method":      session.GroupMethod(ctx, h.group, configureMethod),
+			"service auth":  session.MintServiceAuth(ctx, "did:web:other.example", configureMethod),
+			"another group": session.GroupMember(ctx, alice),
+		} {
+			require.ErrorIs(t, err, authn.ErrDenied, name)
+			require.NotErrorIs(t, err, authn.ErrSessionRefused, name)
+		}
+	})
+
 	t.Run("a member whose roles grant nothing cannot read", func(t *testing.T) {
 		// Such a member is still issued a session, carrying only atproto.
 		session := h.access.GroupSession(h.group, member, granted(h.group, "atproto"))

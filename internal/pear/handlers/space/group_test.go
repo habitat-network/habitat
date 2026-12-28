@@ -210,16 +210,16 @@ func TestServer_GroupSpacesCheckTheSession(t *testing.T) {
 	code, body = create(t, "notes")
 	require.Equal(t, http.StatusOK, code, body)
 
-	// A session that may not delete the space is told it is not there, as
-	// any caller a space does not admit is.
+	// A session that may not delete the space is told that, not that the
+	// space is not there.
 	for _, refused := range []struct {
 		authorizer syntax.DID
 		scopes     []string
 	}{{plain, manage}, {owner, readOnly}, {"", manage}} {
 		as(refused.authorizer, refused.scopes)
 		code, body = remove(t, "notes")
-		require.Equal(t, http.StatusBadRequest, code, body)
-		require.Contains(t, body, "SpaceNotFound")
+		require.Equal(t, http.StatusForbidden, code, body)
+		require.Contains(t, body, "NotAuthorized")
 	}
 	require.True(t, exists(t, "notes"))
 
@@ -301,8 +301,9 @@ func TestServer_GroupSessionReads(t *testing.T) {
 		"cid":  {"bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"},
 	}
 	// reads reports whether the caller got past authorization on the two
-	// read methods the app calls with a group's session.
-	reads := func(t *testing.T) bool {
+	// read methods the app calls with a group's session, and checks that a
+	// refused one is answered refusal.
+	reads := func(t *testing.T, status int, refusal string) bool {
 		t.Helper()
 		recordCode, recordErr := read(t, ts.Handler(spacehandler.GetRecord), record)
 		blobCode, blobErr := read(t, ts.Handler(spacehandler.GetBlob), blob)
@@ -311,35 +312,41 @@ func TestServer_GroupSessionReads(t *testing.T) {
 			require.Equal(t, "BlobNotFound", blobErr)
 			return true
 		}
-		// A session that may not read is told what an account is.
-		require.Equal(t, http.StatusBadRequest, recordCode)
-		require.Equal(t, "SpaceNotFound", recordErr)
-		require.Equal(t, http.StatusBadRequest, blobCode)
-		require.Equal(t, "SpaceNotFound", blobErr)
+		require.Equal(t, status, recordCode)
+		require.Equal(t, refusal, recordErr)
+		require.Equal(t, status, blobCode)
+		require.Equal(t, refusal, blobErr)
 		return false
 	}
 
 	session.Caller = connectedBy(t, owner)
-	require.True(t, reads(t), "connected by an administrator")
+	require.True(t, reads(t, 0, ""), "connected by an administrator")
 	code, _ := read(t, ts.Handler(spacehandler.GetSpace), url.Values{})
 	require.Equal(t, http.StatusOK, code)
 
 	// A member whose roles grant the group's account nothing gets a session
 	// that reads nothing, though they read the space in their own name.
 	session.Caller = connectedBy(t, plain)
-	require.False(t, reads(t), "connected by a member")
+	require.False(
+		t, reads(t, http.StatusForbidden, "NotAuthorized"), "connected by a member",
+	)
 	session.Caller = authn.Account{DID: plain}
-	require.True(t, reads(t), "a member's own session")
+	require.True(t, reads(t, 0, ""), "a member's own session")
 
 	// A token issued to an administrator is narrowed to their roles now.
 	stale := connectedBy(t, owner)
 	require.NoError(t, groups.Leave(ctx, group, owner))
 	session.Caller = stale
-	require.False(t, reads(t), "connected by an administrator who left")
+	require.False(
+		t, reads(t, http.StatusForbidden, "NotAuthorized"),
+		"connected by an administrator who left",
+	)
 
 	// The group's account never reads without a member behind it.
 	session.Caller = authn.Account{DID: group}
-	require.False(t, reads(t), "the group's bare account")
+	require.False(
+		t, reads(t, http.StatusBadRequest, "SpaceNotFound"), "the group's bare account",
+	)
 }
 
 // TestServer_GroupSessionDelegationToken checks a delegation token is signed
@@ -392,8 +399,8 @@ func TestServer_GroupSessionDelegationToken(t *testing.T) {
 	t.Run("a member whose roles do not read the space", func(t *testing.T) {
 		session.Caller = connectedBy(t, plain)
 		code, body := token(t)
-		require.Equal(t, http.StatusBadRequest, code, body)
-		require.Contains(t, body, "SpaceNotFound")
+		require.Equal(t, http.StatusForbidden, code, body)
+		require.Contains(t, body, "NotAuthorized")
 	})
 
 	t.Run("an authorizer who left the group", func(t *testing.T) {
@@ -402,7 +409,7 @@ func TestServer_GroupSessionDelegationToken(t *testing.T) {
 		require.NoError(t, groups.Leave(ctx, group, plain))
 		session.Caller = left
 		code, body := token(t)
-		require.Equal(t, http.StatusBadRequest, code, body)
+		require.Equal(t, http.StatusForbidden, code, body)
 	})
 
 	t.Run("the group's bare account", func(t *testing.T) {
@@ -620,10 +627,10 @@ func TestServer_GroupSessionManagesMemberspace(t *testing.T) {
 		t.Run(method.name, func(t *testing.T) {
 			as(plain, manage)
 			require.Equal(
-				t, http.StatusBadRequest, method.call(), "the member's roles do not manage spaces",
+				t, http.StatusForbidden, method.call(), "the member's roles do not manage spaces",
 			)
 			as(owner, readOnly)
-			require.Equal(t, http.StatusBadRequest, method.call(), "the token does not manage")
+			require.Equal(t, http.StatusForbidden, method.call(), "the token does not manage")
 			session.Caller = authn.Account{DID: group}
 			require.Equal(t, http.StatusBadRequest, method.call(), "the group's bare account")
 			as(owner, manage)

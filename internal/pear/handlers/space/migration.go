@@ -315,6 +315,10 @@ func ImportSpaceMeta(s *services.Services, w http.ResponseWriter, r *http.Reques
 
 	if err := importSpaceMeta(s, r, caller, subject, meta); err != nil {
 		switch {
+		case errors.Is(err, authn.ErrSessionRefused):
+			// The question asked, and so err's text, says whether the space
+			// exists.
+			handlers.Fail(w, r, err)
 		case errors.Is(err, authn.ErrDenied):
 			// What was denied depends on whether the space exists here, so
 			// the caller gets one answer and only the log says which it was.

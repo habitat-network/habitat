@@ -297,7 +297,7 @@ func TestServer_SearchRecords(t *testing.T) {
 			url.Values{"q": {"apple"}, "space": {docs.String()}},
 			&out,
 		)
-		require.Equal(t, http.StatusBadRequest, code)
+		require.Equal(t, http.StatusForbidden, code)
 	})
 
 	t.Run("rejects bad params", func(t *testing.T) {

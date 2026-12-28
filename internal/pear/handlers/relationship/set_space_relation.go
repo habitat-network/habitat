@@ -58,7 +58,7 @@ func SetSpaceRelation(s *services.Services, w http.ResponseWriter, r *http.Reque
 		return
 	}
 	refusal := ownerChange(access, isSubjectCurrentlyOwner)
-	if !authorizeOwnerChange(s, ctx, w, caller, space, refusal) {
+	if !authorizeOwnerChange(w, r, caller, space, refusal) {
 		return
 	}
 	uri, err := s.Relations.SetSpaceRelation(ctx, space, subject, subjectAccess, access)

@@ -135,14 +135,13 @@ func TestServerAtgrpGroupSessionWritesAreCheckedAgainstTheAuthorizer(t *testing.
 	g := newGroupWrites(t)
 	members := atgrp.MembersSpace(g.group)
 
-	// A plain member's roles let the group write nothing here, so the
-	// session learns nothing of the space.
+	// A plain member's roles let the group write nothing here.
 	g.asGroup(g.plain)
-	require.Equal(t, http.StatusBadRequest, g.put(members, g.group, atgrp.RoleCollection, "helper"))
+	require.Equal(t, http.StatusForbidden, g.put(members, g.group, atgrp.RoleCollection, "helper"))
 	g.asGroup(owner)
 	require.Equal(t, http.StatusOK, g.put(members, g.group, atgrp.RoleCollection, "helper"))
 	g.asGroup("")
-	require.Equal(t, http.StatusBadRequest, g.put(members, g.group, atgrp.RoleCollection, "other"))
+	require.Equal(t, http.StatusForbidden, g.put(members, g.group, atgrp.RoleCollection, "other"))
 	// Not as some other repo, whoever authorized the session.
 	g.asGroup(owner)
 	require.Equal(t, http.StatusBadRequest, g.put(members, owner, atgrp.RoleCollection, "other"))
@@ -169,7 +168,7 @@ func TestServerAtgrpGroupSessionDeletesAreChecked(t *testing.T) {
 	// A member who can't manage roles can't delete one through the group.
 	g.asGroup(g.plain)
 	require.Equal(t,
-		http.StatusBadRequest, g.delete(members, g.group, atgrp.RoleCollection, atgrp.AdminRole))
+		http.StatusForbidden, g.delete(members, g.group, atgrp.RoleCollection, atgrp.AdminRole))
 	// Deleting a membership ejects its member, but never the last
 	// administrator.
 	g.asGroup(owner)
@@ -242,7 +241,7 @@ func TestServerAtgrpGroupSessionWritesRolePolicies(t *testing.T) {
 
 	// A plain member's roles let the group write nothing in the space.
 	g.asGroup(g.plain)
-	require.Equal(t, http.StatusBadRequest, putPolicy(proxy))
+	require.Equal(t, http.StatusForbidden, putPolicy(proxy))
 	require.False(t, allows())
 
 	g.asGroup(owner)
@@ -253,7 +252,7 @@ func TestServerAtgrpGroupSessionWritesRolePolicies(t *testing.T) {
 	require.True(t, allows())
 
 	g.asGroup(g.plain)
-	require.Equal(t, http.StatusBadRequest,
+	require.Equal(t, http.StatusForbidden,
 		g.delete(members, g.group, atgrp.CredentialRolePolicyCollection, atgrp.MemberRole))
 	require.True(t, allows())
 	g.asGroup(owner)
@@ -271,7 +270,7 @@ func TestServerGroupSessionCannotClearOrImportAroundTheWriteRules(t *testing.T) 
 	require.NotEmpty(t, before)
 
 	g.asGroup(g.plain)
-	require.Equal(t, http.StatusBadRequest, g.clear(members, g.group))
+	require.Equal(t, http.StatusForbidden, g.clear(members, g.group))
 	require.ElementsMatch(t, before, g.held(members, g.group))
 
 	// An admin's clear is the deletes it stands for, which would remove
@@ -356,9 +355,9 @@ func TestServerGroupSessionWritesItsOtherSpaces(t *testing.T) {
 	require.NoError(t, err)
 
 	g.asGroup(g.plain)
-	require.Equal(t, http.StatusBadRequest, g.put(docs, g.group, noteColl, "self"))
+	require.Equal(t, http.StatusForbidden, g.put(docs, g.group, noteColl, "self"))
 	g.asGroup("")
-	require.Equal(t, http.StatusBadRequest, g.put(docs, g.group, noteColl, "self"))
+	require.Equal(t, http.StatusForbidden, g.put(docs, g.group, noteColl, "self"))
 	g.asGroup(owner)
 	// A token for one collection of the space's type, as the app's is.
 	g.caller.Caller = authn.GroupSession{
@@ -373,7 +372,7 @@ func TestServerGroupSessionWritesItsOtherSpaces(t *testing.T) {
 		Group: g.group, Authorizer: owner,
 		Scopes: scope.Granted([]string{"space:org.atgrp.members?collection=*"}, g.group),
 	}
-	require.Equal(t, http.StatusBadRequest, g.put(docs, g.group, noteColl, "other"))
+	require.Equal(t, http.StatusForbidden, g.put(docs, g.group, noteColl, "other"))
 }
 
 // An account takes its own records out of a space that no longer lets it
