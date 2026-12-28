@@ -104,6 +104,26 @@ export class ChalkApp {
   }
 
   /**
+   * Accepts the invite to the group called `name` from the member's
+   * Organizations page. The group's host tells the member's PDS of an invite
+   * in the background (pear's repoupdate sender, every 10s), so the page is
+   * reloaded until it is there. Tests running at the same time may have
+   * invited the same account to other groups.
+   */
+  async acceptInvite(name: string) {
+    const accept = this.page
+      .locator('[data-slot="item"]')
+      .filter({ hasText: name })
+      .getByRole("button", { name: "Accept" });
+    await this.page.goto(`${CHALK_ORIGIN}/organizations`);
+    await expect(async () => {
+      await this.page.reload();
+      await expect(accept).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 45_000, intervals: [3_000] });
+    await accept.click();
+  }
+
+  /**
    * Opens every page of the group (and the app's own pages, which are not
    * about one group) and expects each to load with its title and without
    * errors, as the signed-in member. A member may not be able to change
