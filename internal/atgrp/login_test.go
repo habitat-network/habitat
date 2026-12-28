@@ -46,6 +46,9 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 	// An app approved to act as the group is noted in its members space, and
 	// a later approval replaces the earlier note.
 	const clientID = "https://app.example.com/client-metadata.json"
+	approved, err := store.HasAppAccess(ctx, group, clientID)
+	require.NoError(t, err)
+	require.False(t, approved)
 	require.NoError(t, store.RecordAppAccess(ctx, group, clientID, []string{"atproto"}))
 	require.NoError(t, store.RecordAppAccess(
 		ctx, group, clientID, []string{"atproto", "space:*"},
@@ -59,6 +62,12 @@ func TestStoreAnswersGroupSignIn(t *testing.T) {
 	require.Equal(t, clientID, record.Value["clientId"])
 	require.Equal(t, []any{"atproto", "space:*"}, record.Value["scopes"])
 	require.Error(t, store.RecordAppAccess(ctx, group, "", nil), "an empty client ID")
+	approved, err = store.HasAppAccess(ctx, group, clientID)
+	require.NoError(t, err)
+	require.True(t, approved)
+	approved, err = store.HasAppAccess(ctx, group, "https://other.example/client.json")
+	require.NoError(t, err)
+	require.False(t, approved)
 
 	// A loopback client ID carries its scopes, so it can be longer than a
 	// record key; the approval is still recorded.

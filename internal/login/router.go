@@ -77,7 +77,8 @@ func (r *Router) emailLogin(
 
 // provisionEmailMember admits did to its org now that it has verified its
 // provisioned email via sign-in: the org's first member becomes its admin,
-// later ones get its default roles (see atgrp.Store.Admit). It's a no-op if
+// later ones get its default roles (see atgrp.Store.Admit), and the email is
+// recorded in the org's metadata space (atgrp.Store.AdmitWithEmail). It's a no-op if
 // Groups isn't set, or for a personal email, which belongs to no org and
 // joins groups only by accepting their invites.
 func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error {
@@ -91,7 +92,14 @@ func (r *Router) provisionEmailMember(ctx context.Context, did syntax.DID) error
 	if !ok {
 		return nil
 	}
-	if err := r.Groups.Admit(ctx, orgDID, did); err != nil {
+	email, ok, err := r.EmailStore.GetEmail(ctx, did)
+	if err != nil {
+		return fmt.Errorf("get provisioned email: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("no email provisioned for %s", did)
+	}
+	if err := r.Groups.AdmitWithEmail(ctx, orgDID, did, string(email)); err != nil {
 		return fmt.Errorf("admit group member: %w", err)
 	}
 	return nil

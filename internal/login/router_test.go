@@ -109,6 +109,10 @@ func TestLoginRouterEmailDomain(t *testing.T) {
 		membership, err := groups.GetMembership(t.Context(), orgDID, alice)
 		require.NoError(t, err)
 		require.Equal(t, []string{atgrp.AdminRole, atgrp.MemberRole}, membership.Roles)
+		// The email the sign-in verified is recorded for the group.
+		email, err := groups.MemberEmail(t.Context(), orgDID, alice)
+		require.NoError(t, err)
+		require.Equal(t, "alice@acme.com", email)
 	})
 
 	t.Run("email match is case-insensitive", func(t *testing.T) {
