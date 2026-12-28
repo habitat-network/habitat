@@ -433,7 +433,9 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// the credential store serves.
 	hosts := cfg.SourceHosts
 	providers := append(
-		google.Providers(google.Config{Host: hosts.Google}),
+		google.Providers(google.Config{
+			Host: hosts.Google, Directory: cfg.CredentialGoogleDirectory,
+		}),
 		slack.New(slack.Config{Host: hosts.Slack}),
 		notion.New(notion.Config{Host: hosts.Notion}),
 		salesforce.New(salesforce.Config{Host: hosts.Salesforce}),

@@ -55,6 +55,7 @@ var (
 	fMCPTextOverrides           = "mcp_text_overrides"
 	fCredentialGoogleID         = "credential_google_client_id"
 	fCredentialGoogleSecret     = "credential_google_client_secret"
+	fCredentialGoogleDirectory  = "credential_google_directory"
 	fCredentialSlackID          = "credential_slack_client_id"
 	fCredentialSlackSecret      = "credential_slack_client_secret"
 	fCredentialSlackSigning     = "credential_slack_signing_secret"
@@ -269,6 +270,11 @@ func getFlags() []cli.Flag {
 			Usage:   "OAuth client secret for --" + fCredentialGoogleID,
 			Sources: getSources(fCredentialGoogleSecret),
 		},
+		&cli.BoolFlag{
+			Name:    fCredentialGoogleDirectory,
+			Usage:   "Ask orgs that connect Google Drive to also let Habitat read their domain's users and groups, which the Drive connector needs. The Google OAuth client must have the Admin SDK API enabled and its two directory scopes on the consent screen",
+			Sources: getSources(fCredentialGoogleDirectory),
+		},
 		&cli.StringFlag{
 			Name:    fCredentialSlackID,
 			Usage:   "OAuth client ID Habitat uses to connect Slack, shared by all orgs; an org can register its own client instead. Register it with pear's /mcp-oauth/callback and /oauth/credential-callback as redirect URIs. Unset leaves Slack to orgs' own clients",
@@ -481,6 +487,7 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			ClientID: cmd.String(fCredentialGoogleID),
 			Secret:   cmd.String(fCredentialGoogleSecret),
 		},
+		CredentialGoogleDirectory: cmd.Bool(fCredentialGoogleDirectory),
 		CredentialSlack: services.SlackApp{
 			ClientID:      cmd.String(fCredentialSlackID),
 			Secret:        cmd.String(fCredentialSlackSecret),

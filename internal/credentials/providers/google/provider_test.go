@@ -66,22 +66,15 @@ func TestGoogleProductsShareOneClientForm(t *testing.T) {
 	}
 }
 
-func TestScopesFollowOwner(t *testing.T) {
+func TestScopesOfEachProduct(t *testing.T) {
 	for _, tc := range []struct {
 		id           credentials.ProviderID
-		org, member  []string
+		org          []string
 		apiHost, mcp string
 	}{
 		{
 			id: google.Drive,
-			// An org's Drive connection serves a connector, which also
-			// reads the domain's users and groups.
 			org: []string{"openid", "email",
-				"https://www.googleapis.com/auth/drive.readonly",
-				"https://www.googleapis.com/auth/drive.file",
-				"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
-				"https://www.googleapis.com/auth/admin.directory.user.readonly"},
-			member: []string{"openid", "email",
 				"https://www.googleapis.com/auth/drive.readonly",
 				"https://www.googleapis.com/auth/drive.file"},
 			apiHost: "www.googleapis.com",
@@ -127,13 +120,8 @@ func TestScopesFollowOwner(t *testing.T) {
 				require.Equal(t, "accounts.google.com", parsed.Host)
 				require.Equal(t, "/o/oauth2/v2/auth", parsed.Path)
 				q := parsed.Query()
-				// A product's member scopes are its org scopes unless it
-				// names its own.
-				want := tc.org
-				if owner != "" && tc.member != nil {
-					want = tc.member
-				}
-				require.Equal(t, want, strings.Fields(q.Get("scope")), owner)
+				// The org and member scopes of every product are the same.
+				require.Equal(t, tc.org, strings.Fields(q.Get("scope")), owner)
 				require.Equal(t, "offline", q.Get("access_type"))
 				require.Equal(t, "consent", q.Get("prompt"))
 				require.Equal(t, client, q.Get("client_id"))
@@ -146,6 +134,34 @@ func TestScopesFollowOwner(t *testing.T) {
 			}
 			require.False(t, matches(hosts, "oauth2.googleapis.com"))
 		})
+	}
+}
+
+// With Config.Directory an org's Drive connection serves a connector, which
+// also reads the domain's users and groups. Nobody else is asked for that.
+func TestDirectoryScopesAreAskedOfAnOrgsDriveAlone(t *testing.T) {
+	directory := []string{
+		"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+		"https://www.googleapis.com/auth/admin.directory.user.readonly",
+	}
+	for _, p := range google.Providers(google.Config{Directory: true}) {
+		for _, owner := range []syntax.DID{"", alice} {
+			u, _, err := p.Redirect.Begin(t.Context(), credentials.BeginInput{
+				State: "st", RedirectURI: cbURL, Member: owner,
+				Client: credentials.Client{ID: client},
+			})
+			require.NoError(t, err)
+			parsed, err := url.Parse(u)
+			require.NoError(t, err)
+			scopes := strings.Fields(parsed.Query().Get("scope"))
+			require.Contains(t, scopes, "openid")
+			if p.ID == google.Drive && owner == "" {
+				require.Subset(t, scopes, directory)
+				require.Contains(t, scopes, "https://www.googleapis.com/auth/drive.readonly")
+			} else {
+				require.NotContains(t, strings.Join(scopes, " "), "admin.directory", p.ID)
+			}
+		}
 	}
 }
 

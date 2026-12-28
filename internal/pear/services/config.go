@@ -67,12 +67,15 @@ type Config struct {
 	// CredentialSalesforce, CredentialGong and CredentialGitHub are Habitat's
 	// shared clients for those vendors' apps; orgs may register their own. An
 	// empty ClientID leaves that app to orgs' own clients.
-	CredentialGoogle     OAuthApp
-	CredentialSlack      SlackApp
-	CredentialNotion     OAuthApp
-	CredentialSalesforce OAuthApp
-	CredentialGong       OAuthApp
-	CredentialGitHub     GitHubApp
+	CredentialGoogle OAuthApp
+	// CredentialGoogleDirectory has orgs' Drive connections also read their
+	// domain's users and groups (see google.Config).
+	CredentialGoogleDirectory bool
+	CredentialSlack           SlackApp
+	CredentialNotion          OAuthApp
+	CredentialSalesforce      OAuthApp
+	CredentialGong            OAuthApp
+	CredentialGitHub          GitHubApp
 	// SourceHosts move vendors to fakes in test beds.
 	SourceHosts SourceHosts
 	// MCPTextOverrides serves the MCP server's tool text overrides.
