@@ -26,11 +26,6 @@ const (
 	redirectURI = "https://pear.example.com/callback"
 )
 
-// members says every DID is a member of every org.
-type members struct{}
-
-func (members) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) { return true, nil }
-
 type fixture struct {
 	store *credentials.Store
 	srv   *mcpgatewaytest.Server
@@ -59,7 +54,6 @@ func setup(
 		kvtestutil.NewEncrypted(t),
 		reg,
 		credentials.WithHTTPClients(http.DefaultClient, http.DefaultClient),
-		credentials.WithMembership(members{}),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
@@ -108,10 +102,10 @@ func (f fixture) connect(t *testing.T) credentials.Connection {
 
 func (f fixture) client(t *testing.T, id credentials.ConnectionID) *http.Client {
 	t.Helper()
-	rt, err := f.store.Transport(t.Context(), credentials.Use{
-		Org: org, Connection: id, Consumer: credentials.ConsumerMCPGateway, Actor: member,
+	rt := f.store.Transport(credentials.Use{
+		Org: org, Member: member, Connection: id,
+		Consumer: credentials.ConsumerMCPGateway, Actor: member,
 	})
-	require.NoError(t, err)
 	return &http.Client{
 		Transport: rt,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -230,7 +224,7 @@ func TestMCPProviderInvalidGrantNeedsReauth(t *testing.T) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.srv.URL, http.NoBody)
 	require.NoError(t, err)
 	_, err = c.Do(req) //nolint:bodyclose // the request fails
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrInactive)
 
 	got, err := f.store.GetConnection(t.Context(), org, conn.ID)
 	require.NoError(t, err)

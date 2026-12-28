@@ -865,19 +865,13 @@ func (s *store) Downstream(
 	if c.Status != credentials.StatusActive {
 		return nil, ErrNotConnected
 	}
-	rt, err := s.creds.Transport(ctx, credentials.Use{
+	rt := s.creds.Transport(credentials.Use{
 		Org:        orgID,
+		Member:     did,
 		Connection: c.ID,
 		Consumer:   credentials.ConsumerMCPGateway,
 		Actor:      did,
 	})
-	if errors.Is(err, credentials.ErrDenied) {
-		// Not a member of the org, or the connection was just marked as
-		// needing reauthorization.
-		return nil, fmt.Errorf("%w: %w", ErrNotConnected, err)
-	} else if err != nil {
-		return nil, fmt.Errorf("reach mcp server: %w", err)
-	}
 	// A provider's server follows its provider's current MCP URL, not the
 	// one stored when it was added.
 	downstreamURL := row.URL

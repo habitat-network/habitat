@@ -36,7 +36,10 @@ const (
 )
 
 var (
-	ErrNotFound        = errors.New("credentials: not found")
+	ErrNotFound = errors.New("credentials: not found")
+	// ErrInactive is returned (wrapped) for a connection that can't be used
+	// until its account is connected again.
+	ErrInactive        = errors.New("credentials: connection inactive")
 	ErrUnknownProvider = errors.New("credentials: unknown provider")
 	ErrNameTaken       = errors.New("credentials: name taken")
 )
@@ -64,36 +67,18 @@ type Connection struct {
 	CreatedAt        time.Time
 }
 
-// Membership says whether a DID is a member of an org. atgrp.Store satisfies it.
-type Membership interface {
-	IsMember(ctx context.Context, org, did syntax.DID) (bool, error)
-}
-
-// ConsumerStatus says whether an org has paused a consumer.
-type ConsumerStatus interface {
-	Paused(ctx context.Context, org syntax.DID, consumer ConsumerID) (bool, error)
-}
-
-type neverPaused struct{}
-
-func (neverPaused) Paused(context.Context, syntax.DID, ConsumerID) (bool, error) {
-	return false, nil
-}
-
 // Store persists org clients, connections and audit events, and
 // holds the credentials sealed.
 type Store struct {
-	db       *gorm.DB
-	sealer   *encrypt.Sealer
-	flows    keyval.EncryptedStore
-	reg      *Registry
-	members  Membership
-	consumer ConsumerStatus
-	public   *http.Client
-	private  *http.Client
-	now      func() time.Time
-	clients  map[AppID]Client
-	events   *eventBuffer
+	db      *gorm.DB
+	sealer  *encrypt.Sealer
+	flows   keyval.EncryptedStore
+	reg     *Registry
+	public  *http.Client
+	private *http.Client
+	now     func() time.Time
+	clients map[AppID]Client
+	events  *eventBuffer
 	// margin is how long before expiry an access token is refreshed.
 	margin time.Duration
 	// refreshes collapses this process's concurrent refreshes of a connection.
@@ -107,9 +92,6 @@ type Store struct {
 }
 
 type Option func(*Store)
-
-func WithMembership(m Membership) Option         { return func(s *Store) { s.members = m } }
-func WithConsumerStatus(c ConsumerStatus) Option { return func(s *Store) { s.consumer = c } }
 
 // WithHTTPClients sets the client for public hosts and the one for private ones.
 func WithHTTPClients(public, private *http.Client) Option {
@@ -129,16 +111,15 @@ func NewStore(
 		return nil, errors.New("credentials: NewStore needs a db, sealer, flow store and registry")
 	}
 	s := &Store{
-		db:       db,
-		sealer:   sealer,
-		flows:    flows,
-		reg:      reg,
-		consumer: neverPaused{},
-		public:   httpx.NewPublicClient(),
-		private:  httpx.NewClient(),
-		now:      time.Now,
-		events:   newEventBuffer(),
-		margin:   defaultRefreshMargin,
+		db:      db,
+		sealer:  sealer,
+		flows:   flows,
+		reg:     reg,
+		public:  httpx.NewPublicClient(),
+		private: httpx.NewClient(),
+		now:     time.Now,
+		events:  newEventBuffer(),
+		margin:  defaultRefreshMargin,
 
 		tlsTransports: map[tlsKey]tlsEntry{},
 		lastUsed:      map[ConnectionID]time.Time{},
@@ -224,6 +205,25 @@ func (s *Store) getRow(
 	if err := s.db.WithContext(ctx).
 		Where("org_did = ? AND id = ?", org, id).Take(&row).Error; err != nil {
 		return connectionRow{}, notFound(err)
+	}
+	return row, nil
+}
+
+// getActive returns the connection id of org or, unless member is "", of
+// member there. It returns ErrNotFound if they have none, and ErrInactive if
+// it can't be used.
+func (s *Store) getActive(
+	ctx context.Context, org, member syntax.DID, id ConnectionID,
+) (connectionRow, error) {
+	row, err := s.getRow(ctx, org, id)
+	if err != nil {
+		return connectionRow{}, err
+	}
+	if row.MemberDID != string(member) {
+		return connectionRow{}, ErrNotFound
+	}
+	if Status(row.Status) != StatusActive {
+		return connectionRow{}, ErrInactive
 	}
 	return row, nil
 }

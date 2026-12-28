@@ -52,13 +52,6 @@ func (fakeOrgs) MemberSpaces(
 	}, nil
 }
 
-// fakeMembers is fakeOrgs as credentials.Membership.
-type fakeMembers struct{}
-
-func (fakeMembers) IsMember(_ context.Context, o, did syntax.DID) (bool, error) {
-	return o == org && did != nobody, nil
-}
-
 type testStore struct {
 	mcpgateway.Store
 	db    *gorm.DB
@@ -115,7 +108,7 @@ func newCredentials(
 	reg, err := credentials.NewRegistry(append(providers, su.providers...)...)
 	require.NoError(t, err)
 	opts := []credentials.Option{
-		credentials.WithMembership(fakeMembers{}), credentials.WithClients(su.clients),
+		credentials.WithClients(su.clients),
 	}
 	if su.now != nil {
 		opts = append(opts, credentials.WithClock(su.now))
@@ -524,16 +517,17 @@ func TestStoreInvalidGrantShowsDisconnected(t *testing.T) {
 	require.NoError(t, echo(t, s, alice, "linear"))
 }
 
-// A member who isn't in the org can't use a connection they hold.
-func TestStoreDownstreamDeniedIsNotConnected(t *testing.T) {
+// Someone who left the org keeps their connection, but can't reach it.
+func TestConnectedServersOfAFormerMember(t *testing.T) {
 	s := newStore(t)
 	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
 		Name: "github", URL: tokenServerURL, AuthType: mcpgateway.AuthTypeToken,
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.ConnectWithToken(t.Context(), nobody, org, "github", "ghp_nobody"))
-	_, err = s.Downstream(t.Context(), nobody, org, "github")
-	require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
+	servers, err := s.ListConnectedServers(t.Context(), nobody, org)
+	require.NoError(t, err)
+	require.Empty(t, servers)
 }
 
 func TestDownstreamRefreshesExpiringTokens(t *testing.T) {
@@ -553,6 +547,55 @@ func TestDownstreamRefreshesExpiringTokens(t *testing.T) {
 	require.NoError(t, echo(t, s, alice, "linear"))
 	require.Greater(t, fake.RefreshCount(), first)
 	require.True(t, connected(t, s, alice, "linear"))
+}
+
+// The credential store finds out that a connection can't be used as the
+// session's first request goes out.
+func TestWithSessionOfAnUnusableConnection(t *testing.T) {
+	for name, breakIt := range map[string]func(*testing.T, testStore, *mcpgatewaytest.Server){
+		"refresh refused": func(_ *testing.T, _ testStore, fake *mcpgatewaytest.Server) {
+			fake.RevokeRefreshTokens()
+		},
+		"deleted meanwhile": func(t *testing.T, s testStore, _ *mcpgatewaytest.Server) {
+			conns, err := s.creds.ListConnections(t.Context(), org, alice)
+			require.NoError(t, err)
+			require.Len(t, conns, 1)
+			require.NoError(t, s.creds.DeleteConnection(t.Context(), org, conns[0].ID, alice))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Shorter than the store's refresh skew, so every token is refreshed.
+			fake := mcpgatewaytest.New(t, mcpgatewaytest.WithAccessTokenTTL(30*time.Second))
+			s := newStore(t)
+			server, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
+				Name: "linear", URL: fake.URL, AuthType: mcpgateway.AuthTypeOAuth,
+			})
+			require.NoError(t, err)
+			connect(t, s, fake, alice, "linear")
+			d, err := s.Downstream(t.Context(), alice, org, "linear")
+			require.NoError(t, err)
+			breakIt(t, s, fake)
+
+			err = mcpgateway.WithSession(t.Context(), fixedDownstream{d}, alice, server,
+				func(context.Context, *gomcp.ClientSession) error { return nil })
+			require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
+		})
+	}
+}
+
+// fixedDownstream reaches every server through d.
+type fixedDownstream struct{ d *mcpgateway.Downstream }
+
+func (fixedDownstream) ListConnectedServers(
+	context.Context, syntax.DID, syntax.DID,
+) ([]*mcpgateway.Server, error) {
+	return nil, nil
+}
+
+func (f fixedDownstream) Downstream(
+	context.Context, syntax.DID, syntax.DID, mcpgateway.ServerName,
+) (*mcpgateway.Downstream, error) {
+	return f.d, nil
 }
 
 func TestPreregisteredClient(t *testing.T) {

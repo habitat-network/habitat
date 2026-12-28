@@ -32,9 +32,11 @@ func (s *Store) InsertConnection(
 	return s.insertConnection(ctx, org, member, provider, client, name, params, c)
 }
 
-// Authorize exposes authorize, returning the connection's ID.
-func (s *Store) Authorize(ctx context.Context, u Use, a Action) (ConnectionID, error) {
-	row, err := s.authorize(ctx, u, a)
+// GetActive exposes getActive, returning the connection's ID.
+func (s *Store) GetActive(
+	ctx context.Context, org, member syntax.DID, id ConnectionID,
+) (ConnectionID, error) {
+	row, err := s.getActive(ctx, org, member, id)
 	return ConnectionID(row.ID), err
 }
 

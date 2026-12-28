@@ -15,17 +15,132 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/credtest"
 	"github.com/habitat-network/habitat/internal/httpx"
 )
+
+const (
+	alice       = syntax.DID("did:plc:alice")
+	bob         = syntax.DID("did:plc:bob")
+	externalApp = credentials.ConsumerID("https://app.example/client.json")
+)
+
+func newConn(
+	t *testing.T,
+	s *credentials.Store,
+	org, member syntax.DID,
+	p credentials.ProviderID,
+) credentials.ConnectionID {
+	t.Helper()
+	id, err := s.InsertConnection(t.Context(), org, member, p, "", "c", nil,
+		credentials.Credential{Data: []byte("x")})
+	require.NoError(t, err)
+	return id
+}
+
+func use(org syntax.DID, c credentials.ConnectionID, who credentials.ConsumerID) credentials.Use {
+	return credentials.Use{Org: org, Connection: c, Consumer: who, Actor: alice}
+}
+
+func lastEvent(t *testing.T, s *credentials.Store, org syntax.DID) credentials.Event {
+	t.Helper()
+	evs, err := s.ListEvents(t.Context(), org, "", 1, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	return evs[0]
+}
+
+func TestGetActive(t *testing.T) {
+	const active, reauth, revoked = credentials.StatusActive,
+		credentials.StatusNeedsReauth, credentials.StatusRevoked
+	for name, tc := range map[string]struct {
+		owner  syntax.DID
+		status credentials.Status
+		// org and member are whose connection is asked for.
+		org, member syntax.DID
+		want        error
+	}{
+		"the org's":               {"", active, orgA, "", nil},
+		"a member's":              {alice, active, orgA, alice, nil},
+		"another org's":           {"", active, orgB, "", credentials.ErrNotFound},
+		"another member's":        {alice, active, orgA, bob, credentials.ErrNotFound},
+		"a member's as the org's": {alice, active, orgA, "", credentials.ErrNotFound},
+		"the org's as a member's": {"", active, orgA, alice, credentials.ErrNotFound},
+		"needs reauth":            {"", reauth, orgA, "", credentials.ErrInactive},
+		"revoked":                 {alice, revoked, orgA, alice, credentials.ErrInactive},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, db, _ := newStore(t)
+			id := newConn(t, s, orgA, tc.owner, "fake.example")
+			require.NoError(t, db.Exec(
+				"UPDATE credential_connections SET status = ? WHERE id = ?", tc.status, id).Error)
+
+			got, err := s.GetActive(t.Context(), tc.org, tc.member, id)
+			require.ErrorIs(t, err, tc.want)
+			if tc.want == nil {
+				require.Equal(t, id, got)
+			}
+		})
+	}
+}
+
+// Every kind of use records why its connection couldn't be used, once.
+func TestUnusableConnectionRecorded(t *testing.T) {
+	uses := map[credentials.Action]func(*testing.T, *useEnv) error{
+		credentials.ActionProxy: func(t *testing.T, e *useEnv) error {
+			_, err := roundTrip(t, transport(t, e),
+				newRequest(t, http.MethodGet, "https://127.0.0.1/", nil))
+			return err
+		},
+		credentials.ActionToken: func(t *testing.T, e *useEnv) error {
+			_, err := e.s.AccessToken(t.Context(), e.u)
+			return err
+		},
+		credentials.ActionVerify: func(t *testing.T, e *useEnv) error {
+			return e.s.VerifyWebhook(t.Context(), e.u, nil, nil)
+		},
+	}
+	for action, use := range uses {
+		for detail, want := range map[string]error{
+			"not_found": credentials.ErrNotFound, "inactive": credentials.ErrInactive,
+		} {
+			t.Run(string(action)+" "+detail, func(t *testing.T) {
+				e := newUseEnv(t, credentials.ConsumerMCPGateway)
+				if want == credentials.ErrNotFound {
+					e.u.Member = bob
+				} else {
+					e.fake.RefreshFunc = func(credentials.Source) (credentials.Credential, error) {
+						return credentials.Credential{}, credentials.ErrReauthRequired
+					}
+					_, _, err := e.s.Fresh(t.Context(), orgA, e.conn, true)
+					require.ErrorIs(t, err, credentials.ErrInactive)
+				}
+
+				require.ErrorIs(t, use(t, e), want)
+
+				evs, err := e.s.ListEvents(t.Context(), orgA, "", 0, time.Time{})
+				require.NoError(t, err)
+				evs = slices.DeleteFunc(evs, func(ev credentials.Event) bool {
+					return ev.Action != string(action)
+				})
+				require.Len(t, evs, 1)
+				require.Equal(t, "denied", evs[0].Outcome)
+				require.Equal(t, detail, evs[0].Detail)
+				require.Equal(t, credentials.ConsumerMCPGateway, evs[0].Consumer)
+			})
+		}
+	}
+}
 
 // useEnv is a store whose fake provider allows 127.0.0.1, holding one org
 // connection used by a consumer.
@@ -80,9 +195,7 @@ func newServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, *hits) {
 
 func transport(t *testing.T, e *useEnv) http.RoundTripper {
 	t.Helper()
-	rt, err := e.s.Transport(t.Context(), e.u)
-	require.NoError(t, err)
-	return rt
+	return e.s.Transport(e.u)
 }
 
 func newRequest(t *testing.T, method, url string, body io.Reader) *http.Request {
@@ -300,7 +413,7 @@ func TestTransportDeletedMidUse(t *testing.T) {
 	require.NoError(t, e.s.DeleteConnection(t.Context(), orgA, e.conn, alice))
 
 	_, err := roundTrip(t, rt, newRequest(t, http.MethodGet, ts.URL+"/", nil))
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrNotFound)
 	require.Zero(t, seen.n.Load())
 }
 
@@ -488,7 +601,7 @@ func TestTransport401RefreshFailureRecorded(t *testing.T) {
 		return credentials.Credential{}, credentials.ErrReauthRequired
 	}
 	_, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrInactive)
 	evs := proxyEvents(t, e.s)
 	require.Len(t, evs, 1)
 	require.Equal(t, "error", evs[0].Outcome)
@@ -506,7 +619,7 @@ func TestTransportRefreshDenialRecorded(t *testing.T) {
 		return credentials.Credential{}, credentials.ErrReauthRequired
 	}
 	_, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrInactive)
 	require.Zero(t, seen.n.Load())
 	evs := proxyEvents(t, e.s)
 	require.Len(t, evs, 1)

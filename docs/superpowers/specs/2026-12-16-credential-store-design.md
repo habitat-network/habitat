@@ -93,7 +93,9 @@ a refresh lock that works across pear instances.
 
 - A general "read my secret" API. If a consumer can fetch a refresh token,
   client secret, API key or webhook secret, the design has failed.
-- Access enforced by convention at call sites (today's `Downstream`). Checks
+- *Superseded by [credential providers](2026-12-18-credential-providers-design.md),
+  "Using a connection": callers check access, as for pear's other stores.*
+  Access enforced by convention at call sites (today's `Downstream`). Checks
   live inside the store's entry points.
 - A proxy that can be pointed at an arbitrary host or made to echo a secret.
 

@@ -150,7 +150,7 @@ func (s *Store) refresh(
 	// token is an error.
 	settled := func(row connectionRow) (bool, error) {
 		if Status(row.Status) != StatusActive {
-			return true, fmt.Errorf("%w: %s", ErrDenied, denyInactive)
+			return true, ErrInactive
 		}
 		if force && row.CredentialEnc != orig.CredentialEnc {
 			return true, nil
@@ -265,7 +265,7 @@ func (s *Store) awaitLease(
 			return connectionRow{}, "", false, err
 		}
 		if Status(cur.Status) != StatusActive {
-			return connectionRow{}, "", false, fmt.Errorf("%w: %s", ErrDenied, denyInactive)
+			return connectionRow{}, "", false, ErrInactive
 		}
 		if cur.CredentialEnc != base.CredentialEnc || cur.RefreshFailures != base.RefreshFailures {
 			// The holder's refresh finished, whether or not it succeeded.
@@ -440,7 +440,7 @@ func (s *Store) refreshFailed(
 		return s.fallback(row, cur, class)
 	}
 	if reauth {
-		return connectionRow{}, fmt.Errorf("%w: %s", ErrDenied, refreshInvalidGrant)
+		return connectionRow{}, fmt.Errorf("%w: %s", ErrInactive, refreshInvalidGrant)
 	}
 	if !s.expired(row) {
 		return row, nil

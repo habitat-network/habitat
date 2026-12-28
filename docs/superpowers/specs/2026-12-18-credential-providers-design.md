@@ -90,8 +90,8 @@ ask for `credential:` scopes.
 
 **Permissions for pear's own gateways**
 
-- **No grant rows (chosen).** The store checks what is true of every use
-  (below). Whether this consumer may use this connection is decided by the
+- **No grant rows (chosen).** The store checks what is true of the
+  connection (below). Whether this consumer may use this connection is decided by the
   caller: a scope for an app, ownership for a gateway.
 - Keep grant rows for gateways only. Less change, two systems.
 
@@ -326,35 +326,27 @@ type Connection struct {
 
 ## Using a connection
 
-`credential_grants`, `Grant`, `Revoke`, `ListGrants` and the grant lookup in
-`authorize` are removed. `Use` keeps its fields; the consumer and actor are
-still recorded on every event.
+`credential_grants`, `Grant`, `Revoke`, `ListGrants` and the grant lookup are
+removed. `Use` gains `Member`, whose connection it is ("" for the org's). The
+consumer and actor are recorded on every event.
 
-The store checks, on every `Transport`, `AccessToken` and `VerifyWebhook`:
+The store doesn't decide who may use a connection, as pear's other stores
+don't. On every `Transport`, `AccessToken` and `VerifyWebhook` it only checks
+what is true of the connection itself:
 
-1. The connection exists in `Use.Org` and is active.
-2. The consumer is not paused for the org.
-3. A member connection is used only by an internal consumer, only on behalf
-   of its owner (`Use.Actor` is the owning member), and only while that
-   member is still in the org.
-4. A connection of a `Private` provider is used only by an internal
-   consumer.
-5. Host, redirect and private-network rules, as today.
+1. `Use.Org` and `Use.Member` have this connection, and it is active.
+2. Host, redirect and private-network rules, as today.
 
-The caller decides the rest before calling:
+The caller checks the rest before calling:
 
-- **An app** is checked against its session's scopes
-  (`AllowsCredential(provider, connection, action)`) by the XRPC handler in
-  the scopes design. Apps only ever reach org connections of requestable
-  providers; rules 3 and 4 enforce it.
-- **The MCP gateway** uses the calling member's own connection.
-- **The LLM gateway** uses the org connection its own row names.
-
-Rules 3 and 4 are new and replace what a grant row used to say. **(call)**
-Rule 3 is stricter than today, where a granted internal consumer may use a
-member connection for any actor. The MCP gateway already passes the member
-as the actor; the builder checks every other internal caller and the refresh
-job before removing grants.
+- **The MCP gateway** lists servers only for a current member of the org, and
+  uses that member's own connection.
+- **The LLM gateway**'s handler requires a member of the org. It uses the org
+  connection its own row names.
+- **An app**, when the methods in the scopes design are built, is checked by
+  their handler: its session's scopes and authorizer
+  (`AllowsCredential(provider, connection, action)`), and that the provider is
+  not `Private`. It names no `Member`, so it only ever reaches org connections.
 
 ## The MCP door
 
@@ -441,8 +433,7 @@ dropped in rollout step 1; everything else here happens in step 3.
 
 Each step ships on its own and leaves pear working.
 
-1. **Drop grant rows.** Store rules 3 and 4, remove grants. Members see no
-   change.
+1. **Drop grant rows.** Members see no change.
 2. **Provider as a value.** Rewrite the six providers and the store's
    capability checks. No behaviour change.
 3. **Clients, vendor providers and the MCP door, together.** Replace

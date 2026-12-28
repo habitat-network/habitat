@@ -31,6 +31,40 @@ var maxProxyBody int64 = 32 << 20
 // connection.
 const lastUsedInterval = time.Minute
 
+const (
+	// ConsumerMCPGateway is the internal consumer ID of the MCP gateway.
+	ConsumerMCPGateway ConsumerID = "pear:mcp-gateway"
+	// ConsumerLLMGateway is the internal consumer ID of the LLM gateway.
+	ConsumerLLMGateway ConsumerID = "pear:llm-gateway"
+
+	internalPrefix = "pear:"
+)
+
+// Internal says whether the consumer is one of pear's own.
+func (c ConsumerID) Internal() bool { return strings.HasPrefix(string(c), internalPrefix) }
+
+// Action is something a consumer may do with a connection.
+type Action string
+
+const (
+	ActionProxy  Action = "proxy"
+	ActionToken  Action = "token"
+	ActionVerify Action = "verify"
+)
+
+// Use names one use of a connection by a consumer. The store doesn't decide
+// whether the consumer may make it: the caller does, before asking.
+type Use struct {
+	Org syntax.DID
+	// Member is whose connection it is; "" for the org's own.
+	Member     syntax.DID
+	Connection ConnectionID
+	Consumer   ConsumerID
+	// Actor is the user on whose behalf the consumer acts, for the event
+	// log. It may be empty.
+	Actor syntax.DID
+}
+
 var (
 	// ErrHostNotAllowed is returned when a proxied request's URL is not on one
 	// of the provider's hosts, or uses a scheme the consumer may not use.
@@ -48,6 +82,8 @@ var (
 
 // Details of proxy, token and verify events.
 const (
+	denyNotFound       = "not_found"
+	denyInactive       = "inactive"
 	denyHost           = "host_not_allowed"
 	denyHeader         = "header_not_allowed"
 	denyBadSignature   = "invalid_signature"
@@ -77,6 +113,19 @@ type Token struct {
 	ExpiresAt              time.Time
 }
 
+// useFailure is the event outcome and detail of a use whose connection
+// getActive didn't return.
+func useFailure(err error) (outcome, detail string) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return outcomeDenied, denyNotFound
+	case errors.Is(err, ErrInactive):
+		return outcomeDenied, denyInactive
+	default:
+		return outcomeError, detailLoad
+	}
+}
+
 // clientFor returns the client for consumer's outbound requests: internal
 // consumers may reach private hosts, others only public ones.
 func (s *Store) clientFor(c ConsumerID) *http.Client {
@@ -87,8 +136,9 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 }
 
 // Transport returns a RoundTripper that sends requests with the connection's
-// credential applied, for u. It authorizes u for ActionProxy now and again on
-// every RoundTrip, so a deleted or paused connection takes effect on the next request.
+// credential applied, for u. It looks the connection up on every RoundTrip, so
+// deleting it takes effect on the next request. One that isn't there is
+// ErrNotFound, and one that isn't active ErrInactive.
 //
 // RoundTrip refuses URLs outside the provider's hosts (ErrHostNotAllowed) and
 // requests carrying their own credentials (ErrHeaderNotAllowed). It never
@@ -97,11 +147,8 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 // http.ErrUseLastResponse, or the client would follow a redirect itself,
 // through this transport, to wherever the provider points it (the host check
 // still applies to that request, but the caller asked for none of it).
-func (s *Store) Transport(ctx context.Context, u Use) (http.RoundTripper, error) {
-	if _, err := s.authorize(ctx, u, ActionProxy); err != nil {
-		return nil, err
-	}
-	return &proxyTransport{s: s, u: u}, nil
+func (s *Store) Transport(u Use) http.RoundTripper {
+	return &proxyTransport{s: s, u: u}
 }
 
 type proxyTransport struct {
@@ -111,16 +158,17 @@ type proxyTransport struct {
 
 // RoundTrip implements http.RoundTripper. See Store.Transport.
 //
-// Once authorize has let the use through, every way RoundTrip ends records
-// an event against the consumer.
+// Every way RoundTrip ends records an event against the consumer.
 func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer func() { _ = req.Body.Close() }()
 	}
 	s, ctx := t.s, req.Context()
 
-	row, err := s.authorize(ctx, t.u, ActionProxy)
+	row, err := s.getActive(ctx, t.u.Org, t.u.Member, t.u.Connection)
 	if err != nil {
+		outcome, detail := useFailure(err)
+		t.record(ctx, req, outcome, detail)
 		return nil, err
 	}
 	client := s.clientFor(t.u.Consumer)
@@ -173,7 +221,7 @@ func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // refreshOutcome is the event outcome of a use that failed to get a fresh
 // credential: a denial (the connection needs reauthorization) or an error.
 func refreshOutcome(err error) string {
-	if errors.Is(err, ErrDenied) {
+	if errors.Is(err, ErrInactive) {
 		return outcomeDenied
 	}
 	return outcomeError
@@ -274,8 +322,8 @@ func (c credSender) send(
 }
 
 // retry handles a 401 to the first attempt, sent by first: it refreshes the
-// credential, and if that gave a new one, authorizes u again and sends once
-// more. Otherwise it returns resp. A refresh still cooling down from a failed
+// credential, and if that gave a new one, looks the connection up again and
+// sends once more. Otherwise it returns resp. A refresh still cooling down from a failed
 // one is not tried (see Store.fresh), so 401s do not hammer the source.
 //
 // The first attempt reached the source with the credential, so a failure
@@ -299,7 +347,7 @@ func (t *proxyTransport) retry(
 	if sameCredential(first.src.Credential, src2.Credential) {
 		return resp, "", nil
 	}
-	row2, err := t.s.authorize(ctx, t.u, ActionProxy)
+	row2, err := t.s.getActive(ctx, t.u.Org, t.u.Member, t.u.Connection)
 	closeFirst()
 	if err != nil {
 		return nil, detailRetryDenied, err
@@ -511,13 +559,15 @@ func closeIdle(rt http.RoundTripper) {
 // AccessToken exports a short-lived access token for u. A provider that is
 // not a TokenExporter, or whose token does not expire, is ErrNotSupported.
 func (s *Store) AccessToken(ctx context.Context, u Use) (Token, error) {
-	row, err := s.authorize(ctx, u, ActionToken)
-	if err != nil {
-		return Token{}, err
-	}
 	ev := Event{
 		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
 		Action: string(ActionToken),
+	}
+	row, err := s.getActive(ctx, u.Org, u.Member, u.Connection)
+	if err != nil {
+		ev.Outcome, ev.Detail = useFailure(err)
+		s.record(ctx, ev)
+		return Token{}, err
 	}
 	p, src, err := s.freshWith(ctx, s.clientFor(u.Consumer), row, false)
 	if err != nil {
@@ -548,20 +598,22 @@ func (s *Store) AccessToken(ctx context.Context, u Use) (Token, error) {
 }
 
 // VerifyWebhook checks a webhook's signature with the connection's secret,
-// for u. It returns nil, ErrInvalidSignature, or an error wrapping ErrDenied.
+// for u. It returns nil, ErrInvalidSignature, or another error if it couldn't.
 func (s *Store) VerifyWebhook(
 	ctx context.Context,
 	u Use,
 	body []byte,
 	headers http.Header,
 ) error {
-	row, err := s.authorize(ctx, u, ActionVerify)
-	if err != nil {
-		return err
-	}
 	ev := Event{
 		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
 		Action: string(ActionVerify),
+	}
+	row, err := s.getActive(ctx, u.Org, u.Member, u.Connection)
+	if err != nil {
+		ev.Outcome, ev.Detail = useFailure(err)
+		s.record(ctx, ev)
+		return err
 	}
 	p, src, err := s.loadSource(ctx, row)
 	if err != nil {

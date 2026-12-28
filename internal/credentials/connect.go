@@ -34,6 +34,9 @@ var (
 	ErrFlowNotFound = errors.New("credentials: connect flow not found or expired")
 	ErrNotSupported = errors.New("credentials: provider does not support this connect flow")
 	ErrHostChanged  = errors.New("credentials: reconnect changes the connection's hosts")
+	// ErrDenied is returned (wrapped) when a redirect flow may not be
+	// completed the way it was.
+	ErrDenied = errors.New("credentials: denied")
 	// ErrFlowCaller is returned (wrapped in ErrDenied) when a redirect flow
 	// is completed by someone other than the actor who started it.
 	ErrFlowCaller = errors.New("credentials: connect flow started by another caller")

@@ -628,15 +628,12 @@ func (s *Store) Model(
 	if err != nil {
 		return nil, err
 	}
-	rt, err := s.creds.Transport(ctx, credentials.Use{
+	rt := s.creds.Transport(credentials.Use{
 		Org:        org,
 		Connection: row.CredentialID,
 		Consumer:   credentials.ConsumerLLMGateway,
 		Actor:      caller,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("reach llm connection %s: %w", id, err)
-	}
 	model, err := s.newModel(ctx, ModelConfig{
 		Provider: row.Provider,
 		Model:    row.Model,
