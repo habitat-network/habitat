@@ -15,10 +15,11 @@ import (
 
 func TestDenialRecordedSynchronously(t *testing.T) {
 	s, _, _ := newStore(t)
-	id := newConn(t, s, orgA, alice, "fake.example") // used as the org's: not_found
-	_, err := s.Usable(t.Context(), use(orgA, id, credentials.ConsumerMCPGateway),
-		credentials.ActionProxy)
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	id := newConn(t, s, orgA, alice, "fake.example")
+	s.Record(t.Context(), credentials.Event{
+		Org: orgA, Connection: id, Consumer: credentials.ConsumerMCPGateway, Actor: alice,
+		Action: "proxy", Outcome: "denied", Detail: "inactive",
+	})
 	// No Flush: a denial of an internal consumer is already written.
 	evs, err := s.ListEvents(t.Context(), orgA, id, 10, time.Time{})
 	require.NoError(t, err)

@@ -36,7 +36,10 @@ const (
 )
 
 var (
-	ErrNotFound        = errors.New("credentials: not found")
+	ErrNotFound = errors.New("credentials: not found")
+	// ErrInactive is returned (wrapped) for a connection that can't be used
+	// until its account is connected again.
+	ErrInactive        = errors.New("credentials: connection inactive")
 	ErrUnknownProvider = errors.New("credentials: unknown provider")
 	ErrNameTaken       = errors.New("credentials: name taken")
 )
@@ -202,6 +205,25 @@ func (s *Store) getRow(
 	if err := s.db.WithContext(ctx).
 		Where("org_did = ? AND id = ?", org, id).Take(&row).Error; err != nil {
 		return connectionRow{}, notFound(err)
+	}
+	return row, nil
+}
+
+// getActive returns the connection id of org or, unless member is "", of
+// member there. It returns ErrNotFound if they have none, and ErrInactive if
+// it can't be used.
+func (s *Store) getActive(
+	ctx context.Context, org, member syntax.DID, id ConnectionID,
+) (connectionRow, error) {
+	row, err := s.getRow(ctx, org, id)
+	if err != nil {
+		return connectionRow{}, err
+	}
+	if row.MemberDID != string(member) {
+		return connectionRow{}, ErrNotFound
+	}
+	if Status(row.Status) != StatusActive {
+		return connectionRow{}, ErrInactive
 	}
 	return row, nil
 }

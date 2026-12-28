@@ -362,7 +362,7 @@ func TestInvalidGrantSetsNeedsReauth(t *testing.T) {
 	id := e.conn(s, time.Minute)
 
 	_, _, err := s.Fresh(t.Context(), orgA, id, false)
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrInactive)
 
 	c, err := s.GetConnection(t.Context(), orgA, id)
 	require.NoError(t, err)
@@ -400,7 +400,7 @@ func TestTransientFailureAfterExpiryErrors(t *testing.T) {
 
 	_, _, err := s.Fresh(t.Context(), orgA, id, false)
 	require.Error(t, err)
-	require.NotErrorIs(t, err, credentials.ErrDenied)
+	require.NotErrorIs(t, err, credentials.ErrInactive)
 	c, err := s.GetConnection(t.Context(), orgA, id)
 	require.NoError(t, err)
 	require.Equal(t, credentials.StatusActive, c.Status)

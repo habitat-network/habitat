@@ -101,8 +101,7 @@ func TestOAuth2ConnectUseAudit(t *testing.T) {
 	require.Equal(t, credentials.Params{"host": "127.0.0.1"}, conn.Params)
 	require.False(t, conn.ExpiresAt.IsZero())
 
-	rt, err := s.Transport(ctx, use(orgA, conn.ID, credentials.ConsumerLLMGateway))
-	require.NoError(t, err)
+	rt := s.Transport(use(orgA, conn.ID, credentials.ConsumerLLMGateway))
 	resp, err := roundTrip(t, rt, newRequest(t, http.MethodGet, ts.URL+"/api", nil))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)

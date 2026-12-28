@@ -102,11 +102,10 @@ func (f fixture) connect(t *testing.T) credentials.Connection {
 
 func (f fixture) client(t *testing.T, id credentials.ConnectionID) *http.Client {
 	t.Helper()
-	rt, err := f.store.Transport(t.Context(), credentials.Use{
+	rt := f.store.Transport(credentials.Use{
 		Org: org, Member: member, Connection: id,
 		Consumer: credentials.ConsumerMCPGateway, Actor: member,
 	})
-	require.NoError(t, err)
 	return &http.Client{
 		Transport: rt,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -225,7 +224,7 @@ func TestMCPProviderInvalidGrantNeedsReauth(t *testing.T) {
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.srv.URL, http.NoBody)
 	require.NoError(t, err)
 	_, err = c.Do(req) //nolint:bodyclose // the request fails
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrInactive)
 
 	got, err := f.store.GetConnection(t.Context(), org, conn.ID)
 	require.NoError(t, err)

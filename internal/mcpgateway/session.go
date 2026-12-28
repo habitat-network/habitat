@@ -2,6 +2,7 @@ package mcpgateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/habitat-network/habitat/internal/credentials"
 )
 
 // ConnectedServers lists the MCP servers of an org that a member can reach,
@@ -126,7 +129,10 @@ func (d *Downstream) connect(ctx context.Context) (*mcp.ClientSession, error) {
 		Endpoint:   d.URL,
 		HTTPClient: httpClient,
 	}, nil)
-	if err != nil {
+	if errors.Is(err, credentials.ErrNotFound) || errors.Is(err, credentials.ErrInactive) {
+		// It was just deleted, or its server refused to refresh it.
+		return nil, fmt.Errorf("%w: %w", ErrNotConnected, err)
+	} else if err != nil {
 		return nil, fmt.Errorf("connect to mcp server: %w", err)
 	}
 	return session, nil

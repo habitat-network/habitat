@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,50 +60,85 @@ func lastEvent(t *testing.T, s *credentials.Store, org syntax.DID) credentials.E
 	return evs[0]
 }
 
-func TestUsableFindsTheOwnersConnection(t *testing.T) {
-	s, _, _ := newStore(t)
-	for name, owner := range map[string]syntax.DID{"the org": "", "a member": alice} {
-		t.Run(name, func(t *testing.T) {
-			id := newConn(t, s, orgA, owner, "fake.example")
-			u := use(orgA, id, credentials.ConsumerMCPGateway)
-			u.Member = owner
-			got, err := s.Usable(t.Context(), u, credentials.ActionProxy)
-			require.NoError(t, err)
-			require.Equal(t, id, got)
-		})
-	}
-}
-
-func TestUsableDenied(t *testing.T) {
+func TestGetActive(t *testing.T) {
+	const active, reauth, revoked = credentials.StatusActive,
+		credentials.StatusNeedsReauth, credentials.StatusRevoked
 	for name, tc := range map[string]struct {
 		owner  syntax.DID
 		status credentials.Status
-		// org and member are who the use says the connection belongs to.
+		// org and member are whose connection is asked for.
 		org, member syntax.DID
-		detail      string
+		want        error
 	}{
-		"another org's":           {"", credentials.StatusActive, orgB, "", "not_found"},
-		"another member's":        {alice, credentials.StatusActive, orgA, bob, "not_found"},
-		"a member's as the org's": {alice, credentials.StatusActive, orgA, "", "not_found"},
-		"the org's as a member's": {"", credentials.StatusActive, orgA, alice, "not_found"},
-		"needs reauth":            {"", credentials.StatusNeedsReauth, orgA, "", "inactive"},
-		"revoked":                 {alice, credentials.StatusRevoked, orgA, alice, "inactive"},
+		"the org's":               {"", active, orgA, "", nil},
+		"a member's":              {alice, active, orgA, alice, nil},
+		"another org's":           {"", active, orgB, "", credentials.ErrNotFound},
+		"another member's":        {alice, active, orgA, bob, credentials.ErrNotFound},
+		"a member's as the org's": {alice, active, orgA, "", credentials.ErrNotFound},
+		"the org's as a member's": {"", active, orgA, alice, credentials.ErrNotFound},
+		"needs reauth":            {"", reauth, orgA, "", credentials.ErrInactive},
+		"revoked":                 {alice, revoked, orgA, alice, credentials.ErrInactive},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, db, _ := newStore(t)
 			id := newConn(t, s, orgA, tc.owner, "fake.example")
 			require.NoError(t, db.Exec(
 				"UPDATE credential_connections SET status = ? WHERE id = ?", tc.status, id).Error)
-			u := use(tc.org, id, credentials.ConsumerMCPGateway)
-			u.Member = tc.member
 
-			_, err := s.Usable(t.Context(), u, credentials.ActionProxy)
-			require.ErrorIs(t, err, credentials.ErrDenied)
-			ev := lastEvent(t, s, tc.org)
-			require.Equal(t, "denied", ev.Outcome)
-			require.Equal(t, tc.detail, ev.Detail)
-			require.Equal(t, "proxy", ev.Action)
+			got, err := s.GetActive(t.Context(), tc.org, tc.member, id)
+			require.ErrorIs(t, err, tc.want)
+			if tc.want == nil {
+				require.Equal(t, id, got)
+			}
 		})
+	}
+}
+
+// Every kind of use records why its connection couldn't be used, once.
+func TestUnusableConnectionRecorded(t *testing.T) {
+	uses := map[credentials.Action]func(*testing.T, *useEnv) error{
+		credentials.ActionProxy: func(t *testing.T, e *useEnv) error {
+			_, err := roundTrip(t, transport(t, e),
+				newRequest(t, http.MethodGet, "https://127.0.0.1/", nil))
+			return err
+		},
+		credentials.ActionToken: func(t *testing.T, e *useEnv) error {
+			_, err := e.s.AccessToken(t.Context(), e.u)
+			return err
+		},
+		credentials.ActionVerify: func(t *testing.T, e *useEnv) error {
+			return e.s.VerifyWebhook(t.Context(), e.u, nil, nil)
+		},
+	}
+	for action, use := range uses {
+		for detail, want := range map[string]error{
+			"not_found": credentials.ErrNotFound, "inactive": credentials.ErrInactive,
+		} {
+			t.Run(string(action)+" "+detail, func(t *testing.T) {
+				e := newUseEnv(t, credentials.ConsumerMCPGateway)
+				if want == credentials.ErrNotFound {
+					e.u.Member = bob
+				} else {
+					e.fake.RefreshFunc = func(credentials.Source) (credentials.Credential, error) {
+						return credentials.Credential{}, credentials.ErrReauthRequired
+					}
+					_, _, err := e.s.Fresh(t.Context(), orgA, e.conn, true)
+					require.ErrorIs(t, err, credentials.ErrInactive)
+				}
+
+				require.ErrorIs(t, use(t, e), want)
+
+				evs, err := e.s.ListEvents(t.Context(), orgA, "", 0, time.Time{})
+				require.NoError(t, err)
+				evs = slices.DeleteFunc(evs, func(ev credentials.Event) bool {
+					return ev.Action != string(action)
+				})
+				require.Len(t, evs, 1)
+				require.Equal(t, "denied", evs[0].Outcome)
+				require.Equal(t, detail, evs[0].Detail)
+				require.Equal(t, credentials.ConsumerMCPGateway, evs[0].Consumer)
+			})
+		}
 	}
 }
 
@@ -159,9 +195,7 @@ func newServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, *hits) {
 
 func transport(t *testing.T, e *useEnv) http.RoundTripper {
 	t.Helper()
-	rt, err := e.s.Transport(t.Context(), e.u)
-	require.NoError(t, err)
-	return rt
+	return e.s.Transport(e.u)
 }
 
 func newRequest(t *testing.T, method, url string, body io.Reader) *http.Request {
@@ -379,7 +413,7 @@ func TestTransportDeletedMidUse(t *testing.T) {
 	require.NoError(t, e.s.DeleteConnection(t.Context(), orgA, e.conn, alice))
 
 	_, err := roundTrip(t, rt, newRequest(t, http.MethodGet, ts.URL+"/", nil))
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrNotFound)
 	require.Zero(t, seen.n.Load())
 }
 
@@ -567,7 +601,7 @@ func TestTransport401RefreshFailureRecorded(t *testing.T) {
 		return credentials.Credential{}, credentials.ErrReauthRequired
 	}
 	_, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrInactive)
 	evs := proxyEvents(t, e.s)
 	require.Len(t, evs, 1)
 	require.Equal(t, "error", evs[0].Outcome)
@@ -585,7 +619,7 @@ func TestTransportRefreshDenialRecorded(t *testing.T) {
 		return credentials.Credential{}, credentials.ErrReauthRequired
 	}
 	_, err := roundTrip(t, transport(t, e), newRequest(t, http.MethodGet, ts.URL+"/", nil))
-	require.ErrorIs(t, err, credentials.ErrDenied)
+	require.ErrorIs(t, err, credentials.ErrInactive)
 	require.Zero(t, seen.n.Load())
 	evs := proxyEvents(t, e.s)
 	require.Len(t, evs, 1)

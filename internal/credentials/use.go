@@ -66,8 +66,6 @@ type Use struct {
 }
 
 var (
-	// ErrDenied is returned (wrapped) when a connection can't be used.
-	ErrDenied = errors.New("credentials: denied")
 	// ErrHostNotAllowed is returned when a proxied request's URL is not on one
 	// of the provider's hosts, or uses a scheme the consumer may not use.
 	ErrHostNotAllowed = errors.New("credentials: host not allowed")
@@ -115,29 +113,17 @@ type Token struct {
 	ExpiresAt              time.Time
 }
 
-// usable returns the row of the connection u names, if it is active. It
-// records why it can't be used otherwise, wrapping ErrDenied when it isn't
-// there or isn't active.
-func (s *Store) usable(ctx context.Context, u Use, a Action) (connectionRow, error) {
-	ev := Event{
-		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
-		Action: string(a), Outcome: outcomeDenied,
-	}
-	row, err := s.getRow(ctx, u.Org, u.Connection)
+// useFailure is the event outcome and detail of a use whose connection
+// getActive didn't return.
+func useFailure(err error) (outcome, detail string) {
 	switch {
-	case errors.Is(err, ErrNotFound), err == nil && row.MemberDID != string(u.Member):
-		ev.Detail = denyNotFound
-	case err != nil:
-		ev.Outcome, ev.Detail = outcomeError, detailLoad
-		s.record(ctx, ev)
-		return connectionRow{}, fmt.Errorf("credentials: look up connection: %w", err)
-	case Status(row.Status) != StatusActive:
-		ev.Detail = denyInactive
+	case errors.Is(err, ErrNotFound):
+		return outcomeDenied, denyNotFound
+	case errors.Is(err, ErrInactive):
+		return outcomeDenied, denyInactive
 	default:
-		return row, nil
+		return outcomeError, detailLoad
 	}
-	s.record(ctx, ev)
-	return connectionRow{}, fmt.Errorf("%w: %s", ErrDenied, ev.Detail)
 }
 
 // clientFor returns the client for consumer's outbound requests: internal
@@ -150,8 +136,9 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 }
 
 // Transport returns a RoundTripper that sends requests with the connection's
-// credential applied, for u. It looks the connection up now and again on every
-// RoundTrip, so deleting it takes effect on the next request.
+// credential applied, for u. It looks the connection up on every RoundTrip, so
+// deleting it takes effect on the next request. One that isn't there is
+// ErrNotFound, and one that isn't active ErrInactive.
 //
 // RoundTrip refuses URLs outside the provider's hosts (ErrHostNotAllowed) and
 // requests carrying their own credentials (ErrHeaderNotAllowed). It never
@@ -160,11 +147,8 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 // http.ErrUseLastResponse, or the client would follow a redirect itself,
 // through this transport, to wherever the provider points it (the host check
 // still applies to that request, but the caller asked for none of it).
-func (s *Store) Transport(ctx context.Context, u Use) (http.RoundTripper, error) {
-	if _, err := s.usable(ctx, u, ActionProxy); err != nil {
-		return nil, err
-	}
-	return &proxyTransport{s: s, u: u}, nil
+func (s *Store) Transport(u Use) http.RoundTripper {
+	return &proxyTransport{s: s, u: u}
 }
 
 type proxyTransport struct {
@@ -174,16 +158,17 @@ type proxyTransport struct {
 
 // RoundTrip implements http.RoundTripper. See Store.Transport.
 //
-// Once the connection is found to be usable, every way RoundTrip ends records
-// an event against the consumer.
+// Every way RoundTrip ends records an event against the consumer.
 func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer func() { _ = req.Body.Close() }()
 	}
 	s, ctx := t.s, req.Context()
 
-	row, err := s.usable(ctx, t.u, ActionProxy)
+	row, err := s.getActive(ctx, t.u.Org, t.u.Member, t.u.Connection)
 	if err != nil {
+		outcome, detail := useFailure(err)
+		t.record(ctx, req, outcome, detail)
 		return nil, err
 	}
 	client := s.clientFor(t.u.Consumer)
@@ -236,7 +221,7 @@ func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // refreshOutcome is the event outcome of a use that failed to get a fresh
 // credential: a denial (the connection needs reauthorization) or an error.
 func refreshOutcome(err error) string {
-	if errors.Is(err, ErrDenied) {
+	if errors.Is(err, ErrInactive) {
 		return outcomeDenied
 	}
 	return outcomeError
@@ -337,8 +322,8 @@ func (c credSender) send(
 }
 
 // retry handles a 401 to the first attempt, sent by first: it refreshes the
-// credential, and if that gave a new one, authorizes u again and sends once
-// more. Otherwise it returns resp. A refresh still cooling down from a failed
+// credential, and if that gave a new one, looks the connection up again and
+// sends once more. Otherwise it returns resp. A refresh still cooling down from a failed
 // one is not tried (see Store.fresh), so 401s do not hammer the source.
 //
 // The first attempt reached the source with the credential, so a failure
@@ -362,7 +347,7 @@ func (t *proxyTransport) retry(
 	if sameCredential(first.src.Credential, src2.Credential) {
 		return resp, "", nil
 	}
-	row2, err := t.s.usable(ctx, t.u, ActionProxy)
+	row2, err := t.s.getActive(ctx, t.u.Org, t.u.Member, t.u.Connection)
 	closeFirst()
 	if err != nil {
 		return nil, detailRetryDenied, err
@@ -574,13 +559,15 @@ func closeIdle(rt http.RoundTripper) {
 // AccessToken exports a short-lived access token for u. A provider that is
 // not a TokenExporter, or whose token does not expire, is ErrNotSupported.
 func (s *Store) AccessToken(ctx context.Context, u Use) (Token, error) {
-	row, err := s.usable(ctx, u, ActionToken)
-	if err != nil {
-		return Token{}, err
-	}
 	ev := Event{
 		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
 		Action: string(ActionToken),
+	}
+	row, err := s.getActive(ctx, u.Org, u.Member, u.Connection)
+	if err != nil {
+		ev.Outcome, ev.Detail = useFailure(err)
+		s.record(ctx, ev)
+		return Token{}, err
 	}
 	p, src, err := s.freshWith(ctx, s.clientFor(u.Consumer), row, false)
 	if err != nil {
@@ -611,20 +598,22 @@ func (s *Store) AccessToken(ctx context.Context, u Use) (Token, error) {
 }
 
 // VerifyWebhook checks a webhook's signature with the connection's secret,
-// for u. It returns nil, ErrInvalidSignature, or an error wrapping ErrDenied.
+// for u. It returns nil, ErrInvalidSignature, or another error if it couldn't.
 func (s *Store) VerifyWebhook(
 	ctx context.Context,
 	u Use,
 	body []byte,
 	headers http.Header,
 ) error {
-	row, err := s.usable(ctx, u, ActionVerify)
-	if err != nil {
-		return err
-	}
 	ev := Event{
 		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
 		Action: string(ActionVerify),
+	}
+	row, err := s.getActive(ctx, u.Org, u.Member, u.Connection)
+	if err != nil {
+		ev.Outcome, ev.Detail = useFailure(err)
+		s.record(ctx, ev)
+		return err
 	}
 	p, src, err := s.loadSource(ctx, row)
 	if err != nil {
