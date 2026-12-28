@@ -111,6 +111,58 @@ func TestStoreGrantBuiltinMethods(t *testing.T) {
 	)
 }
 
+// A method added to what members get reaches the member roles that a group left
+// as they were, and none that it took something from.
+func TestStoreGrantMemberMethod(t *testing.T) {
+	const added = "network.habitat.credential.setShared"
+	held := []string{"network.habitat.mcp.search", "network.habitat.mcp.listServers"}
+	all := RPCPermission(held...)
+	for name, tc := range map[string]struct {
+		permissions []string
+		want        []string
+	}{
+		"as it was": {
+			[]string{"space:com.example.notes", all},
+			[]string{"space:com.example.notes", all, RPCPermission(added)},
+		},
+		"held in parts": {
+			[]string{RPCPermission(held[0]), RPCPermission(held[1])},
+			[]string{RPCPermission(held[0]), RPCPermission(held[1]), RPCPermission(added)},
+		},
+		"without one": {[]string{RPCPermission(held[0])}, []string{RPCPermission(held[0])}},
+		"for one audience": {
+			[]string{"rpc?lxm=" + held[0] + "&lxm=" + held[1] + "&aud=did:web:pear.example"},
+			[]string{"rpc?lxm=" + held[0] + "&lxm=" + held[1] + "&aud=did:web:pear.example"},
+		},
+		"with nothing": {nil, nil},
+		"with it": {
+			[]string{RPCPermission(append(held, added)...)},
+			[]string{RPCPermission(append(held, added)...)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, repo := testGroupStore(t)
+			putTestRole(t, repo, MemberRole, atgrp_api.OrgAtgrpRole{
+				DisplayName: "Members", Default: true, Permissions: tc.permissions,
+			})
+			admin, err := s.getRole(t.Context(), testGroup, AdminRole)
+			require.NoError(t, err)
+			for range 2 {
+				require.NoError(t, s.GrantMemberMethod(t.Context(), testGroup, added, held))
+			}
+			member, err := s.getRole(t.Context(), testGroup, MemberRole)
+			require.NoError(t, err)
+			require.Equal(t, atgrp_api.OrgAtgrpRole{
+				LexiconTypeID: RoleCollection, DisplayName: "Members", Default: true,
+				Permissions: tc.want,
+			}, member)
+			after, err := s.getRole(t.Context(), testGroup, AdminRole)
+			require.NoError(t, err)
+			require.Equal(t, admin, after)
+		})
+	}
+}
+
 // A group made before role policies gets the admin role's policy, once: one
 // that was removed returns, and one a group emptied stays empty.
 func TestGrantBuiltinMethodsAddsAdminCredentialPolicy(t *testing.T) {
