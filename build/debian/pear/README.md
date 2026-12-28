@@ -6,7 +6,7 @@ Pear is Habitat's Organizational Data Server. It ships as a single Docker image,
 
 Releases are cut automatically every Tuesday from the newest commit on `main` that passed CI, and are named `vYYYY.M.D-<short sha>` (for example `v2026.9.11-5d3b3ba`). If nothing has changed since the last release, that week is skipped. Maintainers can also cut one early by running the [Release Pear](https://github.com/habitat-network/habitat/actions/workflows/release-pear.yml) workflow on `main`. Each [GitHub release](https://github.com/habitat-network/habitat/releases) has:
 
-- a matching image tag without the `v`, e.g. `ghcr.io/habitat-network/pear:2026.9.11-5d3b3ba`
+- a matching image tag without the `v`, e.g. `ghcr.io/habitat-network/pear:2026.9.11-5d3b3ba`, and the same tag of `ghcr.io/habitat-network/app` (see [The Habitat app](#the-habitat-app))
 - a `docker-compose.yml` asset whose image tag is pinned to that release
 
 The `latest` image tag always points at the newest release.
@@ -140,6 +140,46 @@ pear.example.com {
 
 Every organization and member pear hosts also gets an identity on a subdomain of `HABITAT_DOMAIN` (or of `HABITAT_HIVE_DOMAIN`, if you set it): `did:web:<id>.pear.example.com` for the DID document, and `<org>.pear.example.com` or `<member>-<org>.pear.example.com` for the handle. For other AT Protocol services to resolve them, point a wildcard DNS record (`*.pear.example.com`) at the same proxy and have it serve a wildcard certificate for that name. All of these are exactly one label below the domain, so a single wildcard certificate covers them.
 
+## The Habitat app
+
+Members can use your pear from the hosted app at `https://app.habitat.network`. To run the app yourself too, so that live documents and its index stay on your server, turn on the compose file's `app` service.
+
+You need two more names pointed at your reverse proxy, both with TLS:
+
+- the app's own, e.g. `app.example.com`
+- a wildcard for the Apps members deploy, e.g. `*.apps.example.com`. Best on a different registrable domain from the app's, because this is code your members wrote
+
+Then add to `.env`:
+
+```bash
+COMPOSE_PROFILES=app
+APP_DOMAIN=app.example.com
+APP_RUN_DOMAIN=apps.example.com
+APP_SESSION_SECRET=<openssl rand -hex 32>
+APP_CREDENTIALS_KEY=<openssl rand -base64 32>
+```
+
+Run `docker compose up -d`, and check that `curl http://localhost:8080/health` answers `ok`. If it doesn't, `docker compose logs app` says which setting is wrong.
+
+```
+app.example.com, *.apps.example.com {
+    reverse_proxy localhost:8080
+}
+```
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `APP_DOMAIN` | yes | — | The app's public domain (no `https://` prefix) |
+| `APP_RUN_DOMAIN` | yes | — | Deployed Apps run at `https://<app>.<APP_RUN_DOMAIN>` |
+| `APP_SESSION_SECRET` | yes | — | Seals sign-in cookies; at least 32 characters |
+| `APP_CREDENTIALS_KEY` | yes | — | 32-byte base64 key that encrypts stored sign-ins |
+| `APP_PORT` | no | `8080` | Port published on the host |
+| `APP_NETWORK` | no | `public` | `private` lets the app call private addresses. Set it if your pear's domain resolves to one from inside the container |
+
+The app's data lives in the `app_data` volume. The records themselves live in pear, so if you lose the volume the app rebuilds from it: members sign in again, and an admin of each organization presses Connect on the Organizations page. Only edits from the last few seconds before the loss are gone.
+
+See [the app's self-hosting notes](../../../typescript/apps/app/selfhost/README.md) for its limits, including one on Apps to know about before you open them to people you don't trust.
+
 ## Building from source
 
 Build from a release tag rather than an arbitrary commit, so the source matches a published image:
@@ -150,11 +190,17 @@ git checkout v2026.9.11-5d3b3ba
 docker build -f build/debian/pear/Dockerfile -t ghcr.io/habitat-network/pear:local .
 ```
 
+If you run the app too, build it as well, since `PEAR_TAG` picks both images:
+
+```bash
+docker build -f typescript/apps/app/selfhost/Dockerfile -t ghcr.io/habitat-network/app:local .
+```
+
 Then set `PEAR_TAG=local` in `.env` and run `docker compose up -d` (skip `docker compose pull`).
 
 ## Pushing a test image without merging a PR
 
-Run the [Release Pear](https://github.com/habitat-network/habitat/actions/workflows/release-pear.yml) workflow manually on your branch. It publishes `ghcr.io/habitat-network/pear:<branch-name>` (with `/` replaced by `-`) without cutting a release. Then, on the server:
+Run the [Release Pear](https://github.com/habitat-network/habitat/actions/workflows/release-pear.yml) workflow manually on your branch. It publishes `ghcr.io/habitat-network/pear:<branch-name>` and `ghcr.io/habitat-network/app:<branch-name>` (with `/` replaced by `-`) without cutting a release. Then, on the server:
 
 1. Put `PEAR_TAG=<branch-name>` in `.env`
 2. `docker compose pull && docker compose up -d`

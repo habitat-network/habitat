@@ -29,7 +29,9 @@ function runtimeFor(env: Env): ObjectRuntime {
   return runtime;
 }
 
-// The CPU time an app's request may use before it is stopped.
+// The CPU time an app's request may use before it is stopped. Cloudflare
+// enforces it; self-hosted workerd ignores it, so there an app that never
+// yields blocks the whole server (see selfhost/README.md).
 export const APP_CPU_MS = 1_000;
 
 // The isolate's own name: the app record at the version it was deployed

@@ -2,13 +2,13 @@ name: Release Pear
 
 # Every Tuesday, the newest commit on main whose CI run passed becomes a GitHub
 # release tagged vYYYY.M.D-<short sha> (CalVer, UTC date). The release publishes
-# a multi-arch image to ghcr.io/habitat-network/pear under that version and
-# `latest`, and attaches a docker-compose.yml pinned to that version, so
+# multi-arch images of pear and the self-hosted app to
+# ghcr.io/habitat-network/{pear,app} under that version and `latest`, and attaches a docker-compose.yml pinned to that version, so
 # `releases/latest/download/docker-compose.yml` always resolves. If that commit
 # is already released, the run does nothing.
 #
 # Manually dispatching this workflow on main cuts a release immediately, the
-# same way. Dispatching it on any other branch publishes a test image tagged
+# same way. Dispatching it on any other branch publishes test images tagged
 # with the branch name and does not cut a release.
 
 on:
@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/habitat-network/pear
+  REGISTRY: ghcr.io/habitat-network
 
 jobs:
   meta:
@@ -89,7 +89,13 @@ jobs:
     if: needs.meta.outputs.skip != 'true'
     strategy:
       matrix:
+        image: [pear, app]
+        arch: [amd64, arm64]
         include:
+          - image: pear
+            dockerfile: build/debian/pear/Dockerfile
+          - image: app
+            dockerfile: typescript/apps/app/selfhost/Dockerfile
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
@@ -118,13 +124,13 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: build/debian/pear/Dockerfile
+          file: ${{ matrix.dockerfile }}
           platforms: linux/${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ needs.meta.outputs.sha }}
             org.opencontainers.image.version=${{ needs.meta.outputs.version }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         env:
@@ -135,13 +141,16 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: digests-${{ matrix.arch }}
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
   merge:
     needs: [meta, build]
+    strategy:
+      matrix:
+        image: [pear, app]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -150,7 +159,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digests-*
+          pattern: digests-${{ matrix.image }}-*
           merge-multiple: true
 
       - name: Log in to GitHub Container Registry
@@ -166,6 +175,7 @@ jobs:
       - name: Create multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
         env:
+          IMAGE: ${{ env.REGISTRY }}/${{ matrix.image }}
           IMAGE_TAGS: ${{ needs.meta.outputs.image_tags }}
         run: |
           tag_args=()
@@ -212,6 +222,6 @@ jobs:
             --title "$VERSION" \
             --latest \
             --generate-notes \
-            --notes "Image: \`$IMAGE:${VERSION#v}\` (linux/amd64, linux/arm64)
+            --notes "Images: \`$REGISTRY/pear:${VERSION#v}\` and \`$REGISTRY/app:${VERSION#v}\` (linux/amd64, linux/arm64)
 
           Self-hosting guide: https://github.com/$GITHUB_REPOSITORY/tree/$VERSION/build/debian/pear"

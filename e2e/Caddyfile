@@ -16,14 +16,14 @@ https://plc.habitat-e2e.dev {
 # from here.
 https://chalk.habitat-e2e.dev {
 	tls /certs/cert.pem /certs/key.pem
-	reverse_proxy chalk:5181
+	reverse_proxy chalk:8080
 }
 
 # Apps deployed in the Habitat app, each on its own subdomain; the app's
 # worker runs them (APP_RUN_DOMAIN in compose.yaml).
 https://*.apps.habitat-e2e.dev {
 	tls /certs/cert.pem /certs/key.pem
-	reverse_proxy chalk:5181
+	reverse_proxy chalk:8080
 }
 
 # jetstream-spaces' public notification listener (compose.yaml), which pear

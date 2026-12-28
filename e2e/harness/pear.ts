@@ -170,7 +170,7 @@ async function startCompose(): Promise<PearInstance> {
     )
     .withWaitStrategy(
       "chalk-1",
-      Wait.forHttp("/oauth/client-metadata.json", 5181).forStatusCode(200),
+      Wait.forHttp("/health", 8080).forStatusCode(200),
     )
     .withWaitStrategy("caddy-1", Wait.forListeningPorts())
     .withWaitStrategy(
