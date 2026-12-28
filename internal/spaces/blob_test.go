@@ -8,6 +8,7 @@ import (
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/require"
+	"gocloud.dev/blob"
 	"gocloud.dev/blob/memblob"
 
 	habitat_syntax "github.com/habitat-network/habitat/internal/syntax"
@@ -177,4 +178,14 @@ func TestSpaceBlobsGetBlob(t *testing.T) {
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrBlobNotFound)
 	})
+}
+
+// A self-hosted pear picks its blob store with a URL, so every cloud's driver has
+// to be registered. Opening a bucket does not connect to it.
+func TestBlobDriversRegistered(t *testing.T) {
+	t.Parallel()
+
+	for _, scheme := range []string{"s3", "gs", "azblob", "file", "mem"} {
+		require.True(t, blob.DefaultURLMux().ValidBucketScheme(scheme), scheme)
+	}
 }
