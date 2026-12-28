@@ -39,6 +39,10 @@ var ErrDenied = errors.New("credentials: denied")
 // it for a connection gone would remove what it mirrored through it.
 var ErrNotAuthorized = fmt.Errorf("%w: not authorized", ErrDenied)
 
+// errNotPermitted is the ErrDenied of a connection that isn't there and of one
+// that a Permit doesn't allow. It doesn't say which.
+var errNotPermitted = fmt.Errorf("%w: no such connection for this session", ErrDenied)
+
 // Denial reasons, recorded as the Detail of the denied event.
 const (
 	denyNotFound        = "not_found"
@@ -85,6 +89,10 @@ type Permit interface {
 		connection ConnectionID,
 		action Action,
 	) (bool, error)
+	// HoldsAny reports whether some connection, of whatever provider, may be
+	// used for action. It is asked of a connection that isn't there: who may
+	// use none is refused with ErrNotAuthorized, as for one that is.
+	HoldsAny(ctx context.Context, action Action) (bool, error)
 }
 
 // authorize checks that u may perform a on the connection and returns its
@@ -108,7 +116,18 @@ func (s *Store) authorize(ctx context.Context, u Use, a Action) (connectionRow, 
 
 	row, err := s.getRow(ctx, u.Org, u.Connection)
 	if errors.Is(err, ErrNotFound) {
-		return deny(denyNotFound)
+		if u.Permit == nil {
+			return deny(denyNotFound)
+		}
+		held, err := u.Permit.HoldsAny(ctx, a)
+		if err != nil {
+			return fail(err)
+		}
+		_, _ = deny(denyNotFound)
+		if !held {
+			return connectionRow{}, ErrNotAuthorized
+		}
+		return connectionRow{}, errNotPermitted
 	}
 	if err != nil {
 		return fail(err)
@@ -124,7 +143,8 @@ func (s *Store) authorize(ctx context.Context, u Use, a Action) (connectionRow, 
 			return fail(err)
 		}
 		if !ok {
-			return deny(denyScope)
+			_, _ = deny(denyScope)
+			return connectionRow{}, errNotPermitted
 		}
 	}
 

@@ -86,6 +86,15 @@ func (p sessionPermit) Allows(
 	), nil
 }
 
+// HoldsAny implements [credentials.Permit].
+func (p sessionPermit) HoldsAny(ctx context.Context, action credentials.Action) (bool, error) {
+	held, err := p.held(ctx)
+	if err != nil {
+		return false, err
+	}
+	return held.HoldsCredential(scope.CredentialAction(action)), nil
+}
+
 // held is what the session may do right now, group-wide.
 func (p sessionPermit) held(ctx context.Context) (scope.Set, error) {
 	return p.s.Groups.SessionPermissions(
@@ -292,6 +301,12 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 		httpx.WriteInvalidRequest(ctx, w, "responseEncoding must be text or base64", nil)
 		return
 	}
+	// Before anything is told of the connection, as this authorizes the use.
+	transport, err := s.Credentials.Transport(ctx, use)
+	if err != nil {
+		writeUseError(w, r, "proxy", err)
+		return
+	}
 	hosts, err := s.Credentials.ConnectionHosts(ctx, use.Org, use.Connection)
 	if err != nil {
 		writeUseError(w, r, "proxy", err)
@@ -301,11 +316,6 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		httpx.WriteInvalidRequest(ctx, w,
 			"host is not one of the connection's hosts, or none was named", nil)
-		return
-	}
-	transport, err := s.Credentials.Transport(ctx, use)
-	if err != nil {
-		writeUseError(w, r, "proxy", err)
 		return
 	}
 	var body io.Reader

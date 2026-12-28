@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -324,6 +325,50 @@ func TestCredentialProxyRefusesBadRequests(t *testing.T) {
 		)
 	}
 	require.Empty(t, src.lastAuth)
+}
+
+// Whoever may use no connection gets one answer, whether there is one or not.
+func TestCredentialUseDoesNotTellWhatExists(t *testing.T) {
+	e := setup(t)
+	ask := func(connection string) []string {
+		var said []string
+		for _, call := range []struct {
+			do http.HandlerFunc
+			in any
+		}{
+			{e.ts.Handler(credential.Proxy), habitat.NetworkHabitatCredentialProxyInput{
+				Connection: connection, Method: "GET", Path: "/api/users",
+			}},
+			// The connection's hosts are not told either.
+			{e.ts.Handler(credential.Proxy), habitat.NetworkHabitatCredentialProxyInput{
+				Connection: connection, Method: "GET", Path: "/", Host: "other.example",
+			}},
+			{e.ts.Handler(credential.VerifyWebhook), habitat.NetworkHabitatCredentialVerifyWebhookInput{
+				Connection: connection, Body: "{}",
+			}},
+		} {
+			var out struct{ Error, Message string }
+			status := httpx_testutil.NewTestXRPCClient(t).Procedure(call.do, call.in, &out)
+			said = append(said, fmt.Sprint(status, " ", out.Error, " ", out.Message))
+		}
+		return said
+	}
+	for name, as := range map[string]func(){
+		"no scope": func() { e.as(admin, app) },
+		"no role":  func() { e.as(bob, app, useScope) },
+		"another connection's scope": func() {
+			e.as(admin, app, useScope+"&connection=other")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			as()
+			require.Equal(t, ask("missing"), ask(e.conn))
+		})
+	}
+	// Who may use it is told when it is gone, and which hosts it has.
+	e.as(admin, app, useScope)
+	require.Contains(t, ask("missing")[0], "ConnectionUnavailable")
+	require.Contains(t, ask(e.conn)[1], "InvalidRequest")
 }
 
 // unread fails the test when a handler reads it.
