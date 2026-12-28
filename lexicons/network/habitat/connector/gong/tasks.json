@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.tasks",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "One Gong user's tasks, mirrored by the Gong connector. There is one per user; the space key is made of the Gong user id. Only that user reads it. The space is owned by the organization and has that user as its member.",
+      "key": "any",
+      "title": "Gong tasks",
+      "collections": ["network.habitat.connector.gong.task"]
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.libraryFolder",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A folder of the Gong call library and the calls saved in it (GET /v2/library/folders and /v2/library/folder-content). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the folder's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#libraryCall"
+            }
+          },
+          "parentFolderId": {
+            "type": "string",
+            "description": "The parent folder's id; absent for a top-level folder."
+          }
+        }
+      }
+    },
+    "libraryCall": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "addedBy": {
+          "type": "string"
+        },
+        "created": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "url": {
+          "type": "string"
+        },
+        "snippet": {
+          "type": "ref",
+          "ref": "#snippet"
+        }
+      }
+    },
+    "snippet": {
+      "type": "object",
+      "properties": {
+        "fromSec": {
+          "type": "integer"
+        },
+        "toSec": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

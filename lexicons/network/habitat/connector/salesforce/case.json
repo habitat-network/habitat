@@ -1,0 +1,215 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.case",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Salesforce case: a customer's issue or question. Mirrored from Salesforce's Case object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "AssetWarrantyID": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "BusinessHoursId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CaseNumber": {
+            "type": "string"
+          },
+          "ClosedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Comments": {
+            "type": "string"
+          },
+          "CommunityId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ConnectionReceivedId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ConnectionSentId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ContactEmail": {
+            "type": "string"
+          },
+          "ContactFax": {
+            "type": "string"
+          },
+          "ContactId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact)."
+          },
+          "ContactMobile": {
+            "type": "string"
+          },
+          "ContactPhone": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CreatorFullPhotoUrl": {
+            "type": "string"
+          },
+          "CreatorName": {
+            "type": "string"
+          },
+          "CreatorSmallPhotoUrl": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "FeedItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "HasCommentsUnreadByOwner": {
+            "type": "boolean"
+          },
+          "HasSelfServiceComments": {
+            "type": "boolean"
+          },
+          "IsClosed": {
+            "type": "boolean"
+          },
+          "IsClosedOnCreate": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsEscalated": {
+            "type": "boolean"
+          },
+          "IsSelfServiceClosed": {
+            "type": "boolean"
+          },
+          "IsStopped": {
+            "type": "boolean"
+          },
+          "IsVisibleInSelfService": {
+            "type": "boolean"
+          },
+          "Language": {
+            "type": "string"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "MasterRecordId": {
+            "type": "string",
+            "description": "A Salesforce record id (Case)."
+          },
+          "Origin": {
+            "type": "string"
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (Group, User)."
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id (Case)."
+          },
+          "Priority": {
+            "type": "string"
+          },
+          "QuestionId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Reason": {
+            "type": "string"
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ServiceContractId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SlaStartDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "SourceId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Status": {
+            "type": "string"
+          },
+          "StopStartDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Subject": {
+            "type": "string"
+          },
+          "SuppliedCompany": {
+            "type": "string"
+          },
+          "SuppliedEmail": {
+            "type": "string"
+          },
+          "SuppliedName": {
+            "type": "string"
+          },
+          "SuppliedPhone": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Type": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

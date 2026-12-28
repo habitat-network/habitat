@@ -1,0 +1,64 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.topic",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A topic records and posts are tagged with. Mirrored from Salesforce's Topic object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ManagedTopicType": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NetworkId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TalkingAbout": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

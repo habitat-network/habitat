@@ -1,0 +1,25 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.identity",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One Salesforce user linked to a member. The record key is the Salesforce user id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["sourceId", "did"],
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "description": "The Salesforce user id (005…)."
+          },
+          "did": {
+            "type": "string",
+            "format": "did"
+          }
+        }
+      }
+    }
+  }
+}

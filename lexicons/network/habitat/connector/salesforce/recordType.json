@@ -1,0 +1,73 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.recordType",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A record type: a named variant of an object, with its own picklist values and page layout. Mirrored from Salesforce's RecordType object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "BusinessProcessId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "DeveloperName": {
+            "type": "string"
+          },
+          "IsActive": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsPersonType": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NamespacePrefix": {
+            "type": "string"
+          },
+          "SobjectType": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          }
+        }
+      }
+    }
+  }
+}

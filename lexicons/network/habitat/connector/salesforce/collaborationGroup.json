@@ -1,0 +1,120 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.collaborationGroup",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Chatter group. Mirrored from Salesforce's CollaborationGroup object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AnnouncementId": {
+            "type": "string",
+            "description": "A Salesforce record id (Announcement)."
+          },
+          "BannerPhotoUrl": {
+            "type": "string"
+          },
+          "CanHaveGuests": {
+            "type": "boolean"
+          },
+          "CollaborationType": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "FullPhotoUrl": {
+            "type": "string"
+          },
+          "GroupEmail": {
+            "type": "string"
+          },
+          "HasPrivateFieldsAccess": {
+            "type": "boolean"
+          },
+          "InformationBody": {
+            "type": "string"
+          },
+          "InformationTitle": {
+            "type": "string"
+          },
+          "IsArchived": {
+            "type": "boolean"
+          },
+          "IsAutoArchiveDisabled": {
+            "type": "boolean"
+          },
+          "IsBroadcast": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "LastFeedModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "MediumPhotoUrl": {
+            "type": "string"
+          },
+          "MemberCount": {
+            "type": "integer"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NetworkId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "SmallPhotoUrl": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          }
+        }
+      }
+    }
+  }
+}

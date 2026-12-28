@@ -1,0 +1,101 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.solution",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A solution: a written answer to a customer's issue. Mirrored from Salesforce's Solution object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsHtml": {
+            "type": "boolean"
+          },
+          "IsOutOfDate": {
+            "type": "boolean"
+          },
+          "IsPublished": {
+            "type": "boolean"
+          },
+          "IsPublishedInPublicKb": {
+            "type": "boolean"
+          },
+          "IsReviewed": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SolutionLanguage": {
+            "type": "string"
+          },
+          "SolutionName": {
+            "type": "string"
+          },
+          "SolutionNote": {
+            "type": "string"
+          },
+          "SolutionNumber": {
+            "type": "string"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TimesUsed": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

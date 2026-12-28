@@ -1,0 +1,131 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.dailyActivity",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The ids of the calls a user acted on, day by day (POST /v2/stats/activity/day-by-day). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is chosen by the connector from the user and the range.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["userId"],
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "userEmailAddress": {
+            "type": "string"
+          },
+          "userDailyActivityStats": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#dailyActivityWithDates"
+            }
+          }
+        }
+      }
+    },
+    "dailyActivityWithDates": {
+      "type": "object",
+      "properties": {
+        "callsAsHost": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsGaveFeedback": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsRequestedFeedback": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsReceivedFeedback": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ownCallsListenedTo": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "othersCallsListenedTo": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsSharedInternally": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsSharedExternally": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsAttended": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsCommentsGiven": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsCommentsReceived": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsMarkedAsFeedbackGiven": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsMarkedAsFeedbackReceived": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsScorecardsFilled": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "callsScorecardsReceived": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fromDate": {
+          "type": "string"
+        },
+        "toDate": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

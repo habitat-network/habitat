@@ -1,0 +1,62 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.transcript",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Gong call's transcript (POST /v2/calls/transcript). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the call's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["callId", "transcript"],
+        "properties": {
+          "callId": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#monologue"
+            }
+          }
+        }
+      }
+    },
+    "monologue": {
+      "type": "object",
+      "properties": {
+        "speakerId": {
+          "type": "string",
+          "description": "The speaker's id in the call; parties[].speakerId in the call record."
+        },
+        "topic": {
+          "type": "string"
+        },
+        "sentences": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#sentence"
+          }
+        }
+      }
+    },
+    "sentence": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer",
+          "description": "Milliseconds from the start of the call."
+        },
+        "end": {
+          "type": "integer",
+          "description": "Milliseconds from the start of the call."
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

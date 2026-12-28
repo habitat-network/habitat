@@ -1,0 +1,16 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.calls",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "Gong calls, with their transcripts, that the Gong connector mirrors and the same members read. There is one per workspace, private or not, and set of owner and attendees; the space key is a hash of those (the first 128 bits of SHA-256, in hex). A call that is not private is read by whoever may see any of those people's calls, through their coverage spaces; a private call only by its owner and the company's attendees. The space is owned by the organization and has read relations to its readers.",
+      "key": "any",
+      "title": "Gong calls",
+      "collections": [
+        "network.habitat.connector.gong.call",
+        "network.habitat.connector.gong.transcript"
+      ]
+    }
+  }
+}

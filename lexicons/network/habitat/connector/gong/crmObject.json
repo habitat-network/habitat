@@ -1,0 +1,33 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.crmObject",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An account, contact, deal or lead uploaded to Gong through a generic CRM integration (GET /v2/crm/entities). The record key is chosen by the connector from the integration, object type and CRM id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["integrationId", "objectType", "crmId", "fields"],
+        "properties": {
+          "integrationId": {
+            "type": "string",
+            "description": "The CRM integration's id."
+          },
+          "objectType": {
+            "type": "string",
+            "knownValues": ["ACCOUNT", "CONTACT", "DEAL", "LEAD"]
+          },
+          "crmId": {
+            "type": "string",
+            "description": "The object's id in the CRM."
+          },
+          "fields": {
+            "type": "unknown",
+            "description": "The object's values by field name, with decimals kept as strings. The crmField records say what the fields are."
+          }
+        }
+      }
+    }
+  }
+}

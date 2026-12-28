@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.stats",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "One Gong user's statistics, mirrored by the Gong connector. There is one per user; the space key is made of the Gong user id. Its readers are the members whose Insights access covers the user in every workspace the user has a permission profile in. The space is owned by the organization and has a member for each reader.",
+      "key": "any",
+      "title": "Gong statistics",
+      "collections": [
+        "network.habitat.connector.gong.interactionStats",
+        "network.habitat.connector.gong.aggregateActivity",
+        "network.habitat.connector.gong.dailyActivity"
+      ]
+    }
+  }
+}

@@ -1,0 +1,590 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.user",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Salesforce user. Mirrored from Salesforce's User object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AboutMe": {
+            "type": "string"
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "Address": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "Alias": {
+            "type": "string"
+          },
+          "BadgeText": {
+            "type": "string"
+          },
+          "BannerPhotoUrl": {
+            "type": "string"
+          },
+          "CallCenterId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "City": {
+            "type": "string"
+          },
+          "CommunityNickname": {
+            "type": "string"
+          },
+          "CompanyName": {
+            "type": "string"
+          },
+          "ContactId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact)."
+          },
+          "Country": {
+            "type": "string"
+          },
+          "CountryCode": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrentStatus": {
+            "type": "string"
+          },
+          "DefaultCurrencyIsoCode": {
+            "type": "string"
+          },
+          "DefaultDivision": {
+            "type": "string"
+          },
+          "DefaultGroupNotificationFrequency": {
+            "type": "string"
+          },
+          "DelegatedApproverId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Department": {
+            "type": "string"
+          },
+          "DigestFrequency": {
+            "type": "string"
+          },
+          "Division": {
+            "type": "string"
+          },
+          "Email": {
+            "type": "string"
+          },
+          "EmailEncodingKey": {
+            "type": "string"
+          },
+          "EmailPreferencesAutoBcc": {
+            "type": "boolean"
+          },
+          "EmployeeNumber": {
+            "type": "string"
+          },
+          "EndDay": {
+            "type": "string"
+          },
+          "Extension": {
+            "type": "string"
+          },
+          "Fax": {
+            "type": "string"
+          },
+          "FederationIdentifier": {
+            "type": "string"
+          },
+          "FirstName": {
+            "type": "string"
+          },
+          "ForecastEnabled": {
+            "type": "boolean"
+          },
+          "FullPhotoUrl": {
+            "type": "string"
+          },
+          "GeocodeAccuracy": {
+            "type": "string"
+          },
+          "HasUserVerifiedEmail": {
+            "type": "boolean"
+          },
+          "HasUserVerifiedPhone": {
+            "type": "boolean"
+          },
+          "IndividualId": {
+            "type": "string",
+            "description": "A Salesforce record id (Individual)."
+          },
+          "IsActive": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsPartner": {
+            "type": "boolean"
+          },
+          "IsPortalEnabled": {
+            "type": "boolean"
+          },
+          "IsPortalSelfRegistered": {
+            "type": "boolean"
+          },
+          "IsPrmSuperUser": {
+            "type": "boolean"
+          },
+          "IsProfilePhotoActive": {
+            "type": "boolean"
+          },
+          "JigsawImportLimitOverride": {
+            "type": "integer"
+          },
+          "LanguageLocaleKey": {
+            "type": "string"
+          },
+          "LastLoginDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastName": {
+            "type": "string"
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Latitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "LocaleSidKey": {
+            "type": "string"
+          },
+          "Longitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Manager": {
+            "type": "string"
+          },
+          "ManagerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "MediumBannerPhotoUrl": {
+            "type": "string"
+          },
+          "MiddleName": {
+            "type": "string"
+          },
+          "MobilePhone": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NumberOfFailedLogins": {
+            "type": "integer"
+          },
+          "OfflineTrialExpirationDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "PasswordExpirationDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Phone": {
+            "type": "string"
+          },
+          "PortalRole": {
+            "type": "string"
+          },
+          "PostalCode": {
+            "type": "string"
+          },
+          "ProfileId": {
+            "type": "string",
+            "description": "A Salesforce record id (Profile)."
+          },
+          "ReceivesAdminInfoEmails": {
+            "type": "boolean"
+          },
+          "ReceivesInfoEmails": {
+            "type": "boolean"
+          },
+          "SenderEmail": {
+            "type": "string"
+          },
+          "SenderName": {
+            "type": "string"
+          },
+          "Signature": {
+            "type": "string"
+          },
+          "SmallBannerPhotoUrl": {
+            "type": "string"
+          },
+          "SmallPhotoUrl": {
+            "type": "string"
+          },
+          "StartDay": {
+            "type": "string"
+          },
+          "State": {
+            "type": "string"
+          },
+          "StateCode": {
+            "type": "string"
+          },
+          "Street": {
+            "type": "string"
+          },
+          "SuAccessExpirationDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Suffix": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TimeZoneSidKey": {
+            "type": "string"
+          },
+          "Title": {
+            "type": "string"
+          },
+          "UserPermissionsCallCenterAutoLogin": {
+            "type": "boolean"
+          },
+          "UserPermissionsChatterAnswersUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsInteractionUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsJigsawProspectingUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsKnowledgeUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsLiveAgentUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsMarketingUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsOfflineUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsSFContentUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsSiteforceContributorUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsSiteforcePublisherUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsSupportUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsWirelessUser": {
+            "type": "boolean"
+          },
+          "UserPermissionsWorkDotComUserFeature": {
+            "type": "boolean"
+          },
+          "UserPreferencesActivityRemindersPopup": {
+            "type": "boolean"
+          },
+          "UserPreferencesAgentGdprConsent": {
+            "type": "boolean"
+          },
+          "UserPreferencesAllowConversationReminders": {
+            "type": "boolean"
+          },
+          "UserPreferencesApexPagesDeveloperMode": {
+            "type": "boolean"
+          },
+          "UserPreferencesAutoForwardCall": {
+            "type": "boolean"
+          },
+          "UserPreferencesContentEmailAsAndWhen": {
+            "type": "boolean"
+          },
+          "UserPreferencesContentNoEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisCommentAfterLikeEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisMentionsCommentEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisProfPostCommentEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableAllFeedsEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableAutoSubForFeeds": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableBookmarkEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableChangeCommentEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableEndorsementEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableFeedbackEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableFileShareNotificationsForApi": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableFollowersEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableLaterCommentEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableLikeEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableMentionsPostEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableMessageEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableProfilePostEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableRewardEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableSharePostEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesDisableWorkEmail": {
+            "type": "boolean"
+          },
+          "UserPreferencesEnableAutoSubForFeeds": {
+            "type": "boolean"
+          },
+          "UserPreferencesEnableVoiceCallRecording": {
+            "type": "boolean"
+          },
+          "UserPreferencesEnableVoiceLocalPresence": {
+            "type": "boolean"
+          },
+          "UserPreferencesEventRemindersCheckboxDefault": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideBiggerPhotoCallout": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideCSNDesktopTask": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideCSNGetChatterMobileTask": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideChatterOnboardingSplash": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideEndUserOnboardingAssistantModal": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideLightningMigrationModal": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideS1BrowserUI": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideSecondChatterOnboardingSplash": {
+            "type": "boolean"
+          },
+          "UserPreferencesHideSfxWelcomeMat": {
+            "type": "boolean"
+          },
+          "UserPreferencesJigsawListUser": {
+            "type": "boolean"
+          },
+          "UserPreferencesLightningExperiencePreferred": {
+            "type": "boolean"
+          },
+          "UserPreferencesLiveAgentMiawSetupDeflection": {
+            "type": "boolean"
+          },
+          "UserPreferencesNativeEmailClient": {
+            "type": "boolean"
+          },
+          "UserPreferencesOptOutOfTouch": {
+            "type": "boolean"
+          },
+          "UserPreferencesOutboundBridge": {
+            "type": "boolean"
+          },
+          "UserPreferencesPathAssistantCollapsed": {
+            "type": "boolean"
+          },
+          "UserPreferencesProcessAssistantCollapsed": {
+            "type": "boolean"
+          },
+          "UserPreferencesReceiveNoNotificationsAsApprover": {
+            "type": "boolean"
+          },
+          "UserPreferencesReceiveNotificationsAsDelegatedApprover": {
+            "type": "boolean"
+          },
+          "UserPreferencesReminderSoundOff": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowCityToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowCityToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowCountryToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowCountryToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowEmailToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowEmailToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowFaxToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowFaxToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowManagerToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowManagerToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowMobilePhoneToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowMobilePhoneToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowPostalCodeToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowPostalCodeToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowProfilePicToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowStateToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowStateToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowStreetAddressToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowStreetAddressToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowTitleToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowTitleToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowWorkPhoneToExternalUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesShowWorkPhoneToGuestUsers": {
+            "type": "boolean"
+          },
+          "UserPreferencesSortFeedByComment": {
+            "type": "boolean"
+          },
+          "UserPreferencesSuppressEventSFXReminders": {
+            "type": "boolean"
+          },
+          "UserPreferencesSuppressTaskSFXReminders": {
+            "type": "boolean"
+          },
+          "UserPreferencesTaskRemindersCheckboxDefault": {
+            "type": "boolean"
+          },
+          "UserPreferencesUserDebugModePref": {
+            "type": "boolean"
+          },
+          "UserRoleId": {
+            "type": "string",
+            "description": "A Salesforce record id (UserRole)."
+          },
+          "UserType": {
+            "type": "string"
+          },
+          "Username": {
+            "type": "string"
+          },
+          "WirelessEmail": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

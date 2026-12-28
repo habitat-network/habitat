@@ -25,7 +25,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Delete a relationship record (user or space relation) by its record URI. Caller must have the manager role on the relation's governing space. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["RelationNotFound"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["RelationNotFound","NotAuthorized"]);
 
 export { main };
 

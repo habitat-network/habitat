@@ -1,0 +1,58 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.notion.page",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Notion page mirrored by the Notion connector. The record key is the page's id in its dashed, lowercase form. It lives in the pages space of the members who read it.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["id", "title", "parent", "text"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The Notion page id; the record key."
+          },
+          "title": {
+            "type": "string",
+            "description": "The page's title: its title property's plain text."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "The page's notion.so URL."
+          },
+          "parent": {
+            "type": "ref",
+            "ref": "#parent"
+          },
+          "lastEditedTime": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Notion's last_edited_time."
+          },
+          "text": {
+            "type": "string",
+            "description": "The plain text of the page's first-level text blocks (paragraphs, headings, list items, to-dos, quotes, callouts), one line per block. Other blocks, and blocks below the first level, are left out."
+          }
+        }
+      }
+    },
+    "parent": {
+      "type": "object",
+      "description": "Where the page lives in Notion.",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "knownValues": ["workspace", "page_id", "database_id", "data_source_id", "block_id"]
+        },
+        "id": {
+          "type": "string",
+          "description": "The parent page, database, data source or block id; absent for the workspace."
+        }
+      }
+    }
+  }
+}

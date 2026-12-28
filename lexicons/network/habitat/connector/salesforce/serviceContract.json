@@ -1,0 +1,206 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.serviceContract",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A customer support contract. Mirrored from Salesforce's ServiceContract object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ActivationDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "AdditionalDiscount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ApprovalStatus": {
+            "type": "string"
+          },
+          "BillingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "BillingCity": {
+            "type": "string"
+          },
+          "BillingCountry": {
+            "type": "string"
+          },
+          "BillingCountryCode": {
+            "type": "string"
+          },
+          "BillingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BillingPostalCode": {
+            "type": "string"
+          },
+          "BillingState": {
+            "type": "string"
+          },
+          "BillingStateCode": {
+            "type": "string"
+          },
+          "BillingStreet": {
+            "type": "string"
+          },
+          "ContactId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ContractNumber": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "Discount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "EndDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "GrandTotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LineItemCount": {
+            "type": "integer"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ParentServiceContractId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Pricebook2Id": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RootServiceContractId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ShippingAddress": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#address"
+          },
+          "ShippingCity": {
+            "type": "string"
+          },
+          "ShippingCountry": {
+            "type": "string"
+          },
+          "ShippingCountryCode": {
+            "type": "string"
+          },
+          "ShippingLatitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingLongitude": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ShippingPostalCode": {
+            "type": "string"
+          },
+          "ShippingState": {
+            "type": "string"
+          },
+          "ShippingStateCode": {
+            "type": "string"
+          },
+          "ShippingStreet": {
+            "type": "string"
+          },
+          "SpecialTerms": {
+            "type": "string"
+          },
+          "StartDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "Status": {
+            "type": "string"
+          },
+          "Subtotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Tax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Term": {
+            "type": "integer"
+          },
+          "TotalPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          }
+        }
+      }
+    }
+  }
+}

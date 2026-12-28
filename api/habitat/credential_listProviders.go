@@ -22,6 +22,8 @@ type NetworkHabitatCredentialListProvidersProvider struct {
 	Id            string `json:"id"`
 	Mcp           bool   `json:"mcp"`
 	Name          string `json:"name"`
+	OrgAvailable  bool   `json:"orgAvailable"`
+	OrgConnect    string `json:"orgConnect"`
 }
 
 // MarshalJSON sets $type to "network.habitat.credential.listProviders#provider" before encoding.

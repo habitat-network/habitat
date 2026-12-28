@@ -1,0 +1,152 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.campaignMember",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A lead's or contact's membership in a campaign. Mirrored from Salesforce's CampaignMember object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "CampaignId": {
+            "type": "string",
+            "description": "A Salesforce record id (Campaign)."
+          },
+          "City": {
+            "type": "string"
+          },
+          "CompanyOrAccount": {
+            "type": "string"
+          },
+          "ContactId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact)."
+          },
+          "Country": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "DoNotCall": {
+            "type": "boolean"
+          },
+          "Email": {
+            "type": "string"
+          },
+          "Fax": {
+            "type": "string"
+          },
+          "FirstName": {
+            "type": "string"
+          },
+          "FirstRespondedDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "HasOptedOutOfEmail": {
+            "type": "boolean"
+          },
+          "HasOptedOutOfFax": {
+            "type": "boolean"
+          },
+          "HasResponded": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastName": {
+            "type": "string"
+          },
+          "LeadId": {
+            "type": "string",
+            "description": "A Salesforce record id (Lead)."
+          },
+          "LeadOrContactId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "LeadOrContactOwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (Group, User)."
+          },
+          "LeadSource": {
+            "type": "string"
+          },
+          "MobilePhone": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "Phone": {
+            "type": "string"
+          },
+          "PostalCode": {
+            "type": "string"
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Salutation": {
+            "type": "string"
+          },
+          "State": {
+            "type": "string"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "Street": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Title": {
+            "type": "string"
+          },
+          "Type": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

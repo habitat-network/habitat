@@ -1,0 +1,350 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.quoteLineItem",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A product on a quote. Mirrored from Salesforce's QuoteLineItem object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "BatchIdentifier": {
+            "type": "string"
+          },
+          "BillingFrequency": {
+            "type": "string"
+          },
+          "BillingReference": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "CustomProductName": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "Discount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "DiscountAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Division": {
+            "type": "string"
+          },
+          "DoesAutomaticallyRenew": {
+            "type": "boolean"
+          },
+          "EffectiveGrantDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "EndDate": {
+            "type": "string"
+          },
+          "EndDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "EndQuantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "EndTime": {
+            "type": "string",
+            "description": "A time of day."
+          },
+          "HasQuantitySchedule": {
+            "type": "boolean"
+          },
+          "HasRevenueSchedule": {
+            "type": "boolean"
+          },
+          "HasSchedule": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsPrimarySegment": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LegalEntityId": {
+            "type": "string",
+            "description": "A Salesforce record id (LegalEntity)."
+          },
+          "LineNumber": {
+            "type": "string"
+          },
+          "ListPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ListPriceTotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Margin": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "MarginAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "NetTotalPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "NetUnitPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "OpportunityLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ParentQuoteLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id (QuoteLineItem)."
+          },
+          "PartnerDiscountPercent": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PartnerUnitPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PeriodBoundary": {
+            "type": "string"
+          },
+          "PeriodBoundaryDay": {
+            "type": "integer"
+          },
+          "PeriodBoundaryStartMonth": {
+            "type": "string"
+          },
+          "PriceRevisionPolicyId": {
+            "type": "string",
+            "description": "A Salesforce record id (PriceRevisionPolicy)."
+          },
+          "PriceWaterfallIdentifier": {
+            "type": "string"
+          },
+          "PricebookEntryId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "PricingContractId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contract)."
+          },
+          "PricingTerm": {
+            "type": "integer"
+          },
+          "PricingTermCount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PricingTermUnit": {
+            "type": "string"
+          },
+          "Product2Id": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ProductInstanceIdentifier": {
+            "type": "string"
+          },
+          "ProductSellingModelId": {
+            "type": "string",
+            "description": "A Salesforce record id (ProductSellingModel)."
+          },
+          "ProrationPolicyId": {
+            "type": "string",
+            "description": "A Salesforce record id (ProrationPolicy)."
+          },
+          "Quantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QuantityUnitOfMeasureId": {
+            "type": "string",
+            "description": "A Salesforce record id (UnitOfMeasure)."
+          },
+          "QuoteActionId": {
+            "type": "string",
+            "description": "A Salesforce record id (QuoteAction)."
+          },
+          "QuoteId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "QuoteLineGroupId": {
+            "type": "string",
+            "description": "A Salesforce record id (QuoteLineGroup)."
+          },
+          "QuoteLineItemRecipientId": {
+            "type": "string",
+            "description": "A Salesforce record id (QuoteLineItemRecipient)."
+          },
+          "RampIdentifier": {
+            "type": "string"
+          },
+          "RelatedQuoteLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id (OrderItem)."
+          },
+          "SegmentIdentifier": {
+            "type": "string"
+          },
+          "SegmentName": {
+            "type": "string"
+          },
+          "SegmentType": {
+            "type": "string"
+          },
+          "SellingModelType": {
+            "type": "string"
+          },
+          "ServiceDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "SortOrder": {
+            "type": "integer"
+          },
+          "StartDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "StartDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "StartEndTimeZone": {
+            "type": "string"
+          },
+          "StartQuantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "StartTime": {
+            "type": "string",
+            "description": "A time of day."
+          },
+          "StartingPriceTotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "StartingUnitPriceSource": {
+            "type": "string"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "SubscriptionTerm": {
+            "type": "integer"
+          },
+          "SubscriptionTermUnit": {
+            "type": "string"
+          },
+          "Subtotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TotalAdjustment": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAdjustmentAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalCost": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalLineAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalMargin": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalMarginAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "UnitCost": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "UnitPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "UnitPriceUplift": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ValidationResult": {
+            "type": "string"
+          },
+          "Visibility": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

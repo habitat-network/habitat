@@ -17,4 +17,5 @@ var AtgrpPermissions embed.FS
 //go:embed network/habitat/auth*.json network/habitat/docs.json
 //go:embed network/habitat/docs/comments.json
 //go:embed network/habitat/drop.json network/habitat/apps.json
+//go:embed network/habitat/connector/*/auth.json
 var HabitatPermissions embed.FS

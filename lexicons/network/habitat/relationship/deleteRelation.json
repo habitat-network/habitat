@@ -24,6 +24,10 @@
                 {
                     "name": "RelationNotFound",
                     "description": "No relation record exists at the given URI."
+                },
+                {
+                    "name": "NotAuthorized",
+                    "description": "A group session whose scopes, or whose authorizer's current roles, do not allow this in its group's space. It does not say whether the space exists."
                 }
             ]
         }

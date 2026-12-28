@@ -1,0 +1,237 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.event",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Salesforce calendar event. Mirrored from Salesforce's Event object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AcceptedEventInviteeIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "AccountId": {
+            "type": "string",
+            "description": "A Salesforce record id (Account)."
+          },
+          "ActivityDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "ActivityDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ClientGuid": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "DeclinedEventInviteeIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "Description": {
+            "type": "string"
+          },
+          "Division": {
+            "type": "string"
+          },
+          "DurationInMinutes": {
+            "type": "integer"
+          },
+          "EndDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "EndDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "EventSubtype": {
+            "type": "string"
+          },
+          "EventWhoIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "GroupEventType": {
+            "type": "string"
+          },
+          "IsAllDayEvent": {
+            "type": "boolean"
+          },
+          "IsArchived": {
+            "type": "boolean"
+          },
+          "IsChild": {
+            "type": "boolean"
+          },
+          "IsClientManaged": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsGroupEvent": {
+            "type": "boolean"
+          },
+          "IsPrivate": {
+            "type": "boolean"
+          },
+          "IsRecurrence": {
+            "type": "boolean"
+          },
+          "IsRecurrence2": {
+            "type": "boolean"
+          },
+          "IsRecurrence2Exception": {
+            "type": "boolean"
+          },
+          "IsRecurrence2Exclusion": {
+            "type": "boolean"
+          },
+          "IsReminderSet": {
+            "type": "boolean"
+          },
+          "IsVisibleInSelfService": {
+            "type": "boolean"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Location": {
+            "type": "string"
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (Calendar, User)."
+          },
+          "Recurrence2PatternStartDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Recurrence2PatternText": {
+            "type": "string"
+          },
+          "Recurrence2PatternTimeZone": {
+            "type": "string"
+          },
+          "Recurrence2PatternVersion": {
+            "type": "string"
+          },
+          "RecurrenceActivityId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RecurrenceDayOfMonth": {
+            "type": "integer"
+          },
+          "RecurrenceDayOfWeekMask": {
+            "type": "integer"
+          },
+          "RecurrenceEndDateOnly": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "RecurrenceInstance": {
+            "type": "string"
+          },
+          "RecurrenceInterval": {
+            "type": "integer"
+          },
+          "RecurrenceMonthOfYear": {
+            "type": "string"
+          },
+          "RecurrenceStartDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "RecurrenceTimeZoneSidKey": {
+            "type": "string"
+          },
+          "RecurrenceType": {
+            "type": "string"
+          },
+          "ReminderDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ShowAs": {
+            "type": "string"
+          },
+          "StartDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Subject": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Type": {
+            "type": "string"
+          },
+          "UndecidedEventInviteeIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "WhatCount": {
+            "type": "integer"
+          },
+          "WhatId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "WhoCount": {
+            "type": "integer"
+          },
+          "WhoId": {
+            "type": "string",
+            "description": "A Salesforce record id (Contact, Lead)."
+          }
+        }
+      }
+    }
+  }
+}

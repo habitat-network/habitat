@@ -1,0 +1,131 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.user",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Gong user (GET /v2/users). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the user's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "emailAddress": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "emailAliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "trustedEmailAddress": {
+            "type": "string"
+          },
+          "firstName": {
+            "type": "string"
+          },
+          "lastName": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "phoneNumber": {
+            "type": "string"
+          },
+          "extension": {
+            "type": "string"
+          },
+          "personalMeetingUrls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "settings": {
+            "type": "ref",
+            "ref": "#settings"
+          },
+          "managerId": {
+            "type": "string"
+          },
+          "meetingConsentPageUrl": {
+            "type": "string"
+          },
+          "conferencingProviders": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#conferencingProvider"
+            }
+          },
+          "spokenLanguages": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#spokenLanguage"
+            }
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "webConferencesRecorded": {
+          "type": "boolean"
+        },
+        "preventWebConferenceRecording": {
+          "type": "boolean"
+        },
+        "telephonyCallsImported": {
+          "type": "boolean"
+        },
+        "emailsImported": {
+          "type": "boolean"
+        },
+        "preventEmailImport": {
+          "type": "boolean"
+        },
+        "nonRecordedMeetingsImported": {
+          "type": "boolean"
+        },
+        "gongConnectEnabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "conferencingProvider": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "isDefault": {
+          "type": "boolean"
+        }
+      }
+    },
+    "spokenLanguage": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

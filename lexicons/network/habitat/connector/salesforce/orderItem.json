@@ -1,0 +1,324 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.orderItem",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A product on an order. Mirrored from Salesforce's OrderItem object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "AdjustedLineAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AdjustedLineAmtWithTax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AggregatedQuantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AvailableQuantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "BatchIdentifier": {
+            "type": "string"
+          },
+          "BillingFrequency2": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyIsoCode": {
+            "type": "string"
+          },
+          "DeliveryEstimationReference": {
+            "type": "string"
+          },
+          "DeliveryEstimationTimeZone": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "DoesAutomaticallyRenew": {
+            "type": "boolean"
+          },
+          "EarliestEstimatedDeliveryDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "EarliestEstimatedDeliveryTime": {
+            "type": "string",
+            "description": "A time of day."
+          },
+          "EndDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "EndDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "EndTime": {
+            "type": "string",
+            "description": "A time of day."
+          },
+          "GrossUnitPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsOrderItemLocked": {
+            "type": "boolean"
+          },
+          "LastEstimatedDeliveryDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "LastEstimatedDeliveryTime": {
+            "type": "string",
+            "description": "A time of day."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LineNumber": {
+            "type": "integer"
+          },
+          "ListPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "ListPriceTotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "NetUnitPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "OrderActionId": {
+            "type": "string",
+            "description": "A Salesforce record id (OrderAction)."
+          },
+          "OrderDeliveryGroupId": {
+            "type": "string",
+            "description": "A Salesforce record id (OrderDeliveryGroup)."
+          },
+          "OrderId": {
+            "type": "string",
+            "description": "A Salesforce record id (Order)."
+          },
+          "OrderItemNumber": {
+            "type": "string"
+          },
+          "OriginalOrderItemId": {
+            "type": "string",
+            "description": "A Salesforce record id (OrderItem)."
+          },
+          "PeriodBoundary": {
+            "type": "string"
+          },
+          "PeriodBoundaryDay": {
+            "type": "integer"
+          },
+          "PeriodBoundaryStartMonth": {
+            "type": "string"
+          },
+          "PriceRevisionPolicyId": {
+            "type": "string",
+            "description": "A Salesforce record id (PriceRevisionPolicy)."
+          },
+          "PricebookEntryId": {
+            "type": "string",
+            "description": "A Salesforce record id (PricebookEntry)."
+          },
+          "PricingTermCount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "PricingTransactionType": {
+            "type": "string"
+          },
+          "ProFormaBillingPeriodAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Product2Id": {
+            "type": "string",
+            "description": "A Salesforce record id (Product2)."
+          },
+          "ProductSellingModelId": {
+            "type": "string",
+            "description": "A Salesforce record id (ProductSellingModel)."
+          },
+          "ProrationPolicyId": {
+            "type": "string",
+            "description": "A Salesforce record id (ProrationPolicy)."
+          },
+          "Quantity": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QuoteLineItemId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RelatedChangeIdentifier": {
+            "type": "string"
+          },
+          "RelatedOrderItemID": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RoundedLineAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "RoundedLineAmtWithTax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "SegmentType": {
+            "type": "string"
+          },
+          "ServiceDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "ServiceDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ServiceEndTimeZone": {
+            "type": "string",
+            "description": "A time of day."
+          },
+          "ServiceTime": {
+            "type": "string",
+            "description": "A time of day."
+          },
+          "StartingPriceTotal": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "StartingUnitPriceSource": {
+            "type": "string"
+          },
+          "SupplementalChangeType": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TaxTreatmentId": {
+            "type": "string",
+            "description": "A Salesforce record id (TaxTreatment)."
+          },
+          "TotalAdjustedLineTaxAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAdjustmentAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAdjustmentAmtWithTax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAdjustmentDistAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAdjustmentDistAmtWithTax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAdjustmentDistTaxAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAdjustmentTaxAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalAmtWithTax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalLineAdjustmentAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalLineAdjustmentAmtWithTax": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalLineAdjustmentTaxAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalLineAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalLineTaxAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "TotalTaxAmount": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Type": {
+            "type": "string"
+          },
+          "TypeCode": {
+            "type": "string"
+          },
+          "UnitPrice": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "UnitPriceUplift": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          }
+        }
+      }
+    }
+  }
+}

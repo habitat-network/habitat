@@ -1,0 +1,22 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.catalog",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "Gong settings and directory entries that the Gong connector mirrors. There is one per workspace, holding its workspace, trackers, scorecards and brief types, read by members with a permission profile there; and one for the company, holding users, call outcomes and company flows, read by members with any permission profile. The space key is made of the workspace, or stands for the company. The space is owned by the organization and has a member for each reader.",
+      "key": "any",
+      "title": "Gong catalog",
+      "collections": [
+        "network.habitat.connector.gong.workspace",
+        "network.habitat.connector.gong.keywordTracker",
+        "network.habitat.connector.gong.aiTracker",
+        "network.habitat.connector.gong.scorecard",
+        "network.habitat.connector.gong.briefType",
+        "network.habitat.connector.gong.user",
+        "network.habitat.connector.gong.callOutcome",
+        "network.habitat.connector.gong.flow"
+      ]
+    }
+  }
+}

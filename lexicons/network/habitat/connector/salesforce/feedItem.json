@@ -1,0 +1,116 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.feedItem",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Chatter post or tracked change in a record's, user's or group's feed. Mirrored from Salesforce's FeedItem object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "Body": {
+            "type": "string"
+          },
+          "CommentCount": {
+            "type": "integer"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "HasContent": {
+            "type": "boolean"
+          },
+          "HasFeedEntity": {
+            "type": "boolean"
+          },
+          "HasLink": {
+            "type": "boolean"
+          },
+          "HasVerifiedComment": {
+            "type": "boolean"
+          },
+          "InsertedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "IsClosed": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsRichText": {
+            "type": "boolean"
+          },
+          "LastEditById": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "LastEditDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LikeCount": {
+            "type": "integer"
+          },
+          "LinkUrl": {
+            "type": "string"
+          },
+          "NetworkScope": {
+            "type": "string"
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "RelatedRecordId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Revision": {
+            "type": "integer"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Title": {
+            "type": "string"
+          },
+          "Type": {
+            "type": "string"
+          },
+          "Visibility": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

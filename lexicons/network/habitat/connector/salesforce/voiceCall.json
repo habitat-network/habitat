@@ -1,0 +1,250 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.voiceCall",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Salesforce Voice phone call. Mirrored from Salesforce's VoiceCall object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "ActivityId": {
+            "type": "string",
+            "description": "A Salesforce record id (Task)."
+          },
+          "AgentSentimentScore": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "AverageJitter": {
+            "type": "integer"
+          },
+          "AveragePacketLoss": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "CallAcceptDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CallCenterId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CallConnectDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CallDisposition": {
+            "type": "string"
+          },
+          "CallDurationInSeconds": {
+            "type": "integer"
+          },
+          "CallEndDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CallOrigin": {
+            "type": "string"
+          },
+          "CallQueuedDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CallRecordingId": {
+            "type": "string",
+            "description": "A Salesforce record id (VoiceCallRecording)."
+          },
+          "CallResolution": {
+            "type": "string"
+          },
+          "CallStartDateTime": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CallStatus": {
+            "type": "string"
+          },
+          "CallSubtype": {
+            "type": "string"
+          },
+          "CallType": {
+            "type": "string"
+          },
+          "CallerId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "CallerIdType": {
+            "type": "string"
+          },
+          "CoachingDurationInSeconds": {
+            "type": "integer"
+          },
+          "ConferenceKey": {
+            "type": "string"
+          },
+          "ConversationId": {
+            "type": "string",
+            "description": "A Salesforce record id (Conversation)."
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "CurrencyCode": {
+            "type": "string"
+          },
+          "CustomerHoldDuration": {
+            "type": "integer"
+          },
+          "CustomerSentimentScore": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "DisconnectReason": {
+            "type": "string"
+          },
+          "EndUserId": {
+            "type": "string",
+            "description": "A Salesforce record id (MessagingEndUser)."
+          },
+          "FromPhoneNumber": {
+            "type": "string"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsDiarizationOptIn": {
+            "type": "boolean"
+          },
+          "IsRecorded": {
+            "type": "boolean"
+          },
+          "IvrDuration": {
+            "type": "integer"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastReferencedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastViewedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LongestHoldDuration": {
+            "type": "integer"
+          },
+          "MaximumJitter": {
+            "type": "integer"
+          },
+          "MaximumPacketLoss": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "MediaProviderId": {
+            "type": "string",
+            "description": "A Salesforce record id (CallCoachingMediaProvider)."
+          },
+          "Name": {
+            "type": "string"
+          },
+          "NextCallId": {
+            "type": "string",
+            "description": "A Salesforce record id (VoiceCall)."
+          },
+          "NumberOfHolds": {
+            "type": "integer"
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (Group, User)."
+          },
+          "PreviousCallId": {
+            "type": "string",
+            "description": "A Salesforce record id (VoiceCall)."
+          },
+          "Price": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QualityScore": {
+            "type": "string",
+            "description": "A decimal, as a string."
+          },
+          "QueueName": {
+            "type": "string"
+          },
+          "RecipientId": {
+            "type": "string",
+            "description": "A Salesforce record id (ConversationParticipant)."
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id (RecordType)."
+          },
+          "RelatedRecordId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SourceType": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ToPhoneNumber": {
+            "type": "string"
+          },
+          "TranscribedLanguage": {
+            "type": "string"
+          },
+          "UserId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "VendorCallKey": {
+            "type": "string"
+          },
+          "VendorParentCallKey": {
+            "type": "string"
+          },
+          "VendorType": {
+            "type": "string"
+          },
+          "VoiceVendorLineId": {
+            "type": "string",
+            "description": "A Salesforce record id (VoiceVendorLine)."
+          }
+        }
+      }
+    }
+  }
+}

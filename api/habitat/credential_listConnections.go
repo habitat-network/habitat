@@ -13,6 +13,7 @@ type NetworkHabitatCredentialListConnectionsConnection struct {
 	OwnClient     bool   `json:"ownClient"`
 	Owner         string `json:"owner"`
 	Provider      string `json:"provider"`
+	Shared        bool   `json:"shared"`
 	Status        string `json:"status"`
 }
 

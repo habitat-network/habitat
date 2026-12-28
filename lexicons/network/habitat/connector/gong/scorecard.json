@@ -1,0 +1,103 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.scorecard",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A Gong scorecard's definition: its questions (GET /v2/settings/scorecards). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is the scorecard's id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["scorecardId"],
+        "properties": {
+          "scorecardId": {
+            "type": "string",
+            "description": "A Gong id, as a string."
+          },
+          "scorecardName": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string",
+            "description": "A Gong id, as a string."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "updaterUserId": {
+            "type": "string",
+            "description": "A Gong id, as a string."
+          },
+          "created": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "updated": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "reviewMethod": {
+            "type": "string",
+            "knownValues": ["AUTOMATIC", "MANUAL"]
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "ref",
+              "ref": "#question"
+            }
+          }
+        }
+      }
+    },
+    "question": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "description": "A Gong id, as a string."
+        },
+        "questionRevisionId": {
+          "type": "string",
+          "description": "A Gong id, as a string."
+        },
+        "questionText": {
+          "type": "string"
+        },
+        "isOverall": {
+          "type": "boolean"
+        },
+        "questionType": {
+          "type": "string"
+        },
+        "answerGuide": {
+          "type": "string"
+        },
+        "minRange": {
+          "type": "integer"
+        },
+        "maxRange": {
+          "type": "integer"
+        },
+        "answerOptions": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#questionOption"
+          }
+        }
+      }
+    },
+    "questionOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

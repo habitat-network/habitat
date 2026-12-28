@@ -1,0 +1,88 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.slack.conversation",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The Slack channel a channel space mirrors, as conversations.info returns it (Slack's conversation object), with any non-integer number kept as its decimal string. One per channel space, with the key self. Fields not listed here are kept as Slack sends them.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The Slack channel id; the space key."
+          },
+          "name": {
+            "type": "string"
+          },
+          "name_normalized": {
+            "type": "string"
+          },
+          "is_channel": {
+            "type": "boolean"
+          },
+          "is_group": {
+            "type": "boolean"
+          },
+          "is_private": {
+            "type": "boolean"
+          },
+          "is_archived": {
+            "type": "boolean"
+          },
+          "is_general": {
+            "type": "boolean"
+          },
+          "is_shared": {
+            "type": "boolean"
+          },
+          "is_org_shared": {
+            "type": "boolean"
+          },
+          "is_member": {
+            "type": "boolean",
+            "description": "Whether the connector's bot is in the channel."
+          },
+          "created": {
+            "type": "integer"
+          },
+          "creator": {
+            "type": "string",
+            "description": "The creator's Slack user id."
+          },
+          "topic": {
+            "type": "ref",
+            "ref": "#purpose"
+          },
+          "purpose": {
+            "type": "ref",
+            "ref": "#purpose"
+          },
+          "num_members": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "purpose": {
+      "type": "object",
+      "description": "A channel's topic or purpose.",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "creator": {
+          "type": "string"
+        },
+        "last_set": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

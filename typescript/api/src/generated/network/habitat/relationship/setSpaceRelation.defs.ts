@@ -25,7 +25,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Write a space relation, replacing the earlier one for the same subject and subject access on the space. The relation record is owned by the space authority's repo within its governing space. Caller must hold manage:update on the space, and manage:delete to grant manage:delete. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["SpaceNotFound","InvalidRelation"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["SpaceNotFound","InvalidRelation","NotAuthorized"]);
 
 export { main };
 

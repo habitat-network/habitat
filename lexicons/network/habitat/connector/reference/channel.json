@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.reference.channel",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A channel mirrored from the reference chat source by its connector. The space is owned by the organization; its readers mirror the channel's members.",
+      "key": "any",
+      "title": "Reference chat channel",
+      "collections": ["network.habitat.connector.reference.message"]
+    }
+  }
+}

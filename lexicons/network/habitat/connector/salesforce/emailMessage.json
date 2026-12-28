@@ -1,0 +1,214 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.emailMessage",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An email in Salesforce. Mirrored from Salesforce's EmailMessage object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "ActivityId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "AttachmentIds": {
+            "type": "string"
+          },
+          "AutomationType": {
+            "type": "string"
+          },
+          "BccAddress": {
+            "type": "string"
+          },
+          "BccIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "CcAddress": {
+            "type": "string"
+          },
+          "CcIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ClientThreadIdentifier": {
+            "type": "string"
+          },
+          "ContentDocumentIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Division": {
+            "type": "string"
+          },
+          "EmailRoutingAddressId": {
+            "type": "string",
+            "description": "A Salesforce record id (EmailRoutingAddress)."
+          },
+          "EmailTemplateId": {
+            "type": "string",
+            "description": "A Salesforce record id (EmailTemplate)."
+          },
+          "FirstLinkClickedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "FirstOpenedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "FromAddress": {
+            "type": "string"
+          },
+          "FromId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "FromName": {
+            "type": "string"
+          },
+          "HasAttachment": {
+            "type": "boolean"
+          },
+          "HasReply": {
+            "type": "boolean"
+          },
+          "Headers": {
+            "type": "string"
+          },
+          "HtmlBody": {
+            "type": "string"
+          },
+          "Incoming": {
+            "type": "boolean"
+          },
+          "IsBounced": {
+            "type": "boolean"
+          },
+          "IsClientManaged": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsExternallyVisible": {
+            "type": "boolean"
+          },
+          "IsLinkClicked": {
+            "type": "boolean"
+          },
+          "IsLinkTracked": {
+            "type": "boolean"
+          },
+          "IsOpened": {
+            "type": "boolean"
+          },
+          "IsPrivateDraft": {
+            "type": "boolean"
+          },
+          "IsTracked": {
+            "type": "boolean"
+          },
+          "LastLinkClickedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "LastOpenedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "MessageDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "MessageIdentifier": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "ParentId": {
+            "type": "string",
+            "description": "A Salesforce record id (Case)."
+          },
+          "RelatedToId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "ReplyToEmailMessageId": {
+            "type": "string",
+            "description": "A Salesforce record id (EmailMessage)."
+          },
+          "Source": {
+            "type": "string"
+          },
+          "Status": {
+            "type": "string"
+          },
+          "Subject": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TextBody": {
+            "type": "string"
+          },
+          "ThreadIdentifier": {
+            "type": "string"
+          },
+          "ToAddress": {
+            "type": "string"
+          },
+          "ToIds": {
+            "type": "array",
+            "description": "Salesforce record ids.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ValidatedFromAddress": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

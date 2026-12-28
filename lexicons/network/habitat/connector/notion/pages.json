@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.notion.pages",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "Notion pages mirrored by the Notion connector that the same members read: those whose own Notion connections, shared with the organization's connectors, reach each page. The space key is a hash of the sorted reader DIDs (the first 128 bits of SHA-256, in hex). The space is owned by the organization and has a read relation to each reader.",
+      "key": "any",
+      "title": "Notion pages",
+      "collections": ["network.habitat.connector.notion.page"]
+    }
+  }
+}

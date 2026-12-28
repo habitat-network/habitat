@@ -1,0 +1,65 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.gong.crmField",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A field of an object type in a generic CRM integration (GET /v2/crm/entity-schema). It holds the fields Gong's API returns, with fields that have no value left out, ids kept as strings and decimals as strings; fields not listed here are kept as Gong sends them. The record key is chosen by the connector from the integration, object type and field.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["integrationId", "objectType", "uniqueName"],
+        "properties": {
+          "uniqueName": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "knownValues": [
+              "DATE",
+              "DATETIME",
+              "NUMBER",
+              "PERCENT",
+              "CURRENCY",
+              "ID",
+              "URL",
+              "STRING",
+              "BOOLEAN",
+              "PHONENUMBER",
+              "EMAILADDRESS",
+              "PICKLIST",
+              "REFERENCE",
+              "STRINGARRAY"
+            ]
+          },
+          "lastModified": {
+            "type": "string"
+          },
+          "isDeleted": {
+            "type": "boolean"
+          },
+          "referenceTo": {
+            "type": "string"
+          },
+          "orderedValueList": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "integrationId": {
+            "type": "string",
+            "description": "The CRM integration's id."
+          },
+          "objectType": {
+            "type": "string",
+            "knownValues": ["ACCOUNT", "CONTACT", "DEAL", "LEAD"]
+          }
+        }
+      }
+    }
+  }
+}

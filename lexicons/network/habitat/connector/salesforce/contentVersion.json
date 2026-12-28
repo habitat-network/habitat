@@ -1,0 +1,189 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.salesforce.contentVersion",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One version of a Salesforce file. Mirrored from Salesforce's ContentVersion object as its REST API returns it: fields with no value are left out, decimals are kept as strings, and fields not listed here (an org's custom fields, ending in __c, among them) are kept as Salesforce sends them. The record key is the Id.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["Id"],
+        "properties": {
+          "attributes": {
+            "type": "ref",
+            "ref": "network.habitat.connector.salesforce.defs#attributes"
+          },
+          "Id": {
+            "type": "string",
+            "description": "The record's 18-character Salesforce id; the record key."
+          },
+          "Checksum": {
+            "type": "string"
+          },
+          "ContentBodyId": {
+            "type": "string",
+            "description": "A Salesforce record id (ContentBody)."
+          },
+          "ContentDocumentId": {
+            "type": "string",
+            "description": "A Salesforce record id (ContentDocument)."
+          },
+          "ContentLocation": {
+            "type": "string"
+          },
+          "ContentModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "ContentModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "ContentSize": {
+            "type": "integer"
+          },
+          "ContentSizeLong": {
+            "type": "integer"
+          },
+          "ContentUrl": {
+            "type": "string"
+          },
+          "CreatedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "Division": {
+            "type": "string"
+          },
+          "ExternalDataSourceId": {
+            "type": "string",
+            "description": "A Salesforce record id (ExternalDataSource)."
+          },
+          "ExternalDocumentInfo1": {
+            "type": "string"
+          },
+          "ExternalDocumentInfo2": {
+            "type": "string"
+          },
+          "FeaturedContentBoost": {
+            "type": "integer"
+          },
+          "FeaturedContentDate": {
+            "type": "string",
+            "description": "A date, as YYYY-MM-DD."
+          },
+          "FileExtension": {
+            "type": "string"
+          },
+          "FileType": {
+            "type": "string"
+          },
+          "FirstPublishLocationId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "IsAssetEnabled": {
+            "type": "boolean"
+          },
+          "IsDeleted": {
+            "type": "boolean"
+          },
+          "IsLatest": {
+            "type": "boolean"
+          },
+          "IsMajorVersion": {
+            "type": "boolean"
+          },
+          "Language": {
+            "type": "string"
+          },
+          "LastModifiedById": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "LastModifiedDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "MalwareScanDate": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "MalwareScanStatus": {
+            "type": "string"
+          },
+          "NegativeRatingCount": {
+            "type": "integer"
+          },
+          "NetworkId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "Origin": {
+            "type": "string"
+          },
+          "OwnerId": {
+            "type": "string",
+            "description": "A Salesforce record id (User)."
+          },
+          "PathOnClient": {
+            "type": "string"
+          },
+          "PositiveRatingCount": {
+            "type": "integer"
+          },
+          "PublishStatus": {
+            "type": "string"
+          },
+          "RatingCount": {
+            "type": "integer"
+          },
+          "ReasonForChange": {
+            "type": "string"
+          },
+          "RecordTypeId": {
+            "type": "string",
+            "description": "A Salesforce record id."
+          },
+          "SharingOption": {
+            "type": "string"
+          },
+          "SharingPrivacy": {
+            "type": "string"
+          },
+          "SystemModstamp": {
+            "type": "string",
+            "description": "A Salesforce datetime, such as 2026-01-31T09:30:00.000+0000."
+          },
+          "TagCsv": {
+            "type": "string"
+          },
+          "TextPreview": {
+            "type": "string"
+          },
+          "Title": {
+            "type": "string"
+          },
+          "VersionData": {
+            "type": "string",
+            "description": "The path of the content in Salesforce's REST API, not the content."
+          },
+          "VersionDataURL": {
+            "type": "string"
+          },
+          "VersionNumber": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

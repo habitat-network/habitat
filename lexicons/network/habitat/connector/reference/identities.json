@@ -1,0 +1,13 @@
+{
+  "lexicon": 1,
+  "id": "network.habitat.connector.reference.identities",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "The reference connector's map from source user ids to members. Every member of the organization can read it.",
+      "key": "any",
+      "title": "Reference chat identities",
+      "collections": ["network.habitat.connector.reference.identity"]
+    }
+  }
+}
