@@ -341,7 +341,6 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	creds, err := credentials.NewStore(
 		ts.DB, encrypt.TestSealer(t), encKV, credentialRegistry,
-		credentials.WithMembership(groups),
 		credentials.WithClients(ts.credentialClients),
 	)
 	require.NoError(t, err)

@@ -306,14 +306,11 @@ Checks, all at request time, for connection C and action A:
 3. `SessionPermissions` — the token's scopes intersected with the
    authorizer's live roles, role policies included — allows A on C
    (`AllowsCredential` with C's provider domain and ID).
-4. The app is not paused for the org, through the store's existing
-   `ConsumerStatus` hook. Nothing implements that hook yet (pausing and
-   removing apps belong to the connectors plan), so today this check always
-   passes.
+4. C's provider is not `Private`.
+5. The app is not paused for the org, once the connectors plan adds pausing.
 
-The store gains a use path for a caller already authorized by scope: it
-skips the grant-row lookup and keeps the active check, host and redirect
-rules, refresh and audit. The consumer recorded is the session's client ID,
+The handler makes these checks. The store makes none about who is calling: it
+keeps the active check, host and redirect rules, refresh and audit. The consumer recorded is the session's client ID,
 which `authn.GroupSession` must expose if it does not already.
 
 No `rpc:` scope is needed for these methods. **(call)** None of them has

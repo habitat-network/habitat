@@ -433,3 +433,16 @@ func TestConnectIgnoresCallerAccount(t *testing.T) {
 	require.Empty(t, conn.Account)
 	require.NotContains(t, conn.Params, credentials.AccountParam)
 }
+
+func TestDeleteConnectionRecordsDisconnectDetail(t *testing.T) {
+	s, db, fake := newStore(t)
+	_ = fake
+	id := newConn(t, s, orgA, "", "fake.example")
+	require.NoError(t, db.Exec(
+		"UPDATE credential_connections SET credential_enc = 'garbage' WHERE id = ?", id).Error)
+	require.NoError(t, s.DeleteConnection(t.Context(), orgA, id, alice))
+	ev := lastEvent(t, s, orgA)
+	require.Equal(t, "disconnect", ev.Action)
+	require.Equal(t, "disconnect_skipped", ev.Detail)
+	require.Equal(t, alice, ev.Actor)
+}

@@ -20,12 +20,91 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
 
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/credtest"
 	"github.com/habitat-network/habitat/internal/httpx"
 )
+
+const (
+	alice       = syntax.DID("did:plc:alice")
+	bob         = syntax.DID("did:plc:bob")
+	externalApp = credentials.ConsumerID("https://app.example/client.json")
+)
+
+func newConn(
+	t *testing.T,
+	s *credentials.Store,
+	org, member syntax.DID,
+	p credentials.ProviderID,
+) credentials.ConnectionID {
+	t.Helper()
+	id, err := s.InsertConnection(t.Context(), org, member, p, "", "c", nil,
+		credentials.Credential{Data: []byte("x")})
+	require.NoError(t, err)
+	return id
+}
+
+func use(org syntax.DID, c credentials.ConnectionID, who credentials.ConsumerID) credentials.Use {
+	return credentials.Use{Org: org, Connection: c, Consumer: who, Actor: alice}
+}
+
+func lastEvent(t *testing.T, s *credentials.Store, org syntax.DID) credentials.Event {
+	t.Helper()
+	evs, err := s.ListEvents(t.Context(), org, "", 1, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	return evs[0]
+}
+
+func TestUsableFindsTheOwnersConnection(t *testing.T) {
+	s, _, _ := newStore(t)
+	for name, owner := range map[string]syntax.DID{"the org": "", "a member": alice} {
+		t.Run(name, func(t *testing.T) {
+			id := newConn(t, s, orgA, owner, "fake.example")
+			u := use(orgA, id, credentials.ConsumerMCPGateway)
+			u.Member = owner
+			got, err := s.Usable(t.Context(), u, credentials.ActionProxy)
+			require.NoError(t, err)
+			require.Equal(t, id, got)
+		})
+	}
+}
+
+func TestUsableDenied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		owner  syntax.DID
+		status credentials.Status
+		// org and member are who the use says the connection belongs to.
+		org, member syntax.DID
+		detail      string
+	}{
+		"another org's":           {"", credentials.StatusActive, orgB, "", "not_found"},
+		"another member's":        {alice, credentials.StatusActive, orgA, bob, "not_found"},
+		"a member's as the org's": {alice, credentials.StatusActive, orgA, "", "not_found"},
+		"the org's as a member's": {"", credentials.StatusActive, orgA, alice, "not_found"},
+		"needs reauth":            {"", credentials.StatusNeedsReauth, orgA, "", "inactive"},
+		"revoked":                 {alice, credentials.StatusRevoked, orgA, alice, "inactive"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, db, _ := newStore(t)
+			id := newConn(t, s, orgA, tc.owner, "fake.example")
+			require.NoError(t, db.Exec(
+				"UPDATE credential_connections SET status = ? WHERE id = ?", tc.status, id).Error)
+			u := use(tc.org, id, credentials.ConsumerMCPGateway)
+			u.Member = tc.member
+
+			_, err := s.Usable(t.Context(), u, credentials.ActionProxy)
+			require.ErrorIs(t, err, credentials.ErrDenied)
+			ev := lastEvent(t, s, tc.org)
+			require.Equal(t, "denied", ev.Outcome)
+			require.Equal(t, tc.detail, ev.Detail)
+			require.Equal(t, "proxy", ev.Action)
+		})
+	}
+}
 
 // useEnv is a store whose fake provider allows 127.0.0.1, holding one org
 // connection used by a consumer.

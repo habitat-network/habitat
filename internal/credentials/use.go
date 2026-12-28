@@ -31,7 +31,43 @@ var maxProxyBody int64 = 32 << 20
 // connection.
 const lastUsedInterval = time.Minute
 
+const (
+	// ConsumerMCPGateway is the internal consumer ID of the MCP gateway.
+	ConsumerMCPGateway ConsumerID = "pear:mcp-gateway"
+	// ConsumerLLMGateway is the internal consumer ID of the LLM gateway.
+	ConsumerLLMGateway ConsumerID = "pear:llm-gateway"
+
+	internalPrefix = "pear:"
+)
+
+// Internal says whether the consumer is one of pear's own.
+func (c ConsumerID) Internal() bool { return strings.HasPrefix(string(c), internalPrefix) }
+
+// Action is something a consumer may do with a connection.
+type Action string
+
+const (
+	ActionProxy  Action = "proxy"
+	ActionToken  Action = "token"
+	ActionVerify Action = "verify"
+)
+
+// Use names one use of a connection by a consumer. The store doesn't decide
+// whether the consumer may make it: the caller does, before asking.
+type Use struct {
+	Org syntax.DID
+	// Member is whose connection it is; "" for the org's own.
+	Member     syntax.DID
+	Connection ConnectionID
+	Consumer   ConsumerID
+	// Actor is the user on whose behalf the consumer acts, for the event
+	// log. It may be empty.
+	Actor syntax.DID
+}
+
 var (
+	// ErrDenied is returned (wrapped) when a connection can't be used.
+	ErrDenied = errors.New("credentials: denied")
 	// ErrHostNotAllowed is returned when a proxied request's URL is not on one
 	// of the provider's hosts, or uses a scheme the consumer may not use.
 	ErrHostNotAllowed = errors.New("credentials: host not allowed")
@@ -48,6 +84,8 @@ var (
 
 // Details of proxy, token and verify events.
 const (
+	denyNotFound       = "not_found"
+	denyInactive       = "inactive"
 	denyHost           = "host_not_allowed"
 	denyHeader         = "header_not_allowed"
 	denyBadSignature   = "invalid_signature"
@@ -77,6 +115,31 @@ type Token struct {
 	ExpiresAt              time.Time
 }
 
+// usable returns the row of the connection u names, if it is active. It
+// records why it can't be used otherwise, wrapping ErrDenied when it isn't
+// there or isn't active.
+func (s *Store) usable(ctx context.Context, u Use, a Action) (connectionRow, error) {
+	ev := Event{
+		Org: u.Org, Connection: u.Connection, Consumer: u.Consumer, Actor: u.Actor,
+		Action: string(a), Outcome: outcomeDenied,
+	}
+	row, err := s.getRow(ctx, u.Org, u.Connection)
+	switch {
+	case errors.Is(err, ErrNotFound), err == nil && row.MemberDID != string(u.Member):
+		ev.Detail = denyNotFound
+	case err != nil:
+		ev.Outcome, ev.Detail = outcomeError, detailLoad
+		s.record(ctx, ev)
+		return connectionRow{}, fmt.Errorf("credentials: look up connection: %w", err)
+	case Status(row.Status) != StatusActive:
+		ev.Detail = denyInactive
+	default:
+		return row, nil
+	}
+	s.record(ctx, ev)
+	return connectionRow{}, fmt.Errorf("%w: %s", ErrDenied, ev.Detail)
+}
+
 // clientFor returns the client for consumer's outbound requests: internal
 // consumers may reach private hosts, others only public ones.
 func (s *Store) clientFor(c ConsumerID) *http.Client {
@@ -87,8 +150,8 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 }
 
 // Transport returns a RoundTripper that sends requests with the connection's
-// credential applied, for u. It authorizes u for ActionProxy now and again on
-// every RoundTrip, so a deleted or paused connection takes effect on the next request.
+// credential applied, for u. It looks the connection up now and again on every
+// RoundTrip, so deleting it takes effect on the next request.
 //
 // RoundTrip refuses URLs outside the provider's hosts (ErrHostNotAllowed) and
 // requests carrying their own credentials (ErrHeaderNotAllowed). It never
@@ -98,7 +161,7 @@ func (s *Store) clientFor(c ConsumerID) *http.Client {
 // through this transport, to wherever the provider points it (the host check
 // still applies to that request, but the caller asked for none of it).
 func (s *Store) Transport(ctx context.Context, u Use) (http.RoundTripper, error) {
-	if _, err := s.authorize(ctx, u, ActionProxy); err != nil {
+	if _, err := s.usable(ctx, u, ActionProxy); err != nil {
 		return nil, err
 	}
 	return &proxyTransport{s: s, u: u}, nil
@@ -111,7 +174,7 @@ type proxyTransport struct {
 
 // RoundTrip implements http.RoundTripper. See Store.Transport.
 //
-// Once authorize has let the use through, every way RoundTrip ends records
+// Once the connection is found to be usable, every way RoundTrip ends records
 // an event against the consumer.
 func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
@@ -119,7 +182,7 @@ func (t *proxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	s, ctx := t.s, req.Context()
 
-	row, err := s.authorize(ctx, t.u, ActionProxy)
+	row, err := s.usable(ctx, t.u, ActionProxy)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +362,7 @@ func (t *proxyTransport) retry(
 	if sameCredential(first.src.Credential, src2.Credential) {
 		return resp, "", nil
 	}
-	row2, err := t.s.authorize(ctx, t.u, ActionProxy)
+	row2, err := t.s.usable(ctx, t.u, ActionProxy)
 	closeFirst()
 	if err != nil {
 		return nil, detailRetryDenied, err
@@ -511,7 +574,7 @@ func closeIdle(rt http.RoundTripper) {
 // AccessToken exports a short-lived access token for u. A provider that is
 // not a TokenExporter, or whose token does not expire, is ErrNotSupported.
 func (s *Store) AccessToken(ctx context.Context, u Use) (Token, error) {
-	row, err := s.authorize(ctx, u, ActionToken)
+	row, err := s.usable(ctx, u, ActionToken)
 	if err != nil {
 		return Token{}, err
 	}
@@ -555,7 +618,7 @@ func (s *Store) VerifyWebhook(
 	body []byte,
 	headers http.Header,
 ) error {
-	row, err := s.authorize(ctx, u, ActionVerify)
+	row, err := s.usable(ctx, u, ActionVerify)
 	if err != nil {
 		return err
 	}

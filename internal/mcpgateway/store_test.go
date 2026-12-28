@@ -52,13 +52,6 @@ func (fakeOrgs) MemberSpaces(
 	}, nil
 }
 
-// fakeMembers is fakeOrgs as credentials.Membership.
-type fakeMembers struct{}
-
-func (fakeMembers) IsMember(_ context.Context, o, did syntax.DID) (bool, error) {
-	return o == org && did != nobody, nil
-}
-
 type testStore struct {
 	mcpgateway.Store
 	db    *gorm.DB
@@ -115,7 +108,7 @@ func newCredentials(
 	reg, err := credentials.NewRegistry(append(providers, su.providers...)...)
 	require.NoError(t, err)
 	opts := []credentials.Option{
-		credentials.WithMembership(fakeMembers{}), credentials.WithClients(su.clients),
+		credentials.WithClients(su.clients),
 	}
 	if su.now != nil {
 		opts = append(opts, credentials.WithClock(su.now))
@@ -525,15 +518,17 @@ func TestStoreInvalidGrantShowsDisconnected(t *testing.T) {
 }
 
 // A member who isn't in the org can't use a connection they hold.
-func TestStoreDownstreamDeniedIsNotConnected(t *testing.T) {
+// Someone who left the org keeps their connection, but can't reach it.
+func TestConnectedServersOfAFormerMember(t *testing.T) {
 	s := newStore(t)
 	_, err := s.AddServer(t.Context(), org, mcpgateway.NewServer{
 		Name: "github", URL: tokenServerURL, AuthType: mcpgateway.AuthTypeToken,
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.ConnectWithToken(t.Context(), nobody, org, "github", "ghp_nobody"))
-	_, err = s.Downstream(t.Context(), nobody, org, "github")
-	require.ErrorIs(t, err, mcpgateway.ErrNotConnected)
+	servers, err := s.ListConnectedServers(t.Context(), nobody, org)
+	require.NoError(t, err)
+	require.Empty(t, servers)
 }
 
 func TestDownstreamRefreshesExpiringTokens(t *testing.T) {

@@ -867,13 +867,14 @@ func (s *store) Downstream(
 	}
 	rt, err := s.creds.Transport(ctx, credentials.Use{
 		Org:        orgID,
+		Member:     did,
 		Connection: c.ID,
 		Consumer:   credentials.ConsumerMCPGateway,
 		Actor:      did,
 	})
 	if errors.Is(err, credentials.ErrDenied) {
-		// Not a member of the org, or the connection was just marked as
-		// needing reauthorization.
+		// The connection was just deleted, or marked as needing
+		// reauthorization.
 		return nil, fmt.Errorf("%w: %w", ErrNotConnected, err)
 	} else if err != nil {
 		return nil, fmt.Errorf("reach mcp server: %w", err)

@@ -29,13 +29,6 @@ func (noOrgs) MemberSpaces(
 	return nil, nil
 }
 
-// allMembers makes every DID a member of every org.
-type allMembers struct{}
-
-func (allMembers) IsMember(context.Context, syntax.DID, syntax.DID) (bool, error) {
-	return true, nil
-}
-
 const testCallback = "https://pear.example.com/mcp-oauth/callback"
 
 // newTestStore returns a store over a fresh database.
@@ -46,7 +39,6 @@ func newTestStore(t *testing.T) (*store, *gorm.DB) {
 	require.NoError(t, err)
 	creds, err := credentials.NewStore(
 		db, encrypt.TestSealer(t), keyval_testutil.NewEncrypted(t), reg,
-		credentials.WithMembership(allMembers{}),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, creds.Close()) })

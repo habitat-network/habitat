@@ -32,9 +32,9 @@ func (s *Store) InsertConnection(
 	return s.insertConnection(ctx, org, member, provider, client, name, params, c)
 }
 
-// Authorize exposes authorize, returning the connection's ID.
-func (s *Store) Authorize(ctx context.Context, u Use, a Action) (ConnectionID, error) {
-	row, err := s.authorize(ctx, u, a)
+// Usable exposes usable, returning the connection's ID.
+func (s *Store) Usable(ctx context.Context, u Use, a Action) (ConnectionID, error) {
+	row, err := s.usable(ctx, u, a)
 	return ConnectionID(row.ID), err
 }
 

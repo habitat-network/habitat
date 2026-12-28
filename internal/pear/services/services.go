@@ -437,15 +437,13 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 		return nil, fmt.Errorf("setup credential providers: %w", err)
 	}
 	s.CredentialProviders = credentialRegistry
-	// The store for third-party credentials. Member connections need the
-	// member to still be in the org, which Groups answers. Sources are
-	// public hosts, except for pear's own consumers, which use outbound.
+	// The store for third-party credentials. Sources are public hosts,
+	// except for pear's own consumers, which use outbound.
 	s.Credentials, err = credentials.NewStore(
 		s.DB,
 		cfg.CredentialSealer,
 		secretKV,
 		credentialRegistry,
-		credentials.WithMembership(s.Groups),
 		credentials.WithClients(habitatCredentialClients(cfg)),
 		credentials.WithHTTPClients(httpx.NewPublicClient(), outbound),
 	)
