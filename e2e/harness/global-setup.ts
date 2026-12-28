@@ -1,4 +1,4 @@
-import { startPear } from "./pear";
+import { startPear, type BedExtension, type PearInstance } from "./pear";
 import { seedLexiconAuthority } from "./lexicons";
 import { seedPdsAccounts } from "./pds";
 
@@ -18,7 +18,15 @@ import { seedPdsAccounts } from "./pds";
  * test bed, so they are seeded idempotently instead.
  */
 export default async function globalSetup() {
-  const pear = await startPear();
+  const pear = await startBed();
+  return () => pear.stop();
+}
+
+/** Starts and seeds the test bed, with what another suite adds to it. */
+export async function startBed(
+  extension?: BedExtension,
+): Promise<PearInstance> {
+  const pear = await startPear(extension);
   try {
     if (pear.plcAddress && pear.pdsAddress)
       await seedLexiconAuthority(pear.plcAddress, pear.pdsAddress);
@@ -36,5 +44,5 @@ export default async function globalSetup() {
   if (pear.pdsAddress) process.env.E2E_PDS_ADDRESS = pear.pdsAddress;
   if (pear.jetstreamSpacesAddress)
     process.env.E2E_JETSTREAM_SPACES_ADDRESS = pear.jetstreamSpacesAddress;
-  return () => pear.stop();
+  return pear;
 }

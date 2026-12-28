@@ -254,13 +254,18 @@ volumes:
 
 networks:
   default:
-    # Fixed addresses for caddy and the wildcard DNS (see `dns`).
+    # Fixed addresses for caddy and the wildcard DNS (see `dns`). Docker
+    # doesn't keep fixed addresses from the containers it numbers itself, so
+    # those get the upper half: with enough services, one would take
+    # caddy's.
     ipam:
       config:
         - subnet: 10.231.17.0/24
+          ip_range: 10.231.17.128/25
   # Only caddy, the DNS and jetstream-spaces (see there). Any range outside
   # the reserved ones works: nothing on it is reached from outside the test bed.
   sync:
     ipam:
       config:
         - subnet: 11.231.17.0/24
+          ip_range: 11.231.17.128/25

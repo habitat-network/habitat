@@ -82,7 +82,25 @@ export interface PearInstance {
    * its app control socket and event stream. See harness/jetstreamSpaces.ts.
    */
   jetstreamSpacesAddress?: string;
+  /**
+   * host:port of a published port of one of the bed's services (compose test
+   * bed only), for what an extended bed adds (BedExtension).
+   */
+  addressOf?(service: string, port: number): string;
+  /** The compose project (compose test bed only), to act on its containers. */
+  composeProject?: string;
   stop(): Promise<void>;
+}
+
+/**
+ * What another suite adds to the compose test bed, for services that aren't in
+ * this repository. Those that start are the ones caddy depends on.
+ */
+export interface BedExtension {
+  /** Compose files on top of compose.yaml, absolute or relative to e2e/. */
+  composeFiles: string[];
+  /** Variables those files interpolate. */
+  environment?: Record<string, string>;
 }
 
 /**
@@ -129,7 +147,9 @@ ${site} {
  * Only the compose flavour serves the Habitat app and the PDS;
  * tests that need them check `E2E_APP` and `E2E_PDS_ACCOUNTS`.
  */
-export async function startPear(): Promise<PearInstance> {
+export async function startPear(
+  extension?: BedExtension,
+): Promise<PearInstance> {
   if (process.env.PEAR_ADDRESS && process.env.PEAR_TLS_ADDRESS) {
     return {
       address: process.env.PEAR_ADDRESS,
@@ -143,21 +163,25 @@ export async function startPear(): Promise<PearInstance> {
   if (process.env.PEAR_BINARY) {
     return startBinary(path.resolve(process.env.PEAR_BINARY));
   }
-  return startCompose();
+  return startCompose(extension);
 }
 
-async function startCompose(): Promise<PearInstance> {
+async function startCompose({
+  composeFiles = [],
+  environment: variables = {},
+}: Partial<BedExtension> = {}): Promise<PearInstance> {
   // E2E_COMPOSE_FILES adds comma-separated compose files (relative to e2e/) on
-  // top of compose.yaml, e.g. to run prebuilt images instead of building them.
+  // top of those, e.g. to run prebuilt images instead of building them.
   const files = [
     "compose.yaml",
+    ...composeFiles,
     ...(process.env.E2E_COMPOSE_FILES?.split(",").filter(Boolean) ?? []),
   ];
   const project = `habitat-e2e-${process.pid}`;
   const environment = new DockerComposeEnvironment(e2eRoot, files)
     .withProjectName(project)
     // Pear's secrets reach compose.yaml by interpolation.
-    .withEnvironment(PEAR_ENV)
+    .withEnvironment({ ...PEAR_ENV, ...variables })
     // Builds the pear and web client images on first use (cached afterwards).
     .withBuild()
     .withWaitStrategy(
@@ -207,6 +231,11 @@ async function startCompose(): Promise<PearInstance> {
     pdsAddress: `${pds.getHost()}:${pds.getMappedPort(3000)}`,
     plcAddress: `${plc.getHost()}:${plc.getMappedPort(2582)}`,
     jetstreamSpacesAddress: `${jetstreamSpaces.getHost()}:${jetstreamSpaces.getMappedPort(3002)}`,
+    addressOf: (service, port) => {
+      const container = started.getContainer(`${service}-1`);
+      return `${container.getHost()}:${container.getMappedPort(port)}`;
+    },
+    composeProject: project,
     stop: async () => {
       // E2E_PEAR_LOGS=1 prints pear's logs; a comma-separated list of service
       // names (e.g. "pear,pds,plc") prints those. (Container.logs() follows the
