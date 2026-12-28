@@ -62,6 +62,14 @@ function renderSection(
 }
 
 describe("CredentialSection", () => {
+  it("says members' shared accounts serve a shareable provider", () => {
+    renderSection([{ ...base, membersShare: true }]);
+    expect(
+      screen.getByText(/Members' own accounts, as each member shares theirs/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
   it("renders nothing without entries", () => {
     mockForm([]);
     const { container } = renderSection([]);

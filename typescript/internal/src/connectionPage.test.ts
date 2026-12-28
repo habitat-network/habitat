@@ -54,6 +54,17 @@ describe("connectionPageUrl", () => {
     expect(url.searchParams.get("owner")).toBe("org");
     expect(url.searchParams.get("reconnect")).toBe("conn-1");
   });
+
+  it("asks to share, and to sign in at another host, only when told to", () => {
+    const params = (extra: { share?: boolean; loginHost?: string }) =>
+      new URL(connectionPageUrl({ ...link, ...extra }, session)).searchParams;
+    const both = params({ share: true, loginHost: "test.salesforce.com" });
+    expect(both.get("share")).toBe("1");
+    expect(both.get("login_host")).toBe("test.salesforce.com");
+    const neither = params({ share: false });
+    expect(neither.has("share")).toBe(false);
+    expect(neither.has("login_host")).toBe(false);
+  });
 });
 
 describe("clientPageUrl", () => {

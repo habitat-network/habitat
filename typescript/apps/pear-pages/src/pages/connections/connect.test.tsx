@@ -43,6 +43,10 @@ const base: Props = {
   owner: "org",
   using: "habitat",
   reconnect: false,
+  shareable: false,
+  share: false,
+  alreadyShared: false,
+  loginHost: "",
   name: "slack.com",
   kind: "redirect",
   fields: [],
@@ -103,7 +107,7 @@ describe("connections/connect", () => {
     fireEvent.change(input("Name"), { target: { value: "Work" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to Slack" }));
     expect(posted).toEqual([
-      { url: action, data: { name: "Work", values: {} } },
+      { url: action, data: { name: "Work", shared: false, values: {} } },
     ]);
   });
 
@@ -121,11 +125,52 @@ describe("connections/connect", () => {
     expect(posted).toEqual([
       {
         url: action,
-        data: { name: "openai.com", values: { apiKey: "sk-1" } },
+        data: {
+          name: "openai.com",
+          shared: false,
+          values: { apiKey: "sk-1" },
+        },
       },
     ]);
     // A form provider has no vendor app to name.
     expect(screen.queryByText(/^Using:/)).toBeNull();
+  });
+
+  it("lets the member share the account, or not", () => {
+    render(<ConnectPage {...base} owner="member" shareable share />);
+    const box = input("Let Acme Co-op's connectors read with this account");
+    expect(box.checked).toBe(true);
+    const submit = screen.getByRole("button", { name: "Continue to Slack" });
+    fireEvent.click(submit);
+    fireEvent.click(box);
+    fireEvent.click(submit);
+    expect(posted.map((p) => p.data)).toEqual([
+      { name: "slack.com", shared: true, values: {} },
+      { name: "slack.com", shared: false, values: {} },
+    ]);
+  });
+
+  it("says that a shared connection stays shared on reconnecting", () => {
+    const { rerender } = render(<ConnectPage {...base} reconnect />);
+    expect(screen.queryByText(/connectors will read/)).toBeNull();
+    rerender(<ConnectPage {...base} reconnect alreadyShared />);
+    expect(
+      screen.getByText(
+        "Acme Co-op's connectors will read with the account you choose.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("offers no sharing where pear allows none", () => {
+    render(<ConnectPage {...base} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("names the host to sign in at only when it isn't the usual one", () => {
+    const { rerender } = render(<ConnectPage {...base} />);
+    expect(screen.queryByText(/^Signing in at/)).toBeNull();
+    rerender(<ConnectPage {...base} loginHost="test.slack.com" />);
+    expect(screen.getByText("Signing in at: test.slack.com")).toBeTruthy();
   });
 
   it("refills only the fields that aren't secret", () => {

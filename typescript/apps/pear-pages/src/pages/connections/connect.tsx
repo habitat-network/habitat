@@ -18,6 +18,14 @@ type Props = {
   // Whose OAuth app a redirect provider signs in through.
   using: "habitat" | "org";
   reconnect: boolean;
+  // Whether the person may let the org's connectors read with the account, and
+  // whether that starts ticked.
+  shareable: boolean;
+  share: boolean;
+  // Whether the connection to reconnect is shared with them already.
+  alreadyShared: boolean;
+  // Where they sign in when it isn't the provider's usual host; empty for that.
+  loginHost: string;
   // The new connection's default name; empty for a reconnect.
   name: string;
   kind: "form" | "redirect";
@@ -42,6 +50,10 @@ export default function ConnectPage({
   owner,
   using,
   reconnect,
+  shareable,
+  share,
+  alreadyShared,
+  loginHost,
   name,
   kind,
   fields,
@@ -52,8 +64,13 @@ export default function ConnectPage({
   error,
   values,
 }: Props) {
-  const form = useForm<{ name: string; values: Record<string, string> }>({
+  const form = useForm<{
+    name: string;
+    shared: boolean;
+    values: Record<string, string>;
+  }>({
     name,
+    shared: share,
     // A secret is never filled in from the server.
     values: Object.fromEntries(
       fields
@@ -87,6 +104,10 @@ export default function ConnectPage({
         {kind === "redirect" && (
           <span>{`Using: ${app} ${provider.name} app`}</span>
         )}
+        {/* Whoever wrote the link chose it, so the person is told. */}
+        {loginHost && (
+          <span className="break-all">{`Signing in at: ${loginHost}`}</span>
+        )}
       </div>
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -115,6 +136,25 @@ export default function ConnectPage({
               form.setData("values", { ...form.data.values, [field]: value })
             }
           />
+          {shareable && (
+            <div className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                id="shared"
+                className="mt-1"
+                checked={form.data.shared}
+                onChange={(e) => form.setData("shared", e.target.checked)}
+              />
+              <label htmlFor="shared">
+                Let {org.name}'s connectors read with this account
+              </label>
+            </div>
+          )}
+          {alreadyShared && (
+            <p className="text-sm">
+              {`${org.name}'s connectors will read with the account you choose.`}
+            </p>
+          )}
           <Button type="submit">
             {kind === "redirect" ? `Continue to ${provider.name}` : "Connect"}
           </Button>

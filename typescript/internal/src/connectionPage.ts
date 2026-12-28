@@ -9,6 +9,13 @@ export interface ConnectionLink {
   owner: "org" | "member";
   // The ID of an existing connection to authorize again.
   reconnect?: string;
+  // Tick the box that lets the org's connectors read with the member's own
+  // account. Pear shows it only for a new connection of the member's, to a
+  // provider that allows it, and the member decides.
+  share?: boolean;
+  // Where to sign in instead of the provider's usual host, such as a
+  // Salesforce sandbox. Pear refuses a host the provider doesn't allow.
+  loginHost?: string;
   // Where pear sends the member afterwards. Pear ignores it unless the org
   // already uses this app and it shares an origin with one of the app's
   // redirect URIs. It must also be https (or http on loopback) and have no
@@ -34,6 +41,8 @@ export function connectionPageUrl(
       org: link.org,
       owner: link.owner,
       reconnect: link.reconnect,
+      share: link.share ? "1" : undefined,
+      login_host: link.loginHost,
     },
     link.returnTo,
   );
