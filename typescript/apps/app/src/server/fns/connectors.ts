@@ -59,12 +59,13 @@ export const linkConnectorUsers = createServerFn({ method: "POST" })
   .validator(
     orgInput({
       connector: Schema.String,
-      identities: Schema.Record(Schema.String, Did),
+      // By source user ID, null to unlink one.
+      changes: Schema.Record(Schema.String, Schema.NullOr(Did)),
     }),
   )
   .handler(
     orgFn("connectors.link", function* ({ did, org }, data) {
-      return yield* linkUsers(did, org, data.connector, data.identities);
+      return yield* linkUsers(did, org, data.connector, data.changes);
     }),
   );
 

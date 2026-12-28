@@ -45,6 +45,8 @@ export const ownNotRead = (name: string) =>
 
 export const SHARING_NOT_SAVED =
   "Habitat couldn't save that. Reload the page and try again.";
+export const LINKS_PARTLY_SAVED =
+  "Habitat saved only some of the links. Save again for the rest.";
 export const UNREAD_ROLES =
   "Habitat can't read your roles in this group now. Try again in a while.";
 

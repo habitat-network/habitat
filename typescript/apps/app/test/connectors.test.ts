@@ -3,6 +3,7 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber, type Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import {
+  LINKS_PARTLY_SAVED,
   notRead,
   ownNotRead,
   SHARING_NOT_SAVED,
@@ -281,7 +282,7 @@ describe("a call that fails", () => {
       logged.push(line);
     });
     const error = await Effect.runPromise(
-      Effect.flip(linkUsers(ADMIN, ORG, "slack", {})).pipe(
+      Effect.flip(linkUsers(ADMIN, ORG, "slack", { U1: ANN })).pipe(
         Effect.provide(fake.layer()),
         Effect.provide(Logger.layer([logger])),
       ),
@@ -460,15 +461,66 @@ describe("a source's connector", () => {
     });
   });
 
+  it("sends only the changes to its links, in batches the service takes", async () => {
+    // The service's links, as linkUsers changes them.
+    const links = new Map<string, string>([["U1", ANN]]);
+    let calls = 0;
+    const { run } = setup({
+      linkUsers: (req) => {
+        const { identities } = JSON.parse(String(req.init.body)) as {
+          identities: { sourceUser: string; member?: string }[];
+        };
+        calls++;
+        if (identities.length > 1000) return refuse("InvalidRequest")();
+        for (const { sourceUser, member } of identities) {
+          if (member) links.set(sourceUser, member);
+          else links.delete(sourceUser);
+        }
+        return Response.json({ linked: identities.length });
+      },
+    });
+    // Linked by someone else, after the page read the list.
+    links.set("U2", MEMBER);
+    const added = Object.fromEntries(
+      Array.from({ length: 1000 }, (_, i) => [`new${i}`, ANN]),
+    );
+    expect(
+      await run(linkUsers(ADMIN, ORG, "slack", { U1: null, ...added })),
+    ).toEqual({ linked: 1001 });
+    expect(calls).toBe(2);
+    expect(links.get("U1")).toBeUndefined();
+    expect(links.get("U2")).toBe(MEMBER);
+    expect(links.size).toBe(1001);
+
+    await run(linkUsers(ADMIN, ORG, "slack", {}));
+    expect(calls).toBe(2);
+  });
+
+  it("says that some links were saved when a later batch fails", async () => {
+    let calls = 0;
+    const { said } = setup({
+      linkUsers: () =>
+        ++calls === 1
+          ? Response.json({ linked: 1000 })
+          : refuse("Unavailable", 503)(),
+    });
+    const changes = Object.fromEntries(
+      Array.from({ length: 1001 }, (_, i) => [`U${i}`, ANN]),
+    );
+    expect(await said(linkUsers(ADMIN, ORG, "slack", changes))).toBe(
+      LINKS_PARTLY_SAVED,
+    );
+  });
+
   it("that does not run can't be linked or synced", async () => {
     const { said } = setup({
       linkUsers: refuse("NotSetUp"),
       sync: refuse("NotSetUp"),
     });
-    expect(await said(linkUsers(ADMIN, ORG, "slack", {}))).toBe(
+    expect(await said(linkUsers(ADMIN, ORG, "slack", { U1: ANN }))).toBe(
       "Start the Slack connector before linking its users.",
     );
-    expect(await said(linkUsers(ADMIN, ORG, "reference", {}))).toBe(
+    expect(await said(linkUsers(ADMIN, ORG, "reference", { U1: ANN }))).toBe(
       "Start the connector before linking its users.",
     );
     expect(await said(syncConnector(ADMIN, ORG, "drive"))).toBe(

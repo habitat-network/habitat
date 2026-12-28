@@ -331,7 +331,9 @@ function AddedConnector({
         error={view.usersError}
         identities={view.identities}
         saving={link.isPending}
-        onSave={(identities) => link.mutate(identities)}
+        onSave={(changes, onSaved) =>
+          link.mutate(changes, { onSuccess: onSaved })
+        }
       />
     </div>
   );

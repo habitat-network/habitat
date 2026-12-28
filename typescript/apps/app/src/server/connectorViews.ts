@@ -10,6 +10,7 @@ import {
   type ConnectorId,
   type ConnectorStatus,
   isKnownStatus,
+  LINKS_PARTLY_SAVED,
   notRead,
   ownNotRead,
   SHARING_NOT_SAVED,
@@ -32,7 +33,11 @@ import {
   connectorsUrl,
   onFailure,
 } from "@/server/connectors";
-import { BadRequest, type HabitatError } from "@/server/effect/errors";
+import {
+  BadRequest,
+  ConnectorsError,
+  type HabitatError,
+} from "@/server/effect/errors";
 import { AppEnv, messageOf } from "@/server/effect/services";
 import { memberCanConnect, orgCanConnect } from "@/server/fns/orgClient";
 import {
@@ -192,30 +197,47 @@ export const sourceView = Effect.fn("sourceView")(function* (
   } satisfies SourceConnectorView;
 });
 
-// linkUsers replaces the map of a source's users to members.
+// MAX_CHANGES is how many links the service changes in one call.
+const MAX_CHANGES = 1000;
+
+// linkUsers changes which of a source's users are which members, null for a
+// user who is nobody any more. The links of others stay as they are, as someone
+// else may have changed them since the caller looked.
 export const linkUsers = Effect.fn("linkUsers")(function* (
   did: DidString,
   org: DidString,
   connector: string,
-  identities: Readonly<Record<string, DidString>>,
+  changes: Readonly<Record<string, DidString | null>>,
 ) {
   yield* requireAdmin(did, org);
   // Drive names users by email, in any case. A user is linked once.
   const idOf = (id: string) =>
     connector === "drive" ? id.trim().toLowerCase() : id;
-  const map = new Map(
-    Object.entries(identities).map(([id, member]) => [idOf(id), member]),
+  const members = new Map(
+    Object.entries(changes).map(([id, member]) => [idOf(id), member]),
   );
-  return yield* callConnectors(did, api.linkUsers.main, {
-    body: {
-      org,
-      connector,
-      identities: [...map].map(([sourceUser, member]) => ({
-        sourceUser,
-        member,
-      })),
-    },
-  }).pipe(startFirst(connector, "linking its users"));
+  const identities = [...members].map(([sourceUser, member]) =>
+    member ? { sourceUser, member } : { sourceUser },
+  );
+  let linked = 0;
+  for (let from = 0; from < identities.length; from += MAX_CHANGES) {
+    const answer = yield* callConnectors(did, api.linkUsers.main, {
+      body: {
+        org,
+        connector,
+        identities: identities.slice(from, from + MAX_CHANGES),
+      },
+    }).pipe(
+      startFirst(connector, "linking its users"),
+      Effect.mapError((e) =>
+        from > 0 && e instanceof ConnectorsError
+          ? connectorsError(e.reason, LINKS_PARTLY_SAVED)
+          : e,
+      ),
+    );
+    linked += answer.linked;
+  }
+  return { linked };
 });
 
 // syncConnector looks for changes at the source now, rather than when that is

@@ -309,6 +309,108 @@ describe("for an admin", () => {
     expect(screen.queryByTestId("slack-next-step")).toBeNull();
   });
 
+  describe("linking a source's users", () => {
+    const BO = { did: "did:plc:bo", handle: "bo.example" };
+    const users = ["Ann", "Bo", "Cy"].map((name, i) => ({
+      id: `U${i + 1}`,
+      name,
+      email: "",
+    }));
+    const member = (name: string) =>
+      screen.findByLabelText<HTMLSelectElement>(`Member for ${name}`);
+    const pick = async (name: string, did: string) =>
+      fireEvent.change(await member(name), { target: { value: did } });
+    // The service's links, which anyone may change after the page read them.
+    let links: Record<string, string>;
+
+    beforeEach(() => {
+      list(listed("slack"));
+      manage.listGroupMembers.mockResolvedValue([MEMBER, BO]);
+      links = { U1: MEMBER.did };
+      fns.getSourceConnector.mockImplementation(async () =>
+        source({ users, identities: { ...links } }),
+      );
+      fns.linkConnectorUsers.mockImplementation(async ({ data }) => {
+        for (const [id, did] of Object.entries(data.changes)) {
+          if (did) links[id] = did as string;
+          else delete links[id];
+        }
+        return { linked: 0 };
+      });
+    });
+
+    it("saves only what the admin changed, and shows what is current", async () => {
+      renderPage();
+      expect(await button("Save links")).toHaveProperty("disabled", true);
+      await pick("Ann", "");
+      await pick("Bo", BO.did);
+      // Changed and changed back.
+      await pick("Cy", BO.did);
+      await pick("Cy", "");
+      links.U3 = MEMBER.did;
+
+      fireEvent.click(await button("Save links"));
+
+      await waitFor(async () =>
+        expect((await member("Cy")).value).toBe(MEMBER.did),
+      );
+      expect(fns.linkConnectorUsers.mock.calls).toEqual([
+        [
+          {
+            data: {
+              org: ORG,
+              connector: "slack",
+              changes: { U1: null, U2: BO.did },
+            },
+          },
+        ],
+      ]);
+      expect(links).toEqual({ U2: BO.did, U3: MEMBER.did });
+      expect((await member("Ann")).value).toBe("");
+      expect((await member("Bo")).value).toBe(BO.did);
+      expect(await button("Save links")).toHaveProperty("disabled", true);
+    });
+
+    it("shows a saved link while the service still takes it in", async () => {
+      fns.linkConnectorUsers.mockResolvedValue({ linked: 1 });
+      renderPage();
+      await pick("Bo", BO.did);
+      fireEvent.click(await button("Save links"));
+      await waitFor(() =>
+        expect(fns.getSourceConnector).toHaveBeenCalledTimes(2),
+      );
+      expect((await member("Bo")).value).toBe(BO.did);
+      expect(await button("Save links")).toHaveProperty("disabled", true);
+    });
+
+    it("keeps the changes of a save that failed, to save again", async () => {
+      fns.linkConnectorUsers.mockRejectedValueOnce(new Error(UNREACHABLE));
+      renderPage();
+      await pick("Bo", BO.did);
+      fireEvent.click(await button("Save links"));
+      await waitFor(() =>
+        expect(fns.getSourceConnector).toHaveBeenCalledTimes(2),
+      );
+      expect((await member("Bo")).value).toBe(BO.did);
+      const save = await button("Save links");
+      await waitFor(() => expect(save).toHaveProperty("disabled", false));
+      fireEvent.click(save);
+      await waitFor(() => expect(links.U2).toBe(BO.did));
+    });
+
+    it("saves nothing while the users could not be listed", async () => {
+      renderPage();
+      await pick("Bo", BO.did);
+      fns.linkConnectorUsers.mockRejectedValueOnce(new Error(UNREACHABLE));
+      fns.getSourceConnector.mockResolvedValue(
+        source({ users: [], usersError: "listing the users: pause" }),
+      );
+      fireEvent.click(await button("Save links"));
+      await screen.findByText("listing the users: pause");
+      expect(await button("Save links")).toHaveProperty("disabled", true);
+    });
+  });
+
   it("shows only the name of one that is new to this app, or in a new state", async () => {
     list(
       listed("jira", { name: "Jira" }),

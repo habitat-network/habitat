@@ -8,7 +8,7 @@ import {
   TableHeader,
   TableRow,
 } from "internal/components/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { membersQuery } from "@/lib/queries/members";
 
 export interface SourceUser {
@@ -17,9 +17,14 @@ export interface SourceUser {
   email: string;
 }
 
+// LinkChanges is who users of the source are from now on, by user ID. null is
+// for one who is linked to nobody any more.
+export type LinkChanges = Record<string, string | null>;
+
 // LinkSourceUsers maps a source's users to members by hand. A connector that
 // matches by email (Slack) links users whose email a member verified on its
-// own sync; those links show here and can be changed like any other.
+// own sync; those links show here and can be changed like any other. Only the
+// rows the admin changed are saved, as others may have changed the rest.
 export function LinkSourceUsers({
   org,
   users,
@@ -33,10 +38,39 @@ export function LinkSourceUsers({
   error: string | null;
   identities: Record<string, string>;
   saving: boolean;
-  onSave: (links: Record<string, string>) => void;
+  onSave: (changes: LinkChanges, onSaved: () => void) => void;
 }) {
   const { data: members } = useSuspenseQuery(membersQuery({ org }));
-  const [links, setLinks] = useState<Record<string, string>>(identities);
+  // What the admin chose and hasn't saved. "" is nobody.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // What was saved, over what the list said then. The service answers before a
+  // link is made, so the saved one shows until the list says something else.
+  const [saved, setSaved] = useState<
+    Record<string, { over: string; did: string }>
+  >({});
+  const listedAs = (id: string) => identities[id] ?? "";
+  const linkOf = (id: string) => {
+    const save = saved[id];
+    return save?.over === listedAs(id) ? save.did : listedAs(id);
+  };
+  useEffect(() => {
+    setSaved((s) => pick(s, (id, { over }) => over === (identities[id] ?? "")));
+  }, [identities]);
+  const changed = pick(drafts, (id, did) => did !== linkOf(id));
+
+  const save = () =>
+    onSave(
+      mapValues(changed, (did) => did || null),
+      () => {
+        setSaved((s) => ({
+          ...s,
+          ...mapValues(changed, (did, id) => ({ over: listedAs(id), did })),
+        }));
+        // One chosen while the save was under way stays.
+        setDrafts((d) => pick(d, (id, did) => changed[id] !== did));
+      },
+    );
+
   return (
     <div className="flex flex-col gap-2">
       <h3 className="font-medium">Source users</h3>
@@ -64,10 +98,16 @@ export function LinkSourceUsers({
                   <select
                     aria-label={`Member for ${u.name}`}
                     className="border-input bg-background h-8 rounded-md border px-2 text-sm"
-                    value={links[u.id] ?? ""}
-                    onChange={(e) =>
-                      setLinks((l) => ({ ...l, [u.id]: e.target.value }))
-                    }
+                    value={drafts[u.id] ?? linkOf(u.id)}
+                    onChange={(e) => {
+                      const did = e.target.value;
+                      const { [u.id]: _, ...others } = drafts;
+                      setDrafts(
+                        did === linkOf(u.id)
+                          ? others
+                          : { ...others, [u.id]: did },
+                      );
+                    }}
                   >
                     <option value="">Not linked</option>
                     {members.map((m) => (
@@ -84,14 +124,11 @@ export function LinkSourceUsers({
       )}
       <div>
         <Button
-          onClick={() =>
-            onSave(
-              Object.fromEntries(
-                Object.entries(links).filter(([, did]) => did !== ""),
-              ),
-            )
+          onClick={save}
+          // Nobody can check links to users that the page doesn't show.
+          disabled={
+            saving || error !== null || Object.keys(changed).length === 0
           }
-          disabled={saving}
         >
           Save links
         </Button>
@@ -99,3 +136,19 @@ export function LinkSourceUsers({
     </div>
   );
 }
+
+const pick = <T,>(
+  record: Record<string, T>,
+  isKept: (key: string, value: T) => boolean,
+) =>
+  Object.fromEntries(
+    Object.entries(record).filter(([key, value]) => isKept(key, value)),
+  );
+
+const mapValues = <T, U>(
+  record: Record<string, T>,
+  f: (value: T, key: string) => U,
+) =>
+  Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [key, f(value, key)]),
+  );

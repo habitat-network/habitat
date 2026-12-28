@@ -1,7 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "internal/components/ui";
 import type { ReactNode } from "react";
-import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
+import {
+  type LinkChanges,
+  LinkSourceUsers,
+} from "@/components/connectors/LinkSourceUsers";
 import { ReadFailure } from "@/components/connectors/ReadFailure";
 import {
   type ListedConnector,
@@ -24,20 +27,17 @@ export interface SourceConnectorLabels {
   };
 }
 
-// useLinkUsers saves which of a source's users are which members.
+// useLinkUsers saves changes to which of a source's users are which members.
 export function useLinkUsers(org: string, source: SourceId) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (identities: Record<string, string>) =>
-      linkConnectorUsers({ data: { org, connector: source, identities } }),
+    mutationFn: (changes: LinkChanges) =>
+      linkConnectorUsers({ data: { org, connector: source, changes } }),
     onSuccess: () => {
       toast.add({
         type: "success",
         title: "Links saved",
         description: "Access updates shortly.",
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["connectors", source, org],
       });
     },
     onError: (e) =>
@@ -45,6 +45,11 @@ export function useLinkUsers(org: string, source: SourceId) {
         type: "error",
         title: "Couldn't save",
         description: e.message,
+      }),
+    // Also after a failure: some of the changes may be saved.
+    onSettled: () =>
+      void queryClient.invalidateQueries({
+        queryKey: ["connectors", source, org],
       }),
   });
 }
@@ -106,7 +111,9 @@ export function SourceConnectorCard({
             error={view.usersError}
             identities={view.identities}
             saving={link.isPending}
-            onSave={(identities) => link.mutate(identities)}
+            onSave={(changes, onSaved) =>
+              link.mutate(changes, { onSuccess: onSaved })
+            }
           />
         </>
       ) : view.status === "unknown" ? (
