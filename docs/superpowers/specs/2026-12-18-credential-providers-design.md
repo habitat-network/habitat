@@ -252,7 +252,7 @@ type; `IntegrationConfig` is removed. A provider with no app gets the zero
   - Registering an org client leaves connections made with Habitat's client
     working; new and reconnected ones use the org's. **(call)**
 - **Secrets hold whatever the app has.** Slack's is the client secret plus
-  the signing secret, as the connectors branch already does.
+  the signing secret.
 - **Scopes and endpoints are not in the client.** They belong to the
   provider. The one exception is the private `mcp` provider, next.
 
@@ -464,10 +464,6 @@ Each step ships on its own and leaves pear working.
   Slack does not support dynamic client registration.
 - **Google's restricted scopes on Habitat's client** need Google's
   verification. Until then an org registers its own `google` client.
-- **The connectors branch** has its own `slack` and `drive` providers and
-  `slack_connector_*` flags. It rebases onto this: its Slack code becomes the
-  org half of `slack.com`, its Drive provider becomes the org scopes of
-  `drive.google.com`, and its GitHub provider merges with `github.com` here.
 
 ## Left to the builder
 

@@ -338,7 +338,7 @@ func Providers() []credentials.Provider
 ### Task 6: Slack provider
 
 **Files:**
-- Create: `internal/credentials/providers/slack/provider.go`, `provider_test.go`. It has signing-secret handling, webhook verification with `v0:<timestamp>:<body>` and the five-minute skew, and its `Config{Host, Now}`.
+- Create: `internal/credentials/providers/slack/provider.go`, `provider_test.go`. Give it signing-secret handling, webhook verification with `v0:<timestamp>:<body>` and the five-minute skew, and a `Config{Host, Now}`.
 - Modify: `internal/pear/services/services.go` (registry)
 
 **Interfaces:**
@@ -355,9 +355,10 @@ func EncodeSecret(clientSecret, signingSecret string) (credentials.ClientSecret,
 ```
 
 - Org connection (`BeginInput.Member == ""`): authorize at
-  `https://slack.com/oauth/v2/authorize` with `scope=` the bot scopes from
-  the connectors branch; exchange at `https://slack.com/api/oauth.v2.access`;
-  the credential is the bot token; `AccountParam` is the team name.
+  `https://slack.com/oauth/v2/authorize` with `scope=` the bot scopes that
+  mirroring a workspace needs; exchange at
+  `https://slack.com/api/oauth.v2.access`; the credential is the bot token;
+  `AccountParam` is the team name.
 - Member connection: authorize at
   `https://slack.com/oauth/v2_user/authorize` with the user scopes Slack's
   MCP server documents (https://docs.slack.dev/ai/slack-mcp-server/);
