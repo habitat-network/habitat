@@ -1,8 +1,15 @@
 import type { DidString } from "@atproto/syntax";
+import { network } from "api";
 import { Effect } from "effect";
 import { deleteConnectedOrg, isConnectedOrg } from "@/db";
+import { NOT_STOPPED } from "@/lib/connectors";
+import {
+  callConnectors,
+  connectorsError,
+  connectorsUrl,
+} from "@/server/connectors";
 import { OrgNotConnected } from "@/server/effect/errors";
-import { query, OAuth } from "@/server/effect/services";
+import { AppEnv, query, OAuth } from "@/server/effect/services";
 import { requireGroupAdmin } from "./access";
 
 // Whether the app holds a group's own OAuth session: an admin connects it,
@@ -17,9 +24,30 @@ export const requireConnected = Effect.fn("requireConnected")(function* (
   if (!connected) return yield* new OrgNotConnected({ org });
 });
 
-// disconnectGroup takes org out of this app: it revokes the group's one
-// session and forgets the group as connected. Only an admin may, since the
-// connection serves every member; any admin may, so the group can be
+// stopConnectors stops every connector of org. What they mirrored stays, with
+// its readers.
+const stopConnectors = Effect.fn("stopConnectors")(function* (
+  did: DidString,
+  org: DidString,
+) {
+  if (!connectorsUrl(yield* AppEnv)) return;
+  yield* callConnectors(did, network.habitat.connector.stop.main, {
+    body: { org },
+  }).pipe(
+    Effect.catchTag("ConnectorsError", (e) =>
+      Effect.fail(
+        // Trying again helps with anything but that.
+        e.reason === "signIn" ? e : connectorsError(e.reason, NOT_STOPPED),
+      ),
+    ),
+  );
+});
+
+// disconnectGroup takes org out of this app: it stops the group's connectors,
+// revokes the group's one session and forgets the group as connected. The
+// connectors come first, and if they can't be stopped nothing has changed: they
+// would go on for a group that nobody can reach here. Only an admin may, since
+// the connection serves every member; any admin may, so the group can be
 // reconnected when the one who connected it has left or lost the role.
 export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
   did: DidString,
@@ -31,6 +59,7 @@ export const disconnectGroup = Effect.fn("disconnectGroup")(function* (
     org,
     "Only an admin of this group can disconnect it.",
   );
+  yield* stopConnectors(did, org);
   yield* Effect.tryPromise(() => oauth.revoke(org)).pipe(
     // A session that's already gone is what was asked for.
     Effect.catch((e) => Effect.logWarning("revoking group session failed", e)),

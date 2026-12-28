@@ -31,17 +31,14 @@ import {
   TableRow,
   toast,
 } from "internal/components/ui";
-import {
-  connectionPageUrl,
-  readConnectionResult,
-  type ConnectionResult,
-} from "internal";
+import { connectionPageUrl, readConnectionResult } from "internal";
 import { useMcpConnect } from "internal/mcp";
 import { ArrowLeft, Trash2 } from "lucide-react";
 import { Suspense, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { McpServerIcon } from "@/components/mcp/McpServerIcon";
 import { PageBody, PageHeader } from "@/components/shell/PageHeader";
+import { CONNECT_ERRORS } from "@/lib/connectReturn";
 import {
   AUTH_LABELS,
   mcpServerDisplay,
@@ -62,17 +59,6 @@ import {
 // One MCP server: its details, the member's own connection to it, and the
 // tools it offers. A provider's server is connected on pear's connection page,
 // which sends the member back here; a custom server is connected from here.
-
-// What the member is told when pear sends them back without a connection.
-// Cancelling is their own doing, so it says nothing.
-const CONNECT_ERRORS: Record<
-  Exclude<Extract<ConnectionResult, { error: string }>["error"], "cancelled">,
-  string
-> = {
-  denied: "The connection was refused.",
-  expired: "That sign-in expired. Try connecting again.",
-  failed: "Something went wrong. Try connecting again.",
-};
 
 export const Route = createFileRoute("/_member/g/$org/mcp/$serverId")({
   loader: ({ context, params }) =>

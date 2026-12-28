@@ -10,6 +10,7 @@ export const serverFnQueryOptions =
       queryKey: (data: A) => TQueryKey;
       staleTime?: number;
       gcTime?: number;
+      retry?: boolean;
     },
   ) =>
   (data: A) =>
@@ -18,4 +19,5 @@ export const serverFnQueryOptions =
       queryFn: () => fn({ data }),
       staleTime: opt.staleTime,
       gcTime: opt.gcTime,
+      retry: opt.retry,
     });

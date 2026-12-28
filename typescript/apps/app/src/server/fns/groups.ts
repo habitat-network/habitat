@@ -6,7 +6,8 @@ import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { currentMember, query } from "@/server/effect/services";
+import { AppEnv, currentMember, query } from "@/server/effect/services";
+import { connectorsUrl } from "@/server/connectors";
 import * as atgrp from "internal/atgrp";
 import { listInboxInvites } from "@/server/group/invites";
 import {
@@ -106,6 +107,8 @@ export interface GroupView extends GroupProfile {
   // What the member's roles let them manage, so pages can hide controls the
   // member can't use. pear checks every write again on its own.
   can: GroupCapabilities;
+  // Whether this deployment has a service that runs connectors.
+  hasConnectors: boolean;
 }
 
 // getGroup is what the group's layout needs: its profile, and what the
@@ -134,6 +137,7 @@ export const getGroup = createServerFn({ method: "GET" })
           connected: true,
           myRoles: access.roles,
           can: groupCapabilities(org, access),
+          hasConnectors: connectorsUrl(yield* AppEnv) !== undefined,
         } satisfies GroupView;
       },
       enterOrg,

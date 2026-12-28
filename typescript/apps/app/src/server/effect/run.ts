@@ -138,6 +138,7 @@ const STATUS: Record<AppError["_tag"], number> = {
   Forbidden: 403,
   NotFound: 404,
   BadRequest: 400,
+  ConnectorsError: 502,
   DatabaseError: 500,
   Redirect: 302,
 };

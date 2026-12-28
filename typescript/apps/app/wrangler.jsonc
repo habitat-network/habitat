@@ -62,6 +62,10 @@
     // PDS. Empty means the Habitat resolver.
     "APP_HANDLE_RESOLVER": "",
     "APP_PLC_URL": "",
+    // The service that runs the groups' connectors
+    // (src/server/connectors.ts). Empty means there is none: no connectors
+    // page, and nothing to stop when a group is disconnected.
+    "APP_CONNECTORS_URL": "",
   },
   // Preview builds (Workers Builds on non-production branches) reuse the
   // production values. That includes the production D1 database, so
@@ -73,6 +77,7 @@
       "APP_RUN_DOMAIN": "apps.habitat.network",
       "APP_HANDLE_RESOLVER": "",
       "APP_PLC_URL": "",
+      "APP_CONNECTORS_URL": "",
     },
     "d1_databases": [
       {

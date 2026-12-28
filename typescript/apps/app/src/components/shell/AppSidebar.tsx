@@ -34,6 +34,7 @@ import {
   Settings,
   Shield,
   Plug,
+  Cable,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -96,6 +97,17 @@ export function AppSidebar({
         { to: "/g/$org/roles", label: "Roles & access", icon: Shield },
         { to: "/g/$org/mcp", label: "MCP servers", icon: Plug },
         { to: "/g/$org/settings", label: "Group settings", icon: Settings },
+        // Connectors are dev-only while they're being built, and need the
+        // service that runs them.
+        ...(import.meta.env.DEV && group?.hasConnectors
+          ? [
+              {
+                to: "/g/$org/connectors" as const,
+                label: "Connectors",
+                icon: Cable,
+              },
+            ]
+          : []),
         // The records explorer is a dev-only tool.
         ...(import.meta.env.DEV
           ? [
@@ -153,6 +165,7 @@ type GroupPath =
   | "/g/$org/roles"
   | "/g/$org/mcp"
   | "/g/$org/settings"
+  | "/g/$org/connectors"
   | "/g/$org/explorer";
 
 interface NavItem {

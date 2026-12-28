@@ -49,6 +49,30 @@ export class BadRequest extends Schema.TaggedError<BadRequest>()("BadRequest", {
   message: Schema.String,
 }) {}
 
+// ConnectorsError: a call to the service that runs the group's connectors
+// failed, for a reason the caller may tell from others. message is for the page
+// (see src/server/connectors.ts).
+const ConnectorsFailure = Schema.Literals([
+  // It gave no answer, or none that can be used.
+  "unreachable",
+  // The member's session lacks the permission to call it.
+  "signIn",
+  "notMember",
+  "notAdmin",
+  // The connector doesn't run in the group.
+  "notSetUp",
+  "unknownConnector",
+  "unknownOrg",
+  "returnTo",
+  "invalidSince",
+]);
+export type ConnectorsFailure = typeof ConnectorsFailure.Type;
+
+export class ConnectorsError extends Schema.TaggedError<ConnectorsError>()(
+  "ConnectorsError",
+  { reason: ConnectorsFailure, message: Schema.String },
+) {}
+
 // Redirect sends the browser somewhere else instead of answering, like
 // TanStack Router's redirect() but as a typed failure an Effect can return.
 export class Redirect extends Schema.TaggedError<Redirect>()("Redirect", {
@@ -71,6 +95,7 @@ export type AppError =
   | Forbidden
   | NotFound
   | BadRequest
+  | ConnectorsError
   | DatabaseError
   | Redirect;
 
@@ -94,6 +119,7 @@ export function userMessage(error: AppError): string {
     case "Forbidden":
     case "NotFound":
     case "BadRequest":
+    case "ConnectorsError":
       return error.message;
     case "DatabaseError":
       return "Something went wrong on our side. Try again.";

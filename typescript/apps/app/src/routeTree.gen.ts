@@ -24,6 +24,7 @@ import { Route as WsDocIdRouteImport } from './routes/ws.$docId'
 import { Route as MemberGOrgRouteImport } from './routes/_member/g.$org'
 import { Route as MemberGOrgIndexRouteImport } from './routes/_member/g.$org/index'
 import { Route as MemberGOrgAppsRouteImport } from './routes/_member/g.$org/apps'
+import { Route as MemberGOrgConnectorsRouteImport } from './routes/_member/g.$org/connectors'
 import { Route as MemberGOrgExplorerRouteRouteImport } from './routes/_member/g.$org/explorer/route'
 import { Route as MemberGOrgFilesRouteImport } from './routes/_member/g.$org/files'
 import { Route as MemberGOrgMembersRouteImport } from './routes/_member/g.$org/members'
@@ -114,6 +115,11 @@ const MemberGOrgIndexRoute = MemberGOrgIndexRouteImport.update({
 const MemberGOrgAppsRoute = MemberGOrgAppsRouteImport.update({
   id: '/apps',
   path: '/apps',
+  getParentRoute: () => MemberGOrgRoute,
+} as any)
+const MemberGOrgConnectorsRoute = MemberGOrgConnectorsRouteImport.update({
+  id: '/connectors',
+  path: '/connectors',
   getParentRoute: () => MemberGOrgRoute,
 } as any)
 const MemberGOrgExplorerRouteRoute = MemberGOrgExplorerRouteRouteImport.update({
@@ -217,6 +223,7 @@ export interface FileRoutesByFullPath {
   '/g/$org': typeof MemberGOrgRouteWithChildren
   '/g/$org/explorer': typeof MemberGOrgExplorerRouteRouteWithChildren
   '/g/$org/apps': typeof MemberGOrgAppsRoute
+  '/g/$org/connectors': typeof MemberGOrgConnectorsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
   '/g/$org/roles': typeof MemberGOrgRolesRoute
@@ -247,6 +254,7 @@ export interface FileRoutesByTo {
   '/ws/$docId': typeof WsDocIdRoute
   '/': typeof MemberIndexRoute
   '/g/$org/apps': typeof MemberGOrgAppsRoute
+  '/g/$org/connectors': typeof MemberGOrgConnectorsRoute
   '/g/$org/files': typeof MemberGOrgFilesRoute
   '/g/$org/members': typeof MemberGOrgMembersRoute
   '/g/$org/roles': typeof MemberGOrgRolesRoute
@@ -281,6 +289,7 @@ export interface FileRoutesById {
   '/_member/g/$org': typeof MemberGOrgRouteWithChildren
   '/_member/g/$org/explorer': typeof MemberGOrgExplorerRouteRouteWithChildren
   '/_member/g/$org/apps': typeof MemberGOrgAppsRoute
+  '/_member/g/$org/connectors': typeof MemberGOrgConnectorsRoute
   '/_member/g/$org/files': typeof MemberGOrgFilesRoute
   '/_member/g/$org/members': typeof MemberGOrgMembersRoute
   '/_member/g/$org/roles': typeof MemberGOrgRolesRoute
@@ -315,6 +324,7 @@ export interface FileRouteTypes {
     | '/g/$org'
     | '/g/$org/explorer'
     | '/g/$org/apps'
+    | '/g/$org/connectors'
     | '/g/$org/files'
     | '/g/$org/members'
     | '/g/$org/roles'
@@ -345,6 +355,7 @@ export interface FileRouteTypes {
     | '/ws/$docId'
     | '/'
     | '/g/$org/apps'
+    | '/g/$org/connectors'
     | '/g/$org/files'
     | '/g/$org/members'
     | '/g/$org/roles'
@@ -378,6 +389,7 @@ export interface FileRouteTypes {
     | '/_member/g/$org'
     | '/_member/g/$org/explorer'
     | '/_member/g/$org/apps'
+    | '/_member/g/$org/connectors'
     | '/_member/g/$org/files'
     | '/_member/g/$org/members'
     | '/_member/g/$org/roles'
@@ -514,6 +526,13 @@ declare module '@tanstack/react-router' {
       path: '/apps'
       fullPath: '/g/$org/apps'
       preLoaderRoute: typeof MemberGOrgAppsRouteImport
+      parentRoute: typeof MemberGOrgRoute
+    }
+    '/_member/g/$org/connectors': {
+      id: '/_member/g/$org/connectors'
+      path: '/connectors'
+      fullPath: '/g/$org/connectors'
+      preLoaderRoute: typeof MemberGOrgConnectorsRouteImport
       parentRoute: typeof MemberGOrgRoute
     }
     '/_member/g/$org/explorer': {
@@ -663,6 +682,7 @@ const MemberGOrgExplorerRouteRouteWithChildren =
 interface MemberGOrgRouteChildren {
   MemberGOrgExplorerRouteRoute: typeof MemberGOrgExplorerRouteRouteWithChildren
   MemberGOrgAppsRoute: typeof MemberGOrgAppsRoute
+  MemberGOrgConnectorsRoute: typeof MemberGOrgConnectorsRoute
   MemberGOrgFilesRoute: typeof MemberGOrgFilesRoute
   MemberGOrgMembersRoute: typeof MemberGOrgMembersRoute
   MemberGOrgRolesRoute: typeof MemberGOrgRolesRoute
@@ -678,6 +698,7 @@ interface MemberGOrgRouteChildren {
 const MemberGOrgRouteChildren: MemberGOrgRouteChildren = {
   MemberGOrgExplorerRouteRoute: MemberGOrgExplorerRouteRouteWithChildren,
   MemberGOrgAppsRoute: MemberGOrgAppsRoute,
+  MemberGOrgConnectorsRoute: MemberGOrgConnectorsRoute,
   MemberGOrgFilesRoute: MemberGOrgFilesRoute,
   MemberGOrgMembersRoute: MemberGOrgMembersRoute,
   MemberGOrgRolesRoute: MemberGOrgRolesRoute,

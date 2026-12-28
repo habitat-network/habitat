@@ -56,6 +56,14 @@ describe("groupCapabilities", () => {
     expect(caps.editRoles).toBe(false);
   });
 
+  it("lets only an admin configure connectors", () => {
+    const may = (...roles: string[]) =>
+      capsOf("did:plc:dan", roles).configureConnectors;
+    expect(may("admin", "member")).toBe(true);
+    expect(may("member")).toBe(false);
+    expect(may("member", "mcp-admin")).toBe(false);
+  });
+
   it("gives a plain member no MCP configuration", () => {
     expect(capsOf("did:plc:bob", ["member"]).configureMcp).toBe(false);
   });

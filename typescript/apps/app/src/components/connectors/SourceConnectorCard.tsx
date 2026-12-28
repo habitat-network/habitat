@@ -1,0 +1,134 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "internal/components/ui";
+import type { ReactNode } from "react";
+import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
+import { ReadFailure } from "@/components/connectors/ReadFailure";
+import {
+  type ListedConnector,
+  type SourceId,
+  STATE_UNREADABLE,
+} from "@/lib/connectors";
+import type { SourceConnectorView } from "@/server/connectorViews";
+import { linkConnectorUsers } from "@/server/fns/connectors";
+
+export interface SourceConnectorLabels {
+  // Shown while the connector isn't running.
+  nextStep: { available: string; unavailable: string };
+  // For a source with webhooks: its own app's webhook URL (label, then
+  // ", for your own <app>"), and what to say when Habitat's app delivers.
+  webhook?: {
+    label: string;
+    app: string;
+    urlTestId: string;
+    shared: string;
+  };
+}
+
+// useLinkUsers saves which of a source's users are which members.
+export function useLinkUsers(org: string, source: SourceId) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (identities: Record<string, string>) =>
+      linkConnectorUsers({ data: { org, connector: source, identities } }),
+    onSuccess: () => {
+      toast.add({
+        type: "success",
+        title: "Links saved",
+        description: "Access updates shortly.",
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["connectors", source, org],
+      });
+    },
+    onError: (e) =>
+      toast.add({
+        type: "error",
+        title: "Couldn't save",
+        description: e.message,
+      }),
+  });
+}
+
+// SourceConnectorCard is what a source connector shows below its heading
+// (ConnectorSetup): how the source's events reach it, and the linking of the
+// source's users to members. actions show once it runs, above the users.
+export function SourceConnectorCard({
+  source,
+  org,
+  labels,
+  listed,
+  view,
+  actions,
+}: {
+  source: Exclude<SourceId, "reference">;
+  org: string;
+  labels: SourceConnectorLabels;
+  listed: ListedConnector;
+  view: SourceConnectorView;
+  actions?: ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const link = useLinkUsers(org, source);
+  const { webhook } = labels;
+  return (
+    <section
+      className="flex flex-col gap-6"
+      data-testid={`${source}-connector`}
+    >
+      {webhook && (view.sharedApp || listed.webhookUrl) && (
+        <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[max-content_1fr] text-sm">
+          {view.sharedApp ? (
+            <>
+              <dt className="text-muted-foreground">Events</dt>
+              <dd data-testid={`${source}-shared-app`}>{webhook.shared}</dd>
+            </>
+          ) : (
+            <>
+              <dt className="text-muted-foreground">
+                {webhook.label}, for your own {webhook.app}
+              </dt>
+              <dd
+                className="font-mono break-all"
+                data-testid={webhook.urlTestId}
+              >
+                {listed.webhookUrl}
+              </dd>
+            </>
+          )}
+        </dl>
+      )}
+      {view.status === "running" ? (
+        <>
+          {actions}
+          <LinkSourceUsers
+            org={org}
+            users={view.users}
+            error={view.usersError}
+            identities={view.identities}
+            saving={link.isPending}
+            onSave={(identities) => link.mutate(identities)}
+          />
+        </>
+      ) : view.status === "unknown" ? (
+        // The heading says so already if the list couldn't tell either.
+        listed.status !== "unknown" && (
+          <ReadFailure
+            message={STATE_UNREADABLE}
+            onRetry={() =>
+              queryClient.invalidateQueries({ queryKey: ["connectors"] })
+            }
+          />
+        )
+      ) : (
+        <p
+          className="text-muted-foreground text-sm"
+          data-testid={`${source}-next-step`}
+        >
+          {view.available
+            ? labels.nextStep.available
+            : labels.nextStep.unavailable}
+        </p>
+      )}
+    </section>
+  );
+}

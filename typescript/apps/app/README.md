@@ -22,6 +22,7 @@ Everything is scoped to a group, under `/g/$org/...`.
 | Manage          | Members (roster, invites)                                  | `/g/$org/members`     |
 |                 | Roles & access                                             | `/g/$org/roles`       |
 |                 | MCP servers                                                | `/g/$org/mcp`         |
+|                 | Connectors (only with `APP_CONNECTORS_URL`)                | `/g/$org/connectors`  |
 |                 | Group settings (profile, your profile in the group, leave) | `/g/$org/settings`    |
 | You             | Organizations (invites, connect/disconnect your groups)    | `/organizations`      |
 |                 | Connections (account, authorized apps)                     | `/connections`        |
@@ -38,7 +39,7 @@ connects a group by running the same flow with the group's DID. Both
 sessions (tokens + DPoP key) are sealed with `APP_CREDENTIALS_KEY` in D1,
 and an encrypted `app_session` cookie names the member's DID.
 
-**Three destinations, chosen by the caller** (`src/server/xrpc/client.ts`).
+**Four destinations, chosen by the caller** (`src/server/xrpc/client.ts`).
 Every call is typed from the generated `api` and goes through
 `@atproto/lex`'s `Client`:
 
@@ -51,7 +52,12 @@ Every call is typed from the generated `api` and goes through
   `network.habitat.mcp.addServer`. The proxy target is always the host
   (`did:web:<APP_HABITAT_URL host>#atgrp`), never the group; the request
   names the group in its params or body. Calling a `network.habitat.*` or
-  `org.atgrp.*` method as a user without `proxyTo` is a defect.
+  `org.atgrp.*` method as a user without `proxyTo` is a defect;
+- the service that runs the groups' connectors, through the member's PDS:
+  `callConnectors(did, ...)` (`src/server/connectors.ts`), which goes to
+  `did:web:<APP_CONNECTORS_URL host>#habitat_connectors`. The service answers
+  with facts, and the app writes the sentences (`src/lib/connectors.ts` and its
+  neighbours).
 
 **Two hosts** (`src/server/hosts/`). Every call as a session runs in a
 Durable Object, so a DID's token is never refreshed concurrently:
@@ -119,7 +125,7 @@ Members deploy code to their group from the Apps page, and it runs at
 ## Server code and Effect
 
 Server functions live in `src/server/fns/` (`auth`, `groups`, `manage`,
-`docs`, `files`, `mcp`). Each one is an `Effect` run by `runEffect`
+`docs`, `files`, `mcp`, `connectors`). Each one is an `Effect` run by `runEffect`
 (`src/server/effect/run.ts`), which gives every call:
 
 - **Services** (`src/server/effect/services.ts`, wired in `layers.ts`):
@@ -127,7 +133,7 @@ Server functions live in `src/server/fns/` (`auth`, `groups`, `manage`,
   `OAuth`, `SpaceCredentials` and `GroupAccess` built afresh for each run.
 - **Typed errors** (`src/server/effect/errors.ts`): `NotSignedIn`,
   `SessionExpired`, `HabitatError`, `NotAMember`, `OrgNotConnected`,
-  `Forbidden`, `NotFound`, `BadRequest`. `runEffect` turns them into a
+  `Forbidden`, `NotFound`, `BadRequest`, `ConnectorsError`. `runEffect` turns them into a
   redirect to `/login`, a cleared session when the member's own session
   expired, or an error with a message safe to show. Defects are logged with
   their full cause and shown as a generic failure.
@@ -152,8 +158,9 @@ APP_HABITAT_URL=https://pear.local.habitat.network
 APP_RUN_DOMAIN=apps.local.habitat.network
 ```
 
-then `moon run app:dev` (port 5181; it applies D1 migrations locally
-first).
+and, to have the Connectors page, `APP_CONNECTORS_URL`, the origin of the
+service that runs the connectors. Without it there is no such page. Then
+`moon run app:dev` (port 5181; it applies D1 migrations locally first).
 
 ### Real atproto accounts
 
@@ -187,7 +194,8 @@ Create the D1 database (`wrangler d1 create app`, paste its id into
 `wrangler.jsonc`), `wrangler secret put` the two secrets, apply migrations
 (`wrangler d1 migrations apply app --remote`), then `pnpm deploy`.
 `APP_BASE_URL`, `APP_HABITAT_URL` and `APP_RUN_DOMAIN` are `vars` in
-`wrangler.jsonc`. Apps need a wildcard DNS record and a Workers route for
+`wrangler.jsonc`, as is `APP_CONNECTORS_URL`, which is empty for a deployment
+without connectors. Apps need a wildcard DNS record and a Workers route for
 `*.<APP_RUN_DOMAIN>/*` pointing at this Worker.
 Optional: `VITE_POSTHOG_KEY` (the project's `phc_` key) and `VITE_POSTHOG_HOST`
 (`https://eu.i.posthog.com` for an EU project; US is the default) turn on
