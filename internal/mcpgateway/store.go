@@ -415,7 +415,7 @@ func (s *store) providerServer(ctx context.Context, orgID syntax.DID, ns *NewSer
 	if !ok || p.MCPURL == "" {
 		return fmt.Errorf("%w: %q", ErrUnknownPreset, ns.Provider)
 	}
-	opt, err := s.creds.ConnectOptionFor(ctx, orgID, p.ID)
+	opt, err := s.creds.MemberConnectOptionFor(ctx, orgID, p.ID)
 	if errors.Is(err, credentials.ErrNoClient) {
 		return fmt.Errorf("%w: %q", ErrPresetNotConfigured, ns.Provider)
 	} else if err != nil {

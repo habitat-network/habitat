@@ -14,10 +14,13 @@ import (
 // Store is a credential store with the connections and connect options it is
 // given. A provider supports every action but those in Unsupported[provider].
 type Store struct {
-	Conns       []credentials.Connection
-	Options     map[credentials.ProviderID]credentials.ConnectOption
-	OptionErrs  map[credentials.ProviderID]error
-	Unsupported map[credentials.ProviderID][]credentials.Action
+	Conns   []credentials.Connection
+	Options map[credentials.ProviderID]credentials.ConnectOption
+	// MemberOptions are the options for a member's own connection, where they
+	// differ from Options.
+	MemberOptions map[credentials.ProviderID]credentials.ConnectOption
+	OptionErrs    map[credentials.ProviderID]error
+	Unsupported   map[credentials.ProviderID][]credentials.Action
 	// Names are the providers' display names; a provider absent from it has
 	// none.
 	Names map[credentials.ProviderID]string
@@ -148,6 +151,15 @@ func (f Store) ConnectOptionFor(
 		return credentials.ConnectOption{}, err
 	}
 	return f.Options[provider], nil
+}
+
+func (f Store) MemberConnectOptionFor(
+	ctx context.Context, org syntax.DID, provider credentials.ProviderID,
+) (credentials.ConnectOption, error) {
+	if option, ok := f.MemberOptions[provider]; ok {
+		return option, nil
+	}
+	return f.ConnectOptionFor(ctx, org, provider)
 }
 
 func (f Store) ProviderName(provider credentials.ProviderID) string {

@@ -32,6 +32,7 @@ const (
 	msgAdminMustConnect = "An admin of this organization must connect this."
 	msgBadOwner         = "This link doesn't say who the connection is for."
 	msgNoSuchConnection = "We couldn't find that connection."
+	msgBadLoginHost     = "This connector can't sign in at the address this link gives."
 	msgNoClient         = "This connector isn't set up for this organization yet."
 )
 
@@ -82,7 +83,13 @@ type connectTarget struct {
 	linkTarget
 	Owner     connectionOwner
 	Reconnect credentials.ConnectionID // "" for a new connection
-	Option    credentials.ConnectOption
+	// LoginHost is where to sign in instead of the provider's usual host, for a
+	// provider with several; "" is the usual one.
+	LoginHost string
+	// Shared is whether the connection to reconnect is shared with the org's
+	// connectors, which a reconnect keeps, whatever account it ends up with.
+	Shared bool
+	Option credentials.ConnectOption
 }
 
 // member is the member the connection belongs to, "" for the org's own.
@@ -91,6 +98,12 @@ func (t connectTarget) member() syntax.DID {
 		return t.Person
 	}
 	return ""
+}
+
+// shareable reports whether the member may let the org's connectors read with
+// the connection. A reconnect leaves that as it is.
+func (t connectTarget) shareable() bool {
+	return t.member() != "" && t.Provider.Shareable && t.Reconnect == ""
 }
 
 // checkLink runs checks 1 to 4 and 7 of the spec on the link's parameters: a
@@ -135,14 +148,22 @@ func (s *Service) checkConnect(r *web.Request, q url.Values) (connectTarget, *we
 		linkTarget: link,
 		Owner:      connectionOwner(q.Get("owner")),
 		Reconnect:  credentials.ConnectionID(q.Get("reconnect")),
+		LoginHost:  strings.ToLower(q.Get("login_host")),
+	}
+	if stop := checkLoginHost(target); stop != nil {
+		return connectTarget{}, stop
 	}
 	if stop := s.requireOwner(ctx, target); stop != nil {
 		return connectTarget{}, stop
 	}
-	if stop := s.requireReconnectable(ctx, target); stop != nil {
+	if stop := s.requireReconnectable(ctx, &target); stop != nil {
 		return connectTarget{}, stop
 	}
-	option, err := s.store.ConnectOptionFor(ctx, link.Org, link.Provider.ID)
+	optionFor := s.store.ConnectOptionFor
+	if target.Owner == ownerMember {
+		optionFor = s.store.MemberConnectOptionFor
+	}
+	option, err := optionFor(ctx, link.Org, link.Provider.ID)
 	switch {
 	case errors.Is(err, credentials.ErrNoClient):
 		return connectTarget{}, s.notSetUp(ctx, link)
@@ -228,9 +249,22 @@ func (s *Service) requireOwner(ctx context.Context, t connectTarget) *web.Respon
 	return web.Abortf(http.StatusBadRequest, msgBadOwner)
 }
 
+// checkLoginHost refuses a host to sign in at that the provider doesn't allow.
+// Whoever wrote the link chose it.
+func checkLoginHost(t connectTarget) *web.Response {
+	if t.LoginHost == "" {
+		return nil
+	}
+	if t.Provider.CheckLoginHost == nil || t.Provider.CheckLoginHost(t.LoginHost) != nil {
+		return web.Abortf(http.StatusBadRequest, msgBadLoginHost)
+	}
+	return nil
+}
+
 // requireReconnectable refuses a reconnect of anything but a connection of
-// the link's provider and owner.
-func (s *Service) requireReconnectable(ctx context.Context, t connectTarget) *web.Response {
+// the link's provider and owner. A link that names no host to sign in at gets
+// the connection's own.
+func (s *Service) requireReconnectable(ctx context.Context, t *connectTarget) *web.Response {
 	if t.Reconnect == "" {
 		return nil
 	}
@@ -244,6 +278,10 @@ func (s *Service) requireReconnectable(ctx context.Context, t connectTarget) *we
 	case c.Provider != t.Provider.ID || c.Member != t.member():
 		return refuse
 	}
+	if t.LoginHost == "" {
+		t.LoginHost = c.Params[credentials.LoginHostParam]
+	}
+	t.Shared = c.Shared
 	return nil
 }
 
@@ -274,6 +312,8 @@ type connectError struct {
 	Message string `json:"message"`
 	// Name is the connection name the member typed.
 	Name string `json:"name"`
+	// Shared is whether the member ticked the share box.
+	Shared bool `json:"shared"`
 	// Values are the submitted fields that aren't secret.
 	Values map[string]string `json:"values"`
 }
@@ -283,6 +323,7 @@ type connectError struct {
 type connectPageForm struct {
 	Name   string            `json:"name"`
 	Cancel bool              `json:"cancel"`
+	Shared bool              `json:"shared"` // let the org's connectors read with it
 	Values map[string]string `json:"values"` // secrets: never echoed
 }
 
@@ -323,11 +364,20 @@ func (s *Service) connectPage(r *web.Request) *web.Response {
 	if showFailure && t.Reconnect == "" && failed.Name != "" {
 		name = failed.Name
 	}
+	// The link may tick the box, but how the member left it counts.
+	share := q.Get("share") == "1"
+	if showFailure {
+		share = failed.Shared
+	}
 	props := s.linkProps(ctx, connectPagePath, q, t.linkTarget)
 	props["owner"] = t.Owner
 	props["using"] = using
 	props["reconnect"] = t.Reconnect != ""
 	props["name"] = name
+	props["shareable"] = t.shareable()
+	props["share"] = t.shareable() && share
+	props["alreadyShared"] = t.Shared
+	props["loginHost"] = t.LoginHost
 	props["kind"] = t.Option.Kind
 	props["fields"] = entryFields(t.Option.Fields)
 	if showFailure {
@@ -414,6 +464,10 @@ func (s *Service) connectPageSubmit(r *web.Request) *web.Response {
 	in := credentials.ConnectInput{
 		Org: t.Org, Member: t.member(), Provider: t.Provider.ID,
 		Reconnect: t.Reconnect, Actor: t.Person,
+		Shared: form.Shared && t.shareable(),
+	}
+	if t.LoginHost != "" {
+		in.Params = credentials.Params{credentials.LoginHostParam: t.LoginHost}
 	}
 	if t.Reconnect == "" {
 		in.Name = form.Name
@@ -502,7 +556,7 @@ func (s *Service) connectPageFailed(
 		"provider", t.Provider.ID, "error", redact(err.Error(), values))
 	r.Session().Flash(connectErrorKey, connectError{
 		Provider: t.Provider.ID, Org: t.Org, Person: t.Person, Owner: t.Owner,
-		Message: connectFailure(err, values), Name: form.Name,
+		Message: connectFailure(err, values), Name: form.Name, Shared: form.Shared,
 		Values: publicValues(t.Option.Fields, values),
 	})
 	return webui.SeeOther(page)

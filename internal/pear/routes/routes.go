@@ -141,6 +141,7 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.credential.listProviders", credential.ListProviders)
 	handle("/xrpc/network.habitat.credential.listConnections", credential.ListConnections)
 	handle("/xrpc/network.habitat.credential.disconnect", credential.Disconnect)
+	handle("/xrpc/network.habitat.credential.setShared", credential.SetShared)
 	handle("/xrpc/network.habitat.credential.listClients", credential.ListClients)
 	handle("/xrpc/network.habitat.credential.deleteClient", credential.DeleteClient)
 
@@ -154,6 +155,14 @@ func RegisterHandlers(m *mux.Router, s *services.Services) {
 	handle("/xrpc/network.habitat.mcp.search", mcp.Search)
 	handle("/xrpc/network.habitat.mcp.debug", mcp.Debug)
 	handle(mcpgateway.OAuthCallbackPath, mcp.OAuthCallback).Methods(http.MethodGet)
+
+	// Credentials an app uses as the group, by its session's scopes
+	handle(
+		"/xrpc/network.habitat.credential.listUsable",
+		credential.ListUsable,
+	).Methods(http.MethodGet)
+	handle("/xrpc/network.habitat.credential.proxy", credential.Proxy)
+	handle("/xrpc/network.habitat.credential.verifyWebhook", credential.VerifyWebhook)
 
 	// LLM connections
 	handle("/xrpc/network.habitat.llm.addConnection", llm.AddConnection)

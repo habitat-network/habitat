@@ -55,6 +55,8 @@ func TestAnswerLocation(t *testing.T) {
 	const denialText = "The resource owner or authorization server denied the request. " +
 		"The person said no."
 
+	// An approval leaves out the granted scopes: a group's can push the URL past
+	// what servers accept.
 	for name, tt := range map[string]struct {
 		door                       Door
 		redirect, mode             string
@@ -63,16 +65,13 @@ func TestAnswerLocation(t *testing.T) {
 	}{
 		"default mode": {
 			ATProto, plain, "",
-			url.Values{"state": {"client-state"}, "scope": {"atproto"}, "iss": {testIssuer}},
+			url.Values{"state": {"client-state"}, "iss": {testIssuer}},
 			url.Values{},
 			url.Values{"state": {"client-state"}, "iss": {testIssuer}}, url.Values{},
 		},
 		"query, and the redirect URI has one": {
 			ATProto, withQuery, "query",
-			url.Values{
-				"keep": {"1"}, "state": {"client-state"}, "scope": {"atproto"},
-				"iss": {testIssuer},
-			},
+			url.Values{"keep": {"1"}, "state": {"client-state"}, "iss": {testIssuer}},
 			url.Values{},
 			url.Values{
 				"keep": {"1"}, "state": {"client-state", "old"}, "iss": {testIssuer, "other"},
@@ -82,9 +81,7 @@ func TestAnswerLocation(t *testing.T) {
 		"fragment, at the MCP door": {
 			MCP, withQuery, "fragment",
 			url.Values{"keep": {"1"}, "state": {"old"}, "iss": {"other"}},
-			url.Values{
-				"state": {"client-state"}, "scope": {"atproto"}, "iss": {testIssuer + "/mcp"},
-			},
+			url.Values{"state": {"client-state"}, "iss": {testIssuer + "/mcp"}},
 			url.Values{"keep": {"1"}, "state": {"old"}, "iss": {"other"}},
 			url.Values{"state": {"client-state"}, "iss": {testIssuer + "/mcp"}},
 		},

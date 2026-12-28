@@ -35,6 +35,10 @@ type Store interface {
 	ConnectOptionFor(
 		ctx context.Context, org syntax.DID, provider credentials.ProviderID,
 	) (credentials.ConnectOption, error)
+	// MemberConnectOptionFor is ConnectOptionFor for a member's own connection.
+	MemberConnectOptionFor(
+		ctx context.Context, org syntax.DID, provider credentials.ProviderID,
+	) (credentials.ConnectOption, error)
 	Supports(provider credentials.ProviderID, action credentials.Action) bool
 	// ProviderName is the provider's display name, or "" for an unknown one.
 	ProviderName(provider credentials.ProviderID) string

@@ -89,6 +89,7 @@ func requireAccessToken(
 		scopes = append(scopes, scope.(string))
 	}
 	authorizer, _ := want["authorizer"].(string)
+	clientID, _ := want["client_id"].(string)
 	require.ElementsMatch(t, scopes, info.Scopes)
 	info.Scopes = nil
 	require.Equal(t, &authn.CredentialInfo{
@@ -96,6 +97,7 @@ func requireAccessToken(
 		Method:     authn.ValidatorMethodOAuth,
 		ExpiresAt:  time.Unix(int64(expires), 0).UTC(),
 		Authorizer: syntax.DID(authorizer),
+		ClientID:   clientID,
 	}, info)
 	return id
 }
@@ -156,6 +158,9 @@ func TestAccessTokenOfASignIn(t *testing.T) {
 				"code": {loc.Query().Get("code")}, "code_verifier": {testVerifier},
 				"redirect_uri": {params.Get("redirect_uri")},
 			})
+			if tt.approval.Authorizer != "" {
+				tt.want["client_id"] = clientID
+			}
 			ids := map[string]bool{}
 			// The first token and two refreshed ones.
 			for range 3 {

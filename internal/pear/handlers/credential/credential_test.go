@@ -122,7 +122,7 @@ func TestListConnections(t *testing.T) {
 	ctx := t.Context()
 
 	orgClient, err := adminTS.Services.Credentials.PutClient(ctx, syntax.DID(org),
-		credentials.NewClient{App: google.App, ClientID: "org-gh", Actor: admin})
+		credentials.NewClient{App: github.App, ClientID: "org-gh", Actor: admin})
 	require.NoError(t, err)
 	orgConn := connectGitHub(t, adminTS, org, "", "Org GitHub", orgClient.ID)
 	aliceConn := connectGitHub(t, adminTS, org, alice, "Alice GitHub", "")
@@ -249,7 +249,7 @@ func TestDeleteClientInUse(t *testing.T) {
 	ts := handlers_testutil.NewServiceAuthServer(t, admin)
 	org := handlers_testutil.NewTestGroup(t, ts, "acme", admin)
 	c, err := ts.Services.Credentials.PutClient(t.Context(), syntax.DID(org),
-		credentials.NewClient{App: google.App, ClientID: "org-gh", Actor: admin})
+		credentials.NewClient{App: github.App, ClientID: "org-gh", Actor: admin})
 	require.NoError(t, err)
 	conn := connectGitHub(t, ts, org, "", "Org GitHub", c.ID)
 	del := func(id credentials.ClientID) int {

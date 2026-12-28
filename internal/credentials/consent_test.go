@@ -72,6 +72,39 @@ func TestConnectOptionBothConnectorsIsRedirect(t *testing.T) {
 	require.Equal(t, credentials.ConnectRedirect, opt.Kind)
 }
 
+// A provider with both connectors connects a member through its form, which
+// needs no client: GitHub installs an app for an org and takes a member's
+// token.
+func TestMemberConnectOptionBothConnectorsIsForm(t *testing.T) {
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	s := storeWith(t, fake.Provider(), credentials.WithClients(nil))
+
+	opt, err := s.MemberConnectOptionFor(t.Context(), orgA, "fake.example")
+	require.NoError(t, err)
+	require.Equal(t, credentials.ConnectForm, opt.Kind)
+	require.Equal(t, fake.Fields(), opt.Fields)
+	_, err = s.ConnectOptionFor(t.Context(), orgA, "fake.example")
+	require.ErrorIs(t, err, credentials.ErrNoClient)
+
+	conn, err := s.ConnectWithForm(t.Context(), credentials.ConnectInput{
+		Org: orgA, Member: alice, Provider: "fake.example", Name: "mine", Actor: alice,
+	}, map[string]string{"token": "k"})
+	require.NoError(t, err)
+	require.Equal(t, alice, conn.Member)
+}
+
+func TestMemberConnectOptionRedirectOnlyNeedsAClient(t *testing.T) {
+	fake := credtest.NewFake("fake.example", "api.example.com")
+	s := storeWith(t, redirectOnly(fake), credentials.WithClients(nil))
+	_, err := s.MemberConnectOptionFor(t.Context(), orgA, "fake.example")
+	require.ErrorIs(t, err, credentials.ErrNoClient)
+	_, err = s.PutClient(t.Context(), orgA, orgClient("c1"))
+	require.NoError(t, err)
+	opt, err := s.MemberConnectOptionFor(t.Context(), orgA, "fake.example")
+	require.NoError(t, err)
+	require.Equal(t, credentials.ConnectRedirect, opt.Kind)
+}
+
 func TestConnectOptionUnknownProvider(t *testing.T) {
 	s, _, _ := newStore(t)
 	_, err := s.ConnectOptionFor(t.Context(), orgA, "nope")

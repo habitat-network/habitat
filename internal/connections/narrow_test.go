@@ -81,3 +81,32 @@ func TestNarrowCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestNarrowCredentialsKeepsMembersShareScope(t *testing.T) {
+	entry := Entry{
+		Provider: "share.com", Actions: []string{"proxy"}, State: EntryReady,
+		MembersShare: true, Connections: []EntryConnection{{ID: "c1"}, {ID: "c2"}},
+	}
+	granted := []string{"atproto", "credential:share.com?action=proxy"}
+	for name, chosen := range map[string]map[string][]string{
+		"nothing chosen":     nil,
+		"no org connection":  {"share.com": {}},
+		"one org connection": {"share.com": {"c1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := narrowCredentials(granted, []Entry{entry}, chosen)
+			require.NoError(t, err)
+			require.Equal(t, granted, got)
+		})
+	}
+}
+
+func TestNarrowCredentialsMembersShareDropsUnsupportedActions(t *testing.T) {
+	entry := Entry{
+		Provider: "share.com", Actions: []string{"proxy"}, State: EntryReady, MembersShare: true,
+	}
+	got, err := narrowCredentials(
+		[]string{"credential:share.com?action=proxy&action=verify"}, []Entry{entry}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"credential:share.com?action=proxy"}, got)
+}

@@ -100,10 +100,11 @@ func (s *Store) Close() error {
 }
 
 func (e Event) buffered() bool {
-	return e.Outcome == outcomeOK && e.Action == string(ActionProxy) && e.Consumer.Internal()
+	return e.Outcome == outcomeOK && e.Consumer.Internal() &&
+		(e.Action == string(ActionProxy) || e.Action == string(ActionVerify))
 }
 
-// record writes an audit event: buffered for internal proxy successes,
+// record writes an audit event: buffered for internal proxy and verify successes,
 // otherwise before it returns. A failed write is logged, not returned: the
 // audit trail must not turn a use into a failure after the fact.
 func (s *Store) record(ctx context.Context, e Event) {

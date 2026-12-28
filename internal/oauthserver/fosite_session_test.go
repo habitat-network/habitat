@@ -14,16 +14,20 @@ func TestSessionSubjectReachesTheToken(t *testing.T) {
 	claims := person.GetJWTClaims().ToMapClaims()
 	require.Equal(t, "did:plc:person", claims["sub"])
 	require.NotContains(t, claims, authorizerClaim)
+	person.ClientID = "https://app.example/client-metadata.json"
+	require.NotContains(t, person.GetJWTClaims().ToMapClaims(), clientIDClaim)
 
 	group := newSession()
 	group.SetSubject("did:plc:group")
 	group.Authorizer = "did:plc:person"
+	group.ClientID = "https://app.example/client-metadata.json"
 	// What the token doesn't say.
 	group.Door, group.RedirectURI = MCP, "http://127.0.0.1/callback"
 	claims = group.GetJWTClaims().ToMapClaims()
 	require.Equal(t, "did:plc:group", claims["sub"])
 	require.Equal(t, "did:plc:person", claims[authorizerClaim])
-	require.Len(t, claims, 4, claims) // and its ID and audience
+	require.Equal(t, "https://app.example/client-metadata.json", claims[clientIDClaim])
+	require.Len(t, claims, 5, claims) // and its ID and audience
 
 	// The JWT bearer handler names the subject last, once fosite has the
 	// session.
@@ -38,6 +42,7 @@ func TestSessionClaimsAreForOneToken(t *testing.T) {
 	sess := newSession()
 	sess.SetSubject("did:plc:person")
 	sess.Authorizer = "did:plc:other"
+	sess.ClientID = "https://app.example/client-metadata.json"
 	first := sess.GetJWTClaims().
 		With(time.Now(), []string{"atproto"}, []string{"https://habitat.example/mcp"}).
 		WithDefaults(time.Now(), "issuer").
@@ -47,7 +52,8 @@ func TestSessionClaimsAreForOneToken(t *testing.T) {
 	next := sess.GetJWTClaims().ToMapClaims()
 	delete(next, "jti")
 	require.Equal(t, map[string]any{
-		"sub": "did:plc:person", authorizerClaim: "did:plc:other", "aud": []string{},
+		"sub": "did:plc:person", authorizerClaim: "did:plc:other",
+		clientIDClaim: "https://app.example/client-metadata.json", "aud": []string{},
 	}, map[string]any(next))
 }
 

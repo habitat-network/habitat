@@ -264,3 +264,34 @@ func TestCredentialEntriesDropsUnsupportedAction(t *testing.T) {
 		require.Equal(t, "This provider can't do what the app asked.", got[0].Note)
 	})
 }
+
+func TestCredentialEntriesShareableIsReadyWithoutOrgConnection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		provider credentials.Provider
+		scope    string
+		want     bool
+	}{
+		"shareable":     {credentials.Provider{Shareable: true}, "credential:x.com?action=proxy", true},
+		"not shareable": {credentials.Provider{}, "credential:x.com?action=proxy", false},
+		"without proxying": {
+			credentials.Provider{Shareable: true}, "credential:x.com?action=verify", false,
+		},
+		"named connections only": {
+			credentials.Provider{Shareable: true},
+			"credential:x.com?action=proxy&connection=gone", false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Service{roles: fakeRoles{}, store: testutil.Store{
+				ProviderInfo: map[credentials.ProviderID]credentials.Provider{"x.com": tc.provider},
+			}}
+			got, err := s.Entries(
+				t.Context(), testGroup, testMember, Grantable{Granted: []string{tc.scope}})
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Equal(t, tc.want, got[0].State == EntryReady)
+			require.Equal(t, tc.want, got[0].MembersShare)
+			require.Empty(t, got[0].Connections)
+		})
+	}
+}

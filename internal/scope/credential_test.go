@@ -50,6 +50,17 @@ func TestScopeParseCredential(t *testing.T) {
 	}
 }
 
+func TestScopeGrantsCredential(t *testing.T) {
+	require.True(t, All().GrantsCredential("github.com", CredentialProxy))
+	one := Set{}.With(cred("github.com", CredentialProxy, "c1"))
+	require.True(t, one.GrantsCredential("github.com", CredentialProxy))
+	require.False(t, one.GrantsCredential("github.com", CredentialToken))
+	require.False(t, one.GrantsCredential("slack.com", CredentialProxy))
+	every := Set{}.With(cred("*", CredentialProxy, "*"))
+	require.True(t, every.GrantsCredential("slack.com", CredentialProxy))
+	require.False(t, Set{}.GrantsCredential("slack.com", CredentialProxy))
+}
+
 func TestScopeCredentialCovers(t *testing.T) {
 	require.True(
 		t,

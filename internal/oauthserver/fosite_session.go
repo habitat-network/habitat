@@ -11,6 +11,13 @@ import (
 // a group session.
 const authorizerClaim = "authorizer"
 
+// clientIDClaim is the access token claim naming the client a group session was
+// issued to (RFC 9068's client_id). Introspecting a token loads no client, so
+// this is how a request names the app that uses the group's credentials. Other
+// tokens leave it out, as nothing reads it and a loopback client's ID can be as
+// long as the scopes it carries.
+const clientIDClaim = "client_id"
+
 // session is what a code or token stands for, whichever grant it came from.
 // fosite's own session keeps the subject, the expiry times and the header of
 // the access token. Its JWTClaims stay empty: see GetJWTClaims. Its
@@ -21,6 +28,9 @@ type session struct {
 	// Authorizer is the personal account that authorized a group session, whose
 	// roles bound it. Empty for every other session.
 	Authorizer string
+	// ClientID is the client a code or refresh token was issued to, and so an
+	// access token made from it.
+	ClientID string
 
 	// The rest is kept for the token endpoint, and isn't in access tokens. It
 	// is empty for one issued to a service for its own assertion.
@@ -61,6 +71,7 @@ func (s *session) GetJWTClaims() jwt.JWTClaimsContainer {
 	claims := &jwt.JWTClaims{Subject: s.Subject}
 	if s.Authorizer != "" {
 		claims.Add(authorizerClaim, s.Authorizer)
+		claims.Add(clientIDClaim, s.ClientID)
 	}
 	return claims
 }

@@ -264,6 +264,9 @@ func (o *OAuthServer) Approve(ctx context.Context, req *Request, a Approval) (An
 		return Answer{}, err
 	}
 	resp.AddParameter("iss", o.issuerAt(req.Door)) // RFC 9207
+	// fosite adds the granted scopes. The token response has them too, and a
+	// group's can push the redirect past the 16 KB URL that servers accept.
+	resp.GetParameters().Del("scope")
 	location, err := redirectLocation(func(w http.ResponseWriter) {
 		o.provider.WriteAuthorizeResponse(ctx, w, redirectRequest{req}, resp)
 	})

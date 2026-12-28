@@ -27,13 +27,16 @@ func (clientRow) TableName() string { return "credential_clients" }
 // connectionRow is the GORM model of a connection. MemberDID is empty for an
 // org connection. CredentialEnc is sealed, bound to its table, id and column.
 type connectionRow struct {
-	ID               string         `gorm:"column:id;primaryKey;size:36"`
-	OrgDID           string         `gorm:"column:org_did;not null;size:255;index:idx_credential_connections_org;uniqueIndex:idx_credential_connections_owner_name"`
-	MemberDID        string         `gorm:"column:member_did;not null;default:'';size:255;uniqueIndex:idx_credential_connections_owner_name"`
-	Provider         string         `gorm:"column:provider;not null;size:64"`
-	ClientID         string         `gorm:"column:client_id;not null;default:'';size:36"`
-	Name             string         `gorm:"column:name;not null;size:255;uniqueIndex:idx_credential_connections_owner_name"`
-	Account          string         `gorm:"column:account;not null;default:''"`
+	ID        string `gorm:"column:id;primaryKey;size:36"`
+	OrgDID    string `gorm:"column:org_did;not null;size:255;index:idx_credential_connections_org;uniqueIndex:idx_credential_connections_owner_name"`
+	MemberDID string `gorm:"column:member_did;not null;default:'';size:255;uniqueIndex:idx_credential_connections_owner_name"`
+	Provider  string `gorm:"column:provider;not null;size:64"`
+	ClientID  string `gorm:"column:client_id;not null;default:'';size:36"`
+	Name      string `gorm:"column:name;not null;size:255;uniqueIndex:idx_credential_connections_owner_name"`
+	Account   string `gorm:"column:account;not null;default:''"`
+	// Shared is set by a member on their own connection of a Shareable
+	// provider: the org's connectors may then proxy through it.
+	Shared           bool           `gorm:"column:shared;not null;default:false"`
 	Params           datatypes.JSON `gorm:"column:params"`
 	CredentialEnc    string         `gorm:"column:credential_enc;not null;default:''"`
 	Status           string         `gorm:"column:status;not null;size:32"`

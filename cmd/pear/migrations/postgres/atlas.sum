@@ -1,4 +1,4 @@
-h1:pqNT4FP2gP4RcSzYbH0xf+sNbtaBiZJW73IgDPoZ9vI=
+h1:J8nJ1pcThV6mIcxyP8HHtgOuPTNqv/H+OabokZgKrH8=
 20260522005939_init.sql h1:KUJYrNB1nXExOKZnn9/cDQw4vjS53DzmQZCuhaZYmNw=
 20260925150000_baseline.sql h1:dYIU2WiY1zE9g0HIcM/dIseGSXdpyPaAFy/iA8UExHA=
 20261005235000_space_revisions.sql h1:OKisXmYrefsVaa9yVH8xOE3A7n7K52yJflbCFxPdvI8=
@@ -47,3 +47,4 @@ h1:pqNT4FP2gP4RcSzYbH0xf+sNbtaBiZJW73IgDPoZ9vI=
 20261218040522_credential_clients.sql h1:S9CIvJrCO8zJ+mBv+s8n5rRSIoQoO93dBpJJWhGOpCw=
 20261218041228_credential_connection_account.sql h1:45KhvglEKhl8ht0DXC7W1yxYlNvQXjT/gO3DZ58u2Ys=
 20261218043836_mcp_server_provider.sql h1:Wlha6etZe6ktnquwnhRruRnAUtJF2pasyZOuKbwVtds=
+20261218090530_credential_connection_shared.sql h1:SHyZ5ed7sMRFuHQ9eLL2S4at7m5v5YIW06dII58q+cE=

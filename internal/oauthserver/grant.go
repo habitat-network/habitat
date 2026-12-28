@@ -80,6 +80,7 @@ func (g grant) request(client *client, mcpResource string) *fosite.Request {
 	sess := newSession()
 	sess.SetSubject(g.Subject)
 	sess.Authorizer = g.Authorizer
+	sess.ClientID = g.ClientID
 	sess.Door = cmp.Or(g.Door, doorOf(client, ATProto))
 	sess.ClientKey = g.ClientKey
 	sess.RedirectURI = g.RedirectURI

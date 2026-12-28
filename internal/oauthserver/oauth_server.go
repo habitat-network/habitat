@@ -412,6 +412,7 @@ func (o *OAuthServer) VerifyToken(ctx context.Context, token string) (authn.Call
 			Group:      cred.Subject,
 			Authorizer: cred.Authorizer,
 			Scopes:     scope.Granted(cred.Scopes, cred.Subject),
+			ClientID:   cred.ClientID,
 		}, nil
 	}
 	return authn.Account{
@@ -460,12 +461,14 @@ func (o *OAuthServer) ValidateRaw(
 	}
 
 	authorizer, _ := session.JWTClaims.Extra[authorizerClaim].(string)
+	clientID, _ := session.JWTClaims.Extra[clientIDClaim].(string)
 	credInfo := &authn.CredentialInfo{
 		Subject:    syntax.DID(did),
 		Method:     authn.ValidatorMethodOAuth,
 		ExpiresAt:  session.GetExpiresAt(fosite.AccessToken),
 		Scopes:     []string(ar.GetGrantedScopes()),
 		Authorizer: syntax.DID(authorizer),
+		ClientID:   clientID,
 	}
 
 	return credInfo, true, nil

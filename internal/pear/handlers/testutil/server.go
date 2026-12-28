@@ -24,13 +24,17 @@ import (
 	"github.com/habitat-network/habitat/internal/clientmetadata"
 	"github.com/habitat-network/habitat/internal/credentials"
 	"github.com/habitat-network/habitat/internal/credentials/providers/anthropic"
+	"github.com/habitat-network/habitat/internal/credentials/providers/fakechat"
 	"github.com/habitat-network/habitat/internal/credentials/providers/gemini"
 	"github.com/habitat-network/habitat/internal/credentials/providers/genericapikey"
 	"github.com/habitat-network/habitat/internal/credentials/providers/github"
+	"github.com/habitat-network/habitat/internal/credentials/providers/gong"
 	"github.com/habitat-network/habitat/internal/credentials/providers/google"
 	"github.com/habitat-network/habitat/internal/credentials/providers/mcp"
+	"github.com/habitat-network/habitat/internal/credentials/providers/notion"
 	"github.com/habitat-network/habitat/internal/credentials/providers/ollama"
 	"github.com/habitat-network/habitat/internal/credentials/providers/openai"
+	"github.com/habitat-network/habitat/internal/credentials/providers/salesforce"
 	"github.com/habitat-network/habitat/internal/credentials/providers/slack"
 	"github.com/habitat-network/habitat/internal/emaildomain"
 	"github.com/habitat-network/habitat/internal/encrypt"
@@ -110,6 +114,9 @@ type TestServer struct {
 	// searchIndexing indexes the server's writes into SearchIndex from jobs,
 	// as pear does. See WithSearchIndexing.
 	searchIndexing bool
+	// credentialClient sends apps' requests through the credential store.
+	// See WithCredentialClient.
+	credentialClient *http.Client
 	// queue works the jobs of the default SpaceStore's events; nil when a
 	// SpaceStore was given.
 	queue *jobs.Queue
@@ -139,6 +146,20 @@ func WithVerifier(method authn.ValidatorMethod, verifier authn.Verifier) utils.O
 		}
 		o.verifiers[method] = verifier
 	}
+}
+
+// The Slack app test servers connect Slack workspaces with.
+const (
+	SlackClientID      = "slack-client"
+	SlackClientSecret  = "slack-client-secret"
+	SlackSigningSecret = "slack-signing-secret"
+)
+
+// WithCredentialClient sends the requests apps make through the credential
+// store with c, so tests can point a provider's host at an httptest server.
+// The default store refuses private hosts, as pear does.
+func WithCredentialClient(c *http.Client) utils.Opt[TestServer] {
+	return func(o *TestServer) { o.credentialClient = c }
 }
 
 func WithHostKey(key atcrypto.PrivateKeyExportable) utils.Opt[TestServer] {
@@ -331,18 +352,26 @@ func NewTestServer(t *testing.T, opts ...utils.Opt[TestServer]) *TestServer {
 	require.NoError(t, err)
 	encKV, err := keyval.NewEncrypted(kv, encrypt.TestKey)
 	require.NoError(t, err)
-	// The providers pear serves.
+	// The providers pear serves, and the test-only fake chat source's.
 	credentialRegistry, err := credentials.NewRegistry(append(
-		google.Providers(),
-		slack.New(slack.Config{}), github.New(),
+		google.Providers(google.Config{}),
+		slack.New(slack.Config{}), notion.New(notion.Config{}),
+		salesforce.New(salesforce.Config{}), gong.New(gong.Config{}), github.New(github.Config{}),
 		genericapikey.New(), mcp.New(),
 		openai.New(), anthropic.New(), gemini.New(), ollama.New(),
+		fakechat.New(),
 	)...)
 	require.NoError(t, err)
-	creds, err := credentials.NewStore(
-		ts.DB, encrypt.TestSealer(t), encKV, credentialRegistry,
+	credentialOpts := []credentials.Option{
 		credentials.WithMembership(groups),
 		credentials.WithClients(ts.credentialClients),
+	}
+	if ts.credentialClient != nil {
+		credentialOpts = append(credentialOpts,
+			credentials.WithHTTPClients(ts.credentialClient, ts.credentialClient))
+	}
+	creds, err := credentials.NewStore(
+		ts.DB, encrypt.TestSealer(t), encKV, credentialRegistry, credentialOpts...,
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, creds.Close()) })

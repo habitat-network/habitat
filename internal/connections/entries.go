@@ -42,6 +42,10 @@ type Entry struct {
 	Note    string   `json:"note,omitempty"`
 	// Connections are the org connections the member may choose among.
 	Connections []EntryConnection `json:"connections"`
+	// MembersShare: the app reads with members' own accounts too, as each
+	// member shares theirs with the org's connectors, so the provider serves
+	// the app without an org connection.
+	MembersShare bool `json:"membersShare,omitempty"`
 	// Connect is set when the member holds manage and can connect the
 	// provider here: the first connection, or another one.
 	Connect *EntryConnect `json:"connect,omitempty"`
@@ -166,11 +170,21 @@ func (s *Service) grantedEntry(
 				EntryConnection{ID: string(c.ID), Name: c.Name, Account: c.Account})
 		}
 	}
+	entry.MembersShare = slices.Contains(actions, scope.CredentialProxy) &&
+		s.membersShare(provider, g)
 	entry.State = EntryNeedsManager
-	if len(entry.Connections) > 0 {
+	if len(entry.Connections) > 0 || entry.MembersShare {
 		entry.State = EntryReady
 	}
 	return entry
+}
+
+// membersShare reports whether an app granted g on provider may use the
+// connections members share: only proxying does (see credentials.Provider), and
+// only a scope that names no connection covers them.
+func (s *Service) membersShare(provider string, g *grantedCredentials) bool {
+	p, ok := s.store.Provider(credentials.ProviderID(provider))
+	return ok && p.Shareable && g.everyConnection(scope.CredentialProxy)
 }
 
 // offerConnect adds to entry how authorizer may connect its provider here, the

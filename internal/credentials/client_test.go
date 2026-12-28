@@ -49,7 +49,7 @@ func TestOrgClientBeatsHabitats(t *testing.T) {
 	oc, err := s.PutClient(t.Context(), orgA, orgClient("org"))
 	require.NoError(t, err)
 
-	got, conn := begun(t, s, fake, formInput())
+	got, conn := begun(t, s, fake, orgFormInput())
 	require.Equal(t, "org", got.Client.ID)
 	require.Equal(t, map[string]string{"client_secret": "org-5ecret"}, got.Client.Secrets)
 	require.Equal(t, oc.ID, conn.Client)
@@ -61,14 +61,14 @@ func TestHabitatClientWhenOrgHasNone(t *testing.T) {
 	_, err := s.PutClient(t.Context(), orgB, orgClient("other"))
 	require.NoError(t, err)
 
-	got, conn := begun(t, s, fake, formInput())
+	got, conn := begun(t, s, fake, orgFormInput())
 	require.Equal(t, "habitat", got.Client.ID)
 	require.Empty(t, conn.Client)
 }
 
 func TestConnectionKeepsItsClient(t *testing.T) {
 	s, _, fake := newStore(t, habitatClients())
-	_, old := begun(t, s, fake, formInput())
+	_, old := begun(t, s, fake, orgFormInput())
 
 	oc, err := s.PutClient(t.Context(), orgA, orgClient("org"))
 	require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestConnectionKeepsItsClient(t *testing.T) {
 	require.EqualValues(t, 1, fake.RefreshCalls.Load())
 	require.Equal(t, "habitat", refreshed.Client.ID)
 
-	in := formInput()
+	in := orgFormInput()
 	in.Name = "second"
 	got, second := begun(t, s, fake, in)
 	require.Equal(t, "org", got.Client.ID)
@@ -99,7 +99,7 @@ func TestConnectionKeepsItsClient(t *testing.T) {
 
 func TestNoClient(t *testing.T) {
 	s, _, _ := newStore(t, credentials.WithClients(nil))
-	_, err := s.StartConnection(t.Context(), formInput(), "https://pear/cb")
+	_, err := s.StartConnection(t.Context(), orgFormInput(), "https://pear/cb")
 	require.ErrorIs(t, err, credentials.ErrNoClient)
 	_, err = s.ConnectOptionFor(t.Context(), orgA, "fake.example")
 	require.ErrorIs(t, err, credentials.ErrNoClient)
@@ -109,7 +109,7 @@ func TestRecordedClientGoneIsNotFound(t *testing.T) {
 	s, db, _ := newStore(t)
 	oc, err := s.PutClient(t.Context(), orgA, orgClient("org"))
 	require.NoError(t, err)
-	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	conn, err := s.ConnectWithForm(t.Context(), orgFormInput(), map[string]string{"token": "t"})
 	require.NoError(t, err)
 	require.Equal(t, oc.ID, conn.Client)
 	require.NoError(t, db.Exec("DELETE FROM credential_clients").Error)
@@ -121,7 +121,7 @@ func TestPutClientUpdate(t *testing.T) {
 	s, db, _ := newStore(t)
 	first, err := s.PutClient(t.Context(), orgA, orgClient("org"))
 	require.NoError(t, err)
-	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	conn, err := s.ConnectWithForm(t.Context(), orgFormInput(), map[string]string{"token": "t"})
 	require.NoError(t, err)
 
 	rotated := orgClient("org")
@@ -169,7 +169,7 @@ func TestDeleteClientInUse(t *testing.T) {
 	s, _, _ := newStore(t)
 	oc, err := s.PutClient(t.Context(), orgA, orgClient("org"))
 	require.NoError(t, err)
-	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	conn, err := s.ConnectWithForm(t.Context(), orgFormInput(), map[string]string{"token": "t"})
 	require.NoError(t, err)
 
 	require.ErrorIs(t, s.DeleteClient(t.Context(), orgA, oc.ID, alice), credentials.ErrClientInUse)
@@ -228,18 +228,26 @@ func TestBeginReceivesMember(t *testing.T) {
 
 func TestReconnectUsesOrgClient(t *testing.T) {
 	s, _, _ := newStore(t)
-	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	conn, err := s.ConnectWithForm(t.Context(), orgFormInput(), map[string]string{"token": "t"})
 	require.NoError(t, err)
 	require.Empty(t, conn.Client)
 	oc, err := s.PutClient(t.Context(), orgA, orgClient("org"))
 	require.NoError(t, err)
 
-	in := formInput()
+	in := orgFormInput()
 	in.Reconnect = conn.ID
 	again, err := s.ConnectWithForm(t.Context(), in, map[string]string{"token": "t2"})
 	require.NoError(t, err)
 	require.Equal(t, conn.ID, again.ID)
 	require.Equal(t, oc.ID, again.Client)
+}
+
+// orgFormInput is formInput for the org's connection: a member's form on a
+// provider with a redirect too uses no client unless it names one.
+func orgFormInput() credentials.ConnectInput {
+	in := formInput()
+	in.Member = ""
+	return in
 }
 
 func TestPutClientOverlaysSecrets(t *testing.T) {
@@ -248,7 +256,7 @@ func TestPutClientOverlaysSecrets(t *testing.T) {
 	in.Secrets = map[string]string{"client_secret": "cs", "signing_secret": "sign"}
 	_, err := s.PutClient(t.Context(), orgA, in)
 	require.NoError(t, err)
-	conn, err := s.ConnectWithForm(t.Context(), formInput(), map[string]string{"token": "t"})
+	conn, err := s.ConnectWithForm(t.Context(), orgFormInput(), map[string]string{"token": "t"})
 	require.NoError(t, err)
 
 	// One secret is rotated; the other, not sent or sent empty, is kept.
@@ -306,7 +314,7 @@ func TestPutClientNewIDDropsSecrets(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tc.want != nil, moved.HasSecret)
-			got, _ := begun(t, s, fake, formInput())
+			got, _ := begun(t, s, fake, orgFormInput())
 			require.Equal(t, "another", got.Client.ID)
 			require.Equal(t, tc.want, got.Client.Secrets)
 		})
@@ -326,6 +334,6 @@ func TestPutClientReplacesUnreadableSecrets(t *testing.T) {
 	_, err = s.PutClient(t.Context(), orgA, in)
 
 	require.NoError(t, err)
-	got, _ := begun(t, s, fake, formInput())
+	got, _ := begun(t, s, fake, orgFormInput())
 	require.Equal(t, in.Secrets, got.Client.Secrets)
 }

@@ -39,6 +39,10 @@ var (
 	ErrNotFound        = errors.New("credentials: not found")
 	ErrUnknownProvider = errors.New("credentials: unknown provider")
 	ErrNameTaken       = errors.New("credentials: name taken")
+	// ErrNotShareable is returned when sharing is asked of a connection that
+	// cannot be shared: an org connection, or one of a provider that is not
+	// Shareable.
+	ErrNotShareable = errors.New("credentials: connection cannot be shared")
 )
 
 // Connection is a credential held for an org or one of its members. The
@@ -53,7 +57,10 @@ type Connection struct {
 	Name   string
 	// Account is the vendor account the connection signed in as (a Slack
 	// team name, a Google email); "" when the provider reports none.
-	Account          string
+	Account string
+	// Shared says the member lets the org's connectors proxy requests
+	// through this connection; always false for an org connection.
+	Shared           bool
 	Params           Params
 	Status           Status
 	HasCredential    bool
@@ -183,6 +190,7 @@ func (r connectionRow) connection() (Connection, error) {
 		Client:           ClientID(r.ClientID),
 		Name:             r.Name,
 		Account:          r.Account,
+		Shared:           r.Shared,
 		Status:           Status(r.Status),
 		HasCredential:    r.CredentialEnc != "",
 		LastRefreshError: r.LastRefreshError,
@@ -238,6 +246,23 @@ func (s *Store) GetConnection(
 		return Connection{}, err
 	}
 	return row.connection()
+}
+
+// ConnectionHosts is the hosts a connection's credential may be sent to.
+func (s *Store) ConnectionHosts(
+	ctx context.Context,
+	org syntax.DID,
+	id ConnectionID,
+) ([]HostRule, error) {
+	row, err := s.getRow(ctx, org, id)
+	if err != nil {
+		return nil, err
+	}
+	p, src, err := s.loadSource(ctx, row)
+	if err != nil {
+		return nil, err
+	}
+	return p.Hosts(src.Params)
 }
 
 // ListConnections lists member's connections in org; member "" lists the
@@ -359,9 +384,10 @@ func utcOrNil(t time.Time) *time.Time {
 
 // ownerClient is the client for requests made for a connection's owner rather
 // than a consumer: connect, its hook, disconnect and idle refresh. Member
-// connections use the private client, since only pear's internal consumers,
-// which may reach private hosts, can use them; org connections the public
-// one, since any consumer may use them.
+// connections use the private client, since pear's internal consumers, which
+// may reach private hosts, use them as their member (an app using a shared
+// one goes through the public client, see clientFor); org connections the
+// public one, since any consumer may use them.
 func (s *Store) ownerClient(member syntax.DID) *http.Client {
 	if member != "" {
 		return s.private
