@@ -242,6 +242,13 @@ describe("when the service can't be reached", () => {
     expect(screen.queryByText(UNREACHABLE)).toBeNull();
   });
 
+  it("says so in the app's words when anything else fails", async () => {
+    fns.getConnectors.mockRejectedValue(new Error("pear: no such thing"));
+    renderPage();
+    await screen.findByText(UNREACHABLE);
+    expect(screen.queryByText(/pear/)).toBeNull();
+  });
+
   it("sends a member whose sign-in is too old to sign in", async () => {
     fns.getConnectors.mockRejectedValue(new Error(SIGN_IN_AGAIN));
     renderPage();
@@ -278,6 +285,19 @@ describe("for an admin", () => {
     await waitFor(() =>
       expect(screen.getAllByText("Ann Source")).toHaveLength(3),
     );
+  });
+
+  it("shows why a section fails only in the app's words", async () => {
+    list(listed("slack"), listed("github"));
+    fns.getSourceConnector.mockImplementation(async ({ data }) => {
+      throw new Error(
+        data.connector === "slack" ? "pear: no such thing" : SIGN_IN_AGAIN,
+      );
+    });
+    renderPage();
+    await screen.findByText(STATE_UNREADABLE);
+    await screen.findByText(SIGN_IN_AGAIN);
+    expect(screen.queryByText(/pear/)).toBeNull();
   });
 
   it("says of one in an unknown state just that, once", async () => {
@@ -354,6 +374,83 @@ describe("for an admin", () => {
     expect(screen.getByText(line)).toBeTruthy();
   });
 
+  it("sends the browser to where the service says a setup starts", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const redirectUrl = "https://connectors.example/setup?token=t";
+    list(listed("slack", { status: "notSetUp" }));
+    fns.startConnectorSetup.mockResolvedValue({ redirectUrl });
+    renderPage();
+    fireEvent.click(await button("Set up Slack"));
+    await waitFor(() => expect(assign.mock.calls).toEqual([[redirectUrl]]));
+  });
+
+  it("shows how far Gong is, and why a sync has to wait", async () => {
+    const add = vi.spyOn(toast, "add");
+    list(listed("gong"));
+    fns.getGongConnector.mockResolvedValue({
+      ...source(),
+      mirrored: {
+        since: "2026-01-01T00:00:00.000Z",
+        choice: null,
+        progress: ["Calls are read up to March", "12 requests today"],
+      },
+      statusError: null,
+    });
+    fns.syncConnectorNow.mockResolvedValue({
+      waits: "Gong asked for a pause.",
+    });
+    renderPage();
+    const progress = await screen.findByTestId("gong-progress");
+    expect(
+      within(progress)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Calls are read up to March", "12 requests today"]);
+
+    fireEvent.click(await button("Sync now"));
+
+    await waitFor(() =>
+      expect(add.mock.calls).toEqual([
+        [
+          {
+            type: "info",
+            title: "The sync has to wait",
+            description: "Gong asked for a pause.",
+          },
+        ],
+      ]),
+    );
+    expect(fns.syncConnectorNow).toHaveBeenCalledWith({
+      data: { org: ORG, connector: "gong" },
+    });
+  });
+
+  it.each([
+    ["notion", "Notion"],
+    ["salesforce", "Salesforce"],
+  ])("says once that the state of %s can't be read", async (id, name) => {
+    const error = notRead(name);
+    fns.getNotionConnector.mockResolvedValue(
+      notion({ connected: false, canSync: true, error }),
+    );
+    fns.getSalesforceConnector.mockResolvedValue(
+      salesforce({ connected: false, canConfigure: true, error }),
+    );
+    list(listed(id, { status: "unknown" }));
+    renderPage();
+    await screen.findByTestId(`${id}-connector`);
+    expect(screen.getAllByText(STATE_UNREADABLE)).toHaveLength(1);
+    expect(screen.queryByText(error)).toBeNull();
+    cleanup();
+
+    // The section says it where the heading knows better.
+    list(listed(id));
+    renderPage();
+    await screen.findByText(error);
+    expect(screen.queryByText(STATE_UNREADABLE)).toBeNull();
+  });
+
   it.each(["?connector=5&problem=7", "?connector=nope&problem=kept"])(
     "is not put off by a URL that says nonsense: %s",
     async (search) => {
@@ -415,6 +512,19 @@ describe("for a member who is no admin", () => {
     await screen.findByText("Connectors are managed by admins");
     expect(fns.getNotionConnector).not.toHaveBeenCalled();
   });
+
+  it.each([[listed("slack")], [listed("slack"), listed("notion")]])(
+    "says that only an admin can set one up, and cleans the URL",
+    async (...connectors) => {
+      list(...connectors);
+      const { history } = renderPage("?connector=slack&problem=notAdmin");
+      expect(
+        (await screen.findByTestId("connector-slack-problem")).textContent,
+      ).toBe("Only an admin of this group can set up a connector.");
+      await waitFor(() => expect(history.location.search).toBe(""));
+      expect(screen.getByTestId("connector-slack-problem")).toBeTruthy();
+    },
+  );
 
   it("lets them share theirs also when the connector can't be read", async () => {
     list(listed("notion"));

@@ -63,6 +63,11 @@ describe("a sync that has to wait", () => {
     );
   });
 
+  it("still says who asked when it isn't known for how long", () => {
+    expect(line("gongPause")).toBe("Gong asked for a pause.");
+    expect(line("pearPause")).toBe("Habitat asked for a pause.");
+  });
+
   it("says nothing of a pause that is over, or of none", () => {
     expect(line("gongPause", NOW)).toBeUndefined();
     expect(waitsLine(undefined, NOW)).toBeUndefined();

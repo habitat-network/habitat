@@ -9,7 +9,7 @@ import {
   connectorsUrl,
 } from "@/server/connectors";
 import { OrgNotConnected } from "@/server/effect/errors";
-import { AppEnv, query, OAuth } from "@/server/effect/services";
+import { query, OAuth } from "@/server/effect/services";
 import { requireGroupAdmin } from "./access";
 
 // Whether the app holds a group's own OAuth session: an admin connects it,
@@ -30,7 +30,7 @@ const stopConnectors = Effect.fn("stopConnectors")(function* (
   did: DidString,
   org: DidString,
 ) {
-  if (!connectorsUrl(yield* AppEnv)) return;
+  if (!(yield* connectorsUrl)) return;
   yield* callConnectors(did, network.habitat.connector.stop.main, {
     body: { org },
   }).pipe(

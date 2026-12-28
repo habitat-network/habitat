@@ -6,7 +6,7 @@ import { Effect, Schema } from "effect";
 import { BadRequest } from "@/server/effect/errors";
 import { Did, orgFn, orgInput } from "@/server/effect/orgFn";
 import { runEffect } from "@/server/effect/run";
-import { AppEnv, currentMember, query } from "@/server/effect/services";
+import { currentMember, query } from "@/server/effect/services";
 import { connectorsUrl } from "@/server/connectors";
 import * as atgrp from "internal/atgrp";
 import { listInboxInvites } from "@/server/group/invites";
@@ -137,7 +137,7 @@ export const getGroup = createServerFn({ method: "GET" })
           connected: true,
           myRoles: access.roles,
           can: groupCapabilities(org, access),
-          hasConnectors: connectorsUrl(yield* AppEnv) !== undefined,
+          hasConnectors: (yield* connectorsUrl) !== undefined,
         } satisfies GroupView;
       },
       enterOrg,

@@ -19,6 +19,7 @@ import { useState, type ReactNode } from "react";
 import { ShareConnection } from "@/components/connectors/ShareConnection";
 import { SyncNow } from "@/components/connectors/SyncNow";
 import { useConnectReturn } from "@/components/connectors/useConnectReturn";
+import type { ListedConnector } from "@/lib/connectors";
 import type { ConnectReturn } from "@/lib/connectReturn";
 import {
   defaultsRefused,
@@ -47,10 +48,14 @@ import {
 // Salesforce shows them. The server sends the lists only to admins.
 export function SalesforceConnector({
   org,
+  listed,
   returned,
   onReturnHandled,
 }: {
   org: string;
+  // For whoever has ConnectorSetup's heading, which says of what it is given
+  // here that its state is unknown.
+  listed?: ListedConnector;
   returned?: ConnectReturn;
   onReturnHandled?: () => void;
 }) {
@@ -80,7 +85,7 @@ export function SalesforceConnector({
           )}
         </div>
       )}
-      {data.error && (
+      {data.error && listed?.status !== "unknown" && (
         <p className="text-destructive text-sm" data-testid="salesforce-error">
           {data.error}
         </p>

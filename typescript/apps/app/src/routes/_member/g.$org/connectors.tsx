@@ -2,7 +2,10 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, notFound, useRouter } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { z } from "zod";
-import { ConnectorSetup } from "@/components/connectors/ConnectorSetup";
+import {
+  ConnectorSetup,
+  SetupNotice,
+} from "@/components/connectors/ConnectorSetup";
 import { GongConnector } from "@/components/connectors/GongConnector";
 import { LinkSourceUsers } from "@/components/connectors/LinkSourceUsers";
 import { NotionConnector } from "@/components/connectors/NotionConnector";
@@ -20,11 +23,13 @@ import {
 } from "@/components/shell/PageHeader";
 import {
   type ConnectorId,
+  failureText,
   isKnownStatus,
   type ListedConnector,
   PROBLEMS,
   type SetupProblem,
   STATE_UNREADABLE,
+  UNREACHABLE,
 } from "@/lib/connectors";
 import type { ConnectReturn } from "@/lib/connectReturn";
 import {
@@ -82,7 +87,7 @@ function ConnectorsFailure({ error }: { error: unknown }) {
       {HEADER}
       <PageBody>
         <ReadFailure
-          message={error instanceof Error ? error.message : String(error)}
+          message={failureText(error, UNREACHABLE)}
           onRetry={() => router.invalidate()}
         />
       </PageBody>
@@ -116,6 +121,7 @@ function ConnectorsPage() {
       replace: true,
     });
   const memberProps = { org, returned, onReturnHandled };
+  const setup = { returnedNotice: { connector, problem }, onNoticeShown };
 
   return (
     <>
@@ -125,12 +131,11 @@ function ConnectorsPage() {
           <ConnectorSections
             key={org}
             org={org}
-            returnedNotice={{ connector, problem }}
-            onNoticeShown={onNoticeShown}
+            setup={setup}
             member={memberProps}
           />
         ) : (
-          <MemberConnectors key={org} {...memberProps} />
+          <MemberConnectors key={org} setup={setup} member={memberProps} />
         )}
       </PageBody>
     </>
@@ -142,6 +147,22 @@ interface MemberProps {
   org: string;
   returned: ConnectReturn;
   onReturnHandled: () => void;
+}
+
+// How the setup went that the reader just came back from, as the URL has it.
+interface SetupReturn {
+  returnedNotice: { connector?: string; problem?: SetupProblem };
+  onNoticeShown: () => void;
+}
+
+// useSetupNotice is the problem to show for a connector: that of the setup the
+// reader just came back from, until they leave the page.
+function useSetupNotice({ returnedNotice, onNoticeShown }: SetupReturn) {
+  const [notice] = useState(returnedNotice);
+  useEffect(() => {
+    if (returnedNotice.problem) onNoticeShown();
+  }, [returnedNotice.problem, onNoticeShown]);
+  return (id: string) => (notice.connector === id ? notice.problem : undefined);
 }
 
 interface SectionProps extends MemberProps {
@@ -160,8 +181,8 @@ const SECTIONS: Record<ConnectorId, (props: SectionProps) => ReactNode> = {
     <SourceConnector org={org} source="drive" listed={listed} />
   ),
   gong: ({ org, listed }) => <GongConnector org={org} listed={listed} />,
-  notion: ({ listed: _, ...member }) => <NotionConnector {...member} />,
-  salesforce: ({ listed: _, ...member }) => <SalesforceConnector {...member} />,
+  notion: (props) => <NotionConnector {...props} />,
+  salesforce: (props) => <SalesforceConnector {...props} />,
   reference: ({ org, listed }) => (
     <ReferenceConnector org={org} listed={listed} />
   ),
@@ -178,24 +199,18 @@ function Section(props: SectionProps) {
   return <ConnectorBoundary>{SECTIONS[id](props)}</ConnectorBoundary>;
 }
 
-// ConnectorSections shows the connectors that can be set up here, with the
-// notice of the setup the admin just came back from until they leave the page.
+// ConnectorSections shows the connectors that can be set up here.
 function ConnectorSections({
   org,
-  returnedNotice,
-  onNoticeShown,
+  setup,
   member,
 }: {
   org: string;
-  returnedNotice: { connector?: string; problem?: SetupProblem };
-  onNoticeShown: () => void;
+  setup: SetupReturn;
   member: MemberProps;
 }) {
   const { data } = useSuspenseQuery(connectorsQuery({ org }));
-  const [notice] = useState(returnedNotice);
-  useEffect(() => {
-    if (returnedNotice.problem) onNoticeShown();
-  }, [returnedNotice.problem, onNoticeShown]);
+  const problemOf = useSetupNotice(setup);
   return (
     <div className="flex flex-col gap-12">
       {data.connectors.map((connector) => (
@@ -203,9 +218,7 @@ function ConnectorSections({
           <ConnectorSetup
             org={org}
             connector={connector}
-            problem={
-              notice.connector === connector.id ? notice.problem : undefined
-            }
+            problem={problemOf(connector.id)}
           />
           <Section {...member} listed={connector} />
         </div>
@@ -216,19 +229,37 @@ function ConnectorSections({
 
 // MemberConnectors is what a member who can't configure connectors sees:
 // the connectors that read with members' own connections (Notion,
-// Salesforce), when they can be set up here.
-function MemberConnectors(member: MemberProps) {
+// Salesforce), when they can be set up here. A setup they came back from can
+// have been for any connector, so its notice is above them all.
+function MemberConnectors({
+  setup,
+  member,
+}: {
+  setup: SetupReturn;
+  member: MemberProps;
+}) {
   const { data } = useSuspenseQuery(connectorsQuery({ org: member.org }));
+  const problemOf = useSetupNotice(setup);
+  const notices = data.connectors.map(({ id, name }) => {
+    const problem = problemOf(id);
+    return (
+      problem && <SetupNotice key={id} id={id} name={name} problem={problem} />
+    );
+  });
   const has = (id: ConnectorId) => data.connectors.some((c) => c.id === id);
   if (!has("notion") && !has("salesforce")) {
     return (
-      <EmptyState title="Connectors are managed by admins">
-        Your roles don't let you configure this group's connectors.
-      </EmptyState>
+      <>
+        {notices}
+        <EmptyState title="Connectors are managed by admins">
+          Your roles don't let you configure this group's connectors.
+        </EmptyState>
+      </>
     );
   }
   return (
     <div className="flex flex-col gap-12">
+      {notices}
       {has("notion") && (
         <ConnectorBoundary>
           <NotionConnector {...member} />
@@ -258,7 +289,10 @@ function ReferenceConnector({
       {data.status === "running" ? (
         <AddedConnector org={org} listed={listed} view={data} />
       ) : data.status === "unknown" ? (
-        <p className="text-sm">{STATE_UNREADABLE}</p>
+        // The heading says so already if the list couldn't tell either.
+        listed.status !== "unknown" && (
+          <p className="text-sm">{STATE_UNREADABLE}</p>
+        )
       ) : (
         <p className="text-muted-foreground text-sm">
           Set up Reference chat above, and connect it on Habitat's consent page

@@ -1,8 +1,15 @@
 import type { DidString } from "@atproto/syntax";
 import { assert, describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, Fiber, type Layer } from "effect";
+import { Effect, Exit, Fiber, type Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
-import { notRead, SIGN_IN_AGAIN, UNREACHABLE } from "@/lib/connectors";
+import {
+  notRead,
+  ownNotRead,
+  SHARING_NOT_SAVED,
+  SIGN_IN_AGAIN,
+  UNREACHABLE,
+  UNREAD_ROLES,
+} from "@/lib/connectors";
 import { PICK_ORG, UNSURE_SAVED } from "@/lib/salesforceConnector";
 import { connectorsUrl } from "@/server/connectors";
 import {
@@ -83,12 +90,38 @@ const connection = (over: object = {}) => ({
 });
 
 describe("the service", () => {
-  it("is there only when the deployment names it", () => {
-    const url = (value: string) =>
-      connectorsUrl({ APP_CONNECTORS_URL: value } as unknown as Env)?.origin;
-    expect(url("")).toBeUndefined();
-    expect(url(`${CONNECTORS_URL}/`)).toBe(CONNECTORS_URL);
+  // Where the service is when the deployment says value, and what that logs.
+  const where = async (value: string) => {
+    const logged: string[] = [];
+    const logger = Logger.make(({ logLevel }) => void logged.push(logLevel));
+    const url = await Effect.runPromise(
+      connectorsUrl.pipe(
+        Effect.provide(
+          new FakeConnectors().layer({ APP_CONNECTORS_URL: value }),
+        ),
+        Effect.provide(Logger.layer([logger])),
+      ),
+    );
+    return { origin: url?.origin, logged };
+  };
+
+  it("is there only when the deployment names it", async () => {
+    expect(await where("")).toEqual({ origin: undefined, logged: [] });
+    expect(await where(`${CONNECTORS_URL}/`)).toEqual({
+      origin: CONNECTORS_URL,
+      logged: [],
+    });
   });
+
+  it.each(["connectors.example", "localhost:8787", "https://"])(
+    "is not there when the deployment misspells it, which is logged: %s",
+    async (value) => {
+      expect(await where(value)).toEqual({
+        origin: undefined,
+        logged: ["Error"],
+      });
+    },
+  );
 
   it("is not called when the deployment names none", async () => {
     const { fake } = setup({ list: { connectors: [] } });
@@ -234,25 +267,17 @@ describe("a call that fails", () => {
     }).pipe(Effect.provide(fake.layer()));
   });
 
-  it.each([
-    [
-      "ScopeMissingError",
-      'Missing required scope "rpc:network.habitat.connector.list?aud=*"',
-    ],
-    [
-      "Forbidden",
-      "access denied: the token's scopes do not cover calling network.habitat.connector.list at did:web:connectors.example#habitat_connectors",
-    ],
-  ])(
-    "tells a member whose session lacks the permission to sign in again: %s",
-    async (error, message) => {
-      const { said } = setup({ list: refuse(error, 403, message) });
-      expect(await said(list)).toBe(SIGN_IN_AGAIN);
-    },
-  );
+  it("tells a member whose session lacks the permission to sign in again", async () => {
+    const { said } = setup({ list: refuse("ScopeMissingError", 403) });
+    expect(await said(list)).toBe(SIGN_IN_AGAIN);
+  });
 
-  it("tells the service's own refusal from that", async () => {
-    const refusal = refuse("Forbidden", 403, "not a member of the group");
+  it("tells the service's own refusal from that, whatever its message", async () => {
+    const refusal = refuse(
+      "Forbidden",
+      403,
+      "the token's scopes do not cover this",
+    );
     const { said } = setup({ list: refusal, sync: refusal });
     expect(await said(list)).toBe(
       "Only members of this group can see its connectors.",
@@ -278,6 +303,7 @@ describe("setting a connector up", () => {
     "https://connectors.example.evil.example/setup",
     "http://connectors.example/setup",
     "javascript:alert(1)",
+    "https://[nowhere/setup",
   ])("refuses to send it anywhere else: %s", async (url) => {
     expect(await setup({ startSetup: { url } }).said(start)).toBe(UNREACHABLE);
   });
@@ -351,6 +377,27 @@ describe("a source's connector", () => {
   it("is not set up where the group has no connector at all", async () => {
     const { run } = setup({ getConnector: refuse("NotSetUp") });
     expect(await run(view)).toMatchObject({ status: "notSetUp", users: [] });
+  });
+
+  it("is shown when pear can't tell whether it can be connected", async () => {
+    const { fake, run } = setup({ getConnector: RUNNING });
+    fake.pear = {};
+    expect(await run(view)).toMatchObject({
+      status: "running",
+      available: false,
+    });
+  });
+
+  it("says in the app's words that the caller's roles can't be read", async () => {
+    const { fake, said } = setup({ getConnector: RUNNING });
+    fake.rolesFail = true;
+    for (const effect of [
+      view,
+      notionView(ADMIN, ORG),
+      salesforceView(ADMIN, ORG),
+    ] as Effect.Effect<unknown, AppError, Services>[]) {
+      expect(await said(effect)).toBe(UNREAD_ROLES);
+    }
   });
 
   it.each([
@@ -524,7 +571,7 @@ describe("the Notion connector", () => {
       connected: true,
       available: false,
       myConnection: null,
-      myConnectionError: expect.any(String),
+      myConnectionError: ownNotRead("Notion"),
     });
   });
 
@@ -707,7 +754,20 @@ describe("sharing one's own connection", () => {
   it("tells the connector nothing when pear refuses", async () => {
     const { fake, said } = setup({ refreshConnections: {} });
     fake.pear[SET_SHARED] = refuse("ConnectionNotFound");
-    expect(await said(share(true))).toBe("ConnectionNotFound");
+    expect(await said(share(true))).toBe(SHARING_NOT_SAVED);
     expect(fake.asked).toEqual([]);
+  });
+
+  it.effect("waits only shortly for a connector that does not answer", () => {
+    const fake = new FakeConnectors();
+    fake.answers = {
+      refreshConnections: () => new Promise<Response>(() => {}),
+    };
+    fake.pear[SET_SHARED] = {};
+    return Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(share(true));
+      yield* TestClock.adjust("3 seconds");
+      assert.deepStrictEqual(yield* Fiber.join(fiber), { shared: true });
+    }).pipe(Effect.provide(fake.layer()));
   });
 });

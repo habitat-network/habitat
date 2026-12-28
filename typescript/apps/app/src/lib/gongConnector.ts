@@ -122,13 +122,14 @@ export const USED_UP =
 // once it is over.
 export function pauseLine(
   by: "gong" | "pear",
-  until: string,
+  until: string | undefined,
   now: number,
 ): string | undefined {
+  const asked = `${by === "gong" ? "Gong" : "Habitat"} asked for a pause.`;
+  if (until === undefined) return asked;
   const left = Date.parse(until) - now;
   if (left <= 0) return undefined;
-  const who = by === "gong" ? "Gong" : "Habitat";
-  return `${who} asked for a pause. The sync goes on in ${spanOf(left)}`;
+  return `${asked} The sync goes on in ${spanOf(left)}`;
 }
 
 function problemsOf(status: GongStatus, now: number): string[] {

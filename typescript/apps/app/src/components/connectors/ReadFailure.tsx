@@ -2,7 +2,7 @@ import { useQueryErrorResetBoundary } from "@tanstack/react-query";
 import { CatchBoundary } from "@tanstack/react-router";
 import { Button, Skeleton } from "internal/components/ui";
 import { Suspense, useState, type ReactNode } from "react";
-import { SIGN_IN_AGAIN, STATE_UNREADABLE, UNREACHABLE } from "@/lib/connectors";
+import { failureText, SIGN_IN_AGAIN, STATE_UNREADABLE } from "@/lib/connectors";
 
 // ReadFailure says what can't be shown, with a button to try again. A member
 // whose sign-in is too old gets a link to sign in instead, as trying again
@@ -54,8 +54,9 @@ export function ConnectorBoundary({ children }: { children: ReactNode }) {
     <CatchBoundary
       getResetKey={() => "connector"}
       errorComponent={({ error, reset }) => (
+        // The other connectors were reached, so this is about the one.
         <ReadFailure
-          message={messageOf(error)}
+          message={failureText(error, STATE_UNREADABLE)}
           onRetry={() => {
             queryErrors.reset();
             reset();
@@ -67,9 +68,3 @@ export function ConnectorBoundary({ children }: { children: ReactNode }) {
     </CatchBoundary>
   );
 }
-
-// The other connectors were reached, so this is about the one.
-const messageOf = (error: unknown) =>
-  error instanceof Error && error.message !== UNREACHABLE
-    ? error.message
-    : STATE_UNREADABLE;

@@ -1,4 +1,5 @@
 import type { network } from "api";
+import type { ConnectorsFailure } from "@/server/effect/errors";
 import { pauseLine, USED_UP } from "./gongConnector";
 import { pausedLine } from "./salesforceConnector";
 
@@ -37,6 +38,38 @@ export const NOT_STOPPED =
 // that can be shown all the same.
 export const notRead = (name: string) =>
   `Habitat can't tell now how the ${name} connector is doing. Reload the page in a while.`;
+
+// ownNotRead is the same for the reader's own account, which Habitat keeps.
+export const ownNotRead = (name: string) =>
+  `Habitat can't read your ${name} connection now. Reload the page in a while.`;
+
+export const SHARING_NOT_SAVED =
+  "Habitat couldn't save that. Reload the page and try again.";
+export const UNREAD_ROLES =
+  "Habitat can't read your roles in this group now. Try again in a while.";
+
+// FAILURES is what the page says of a call to the service that failed.
+export const FAILURES: Record<ConnectorsFailure, string> = {
+  unreachable: UNREACHABLE,
+  signIn: SIGN_IN_AGAIN,
+  notMember: "Only members of this group can see its connectors.",
+  notAdmin: "Your roles don't let you configure this group's connectors.",
+  notSetUp: "This connector isn't running. Set it up first.",
+  unknownConnector: "Habitat has no such connector here.",
+  unknownOrg:
+    "Connectors can't be set up for this group, as another Habitat hosts it.",
+  returnTo: "Connectors can't be set up from this address of the app.",
+  invalidSince: "Choose a date from 2015 on that isn't in the future.",
+};
+
+// failureText is error in the app's words, or otherwise when it is anything
+// else: that can be another program's text, which the server has logged.
+export const failureText = (error: unknown, otherwise: string) =>
+  error instanceof Error &&
+  error.message !== UNREACHABLE &&
+  Object.values(FAILURES).includes(error.message)
+    ? error.message
+    : otherwise;
 
 // PROBLEMS is what can have gone wrong with a setup the admin just came back
 // from, by the name the service puts on the URL:
@@ -86,9 +119,9 @@ export function waitsLine(
   if (!waits) return undefined;
   switch (waits.reason) {
     case "gongPause":
-      return waits.until && pauseLine("gong", waits.until, now);
+      return pauseLine("gong", waits.until, now);
     case "pearPause":
-      return waits.until && pauseLine("pear", waits.until, now);
+      return pauseLine("pear", waits.until, now);
     case "noRequestsLeft":
       return USED_UP;
     default:

@@ -9,7 +9,7 @@ import type {
 import type { DidString } from "@atproto/syntax";
 import { network } from "api";
 import { type Duration, Effect } from "effect";
-import { SIGN_IN_AGAIN, UNREACHABLE } from "@/lib/connectors";
+import { FAILURES } from "@/lib/connectors";
 import {
   ConnectorsError,
   type ConnectorsFailure,
@@ -24,13 +24,18 @@ import { Xrpc } from "@/server/xrpc/client";
 // each call for it, and decides itself what they may do.
 
 // connectorsUrl is where the service is, or undefined when this deployment has
-// none: then there is no connectors page, and nothing is called.
-export function connectorsUrl(
-  env: Pick<Env, "APP_CONNECTORS_URL">,
-): URL | undefined {
-  const url: string = env.APP_CONNECTORS_URL;
-  return url ? new URL(url) : undefined;
-}
+// none: then there is no connectors page, and nothing is called. A name that is
+// no web address counts as none, as every page of a group asks for this.
+export const connectorsUrl = Effect.gen(function* () {
+  const name: string = (yield* AppEnv).APP_CONNECTORS_URL;
+  if (!name) return undefined;
+  const url = URL.canParse(name) ? new URL(name) : undefined;
+  if (url?.protocol !== "https:" && url?.protocol !== "http:") {
+    yield* Effect.logError("APP_CONNECTORS_URL is no web address", { name });
+    return undefined;
+  }
+  return url;
+});
 
 // did:web writes the colon before a port as %3A.
 const serviceOf = (url: URL) =>
@@ -46,14 +51,9 @@ const MEMBER_METHODS = new Set<string>([
 ]);
 
 // lacksPermission: the member's PDS would not sign the call, as their session
-// is from before the app asked for the permission. The reference PDS has a name
-// for it. Pear calls it Forbidden, as the service calls its own refusal, which
-// the PDS passes on: only the message tells them apart.
-const lacksPermission = ({ status, error, detail }: HabitatError) =>
-  status === 403 &&
-  (error === "ScopeMissingError" ||
-    (error === "Forbidden" &&
-      detail?.includes("the token's scopes do not cover")));
+// is from before the app asked for the permission.
+const lacksPermission = ({ status, error }: HabitatError) =>
+  status === 403 && error === "ScopeMissingError";
 
 // failureOf is what a failed call means to the reader. Whatever isn't an answer
 // of the service's own is that it can't be reached: no answer in time, one that
@@ -78,21 +78,8 @@ function failureOf(e: HabitatError): ConnectorsFailure {
   }
 }
 
-const SENTENCES: Record<ConnectorsFailure, string> = {
-  unreachable: UNREACHABLE,
-  signIn: SIGN_IN_AGAIN,
-  notMember: "Only members of this group can see its connectors.",
-  notAdmin: "Your roles don't let you configure this group's connectors.",
-  notSetUp: "This connector isn't running. Set it up first.",
-  unknownConnector: "Habitat has no such connector here.",
-  unknownOrg:
-    "Connectors can't be set up for this group, as another Habitat hosts it.",
-  returnTo: "Connectors can't be set up from this address of the app.",
-  invalidSince: "Choose a date from 2015 on that isn't in the future.",
-};
-
 export const connectorsError = (reason: ConnectorsFailure, message?: string) =>
-  new ConnectorsError({ reason, message: message ?? SENTENCES[reason] });
+  new ConnectorsError({ reason, message: message ?? FAILURES[reason] });
 
 // callConnectors calls one of the service's methods as did.
 export const callConnectors = <const M extends Query | Procedure>(
@@ -102,7 +89,7 @@ export const callConnectors = <const M extends Query | Procedure>(
   timeout: Duration.Input = "10 seconds",
 ) =>
   Effect.gen(function* () {
-    const url = connectorsUrl(yield* AppEnv);
+    const url = yield* connectorsUrl;
     if (!url) {
       return yield* new NotFound({
         message: "Habitat has no connectors here.",

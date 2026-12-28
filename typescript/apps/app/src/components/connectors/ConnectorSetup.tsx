@@ -54,15 +54,7 @@ export function ConnectorSetup({
           {running ? `Authorize ${name} again` : `Set up ${name}`}
         </Button>
       </div>
-      {problem && (
-        <p
-          role="status"
-          className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"
-          data-testid={`connector-${id}-problem`}
-        >
-          {problemText(problem, name)}
-        </p>
-      )}
+      {problem && <SetupNotice id={id} name={name} problem={problem} />}
       {status === "unknown" && (
         <ReadFailure
           message={STATE_UNREADABLE}
@@ -72,5 +64,26 @@ export function ConnectorSetup({
         />
       )}
     </div>
+  );
+}
+
+// SetupNotice says what went wrong with the setup of a connector.
+export function SetupNotice({
+  id,
+  name,
+  problem,
+}: {
+  id: string;
+  name: string;
+  problem: SetupProblem;
+}) {
+  return (
+    <p
+      role="status"
+      className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"
+      data-testid={`connector-${id}-problem`}
+    >
+      {problemText(problem, name)}
+    </p>
   );
 }

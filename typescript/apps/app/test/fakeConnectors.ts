@@ -4,8 +4,10 @@
 
 import type { DidString } from "@atproto/syntax";
 import { env } from "cloudflare:workers";
-import { Layer } from "effect";
+import { Effect, Layer } from "effect";
+import { HabitatError } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
+import { GroupAccess } from "@/server/group/access";
 import { ADMIN_ROLE, fakeGroupAccess, MEMBER_ROLE, nsidOf } from "./fakeGroup";
 import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
@@ -37,6 +39,9 @@ export class FakeConnectors {
     "network.habitat.credential.listConnections": { connections: [] },
   };
 
+  // Whether pear fails to tell anyone's roles in the group.
+  rolesFail = false;
+
   private handle = async (req: FakeRequest): Promise<Response> => {
     this.requests.push(req);
     const nsid = nsidOf(req);
@@ -62,13 +67,26 @@ export class FakeConnectors {
   layer = (vars: Partial<Record<keyof Env, string>> = {}) =>
     Layer.mergeAll(
       fakeXrpc(this.handle),
-      fakeGroupAccess({
-        roles: [ADMIN_ROLE, MEMBER_ROLE],
-        memberships: [
-          { rkey: ADMIN, value: { roles: ["admin", "member"] } },
-          { rkey: MEMBER, value: { roles: ["member"] } },
-        ],
-      }),
+      this.rolesFail
+        ? Layer.succeed(GroupAccess, {
+            access: () =>
+              Effect.fail(
+                new HabitatError({
+                  nsid: "com.atproto.space.listRecords",
+                  status: 400,
+                  error: "SpaceNotFound",
+                  message: "pear: SpaceNotFound",
+                  detail: "pear: no such space",
+                }),
+              ),
+          } as never)
+        : fakeGroupAccess({
+            roles: [ADMIN_ROLE, MEMBER_ROLE],
+            memberships: [
+              { rkey: ADMIN, value: { roles: ["admin", "member"] } },
+              { rkey: MEMBER, value: { roles: ["member"] } },
+            ],
+          }),
       Layer.succeed(AppEnv, {
         ...env,
         APP_BASE_URL: APP_URL,

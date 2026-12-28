@@ -11,7 +11,10 @@ import {
   type ConnectorStatus,
   isKnownStatus,
   notRead,
+  ownNotRead,
+  SHARING_NOT_SAVED,
   type SourceId,
+  UNREAD_ROLES,
   waitsLine,
 } from "@/lib/connectors";
 import { choiceOf, gongProgress, type SinceChoice } from "@/lib/gongConnector";
@@ -29,7 +32,7 @@ import {
   connectorsUrl,
   onFailure,
 } from "@/server/connectors";
-import { BadRequest } from "@/server/effect/errors";
+import { BadRequest, type HabitatError } from "@/server/effect/errors";
 import { AppEnv, messageOf } from "@/server/effect/services";
 import { memberCanConnect, orgCanConnect } from "@/server/fns/orgClient";
 import {
@@ -50,8 +53,28 @@ import { Xrpc } from "@/server/xrpc/client";
 
 const api = network.habitat.connector;
 
+// inOurWords fails with message for a call to pear that failed. Pear's own text
+// is for the log.
+const inOurWords = (message: string) => (e: HabitatError) =>
+  Effect.logWarning("a call to pear for the connectors page failed", e).pipe(
+    Effect.andThen(Effect.fail(connectorsError("unreachable", message))),
+  );
+
 const requireAdmin = (did: DidString, org: DidString) =>
-  requireCan(did, org, "configureConnectors");
+  requireCan(did, org, "configureConnectors").pipe(
+    Effect.catchTag("HabitatError", inOurWords(UNREAD_ROLES)),
+  );
+
+// orNot takes whether an account can be connected as no when pear can't tell,
+// which is no reason to show nothing of the connector.
+const orNot = <E, R>(canConnect: Effect.Effect<boolean, E, R>) =>
+  canConnect.pipe(
+    Effect.catch((e) =>
+      Effect.logWarning("couldn't read what can be connected", e).pipe(
+        Effect.as(false),
+      ),
+    ),
+  );
 
 export const listConnectors = (did: DidString, org: DidString) =>
   callConnectors(did, api.list.main, { params: { org } });
@@ -71,7 +94,8 @@ export const startSetup = Effect.fn("startSetup")(function* (
     body: { org, connector, returnTo: `${origin}/g/${org}/connectors` },
   });
   // The browser goes nowhere but to the service.
-  if (new URL(url).origin !== connectorsUrl(env)?.origin) {
+  const service = yield* connectorsUrl;
+  if (!URL.canParse(url) || new URL(url).origin !== service?.origin) {
     yield* Effect.logError("a setup link leads away from the service", { url });
     return yield* connectorsError("unreachable");
   }
@@ -136,7 +160,9 @@ export const sourceView = Effect.fn("sourceView")(function* (
     Effect.succeed<Answer>({ status, users: [], identities: [] });
   const [available, answer] = yield* Effect.all(
     [
-      provider ? orgCanConnect(did, org, provider) : Effect.succeed(true),
+      provider
+        ? orNot(orgCanConnect(did, org, provider))
+        : Effect.succeed(true),
       callConnectors(did, api.getConnector.main, {
         params: { org, connector },
       }).pipe(
@@ -300,23 +326,24 @@ const myConnections = Effect.fn("myConnections")(function* (
 const mineAt = Effect.fn("mineAt")(function* (
   did: DidString,
   org: DidString,
-  provider: string,
+  connector: "notion" | "salesforce",
 ) {
+  const provider = `${connector}.com`;
   const [available, mine] = yield* Effect.all(
     [
-      memberCanConnect(did, org, provider).pipe(
-        Effect.orElseSucceed(() => false),
-      ),
+      orNot(memberCanConnect(did, org, provider)),
       myConnections(did, org, provider).pipe(
         Effect.map((connections) => ({
           connections,
           error: null as string | null,
         })),
         Effect.catch((e) =>
-          Effect.succeed({
-            connections: [] as MemberConnectionView[],
-            error: messageOf(e),
-          }),
+          Effect.logWarning("couldn't read a member's connections", e).pipe(
+            Effect.as({
+              connections: [] as MemberConnectionView[],
+              error: ownNotRead(NAMES[connector]!),
+            }),
+          ),
         ),
       ),
     ],
@@ -356,6 +383,7 @@ const connectUrl = (
 const mayConfigure = (did: DidString, org: DidString) =>
   groupAccess(did, org).pipe(
     Effect.map((a) => groupCapabilities(org, a).configureConnectors),
+    Effect.catchTag("HabitatError", inOurWords(UNREAD_ROLES)),
   );
 
 export interface NotionConnectorView {
@@ -383,7 +411,7 @@ export const notionView = Effect.fn("notionView")(function* (
   const [canSync, mine, status] = yield* Effect.all(
     [
       mayConfigure(did, org),
-      mineAt(did, org, "notion.com"),
+      mineAt(did, org, "notion"),
       callConnectors(did, api.notion.getStatus.main, { params: { org } }).pipe(
         Effect.map(({ sharedMembers }) => ({
           connected: true,
@@ -447,7 +475,7 @@ export const salesforceView = Effect.fn("salesforceView")(function* (
   const params = { params: { org } };
   const [mine, status] = yield* Effect.all(
     [
-      mineAt(did, org, "salesforce.com"),
+      mineAt(did, org, "salesforce"),
       Effect.all(
         [
           callConnectors(did, api.salesforce.getOwnStatus.main, params),
@@ -511,18 +539,23 @@ export const setMyShared = Effect.fn("setMyShared")(function* (
   shared: boolean,
 ) {
   const pear = (yield* Xrpc).asUser(did).atHost;
-  yield* pear.call(network.habitat.credential.setShared.main, {
-    body: { org, id, shared },
-  });
+  yield* pear
+    .call(network.habitat.credential.setShared.main, {
+      body: { org, id, shared },
+    })
+    .pipe(Effect.catchTag("HabitatError", inOurWords(SHARING_NOT_SAVED)));
   yield* Effect.logInfo("set a member's connection shared", {
     org,
     connector,
     connection: id,
     shared,
   });
-  yield* callConnectors(did, api.refreshConnections.main, {
-    body: { org, connector },
-  }).pipe(
+  yield* callConnectors(
+    did,
+    api.refreshConnections.main,
+    { body: { org, connector } },
+    "3 seconds",
+  ).pipe(
     Effect.catch((e) =>
       Effect.logWarning("couldn't tell a connector of a share change", {
         org,
