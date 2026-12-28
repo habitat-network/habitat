@@ -49,9 +49,8 @@ const LABELS: Record<Source, SourceConnectorLabels> = {
 
 // The Slack, GitHub and Google Drive connectors: the admin sets one up and, on
 // pear's consent page, installs its app or signs in as an admin of the source
-// (with the org's own app, except for GitHub, or Habitat's, which pear keeps).
-// Then they link the
-// source's users to members.
+// (with Habitat's app or, except for GitHub, the org's own, which pear keeps).
+// Then they link the source's users to members.
 export function SourceConnector({
   org,
   source,
