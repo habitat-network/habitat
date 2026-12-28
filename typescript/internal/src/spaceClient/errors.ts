@@ -33,6 +33,8 @@ export class CredentialError extends Schema.TaggedError<CredentialError>()(
       "NoDelegation",
       "Transport",
     ]),
+    /** The error name the authority refused the credential with, when it answered. */
+    error: Schema.optional(Schema.String),
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
   },

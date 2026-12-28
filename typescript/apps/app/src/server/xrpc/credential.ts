@@ -295,7 +295,7 @@ function spaceReadFailure(
       return new HabitatError({
         nsid: "com.atproto.space.authorizeSpaceSync",
         status: CREDENTIAL_STATUS[error.reason],
-        error: error.reason,
+        error: error.error ?? error.reason,
         message: error.message,
       });
     case "XrpcError":

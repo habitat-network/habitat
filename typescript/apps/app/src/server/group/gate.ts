@@ -19,7 +19,11 @@ import { NotAMember, OrgNotConnected } from "@/server/effect/errors";
 import { currentMember, query } from "@/server/effect/services";
 import { GroupHosts } from "@/server/hosts/groupHosts";
 import { Xrpc } from "@/server/xrpc/client";
-import { catchWhen, isNotFound } from "@/server/xrpc/errors";
+import {
+  catchWhen,
+  isCredentialRefused,
+  isNotFound,
+} from "@/server/xrpc/errors";
 import { spaceRecords } from "@/server/xrpc/records";
 import { requireConnected } from "./connection";
 import { groupRecords } from "./reader";
@@ -49,9 +53,10 @@ const validOrg = (org: string) =>
 // group: one getRecord of their membership record, as the group. It makes
 // their memberships row match: upserted with its roles, or deleted when the
 // record is gone (and the member refused). Any other failure (pear down, a
-// refused read, a 5xx) fails the call and leaves the row alone: pear
-// reports a refused read as SpaceNotFound, so reading it as "not a member"
-// would evict every member when the connecting admin loses their roles.
+// refused read, a 5xx) fails the call and leaves the row alone: the read is
+// made as the group, so a refusal (403 NotAuthorized) is of the group's
+// session, and reading it as "not a member" would evict every member when the
+// connecting admin loses their roles.
 export const enterOrg = Effect.fn("enterOrg")(function* (org: string) {
   const did = yield* currentMember;
   const group = yield* validOrg(org);
@@ -133,10 +138,11 @@ export const refreshMemberships = Effect.fn("refreshMemberships")(function* () {
             rkey: did,
           })
           .pipe(
-            // A credential the group refuses, or a space that's gone:
-            // they're no longer a member.
+            // A credential the group refuses this member, or a record or
+            // space that's gone: they're no longer a member. Any other 403
+            // is the group's own session refused, which keeps the row.
             catchWhen(
-              (e) => isNotFound(e) || e.status === 403,
+              (e) => isNotFound(e) || isCredentialRefused(e),
               () => Effect.succeed(undefined),
             ),
           );

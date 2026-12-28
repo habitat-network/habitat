@@ -1,4 +1,10 @@
-import type { OAuthClient, OAuthSession } from "@atproto/oauth-client";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type {
+  OAuthClient,
+  OAuthSession,
+  Session,
+  SessionStore,
+} from "@atproto/oauth-client";
 import { Effect, Schema } from "effect";
 import { DrizzleSessionStore } from "internal/oauthClient";
 import { getDb } from "@/db";
@@ -25,7 +31,7 @@ export const HostRequest = Schema.Struct({
 });
 export type HostRequest = typeof HostRequest.Type;
 
-// SessionStatus says whether the session can be restored: with the
+// SessionStatus says whether there is a session to use: with the
 // authorization server it signed in at, or why not. It crosses the RPC
 // boundary as plain data.
 export const SessionStatus = Schema.Union([
@@ -34,12 +40,13 @@ export const SessionStatus = Schema.Union([
 ]);
 export type SessionStatus = typeof SessionStatus.Type;
 
-// RestoreFailed: the session couldn't be restored (never signed in,
-// revoked, or its refresh refused).
-class RestoreFailed extends Schema.TaggedError<RestoreFailed>()(
-  "RestoreFailed",
-  { did: Schema.String, message: Schema.String, cause: Schema.Defect() },
-) {}
+// SessionOver: there is no session to use (never signed in, revoked, its
+// refresh refused, or stored so that it can't be opened).
+class SessionOver extends Schema.TaggedError<SessionOver>()("SessionOver", {
+  did: Schema.String,
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
 
 // ForgetFailed: deleting a dead session's credential failed.
 class ForgetFailed extends Schema.TaggedError<ForgetFailed>()("ForgetFailed", {
@@ -48,14 +55,15 @@ class ForgetFailed extends Schema.TaggedError<ForgetFailed>()("ForgetFailed", {
   cause: Schema.Defect(),
 }) {}
 
-// PdsUnreachable: the call as the session never got an answer. The host
-// rejects with it: a transport failure, not an XRPC error.
+// PdsUnreachable: the call as the session never got an answer, or the session
+// can't be restored for now, which says nothing about whether it still holds.
+// The host rejects with it: a transport failure, not an XRPC error.
 class PdsUnreachable extends Schema.TaggedError<PdsUnreachable>()(
   "PdsUnreachable",
   { did: Schema.String, message: Schema.String, cause: Schema.Defect() },
 ) {}
 
-// The answer to a call the session can't make, as an XRPC error, so the
+// The answer to a call there is no session for, as an XRPC error, so the
 // caller has one error path (see PdsFetch in xrpc/transport.ts).
 const unavailable = (message: string) =>
   Response.json({ error: "SessionUnavailable", message }, { status: 401 });
@@ -64,78 +72,260 @@ interface State {
   readonly env: Env;
   readonly did: string;
   readonly onForget: () => Promise<void>;
+  readonly store: DrizzleSessionStore;
   client: Promise<OAuthClient>;
 }
+
+// Use is one use of the session, a restore or a call. It is of one session
+// from start to end, while another may be stored meanwhile by whoever signed
+// in again: that one it neither replaces, nor deletes, nor sends with. A
+// token only works with the key of its own session (DPoP), which each sign-in
+// makes anew and a refresh keeps, so the key tells sessions apart.
+interface Use {
+  // The session's key, once known.
+  key?: string;
+  // The session as this use last read or stored it, sealed.
+  stored?: Uint8Array;
+  // Set when the session turned out not to be the stored one any more. The use
+  // then fails, and is to be done again with what is stored now.
+  replaced?: boolean;
+  // Set when the stored session can't be opened.
+  unreadable?: boolean;
+  // Set when the OAuth client gives the session up (see storeForUses).
+  givenUp?: boolean;
+  // Why the session's tokens couldn't be read or refreshed during a call.
+  failure?: { cause: unknown };
+}
+const uses = new AsyncLocalStorage<Use>();
+
+const keyOf = (session: Pick<Session, "dpopKey">) =>
+  JSON.stringify(session.dpopKey.bareJwk);
+
+function replaced(use: Use): Error {
+  use.replaced = true;
+  return new Error("the session was replaced while in use");
+}
+
+// currentUse is the use the OAuth client reads or writes the store for.
+function currentUse(): Use {
+  const use = uses.getStore();
+  if (!use) throw new Error("the session's store is only for a use of it");
+  return use;
+}
+
+// storeForUses is store as the OAuth client sees it, which itself tells
+// sessions apart by DID alone.
+const storeForUses = (store: DrizzleSessionStore): SessionStore => ({
+  get: async (did) => {
+    const use = currentUse();
+    const sealed = await store.sealed(did);
+    if (!sealed) return undefined;
+    // Before it is opened: one that can't be is to be forgotten.
+    use.stored ??= sealed;
+    const session = await store.open(sealed).catch((err: unknown) => {
+      use.unreadable = true;
+      throw err;
+    });
+    use.key ??= keyOf(session);
+    if (use.key !== keyOf(session)) throw replaced(use);
+    use.stored = sealed;
+    return session;
+  },
+  // Only a refresh stores a session here, in the use that read the one it
+  // refreshed. Failing makes the client drop the refreshed one.
+  set: async (did, session) => {
+    const use = currentUse();
+    const next =
+      use.stored && (await store.replaceSealed(did, use.stored, session));
+    if (!next) throw replaced(use);
+    use.stored = next;
+  },
+  // The client gives a session up for failures that may pass too (any
+  // TypeError, a refreshed one that couldn't be stored), and doesn't say here
+  // for which: what became of the use decides (failed, sendWith).
+  del: () => {
+    currentUse().givenUp = true;
+  },
+});
 
 // newClient builds the session's OAuth client. The module is imported here
 // rather than at the top so the Worker entry (which exports the hosts)
 // doesn't evaluate it until a session is used.
-async function newClient(env: Env): Promise<OAuthClient> {
+async function newClient({
+  env,
+  store,
+}: Pick<State, "env" | "store">): Promise<OAuthClient> {
   const { createOAuthClient } = await import("../oauth");
-  return createOAuthClient(env);
+  return createOAuthClient(env, storeForUses(store));
 }
 
-// forget deletes the session's credential, then whatever else the host
-// keeps for it (onForget).
-const forget = Effect.fn("PdsSession.forget")(function* (s: State) {
+// forget deletes the session of a failed use, then, if that leaves the DID with
+// none, whatever else the host keeps for it (onForget).
+const forget = Effect.fn("PdsSession.forget")(function* (s: State, use: Use) {
   yield* Effect.tryPromise({
     try: async () => {
-      await new DrizzleSessionStore(
-        getDb(s.env),
-        s.env.APP_CREDENTIALS_KEY,
-      ).del(s.did);
-      await s.onForget();
+      if (use.stored) await s.store.delSealed(s.did, use.stored);
+      if (!(await s.store.sealed(s.did))) await s.onForget();
     },
     catch: (cause) =>
       new ForgetFailed({ did: s.did, message: messageOf(cause), cause }),
   });
 });
 
-// restore restores the session, refreshing it if it's about to expire. A
-// restore that fails starts the client over: it dedupes restores through a
-// map of pending promises, and a fresh one is the surest way to be rid of
-// one that was left behind. It also forgets the session: one that can't be
-// restored is no credential, and signing in again is the way back.
-const restore = Effect.fn("PdsSession.restore")(function* (s: State) {
-  return yield* Effect.tryPromise({
-    try: async (): Promise<OAuthSession> => (await s.client).restore(s.did),
-    catch: (cause) =>
-      new RestoreFailed({ did: s.did, message: messageOf(cause), cause }),
-  }).pipe(
-    Effect.tapError((error) =>
-      Effect.gen(function* () {
-        s.client = newClient(s.env);
-        yield* Effect.logWarning(
-          "forgetting a session that failed to restore",
-        ).pipe(Effect.annotateLogs({ did: s.did, reason: error.message }));
-        yield* forget(s).pipe(
-          Effect.catchTag("ForgetFailed", (e) =>
-            Effect.logError("forgetting a session failed").pipe(
-              Effect.annotateLogs({ did: s.did, reason: e.message }),
-            ),
-          ),
-        );
-      }),
+// The refusals of a refresh that end a session. Pear answers invalid_request
+// when its oauth_server_secret has changed, as it then can't verify the refresh
+// token. invalid_client isn't one: pear also answers it when it couldn't read
+// the client's metadata from the app.
+const FINAL_REFUSALS = ["invalid_grant", "invalid_scope", "invalid_request"];
+
+// movedAway says whether cause is the OAuth client finding that the account's
+// identity now names another authorization server than the session's. It looks
+// that up afresh, and fails otherwise when it can't. Only the message tells this
+// from other TypeErrors, such as a failed fetch's.
+function movedAway(cause: unknown): boolean {
+  for (let e = cause; e instanceof Error; e = e.cause) {
+    if (e instanceof TypeError && e.message === "Issuer mismatch") return true;
+  }
+  return false;
+}
+
+// isOver says whether a session that failed with cause is over: there is none,
+// it can't be opened, its refresh was refused for good, or its account moved to
+// another server. Anything else may pass, such as no answer or a server error.
+async function isOver(use: Use, cause: unknown): Promise<boolean> {
+  const { OAuthResponseError, TokenRefreshError } =
+    await import("@atproto/oauth-client");
+  return (
+    use.unreadable === true ||
+    // No session, one that can't be refreshed, or an invalid_grant.
+    cause instanceof TokenRefreshError ||
+    // The client makes no other request for a token here than a refresh.
+    (cause instanceof OAuthResponseError &&
+      FINAL_REFUSALS.includes(cause.error ?? "")) ||
+    movedAway(cause)
+  );
+}
+
+// giveUp forgets the session of a use that showed it is over.
+const giveUp = Effect.fn("PdsSession.giveUp")(function* (
+  s: State,
+  use: Use,
+  reason: string,
+) {
+  yield* Effect.logWarning("forgetting a session that is over").pipe(
+    Effect.annotateLogs({ did: s.did, reason }),
+  );
+  yield* forget(s, use).pipe(
+    Effect.catchTag("ForgetFailed", (e) =>
+      Effect.logError("forgetting a session failed").pipe(
+        Effect.annotateLogs({ did: s.did, reason: e.message }),
+      ),
     ),
   );
 });
 
+// failed is what a use fails with when the session couldn't be restored or
+// refreshed: SessionOver, once the session is forgotten, if it is over, as
+// signing in again is the way back. Otherwise the session is kept for the next
+// use. Either way the client starts over: it dedupes restores through a map of
+// pending promises, and a fresh one is the surest way to be rid of one that
+// was left behind.
+const failed = Effect.fn("PdsSession.failed")(function* (
+  s: State,
+  use: Use,
+  cause: unknown,
+): Effect.fn.Return<never, SessionOver | PdsUnreachable> {
+  s.client = newClient(s);
+  const error = { did: s.did, message: messageOf(cause), cause };
+  if (!(yield* Effect.promise(() => isOver(use, cause)))) {
+    yield* Effect.logWarning("a session can't be restored for now").pipe(
+      Effect.annotateLogs({ did: s.did, reason: error.message }),
+    );
+    return yield* new PdsUnreachable(error);
+  }
+  yield* giveUp(s, use, error.message);
+  return yield* new SessionOver(error);
+});
+
+// attempt is how what a use does turned out.
+type Attempt<A> = { answer: A } | { cause: unknown };
+const attempt = <A>(use: Use, run: () => Promise<A>) =>
+  Effect.promise(() =>
+    uses.run(use, run).then(
+      (answer): Attempt<A> => ({ answer }),
+      (cause: unknown): Attempt<A> => ({ cause }),
+    ),
+  );
+
+// restore restores the session, refreshing it if it's about to expire. A
+// session replaced meanwhile isn't a failure: the one stored now is restored
+// instead.
+const restore = Effect.fn("PdsSession.restore")(function* (s: State) {
+  for (;;) {
+    const use: Use = {};
+    const restored = yield* attempt(use, async () => {
+      const client = await s.client;
+      return noteFailures(await client.restore(s.did));
+    });
+    if ("answer" in restored) return restored.answer;
+    if (!use.replaced) return yield* failed(s, use, restored.cause);
+  }
+});
+
+// noteFailures has session note in the current use why its tokens couldn't be
+// read or refreshed. A call whose token pear refused is otherwise answered with
+// that refusal when the refresh fails, whatever it failed with.
+function noteFailures(session: OAuthSession): OAuthSession {
+  const getTokenSet = session["getTokenSet"].bind(session);
+  session["getTokenSet"] = async (refresh) => {
+    try {
+      return await getTokenSet(refresh);
+    } catch (cause) {
+      currentUse().failure = { cause };
+      throw cause;
+    }
+  };
+  return session;
+}
+
+// sendWith makes one call with session. Undefined when another session replaced
+// it before pear accepted the call.
+const sendWith = Effect.fn("PdsSession.sendWith")(function* (
+  s: State,
+  session: OAuthSession,
+  target: string,
+  init: RequestInit,
+) {
+  const use: Use = { key: keyOf(session.server) };
+  const sent = yield* attempt(use, () => session.fetchHandler(target, init));
+  if (use.replaced) return undefined;
+  if (use.failure) return yield* failed(s, use, use.failure.cause);
+  if ("cause" in sent) {
+    const { cause } = sent;
+    return yield* new PdsUnreachable({
+      did: s.did,
+      message: messageOf(cause),
+      cause,
+    });
+  }
+  // Pear refuses even the token it just refreshed.
+  if (use.givenUp) yield* giveUp(s, use, "a refreshed token was refused");
+  return sent.answer;
+});
+
 // call makes one call as the session: to a path on its server, or to an
-// absolute URL (the stream's). A session that can't be restored is
-// answered with 401 SessionUnavailable.
+// absolute URL (the stream's). With no session to use the answer is 401
+// SessionUnavailable.
 const call = Effect.fn("PdsSession.call")(
   function* (s: State, target: string, init: RequestInit) {
     yield* Effect.annotateCurrentSpan({ did: s.did });
-    const session = yield* restore(s);
-    return yield* Effect.tryPromise({
-      try: () => session.fetchHandler(target, init),
-      catch: (cause) =>
-        new PdsUnreachable({ did: s.did, message: messageOf(cause), cause }),
-    });
+    for (;;) {
+      const session = yield* restore(s);
+      const res = yield* sendWith(s, session, target, init);
+      if (res) return res;
+    }
   },
-  Effect.catchTag("RestoreFailed", (e) =>
-    Effect.succeed(unavailable(e.message)),
-  ),
+  Effect.catchTag("SessionOver", (e) => Effect.succeed(unavailable(e.message))),
 );
 
 const status = Effect.fn("PdsSession.status")(
@@ -147,7 +337,7 @@ const status = Effect.fn("PdsSession.status")(
     };
     return usable;
   },
-  Effect.catchTag("RestoreFailed", (e) =>
+  Effect.catchTag("SessionOver", (e) =>
     Effect.succeed<SessionStatus>({ _tag: "Unavailable", reason: e.message }),
   ),
 );
@@ -158,14 +348,22 @@ export class PdsSession {
   private readonly run: ObjectRuntime;
 
   constructor(env: Env, did: string, onForget: () => Promise<void>) {
-    this.state = { env, did, onForget, client: newClient(env) };
+    const store = new DrizzleSessionStore(getDb(env), env.APP_CREDENTIALS_KEY);
+    this.state = {
+      env,
+      did,
+      onForget,
+      store,
+      client: newClient({ env, store }),
+    };
     this.run = objectRuntime(env);
   }
 
   // send makes the call req describes, as the session. Nothing is added to
   // it but the session's own credentials: no Atproto-Proxy (a caller that
-  // wants one names it). Answers 401 {"error":"SessionUnavailable"} when the
-  // session can't be restored; rejects only when the call got no answer.
+  // wants one names it). Answers 401 {"error":"SessionUnavailable"} when there
+  // is no session to use; rejects when the call got no answer, or the session
+  // can't be restored for now.
   send(req: HostRequest): Promise<Response> {
     return this.run(
       "PdsSession.send",
@@ -201,7 +399,8 @@ export class PdsSession {
     return this.run("PdsSession.fetch", call(this.state, input, init ?? {}));
   }
 
-  // status says whether the session can be restored.
+  // status says whether there is a session to use; rejects when it can't be
+  // told for now.
   status(): Promise<SessionStatus> {
     return this.run("PdsSession.status", status(this.state));
   }

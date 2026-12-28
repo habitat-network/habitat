@@ -44,9 +44,12 @@ export type CallError = HabitatError | SessionExpired;
 //
 //   read.pipe(catchWhen(isNotFound, () => Effect.succeed(undefined)))
 //
-// Pear answers a read it refuses as 400 SpaceNotFound, the same as a space
-// that isn't there, so nothing here can tell "absent" from "refused" for a
-// space. Never use these to decide membership or to delete index rows.
+// Pear answers a call it refuses in one of two ways. A group's session
+// refused in its own group's space (the connecting admin lost the role) is
+// 403 NotAuthorized, which says nothing about the member asking. Anyone else
+// is answered 400 SpaceNotFound, the same as for a space that isn't there, so
+// "absent" can't be told from "refused". Never use these to decide membership
+// or to delete index rows; isCredentialRefused is the one that may.
 
 // isRefusal: the host turned the request down (any 4xx: no access, no such
 // space or record, a bad request). An expired session or the host itself
@@ -62,6 +65,16 @@ export const isNotFound = (e: HabitatError) =>
   e.error === "RecordNotFound" ||
   e.error === "BlobNotFound" ||
   e.error === "RepoNotFound";
+
+// isCredentialRefused: a group refused the member the space credential they
+// asked for, because of who they are. The authority also refuses for the
+// app's sake (AppNotAuthorized) or its own (RepoTakendown), so the name
+// counts, not the status. NotAuthorized is the lexicon's generic refusal and
+// may stand for AccountNotAuthorized, but only from this method: from any
+// other it is about the group's own session, not the member.
+export const isCredentialRefused = (e: HabitatError) =>
+  e.nsid === "com.atproto.space.authorizeSpaceSync" &&
+  (e.error === "AccountNotAuthorized" || e.error === "NotAuthorized");
 
 // isUnavailable: the host never answered, or failed (5xx).
 export const isUnavailable = (e: HabitatError) =>

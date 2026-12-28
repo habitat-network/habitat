@@ -181,7 +181,11 @@ describe("SpaceCredentials", () => {
         as(w.bob.did).listWriters(w.space),
       ).pipe(Effect.flip);
       assert.strictEqual(error._tag, "HabitatError");
-      assert.strictEqual(error._tag === "HabitatError" && error.status, 403);
+      if (error._tag !== "HabitatError") return;
+      assert.strictEqual(error.status, 403);
+      // What tells a refused member from a refused app (isCredentialRefused).
+      assert.strictEqual(error.nsid, "com.atproto.space.authorizeSpaceSync");
+      assert.strictEqual(error.error, "AccountNotAuthorized");
     }),
   );
 

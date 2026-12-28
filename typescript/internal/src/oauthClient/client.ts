@@ -52,16 +52,17 @@ export function trimTrailingSlashes(url: string): string {
 export const CALLBACK_PATH = "/oauth/callback";
 export const CLIENT_METADATA_PATH = "/oauth/client-metadata.json";
 
-// clientMetadata builds the app's atproto OAuth client metadata document,
-// served at CLIENT_METADATA_PATH (its URL is the client_id).
+// clientMetadata builds an atproto OAuth client metadata document, served at
+// path (its URL is the client_id).
 export function clientMetadata(options: {
   baseUrl: string;
   name: string;
   scope: string;
+  path?: string;
 }): OAuthClientMetadataInput {
   const origin = trimTrailingSlashes(options.baseUrl);
   return {
-    client_id: `${origin}${CLIENT_METADATA_PATH}`,
+    client_id: `${origin}${options.path ?? CLIENT_METADATA_PATH}`,
     client_name: options.name,
     client_uri: origin,
     redirect_uris: [`${origin}${CALLBACK_PATH}`],
@@ -111,7 +112,11 @@ export function createOAuthClient(options: {
       // deletes the old one once used), so two isolates racing is still
       // possible, and giving a requestLock turns off the client's
       // invalid_grant recovery; a rare lost race costs a re-login.
-      requestLock: boundedLock,
+      //
+      // The client names a lock by DID alone. A DID can have a session with
+      // several clients, which must not wait for each other.
+      requestLock: (name, fn) =>
+        boundedLock(`${options.clientMetadata.client_id} ${name}`, fn),
       createKey: (algs) => JoseKey.generate(algs),
       getRandomValues: (length) =>
         crypto.getRandomValues(new Uint8Array(length)),

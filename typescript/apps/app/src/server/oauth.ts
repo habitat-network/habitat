@@ -4,6 +4,7 @@ import {
   clientMetadata as buildClientMetadata,
   createOAuthClient as buildOAuthClient,
 } from "internal/oauthClient";
+import type { SessionStore } from "@atproto/oauth-client";
 import type { DidString } from "@atproto/syntax";
 import { getDb } from "@/db";
 
@@ -140,12 +141,17 @@ export function clientMetadata(baseUrl: string) {
 // own and each group's one session, which an admin connected (pear limits
 // it to that admin's roles) and the app uses on every member's behalf after
 // checking their roles itself (see requireCan).
-export function createOAuthClient(env: Env) {
-  const db = getDb(env);
+export function createOAuthClient(
+  env: Env,
+  sessionStore: SessionStore = new DrizzleSessionStore(
+    getDb(env),
+    env.APP_CREDENTIALS_KEY,
+  ),
+) {
   return buildOAuthClient({
     clientMetadata: clientMetadata(env.APP_BASE_URL),
-    stateStore: new DrizzleStateStore(db, env.APP_CREDENTIALS_KEY),
-    sessionStore: new DrizzleSessionStore(db, env.APP_CREDENTIALS_KEY),
+    stateStore: new DrizzleStateStore(getDb(env), env.APP_CREDENTIALS_KEY),
+    sessionStore,
     habitatUrl: env.APP_HABITAT_URL,
     directIdentity: env.APP_HANDLE_RESOLVER
       ? {
