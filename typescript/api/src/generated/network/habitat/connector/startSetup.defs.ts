@@ -25,7 +25,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Begin to set a connector up for a group, also one that is set up already. Answers a link where the caller, in their browser, signs in as an admin of the group and grants the connector what it needs. The browser then comes back to returnTo, with the connector's ID in the query parameter connector and, if something went wrong, the reason in problem: kept (the new grant falls short, and the connector keeps its previous one), notGranted (the grant falls short), noConnection (no connection to the source was granted), notStarted (all was granted, but starting the connector failed), notAdmin (the caller is no admin of the group), cancelled or failed. Requires service-auth. Callable by the group's admins, and by anyone for a group with no connector set up: whether they are an admin is then checked at the end. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","UnknownConnector","ReturnToNotAllowed"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","UnknownConnector","UnknownOrg","ReturnToNotAllowed","Unavailable"]);
 
 export { main };
 

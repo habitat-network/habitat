@@ -25,7 +25,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Have a connector that reads with its members' connections look again at which of them are shared, rather than when it next would. To be called after a member shares a connection or stops sharing it. Any other connector is an InvalidRequest. Requires service-auth. Callable by any member of the group. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp","UnknownConnector"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp","UnknownConnector","Unavailable"]);
 
 export { main };
 

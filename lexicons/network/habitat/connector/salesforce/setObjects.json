@@ -62,6 +62,10 @@
         {
           "name": "NotSetUp",
           "description": "The connector does not run in the group. Anyone gets this answer for a group with no connector set up, and for one that does not exist."
+        },
+        {
+          "name": "Unavailable",
+          "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
     }

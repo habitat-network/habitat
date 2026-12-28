@@ -23,6 +23,10 @@
         {
           "name": "Forbidden",
           "description": "The caller is no admin of the group."
+        },
+        {
+          "name": "Unavailable",
+          "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
     }

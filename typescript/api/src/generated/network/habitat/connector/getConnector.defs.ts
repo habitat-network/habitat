@@ -15,13 +15,13 @@ export const $params = /*#__PURE__*/ l.params({"org":/*#__PURE__*/ l.string({"fo
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $output = /*#__PURE__*/ l.jsonPayload({"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp"]}>(),"connection":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"webhookUrl":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"})),"sharedApp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.boolean()),"users":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<User>((() => user) as any), ),"usersError":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"identities":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<ConnectorDefs.Identity>((() => ConnectorDefs.identity) as any), )});
+export const $output = /*#__PURE__*/ l.jsonPayload({"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp","unknown"]}>(),"connection":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"webhookUrl":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"})),"sharedApp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.boolean()),"users":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<User>((() => user) as any), ),"usersError":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"identities":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<ConnectorDefs.Identity>((() => ConnectorDefs.identity) as any), )});
 
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Get where a connector stands in a group, with its connection and the users of its source. Requires service-auth. Callable by the group's admins. */
-const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp","UnknownConnector"]);
+const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp","UnknownConnector","Unavailable"]);
 
 export { main };
 

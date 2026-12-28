@@ -25,7 +25,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Stop every connector of a group and end their access to it, as before the group is disconnected. It succeeds if there is none, and can be called again if it fails. Requires service-auth. Callable by the group's admins. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","Unavailable"]);
 
 export { main };
 

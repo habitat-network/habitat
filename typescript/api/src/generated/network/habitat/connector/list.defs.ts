@@ -20,7 +20,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** List the connectors that can be set up here, and where each stands in a group. Requires service-auth. Callable by any member of the group. For a group with no connector set up, anyone is told that none is. */
-const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden"]);
+const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","Unavailable"]);
 
 export { main };
 
@@ -43,12 +43,12 @@ type Connector = { $type?: "network.habitat.connector.list#connector";
   "name":string;
 
   /**
-   * Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again.
+   * Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again. unknown: its state could not be read just now.
    */
-  "status":"running" | "noConnection" | "notStarted" | "notSetUp" | l.UnknownString };
+  "status":"running" | "noConnection" | "notStarted" | "notSetUp" | "unknown" | l.UnknownString };
 
 export type { Connector };
 
-const connector = /*#__PURE__*/ l.typedObject<Connector>($nsid, "connector", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string<{"knownValues":["slack","github","drive","notion","gong","salesforce"]}>(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp"]}>()}));
+const connector = /*#__PURE__*/ l.typedObject<Connector>($nsid, "connector", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string<{"knownValues":["slack","github","drive","notion","gong","salesforce"]}>(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp","unknown"]}>()}));
 
 export { connector };

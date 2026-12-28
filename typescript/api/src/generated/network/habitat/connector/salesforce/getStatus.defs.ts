@@ -20,7 +20,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Get what the Salesforce connector mirrors into a group, what it could mirror, and how far it is. Names orgs, objects and members, some of which Salesforce may hide from other members. Requires service-auth. Callable by the group's admins. */
-const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp"]);
+const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp","Unavailable"]);
 
 export { main };
 

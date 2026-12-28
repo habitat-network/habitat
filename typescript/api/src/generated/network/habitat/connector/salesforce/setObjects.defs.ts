@@ -26,7 +26,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Choose the Salesforce objects to mirror into a group, in place of those chosen before. Their records are counted first, so this can take a while. If refused is present, nothing changed. Requires service-auth. Callable by the group's admins. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp","Unavailable"]);
 
 export { main };
 

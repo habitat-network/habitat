@@ -36,6 +36,10 @@
         {
           "name": "InvalidSince",
           "description": "since is before 2015-01-01, or in the future."
+        },
+        {
+          "name": "Unavailable",
+          "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
     }

@@ -32,9 +32,10 @@
                 "running",
                 "noConnection",
                 "notStarted",
-                "notSetUp"
+                "notSetUp",
+                "unknown"
               ],
-              "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again."
+              "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again. unknown: its state could not be read just now."
             },
             "connection": {
               "type": "string",
@@ -84,6 +85,10 @@
         {
           "name": "UnknownConnector",
           "description": "There is no such connector here."
+        },
+        {
+          "name": "Unavailable",
+          "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
     },

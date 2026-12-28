@@ -26,7 +26,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Pick the Salesforce org to mirror into a group, and choose its standard objects. The records of the org picked before are removed. If refused is changed or orgGone, nothing was picked. With any other reason the org is picked, but its standard objects were not chosen, so nothing is mirrored until an admin chooses some. Requires service-auth. Callable by the group's admins. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp","Unavailable"]);
 
 export { main };
 

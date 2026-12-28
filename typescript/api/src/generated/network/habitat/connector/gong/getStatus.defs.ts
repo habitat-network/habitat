@@ -20,7 +20,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Get how far the Gong connector is in a group, and what keeps it from going on. Requires service-auth. Callable by the group's admins. */
-const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp"]);
+const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp","Unavailable"]);
 
 export { main };
 

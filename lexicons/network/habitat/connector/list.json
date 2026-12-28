@@ -36,6 +36,10 @@
         {
           "name": "Forbidden",
           "description": "The caller is no member of the group."
+        },
+        {
+          "name": "Unavailable",
+          "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
     },
@@ -61,8 +65,14 @@
         },
         "status": {
           "type": "string",
-          "knownValues": ["running", "noConnection", "notStarted", "notSetUp"],
-          "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again."
+          "knownValues": [
+            "running",
+            "noConnection",
+            "notStarted",
+            "notSetUp",
+            "unknown"
+          ],
+          "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again. unknown: its state could not be read just now."
         }
       }
     }

@@ -52,8 +52,16 @@
           "description": "There is no such connector here."
         },
         {
+          "name": "UnknownOrg",
+          "description": "This Habitat instance does not host the group."
+        },
+        {
           "name": "ReturnToNotAllowed",
           "description": "returnTo is not a page of an app that this service knows."
+        },
+        {
+          "name": "Unavailable",
+          "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
     }

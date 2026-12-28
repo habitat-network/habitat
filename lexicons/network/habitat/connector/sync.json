@@ -48,6 +48,10 @@
         {
           "name": "UnknownConnector",
           "description": "There is no such connector here."
+        },
+        {
+          "name": "Unavailable",
+          "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
     },

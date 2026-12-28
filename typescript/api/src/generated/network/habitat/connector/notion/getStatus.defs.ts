@@ -20,7 +20,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Get which members share their Notion connection with the group's Notion connector, which reads with those. Requires service-auth. Callable by any member of the group. */
-const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp"]);
+const main = /*#__PURE__*/ l.query($nsid, $params, $output, ["Forbidden","NotSetUp","Unavailable"]);
 
 export { main };
 

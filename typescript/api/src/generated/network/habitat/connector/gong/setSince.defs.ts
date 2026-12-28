@@ -25,7 +25,7 @@ export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
 /** Set how far back the Gong connector mirrors a group's calls. With an earlier date than before it goes on to older calls. With a later one, nothing is removed. Requires service-auth. Callable by the group's admins. */
-const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp","InvalidSince"]);
+const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp","InvalidSince","Unavailable"]);
 
 export { main };
 

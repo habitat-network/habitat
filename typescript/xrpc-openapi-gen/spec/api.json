@@ -4017,12 +4017,13 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again.",
+                      "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again. unknown: its state could not be read just now.",
                       "enum": [
                         "running",
                         "noConnection",
                         "notStarted",
-                        "notSetUp"
+                        "notSetUp",
+                        "unknown"
                       ]
                     },
                     "connection": {
@@ -4090,6 +4091,9 @@
                         },
                         {
                           "const": "UnknownConnector"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -4238,6 +4242,9 @@
                         },
                         {
                           "const": "NotSetUp"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -4348,6 +4355,9 @@
                         },
                         {
                           "const": "InvalidSince"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -4480,6 +4490,9 @@
                         },
                         {
                           "const": "UnknownConnector"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -4589,6 +4602,9 @@
                         },
                         {
                           "const": "Forbidden"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -4701,6 +4717,9 @@
                         },
                         {
                           "const": "NotSetUp"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -4810,6 +4829,9 @@
                         },
                         {
                           "const": "UnknownConnector"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -4923,6 +4945,9 @@
                         },
                         {
                           "const": "NotSetUp"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -5080,6 +5105,9 @@
                         },
                         {
                           "const": "NotSetUp"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -5216,6 +5244,9 @@
                         },
                         {
                           "const": "NotSetUp"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -5338,6 +5369,9 @@
                         },
                         {
                           "const": "NotSetUp"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -5469,7 +5503,13 @@
                           "const": "UnknownConnector"
                         },
                         {
+                          "const": "UnknownOrg"
+                        },
+                        {
                           "const": "ReturnToNotAllowed"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -5568,6 +5608,9 @@
                         },
                         {
                           "const": "Forbidden"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -5689,6 +5732,9 @@
                         },
                         {
                           "const": "UnknownConnector"
+                        },
+                        {
+                          "const": "Unavailable"
                         }
                       ]
                     },
@@ -14378,12 +14424,13 @@
           },
           "status": {
             "type": "string",
-            "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again.",
+            "description": "Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again. unknown: its state could not be read just now.",
             "enum": [
               "running",
               "noConnection",
               "notStarted",
-              "notSetUp"
+              "notSetUp",
+              "unknown"
             ]
           }
         }
