@@ -338,7 +338,7 @@ func Providers() []credentials.Provider
 ### Task 6: Slack provider
 
 **Files:**
-- Create: `internal/credentials/providers/slack/provider.go`, `provider_test.go`. Start from `git show origin/claude/external-connectors-design:internal/credentials/providers/slack/provider.go` (and its test): keep its signing-secret handling, webhook verification with `v0:<timestamp>:<body>` and the five-minute skew, and its `Config{Host, Now}`.
+- Create: `internal/credentials/providers/slack/provider.go`, `provider_test.go`. It has signing-secret handling, webhook verification with `v0:<timestamp>:<body>` and the five-minute skew, and its `Config{Host, Now}`.
 - Modify: `internal/pear/services/services.go` (registry)
 
 **Interfaces:**

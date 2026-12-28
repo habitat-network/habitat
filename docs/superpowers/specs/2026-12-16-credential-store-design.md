@@ -6,10 +6,8 @@ Items marked **(call)** are the designer's decisions, not something the owner
 stated. Everything else under "Decided" came from the owner.
 
 Reference material: `external/nango` (how Nango stores credentials and grants
-access to them), the external-connectors design
-(`docs/superpowers/specs/2026-12-15-external-connectors-design.md` on branch
-`claude/external-connectors-design`), and pear's existing stores listed under
-"Current state".
+access to them), the connectors design (kept outside this repo), and pear's
+existing stores listed under "Current state".
 
 ## Intent
 
@@ -444,7 +442,7 @@ Each phase is its own plan and ships on its own.
 4. **External access**: proxy, token and verify methods, app-requested
    connections, consent and admin pages. Depends on the connectors plan's
    pause and remove work for check 3.
-5. **Connector SDK**: `typescript/connectors/sdk` gains a credential client;
+5. **Connector SDK**: the connectors' SDK gains a credential client;
    the reference connector drops its `source` setting.
 
 ## Left to the builder
