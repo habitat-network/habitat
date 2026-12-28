@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/bradenaw/juniper/xslices"
 	"gorm.io/gorm"
 
 	"github.com/habitat-network/habitat/internal/scope"
@@ -119,6 +120,43 @@ func (s *Store) GrantBuiltinMethods(ctx context.Context, group syntax.DID) error
 			); err != nil {
 				return fmt.Errorf("grant methods to the %s role of %s: %w", id, group, err)
 			}
+		}
+		return nil
+	})
+}
+
+// GrantMemberMethod adds method to group's member role if the role still holds
+// every one of held, the methods it was created with before method existed. A
+// role that a group took one of them from is left as it is, as is one that
+// grants method already.
+func (s *Store) GrantMemberMethod(
+	ctx context.Context, group syntax.DID, method string, held []string,
+) error {
+	return s.WithGroupTx(ctx, group, func(tx *gorm.DB) error {
+		store := s.WithTx(tx)
+		role, err := store.getRole(ctx, group, MemberRole)
+		if errors.Is(err, spaces.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("get member role of %s: %w", group, err)
+		}
+		permissions := groupPermissions(group, role.Permissions)
+		allows := func(method string) bool {
+			return permissions.Allows(scope.RPC{Method: scope.Selector(method), Aud: scope.Any})
+		}
+		if allows(method) || !xslices.All(held, allows) {
+			return nil
+		}
+		role.Permissions = append(role.Permissions, RPCPermission(method))
+		value, err := spaces.MarshalRecord(role)
+		if err != nil {
+			return err
+		}
+		if _, _, err := store.spaces.PutRecord(
+			ctx, MembersSpace(group), group, RoleCollection, MemberRole, value,
+		); err != nil {
+			return fmt.Errorf("grant %s to the member role of %s: %w", method, group, err)
 		}
 		return nil
 	})

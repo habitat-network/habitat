@@ -63,6 +63,15 @@ func (s Set) GrantsCredential(provider string, action CredentialAction) bool {
 	})
 }
 
+// HoldsCredential reports whether s permits action on some connection of some
+// provider.
+func (s Set) HoldsCredential(action CredentialAction) bool {
+	return s.all || slices.ContainsFunc(s.scopes, func(held Scope) bool {
+		c, ok := held.(Credential)
+		return ok && c.Action == action
+	})
+}
+
 // parseCredential splits a credential: scope into one [Credential] per action
 // and connection it names.
 func parseCredential(generic *auth.GenericPermission) ([]Scope, error) {

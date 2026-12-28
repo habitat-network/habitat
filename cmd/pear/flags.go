@@ -55,6 +55,7 @@ var (
 	fMCPTextOverrides           = "mcp_text_overrides"
 	fCredentialGoogleID         = "credential_google_client_id"
 	fCredentialGoogleSecret     = "credential_google_client_secret"
+	fCredentialGoogleDirectory  = "credential_google_directory"
 	fCredentialSlackID          = "credential_slack_client_id"
 	fCredentialSlackSecret      = "credential_slack_client_secret"
 	fCredentialSlackSigning     = "credential_slack_signing_secret"
@@ -68,6 +69,7 @@ var (
 	fCredentialGitHubKey        = "credential_github_private_key"
 	fCredentialGitHubWebhook    = "credential_github_webhook_secret"
 	fCredentialGitHubSlug       = "credential_github_slug"
+	fCredentialGitHubSecret     = "credential_github_client_secret"
 	fSlackHost                  = "slack_host"
 	fGitHubWebHost              = "github_web_host"
 	fGitHubAPIHost              = "github_api_host"
@@ -268,6 +270,11 @@ func getFlags() []cli.Flag {
 			Usage:   "OAuth client secret for --" + fCredentialGoogleID,
 			Sources: getSources(fCredentialGoogleSecret),
 		},
+		&cli.BoolFlag{
+			Name:    fCredentialGoogleDirectory,
+			Usage:   "Ask orgs that connect Google Drive to also let Habitat read their domain's users and groups, which the Drive connector needs. The Google OAuth client must have the Admin SDK API enabled and its two directory scopes on the consent screen",
+			Sources: getSources(fCredentialGoogleDirectory),
+		},
 		&cli.StringFlag{
 			Name:    fCredentialSlackID,
 			Usage:   "OAuth client ID Habitat uses to connect Slack, shared by all orgs; an org can register its own client instead. Register it with pear's /mcp-oauth/callback and /oauth/credential-callback as redirect URIs. Unset leaves Slack to orgs' own clients",
@@ -334,6 +341,11 @@ func getFlags() []cli.Flag {
 			Sources: getSources(fCredentialGitHubSlug),
 		},
 		&cli.StringFlag{
+			Name:    fCredentialGitHubSecret,
+			Usage:   "Client secret of the GitHub App (--" + fCredentialGitHubID + "), which pear checks with that whoever installs it owns the account. Without it no install is taken",
+			Sources: getSources(fCredentialGitHubSecret),
+		},
+		&cli.StringFlag{
 			Name:    fSlackHost,
 			Usage:   "Host serving Slack's OAuth pages and Web API. A fake Slack's host in test beds",
 			Value:   slack.DefaultHost,
@@ -341,7 +353,7 @@ func getFlags() []cli.Flag {
 		},
 		&cli.StringFlag{
 			Name:    fGitHubWebHost,
-			Usage:   "Host serving GitHub's app install pages. A fake GitHub's host in test beds",
+			Usage:   "Host serving GitHub's app install pages and sign-in. A fake GitHub's host in test beds",
 			Value:   github.DefaultWebHost,
 			Sources: getSources(fGitHubWebHost),
 		},
@@ -475,6 +487,7 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			ClientID: cmd.String(fCredentialGoogleID),
 			Secret:   cmd.String(fCredentialGoogleSecret),
 		},
+		CredentialGoogleDirectory: cmd.Bool(fCredentialGoogleDirectory),
 		CredentialSlack: services.SlackApp{
 			ClientID:      cmd.String(fCredentialSlackID),
 			Secret:        cmd.String(fCredentialSlackSecret),
@@ -497,6 +510,7 @@ func configFromFlags(cmd *cli.Command) (services.Config, error) {
 			PrivateKey:    cmd.String(fCredentialGitHubKey),
 			WebhookSecret: cmd.String(fCredentialGitHubWebhook),
 			Slug:          cmd.String(fCredentialGitHubSlug),
+			ClientSecret:  cmd.String(fCredentialGitHubSecret),
 		},
 		SourceHosts: services.SourceHosts{
 			Slack:      cmd.String(fSlackHost),

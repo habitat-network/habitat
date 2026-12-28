@@ -433,7 +433,9 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	// the credential store serves.
 	hosts := cfg.SourceHosts
 	providers := append(
-		google.Providers(google.Config{Host: hosts.Google}),
+		google.Providers(google.Config{
+			Host: hosts.Google, Directory: cfg.CredentialGoogleDirectory,
+		}),
 		slack.New(slack.Config{Host: hosts.Slack}),
 		notion.New(notion.Config{Host: hosts.Notion}),
 		salesforce.New(salesforce.Config{Host: hosts.Salesforce}),
@@ -457,6 +459,9 @@ func New(ctx context.Context, cfg Config) (_ *Services, err error) {
 	external := httpx.NewPublicClient()
 	if cfg.AllowPrivateNets {
 		external = outbound
+	}
+	if gh := cfg.CredentialGitHub; gh.ClientID != "" && gh.ClientSecret == "" {
+		slog.WarnContext(ctx, "GitHub can't be connected: its App has no client secret")
 	}
 	s.Credentials, err = credentials.NewStore(
 		s.DB,
@@ -721,6 +726,7 @@ func habitatCredentialClients(cfg Config) map[credentials.AppID]credentials.Clie
 	if gh := cfg.CredentialGitHub; gh.ClientID != "" {
 		clients[github.App] = credentials.Client{ID: gh.ClientID, Secrets: github.AppSecret{
 			PrivateKey: gh.PrivateKey, WebhookSecret: gh.WebhookSecret, Slug: gh.Slug,
+			ClientSecret: gh.ClientSecret,
 		}.Secrets()}
 	}
 	return clients

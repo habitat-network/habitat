@@ -270,9 +270,26 @@ func TestWebhookEventAccountIsTheEventsTeam(t *testing.T) {
 		body string
 		want credentials.SourceAccountID
 	}{
-		"a workspace":  {`{"team_id":"T1"}`, "T1"},
-		"no workspace": {`{"type":"event_callback"}`, ""},
-		"not json":     {`team_id=T1`, ""},
+		"a workspace's own event": {
+			`{"team_id":"T1","authorizations":[{"team_id":"T1","is_enterprise_install":false}]}`,
+			"T1",
+		},
+		// In a channel shared between companies, or between workspaces of an
+		// Enterprise organization, someone of T2 wrote what T1's app sees.
+		"an event from another workspace": {
+			`{"team_id":"T2","is_ext_shared_channel":true,"authorizations":[{"team_id":"T1"}]}`,
+			"T1",
+		},
+		"an event for an organization with no workspace": {
+			`{"team_id":"T1","authorizations":[{"enterprise_id":"E1","team_id":null}]}`, "",
+		},
+		// Slack names nobody who sees an event about the app itself.
+		"an event about the app": {
+			`{"team_id":"T1","event":{"type":"app_uninstalled"},"authorizations":[]}`, "T1",
+		},
+		"an event with no authorizations": {`{"team_id":"T1"}`, "T1"},
+		"no workspace":                    {`{"type":"event_callback"}`, ""},
+		"not json":                        {`team_id=T1`, ""},
 	} {
 		require.Equal(t, c.want, p.WebhookEventAccount([]byte(c.body)), name)
 	}

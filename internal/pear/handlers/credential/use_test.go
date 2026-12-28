@@ -5,10 +5,13 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -20,6 +23,7 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/handlers/credential"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
 	"github.com/habitat-network/habitat/internal/scope"
@@ -321,6 +325,101 @@ func TestCredentialProxyRefusesBadRequests(t *testing.T) {
 		)
 	}
 	require.Empty(t, src.lastAuth)
+}
+
+// Whoever may use no connection gets one answer, whether there is one or not.
+func TestCredentialUseDoesNotTellWhatExists(t *testing.T) {
+	e := setup(t)
+	ask := func(connection string) []string {
+		var said []string
+		for _, call := range []struct {
+			do http.HandlerFunc
+			in any
+		}{
+			{e.ts.Handler(credential.Proxy), habitat.NetworkHabitatCredentialProxyInput{
+				Connection: connection, Method: "GET", Path: "/api/users",
+			}},
+			// The connection's hosts are not told either.
+			{e.ts.Handler(credential.Proxy), habitat.NetworkHabitatCredentialProxyInput{
+				Connection: connection, Method: "GET", Path: "/", Host: "other.example",
+			}},
+			{e.ts.Handler(credential.VerifyWebhook), habitat.NetworkHabitatCredentialVerifyWebhookInput{
+				Connection: connection, Body: "{}",
+			}},
+		} {
+			var out struct{ Error, Message string }
+			status := httpx_testutil.NewTestXRPCClient(t).Procedure(call.do, call.in, &out)
+			said = append(said, fmt.Sprint(status, " ", out.Error, " ", out.Message))
+		}
+		return said
+	}
+	for name, as := range map[string]func(){
+		"no scope": func() { e.as(admin, app) },
+		"no role":  func() { e.as(bob, app, useScope) },
+		"another connection's scope": func() {
+			e.as(admin, app, useScope+"&connection=other")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			as()
+			require.Equal(t, ask("missing"), ask(e.conn))
+		})
+	}
+	// Who may use it is told when it is gone, and which hosts it has.
+	e.as(admin, app, useScope)
+	require.Contains(t, ask("missing")[0], "ConnectionUnavailable")
+	require.Contains(t, ask(e.conn)[1], "InvalidRequest")
+}
+
+// unread fails the test when a handler reads it.
+type unread struct{ t *testing.T }
+
+func (u unread) Read([]byte) (int, error) {
+	u.t.Error("the body was read")
+	return 0, io.EOF
+}
+
+func TestCredentialUseReadsNoBodyBeforeItKnowsTheCaller(t *testing.T) {
+	e := setup(t)
+	e.session.Caller = authn.Service{DID: admin}
+	for _, handler := range []handlers.Func{credential.Proxy, credential.VerifyWebhook} {
+		res := httpx_testutil.NewTestXRPCClient(t).Do(
+			e.ts.Handler(handler), httptest.NewRequest(http.MethodPost, "/", unread{t}))
+		require.Equal(t, http.StatusUnauthorized, res.Code)
+	}
+}
+
+func TestCredentialUseLimitsBodies(t *testing.T) {
+	e := setup(t)
+	xrpc := httpx_testutil.NewTestXRPCClient(t)
+	var out struct{ Error string }
+	proxy := func(size int) int {
+		return xrpc.Procedure(
+			e.ts.Handler(credential.Proxy),
+			habitat.NetworkHabitatCredentialProxyInput{
+				Connection: e.conn,
+				Method:     "POST",
+				Path:       "/api/users",
+				Body:       strings.Repeat("a", size),
+			},
+			&out,
+		)
+	}
+	require.Equal(t, http.StatusOK, proxy(4<<20))
+	require.Equal(t, http.StatusRequestEntityTooLarge, proxy(5<<20))
+	require.Equal(t, "PayloadTooLarge", out.Error)
+
+	// GitHub sends payloads of up to 25 MB, whose quotes are escaped here.
+	const largest = 25 << 20
+	status, valid := e.verify(t, strings.Repeat(`"`, largest))
+	require.Equal(t, http.StatusOK, status)
+	require.False(t, valid)
+	for _, body := range []string{
+		strings.Repeat("a", largest+1), strings.Repeat(`"`, largest+1<<20),
+	} {
+		status, _ = e.verify(t, body)
+		require.Equal(t, http.StatusRequestEntityTooLarge, status)
+	}
 }
 
 func TestCredentialProxyRefusesAccountSessions(t *testing.T) {

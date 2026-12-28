@@ -67,12 +67,15 @@ type Config struct {
 	// CredentialSalesforce, CredentialGong and CredentialGitHub are Habitat's
 	// shared clients for those vendors' apps; orgs may register their own. An
 	// empty ClientID leaves that app to orgs' own clients.
-	CredentialGoogle     OAuthApp
-	CredentialSlack      SlackApp
-	CredentialNotion     OAuthApp
-	CredentialSalesforce OAuthApp
-	CredentialGong       OAuthApp
-	CredentialGitHub     GitHubApp
+	CredentialGoogle OAuthApp
+	// CredentialGoogleDirectory has orgs' Drive connections also read their
+	// domain's users and groups (see google.Config).
+	CredentialGoogleDirectory bool
+	CredentialSlack           SlackApp
+	CredentialNotion          OAuthApp
+	CredentialSalesforce      OAuthApp
+	CredentialGong            OAuthApp
+	CredentialGitHub          GitHubApp
 	// SourceHosts move vendors to fakes in test beds.
 	SourceHosts SourceHosts
 	// MCPTextOverrides serves the MCP server's tool text overrides.
@@ -90,7 +93,7 @@ type Config struct {
 type SourceHosts struct {
 	// Slack serves Slack's OAuth pages and Web API.
 	Slack string
-	// GitHubWeb serves GitHub Apps' install pages, GitHubAPI the REST API.
+	// GitHubWeb serves GitHub Apps' install pages and sign-in, GitHubAPI the REST API.
 	GitHubWeb, GitHubAPI string
 	// Google serves Google's OAuth pages, token endpoint and every product's
 	// API.
@@ -105,13 +108,15 @@ type SourceHosts struct {
 }
 
 // GitHubApp is a GitHub App: its client ID, the private key it signs its
-// JWTs with, the secret its webhooks are signed with, and its slug, which
-// names its install page.
+// JWTs with, the secret its webhooks are signed with, its slug, which names
+// its install page, and its client secret, with which pear checks who installs
+// it. With no client secret every install is refused.
 type GitHubApp struct {
 	ClientID      string
 	PrivateKey    string
 	WebhookSecret string
 	Slug          string
+	ClientSecret  string
 }
 
 // OAuthApp is an OAuth client registered with another service.

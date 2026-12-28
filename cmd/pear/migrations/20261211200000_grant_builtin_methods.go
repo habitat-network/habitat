@@ -45,13 +45,22 @@ func upGrantBuiltinMethods(ctx context.Context, tx *sql.Tx) error {
 }
 
 func grantBuiltinMethods(ctx context.Context, mc PearMigrationContext) error {
+	groups := atgrp.NewStore(mc.DB, mc.Spaces)
+	return eachGroup(ctx, mc, func(group syntax.DID) error {
+		return groups.GrantBuiltinMethods(ctx, group)
+	})
+}
+
+// eachGroup calls f with every group that has a members space.
+func eachGroup(
+	ctx context.Context, mc PearMigrationContext, f func(group syntax.DID) error,
+) error {
 	var owners []string
 	if err := mc.DB.WithContext(ctx).Table("spaces").
 		Where("type = ? AND skey = ?", habitat_syntax.AtgrpMembersSpaceType, "self").
 		Order("owner").Pluck("owner", &owners).Error; err != nil {
 		return fmt.Errorf("list groups: %w", err)
 	}
-	groups := atgrp.NewStore(mc.DB, mc.Spaces)
 	for _, owner := range owners {
 		group, err := syntax.ParseDID(owner)
 		if err != nil {
@@ -64,7 +73,7 @@ func grantBuiltinMethods(ctx context.Context, mc PearMigrationContext) error {
 		if !exists {
 			continue
 		}
-		if err := groups.GrantBuiltinMethods(ctx, group); err != nil {
+		if err := f(group); err != nil {
 			return err
 		}
 	}

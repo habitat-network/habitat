@@ -137,16 +137,35 @@ func New(cfg Config) credentials.Provider {
 		WebhookAccount: func(p credentials.Params) credentials.SourceAccountID {
 			return credentials.SourceAccountID(p[paramTeamID])
 		},
-		WebhookEventAccount: func(body []byte) credentials.SourceAccountID {
-			var event struct {
-				TeamID string `json:"team_id"`
-			}
-			if err := json.Unmarshal(body, &event); err != nil {
-				return ""
-			}
-			return credentials.SourceAccountID(event.TeamID)
-		},
+		WebhookEventAccount: eventAccount,
 	}
+}
+
+// eventAccount is the workspace whose installation of the app an Events API
+// request is for, or "". That is the one its authorizations name: team_id is
+// where the event occurred, which in a channel shared with another company, or
+// within an Enterprise organization, can be a workspace that has not installed
+// the app, or that installed it for itself. An event about the app itself
+// (app_uninstalled) has no authorizations, and there team_id is the workspace.
+//
+// Slack names one installation, also when several see the event, and sends it
+// once. The others are only known to apps.event.authorizations.list, which
+// takes a token of the app that pear doesn't have, so they are not told.
+// (https://docs.slack.dev/apis/events-api, checked 2026-12-28.)
+func eventAccount(body []byte) credentials.SourceAccountID {
+	var event struct {
+		TeamID         string `json:"team_id"`
+		Authorizations []struct {
+			TeamID string `json:"team_id"`
+		} `json:"authorizations"`
+	}
+	if err := json.Unmarshal(body, &event); err != nil {
+		return ""
+	}
+	if len(event.Authorizations) > 0 {
+		return credentials.SourceAccountID(event.Authorizations[0].TeamID)
+	}
+	return credentials.SourceAccountID(event.TeamID)
 }
 
 // connector runs the bot flow for an org connection and the user flow for

@@ -198,6 +198,11 @@ func (f permitFunc) Allows(
 	return f(ctx, provider, c, a)
 }
 
+// HoldsAny is true: a test's function refuses by connection.
+func (f permitFunc) HoldsAny(context.Context, credentials.Action) (bool, error) {
+	return true, nil
+}
+
 // proxyOnly permits proxy on any connection and records what it was asked.
 func proxyOnly(asked *[]string) credentials.Permit {
 	return permitFunc(func(

@@ -64,15 +64,15 @@ var identityScopes = []string{"openid", "email"}
 var authParams = map[string]string{"access_type": "offline", "prompt": "consent"}
 
 // product is one Google product. Its scopes, besides identityScopes, are
-// asked for by org and member connections alike, unless memberScopes says
-// what a member's connection asks for instead.
+// asked for by org and member connections alike. With Config.Directory an
+// org's connection also asks for directoryScopes.
 type product struct {
-	id           credentials.ProviderID
-	name         string
-	scopes       []string
-	memberScopes []string
-	hosts        []credentials.HostRule
-	mcpURL       string
+	id              credentials.ProviderID
+	name            string
+	scopes          []string
+	directoryScopes []string
+	hosts           []credentials.HostRule
+	mcpURL          string
 }
 
 // products are Google's products. Scopes are the ones each product's MCP
@@ -83,18 +83,15 @@ var products = []product{
 	{
 		id:   Drive,
 		name: "Google Drive",
-		// The org's connection is a connector's: it also reads the
-		// domain's users and its groups' members, from the Directory API,
-		// to map Drive's sharing to members.
 		scopes: []string{
 			"https://www.googleapis.com/auth/drive.readonly",
 			"https://www.googleapis.com/auth/drive.file",
+		},
+		// A connector reads the domain's users and its groups' members, from
+		// the Directory API, to map Drive's sharing to members.
+		directoryScopes: []string{
 			"https://www.googleapis.com/auth/admin.directory.group.member.readonly",
 			"https://www.googleapis.com/auth/admin.directory.user.readonly",
-		},
-		memberScopes: []string{
-			"https://www.googleapis.com/auth/drive.readonly",
-			"https://www.googleapis.com/auth/drive.file",
 		},
 		hosts:  []credentials.HostRule{"www.googleapis.com", "drivemcp.googleapis.com"},
 		mcpURL: DriveMCPURL,
@@ -137,8 +134,14 @@ var products = []product{
 	},
 }
 
-// Config is where Google is.
+// Config is where Google is and what is asked of it.
 type Config struct {
+	// Directory has an org's Drive connection also read its domain's users and
+	// groups, which connectors need. Only a Workspace admin can agree to that,
+	// and the OAuth client must be set up for it: the Admin SDK API enabled, and
+	// the scopes on its consent screen. Otherwise Google warns people or refuses
+	// them, so it is off unless Drive's connector is used.
+	Directory bool
 	// Host, if set, serves Google's OAuth pages, token endpoint, userinfo
 	// and every product's API: a fake Google in a test bed. Empty is
 	// Google's own hosts.
@@ -169,12 +172,12 @@ func Providers(cfg Config) []credentials.Provider {
 }
 
 func newProvider(p product, cfg Config) credentials.Provider {
-	member := p.memberScopes
-	if member == nil {
-		member = p.scopes
+	org := p.scopes
+	if cfg.Directory {
+		org = slices.Concat(p.scopes, p.directoryScopes)
 	}
 	ep := cfg.endpoints()
-	c := connector{org: oauth(ep, p.scopes), member: oauth(ep, member)}
+	c := connector{org: oauth(ep, org), member: oauth(ep, p.scopes)}
 	// Tokens are refreshed, exported and sent the same way whoever owns
 	// them; only Begin differs.
 	tokens := c.org
