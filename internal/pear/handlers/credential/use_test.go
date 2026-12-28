@@ -5,10 +5,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -20,6 +22,7 @@ import (
 	authntest "github.com/habitat-network/habitat/internal/authn/testutil"
 	"github.com/habitat-network/habitat/internal/credentials"
 	httpx_testutil "github.com/habitat-network/habitat/internal/httpx/testutil"
+	"github.com/habitat-network/habitat/internal/pear/handlers"
 	"github.com/habitat-network/habitat/internal/pear/handlers/credential"
 	handlers_testutil "github.com/habitat-network/habitat/internal/pear/handlers/testutil"
 	"github.com/habitat-network/habitat/internal/scope"
@@ -321,6 +324,57 @@ func TestCredentialProxyRefusesBadRequests(t *testing.T) {
 		)
 	}
 	require.Empty(t, src.lastAuth)
+}
+
+// unread fails the test when a handler reads it.
+type unread struct{ t *testing.T }
+
+func (u unread) Read([]byte) (int, error) {
+	u.t.Error("the body was read")
+	return 0, io.EOF
+}
+
+func TestCredentialUseReadsNoBodyBeforeItKnowsTheCaller(t *testing.T) {
+	e := setup(t)
+	e.session.Caller = authn.Service{DID: admin}
+	for _, handler := range []handlers.Func{credential.Proxy, credential.VerifyWebhook} {
+		res := httpx_testutil.NewTestXRPCClient(t).Do(
+			e.ts.Handler(handler), httptest.NewRequest(http.MethodPost, "/", unread{t}))
+		require.Equal(t, http.StatusUnauthorized, res.Code)
+	}
+}
+
+func TestCredentialUseLimitsBodies(t *testing.T) {
+	e := setup(t)
+	xrpc := httpx_testutil.NewTestXRPCClient(t)
+	var out struct{ Error string }
+	proxy := func(size int) int {
+		return xrpc.Procedure(
+			e.ts.Handler(credential.Proxy),
+			habitat.NetworkHabitatCredentialProxyInput{
+				Connection: e.conn,
+				Method:     "POST",
+				Path:       "/api/users",
+				Body:       strings.Repeat("a", size),
+			},
+			&out,
+		)
+	}
+	require.Equal(t, http.StatusOK, proxy(4<<20))
+	require.Equal(t, http.StatusRequestEntityTooLarge, proxy(5<<20))
+	require.Equal(t, "PayloadTooLarge", out.Error)
+
+	// GitHub sends payloads of up to 25 MB, whose quotes are escaped here.
+	const largest = 25 << 20
+	status, valid := e.verify(t, strings.Repeat(`"`, largest))
+	require.Equal(t, http.StatusOK, status)
+	require.False(t, valid)
+	for _, body := range []string{
+		strings.Repeat("a", largest+1), strings.Repeat(`"`, largest+1<<20),
+	} {
+		status, _ = e.verify(t, body)
+		require.Equal(t, http.StatusRequestEntityTooLarge, status)
+	}
 }
 
 func TestCredentialProxyRefusesAccountSessions(t *testing.T) {

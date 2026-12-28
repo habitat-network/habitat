@@ -23,6 +23,19 @@ import (
 // maxResponseBody caps a proxied response, which is returned whole as text.
 const maxResponseBody = 5 << 20
 
+// maxProxyInput caps what an app sends to proxy: queries and small writes, as
+// apps read sources rather than upload to them.
+const maxProxyInput = 5 << 20
+
+// maxWebhookBody is the largest webhook a source sends: GitHub's are up to
+// 25 MB (https://docs.github.com/en/webhooks/webhook-events-and-payloads).
+const maxWebhookBody = 25 << 20
+
+// maxVerifyInput caps what an app sends to verifyWebhook. A webhook is a string
+// in it, in which each quote, backslash and line end of the webhook's own JSON
+// takes two bytes. The rest is for the headers.
+const maxVerifyInput = 2*maxWebhookBody + 1<<20
+
 // droppedResponseHeaders are never passed back to the app.
 var droppedResponseHeaders = map[string]bool{
 	"Set-Cookie":        true,
@@ -104,17 +117,35 @@ func orgSession(
 	return session, true
 }
 
-// groupUse authenticates an app's org session and names the use of
-// connection it asks for, authorized by the session's scopes and its
-// authorizer's roles. It answers failures on w. No rpc: scope is needed: the
-// credential: scope is the permission.
-func groupUse(
-	s *services.Services, w http.ResponseWriter, r *http.Request, connection string,
-) (credentials.Use, bool) {
-	session, ok := orgSession(s, w, r)
-	if !ok {
-		return credentials.Use{}, false
+// readInput decodes r's JSON body, of at most limit bytes, into input. It
+// answers failures on w. Callers authenticate first, so that only they can
+// make pear hold a body.
+func readInput(w http.ResponseWriter, r *http.Request, limit int64, input any) bool {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(input)
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		writeTooLarge(w, r)
+		return false
+	case err != nil:
+		httpx.WriteInvalidRequest(r.Context(), w, "reading request body", err)
+		return false
 	}
+	return true
+}
+
+func writeTooLarge(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteError(r.Context(), w, "PayloadTooLarge",
+		"the request body is too large", http.StatusRequestEntityTooLarge)
+}
+
+// groupUse names the use of connection that session asks for, authorized by
+// the session's scopes and its authorizer's roles. It answers failures on w.
+// No rpc: scope is needed: the credential: scope is the permission.
+func groupUse(
+	s *services.Services, w http.ResponseWriter, r *http.Request,
+	session authn.GroupSession, connection string,
+) (credentials.Use, bool) {
 	if connection == "" {
 		httpx.WriteInvalidRequest(r.Context(), w, "connection is required", nil)
 		return credentials.Use{}, false
@@ -240,12 +271,15 @@ func writeUseError(w http.ResponseWriter, r *http.Request, what string, err erro
 // Proxy implements network.habitat.credential.proxy.
 func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatCredentialProxyInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
+	session, ok := orgSession(s, w, r)
+	if !ok {
 		return
 	}
-	use, ok := groupUse(s, w, r, input.Connection)
+	var input habitat.NetworkHabitatCredentialProxyInput
+	if !readInput(w, r, maxProxyInput, &input) {
+		return
+	}
+	use, ok := groupUse(s, w, r, session, input.Connection)
 	if !ok {
 		return
 	}
@@ -334,12 +368,19 @@ func Proxy(s *services.Services, w http.ResponseWriter, r *http.Request) {
 // VerifyWebhook implements network.habitat.credential.verifyWebhook.
 func VerifyWebhook(s *services.Services, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var input habitat.NetworkHabitatCredentialVerifyWebhookInput
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		httpx.WriteInvalidRequest(ctx, w, "reading request body", err)
+	session, ok := orgSession(s, w, r)
+	if !ok {
 		return
 	}
-	use, ok := groupUse(s, w, r, input.Connection)
+	var input habitat.NetworkHabitatCredentialVerifyWebhookInput
+	if !readInput(w, r, maxVerifyInput, &input) {
+		return
+	}
+	if len(input.Body) > maxWebhookBody {
+		writeTooLarge(w, r)
+		return
+	}
+	use, ok := groupUse(s, w, r, session, input.Connection)
 	if !ok {
 		return
 	}
