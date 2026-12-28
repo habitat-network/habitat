@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Set which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Requires service-auth. Callable by the group's admins.",
+      "description": "Change which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Users who aren't named stay as they are. Requires service-auth. Callable by the group's admins.",
       "input": {
         "encoding": "application/json",
         "schema": {
@@ -22,10 +22,11 @@
             },
             "identities": {
               "type": "array",
-              "description": "All the links. Those set before that are not among them are removed. Each sourceUser may appear once: a repeat is an InvalidRequest.",
+              "maxLength": 1000,
+              "description": "The changes only. Each sourceUser may appear once: a repeat is an InvalidRequest. For more changes, call again.",
               "items": {
                 "type": "ref",
-                "ref": "network.habitat.connector.defs#identity"
+                "ref": "#change"
               }
             }
           }
@@ -40,7 +41,7 @@
             "linked": {
               "type": "integer",
               "minimum": 0,
-              "description": "How many users are linked now."
+              "description": "How many changes were taken, links and unlinks alike."
             }
           }
         }
@@ -63,6 +64,22 @@
           "description": "Habitat could not be reached to check the caller, or the connector's state could not be read. Try again."
         }
       ]
+    },
+    "change": {
+      "type": "object",
+      "description": "Who one user at the source is from now on.",
+      "required": ["sourceUser"],
+      "properties": {
+        "sourceUser": {
+          "type": "string",
+          "description": "The user's ID at the source, as getConnector lists it."
+        },
+        "member": {
+          "type": "string",
+          "format": "did",
+          "description": "The member that this user is. Left out, the user is linked to nobody any more."
+        }
+      }
     }
   }
 }

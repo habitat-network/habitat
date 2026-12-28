@@ -3,7 +3,6 @@
  */
 
 import { l } from "@atproto/lex";
-import * as ConnectorDefs from "./defs.defs.js";
 
 const $nsid = "network.habitat.connector.linkUsers";
 
@@ -15,7 +14,7 @@ export const $params = /*#__PURE__*/ l.params();
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $input = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string({"format":"did"}),"connector":/*#__PURE__*/ l.string(),"identities":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<ConnectorDefs.Identity>((() => ConnectorDefs.identity) as any), )});
+export const $input = /*#__PURE__*/ l.jsonPayload({"org":/*#__PURE__*/ l.string({"format":"did"}),"connector":/*#__PURE__*/ l.string(),"identities":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<Change>((() => change) as any), {"maxLength":1000})});
 
 export type $Input<B = l.BinaryData> = l.InferPayload<typeof $input, B>;
 export type $InputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $input, B>;
@@ -25,7 +24,7 @@ export const $output = /*#__PURE__*/ l.jsonPayload({"linked":/*#__PURE__*/ l.int
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;
 
-/** Set which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Requires service-auth. Callable by the group's admins. */
+/** Change which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Users who aren't named stay as they are. Requires service-auth. Callable by the group's admins. */
 const main = /*#__PURE__*/ l.procedure($nsid, $params, $input, $output, ["Forbidden","NotSetUp","UnknownConnector","Unavailable"]);
 
 export { main };
@@ -35,3 +34,23 @@ const $lxm = $nsid;
 type $lxm = typeof $lxm;
 
 export { $lxm };
+
+/** Who one user at the source is from now on. */
+type Change = { $type?: "network.habitat.connector.linkUsers#change";
+
+  /**
+   * The user's ID at the source, as getConnector lists it.
+   */
+  "sourceUser":string;
+
+  /**
+   * The member that this user is. Left out, the user is linked to nobody any more.
+   */
+  "member"?:l.DidString };
+
+export type { Change };
+
+/** Who one user at the source is from now on. */
+const change = /*#__PURE__*/ l.typedObject<Change>($nsid, "change", /*#__PURE__*/ l.object({"sourceUser":/*#__PURE__*/ l.string(),"member":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"did"}))}));
+
+export { change };

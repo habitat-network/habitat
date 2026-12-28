@@ -4395,7 +4395,7 @@
           "network.habitat.connector"
         ],
         "summary": "network.habitat.connector.linkUsers",
-        "description": "Set which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Requires service-auth. Callable by the group's admins.",
+        "description": "Change which users of a connector's source are which members of the group. A member who is linked reads what their user may read at the source. Users who aren't named stay as they are. Requires service-auth. Callable by the group's admins.",
         "operationId": "network.habitat.connector.linkUsers",
         "security": [
           {
@@ -4426,8 +4426,9 @@
                   "identities": {
                     "type": "array",
                     "items": {
-                      "$ref": "#/components/schemas/network.habitat.connector.defs.identity"
-                    }
+                      "$ref": "#/components/schemas/network.habitat.connector.linkUsers.change"
+                    },
+                    "maxItems": 1000
                   }
                 }
               }
@@ -14390,6 +14391,24 @@
           },
           "description": {
             "type": "string"
+          }
+        }
+      },
+      "network.habitat.connector.linkUsers.change": {
+        "type": "object",
+        "description": "Who one user at the source is from now on.",
+        "required": [
+          "sourceUser"
+        ],
+        "properties": {
+          "sourceUser": {
+            "type": "string",
+            "description": "The user's ID at the source, as getConnector lists it."
+          },
+          "member": {
+            "type": "string",
+            "description": "The member that this user is. Left out, the user is linked to nobody any more.",
+            "format": "did"
           }
         }
       },
