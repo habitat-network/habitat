@@ -713,7 +713,10 @@ function Pending({ query }: { query: { error: Error | null } }) {
 
 export function ErrorNote({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-destructive/30 p-3 text-sm text-destructive">
+    <div
+      className="flex items-start gap-2 rounded-lg border border-destructive/30 p-3 text-sm text-destructive"
+      data-testid="error-note"
+    >
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
       <span className="break-all">{children}</span>
     </div>
