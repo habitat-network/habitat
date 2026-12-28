@@ -8,7 +8,7 @@ import {
   TableHeader,
   TableRow,
 } from "internal/components/ui";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { membersQuery } from "@/lib/queries/members";
 
 export interface SourceUser {
@@ -53,9 +53,13 @@ export function LinkSourceUsers({
     const save = saved[id];
     return save?.over === listedAs(id) ? save.did : listedAs(id);
   };
-  useEffect(() => {
-    setSaved((s) => pick(s, (id, { over }) => over === (identities[id] ?? "")));
-  }, [identities]);
+  // Forgets a saved link for good once the list says something else, even if
+  // the list goes back to what it said before.
+  const [seen, setSeen] = useState(identities);
+  if (seen !== identities) {
+    setSeen(identities);
+    setSaved(pick(saved, (id, { over }) => over === listedAs(id)));
+  }
   const changed = pick(drafts, (id, did) => did !== linkOf(id));
 
   const save = () =>
