@@ -15,7 +15,7 @@ export const $params = /*#__PURE__*/ l.params({"org":/*#__PURE__*/ l.string({"fo
 
 export type $Params = l.InferOutput<typeof $params>;
 
-export const $output = /*#__PURE__*/ l.jsonPayload({"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp","unknown"]}>(),"connection":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"webhookUrl":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"})),"sharedApp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.boolean()),"users":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<User>((() => user) as any), ),"usersError":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"identities":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<ConnectorDefs.Identity>((() => ConnectorDefs.identity) as any), )});
+export const $output = /*#__PURE__*/ l.jsonPayload({"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp","unknown"]}>(),"connection":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"sharedApp":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.boolean()),"users":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<User>((() => user) as any), ),"usersError":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"identities":/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<ConnectorDefs.Identity>((() => ConnectorDefs.identity) as any), )});
 
 export type $Output<B = l.BinaryData> = l.InferPayload<typeof $output, B>;
 export type $OutputBody<B = l.BinaryData> = l.InferPayloadBody<typeof $output, B>;

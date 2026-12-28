@@ -89,7 +89,7 @@ type Pass = { $type?: "network.habitat.connector.gong.getStatus#pass";
   "tookMs"?:number;
 
   /**
-   * Why it failed last, if it did. Several errors are separated by "; ". One about an answer of Gong's begins with "gong " and the path that was asked for, then ": HTTP " and the status if that was the error.
+   * Why it failed last, if it did. There can be several, separated by "; ", which may also stand inside one: a new error about an answer of Gong's starts at "; gong /". One about an answer of Gong's begins with "gong " and the path that was asked for, then ": HTTP " and the status if that was the error.
    */
   "error"?:string;
 

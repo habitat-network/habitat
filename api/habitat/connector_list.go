@@ -10,6 +10,7 @@ type NetworkHabitatConnectorListConnector struct {
 	Id            string `json:"id"`
 	Name          string `json:"name"`
 	Status        string `json:"status"`
+	WebhookUrl    string `json:"webhookUrl,omitempty"`
 }
 
 // MarshalJSON sets $type to "network.habitat.connector.list#connector" before encoding.

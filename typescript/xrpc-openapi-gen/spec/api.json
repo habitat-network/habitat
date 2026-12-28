@@ -4030,14 +4030,9 @@
                       "type": "string",
                       "description": "ID of the group's connection that the connector reads with. Absent if it does not run, and for a connector that reads with its members' connections."
                     },
-                    "webhookUrl": {
-                      "type": "string",
-                      "description": "Where the org's own app at the source should send its events. Absent if the source sends none.",
-                      "format": "uri"
-                    },
                     "sharedApp": {
                       "type": "boolean",
-                      "description": "Whether the group connected through Habitat's own app at the source, so that nobody has to set webhookUrl there. Absent if the source sends no events."
+                      "description": "Whether the group connected through Habitat's own app at the source, so that nobody has to enter the webhookUrl of list there. Absent if the source sends no events."
                     },
                     "users": {
                       "type": "array",
@@ -12993,7 +12988,7 @@
           },
           "error": {
             "type": "string",
-            "description": "Why it failed last, if it did. Several errors are separated by \"; \". One about an answer of Gong's begins with \"gong \" and the path that was asked for, then \": HTTP \" and the status if that was the error."
+            "description": "Why it failed last, if it did. There can be several, separated by \"; \", which may also stand inside one: a new error about an answer of Gong's starts at \"; gong /\". One about an answer of Gong's begins with \"gong \" and the path that was asked for, then \": HTTP \" and the status if that was the error."
           },
           "refused": {
             "type": "boolean",
@@ -14432,6 +14427,11 @@
               "notSetUp",
               "unknown"
             ]
+          },
+          "webhookUrl": {
+            "type": "string",
+            "description": "Where the org's own app at the source, if it has one, is to send the group's events. There whether or not the connector is set up, as the app may need it first. Absent if the source sends no events.",
+            "format": "uri"
           }
         }
       },
@@ -18863,9 +18863,9 @@
             "description": "The member whose connection it is.",
             "format": "did"
           },
-          "user": {
+          "userName": {
             "type": "string",
-            "description": "The ID of their user at Salesforce, if it is known."
+            "description": "The name of their user at Salesforce, if it is known."
           },
           "state": {
             "type": "string",

@@ -22,7 +22,7 @@
             },
             "identities": {
               "type": "array",
-              "description": "All the links. Those set before that are not among them are removed.",
+              "description": "All the links. Those set before that are not among them are removed. Each sourceUser may appear once: a repeat is an InvalidRequest.",
               "items": {
                 "type": "ref",
                 "ref": "network.habitat.connector.defs#identity"

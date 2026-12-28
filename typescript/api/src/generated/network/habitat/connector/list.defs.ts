@@ -45,10 +45,15 @@ type Connector = { $type?: "network.habitat.connector.list#connector";
   /**
    * Where a connector stands in a group. running: it is set up and syncs. noConnection: it is set up, but has no connection to its source. notStarted: it has all it needs, but does not run, as starting it failed. notSetUp: it has not been set up, or has to be set up again. unknown: its state could not be read just now.
    */
-  "status":"running" | "noConnection" | "notStarted" | "notSetUp" | "unknown" | l.UnknownString };
+  "status":"running" | "noConnection" | "notStarted" | "notSetUp" | "unknown" | l.UnknownString;
+
+  /**
+   * Where the org's own app at the source, if it has one, is to send the group's events. There whether or not the connector is set up, as the app may need it first. Absent if the source sends no events.
+   */
+  "webhookUrl"?:l.UriString };
 
 export type { Connector };
 
-const connector = /*#__PURE__*/ l.typedObject<Connector>($nsid, "connector", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string<{"knownValues":["slack","github","drive","notion","gong","salesforce"]}>(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp","unknown"]}>()}));
+const connector = /*#__PURE__*/ l.typedObject<Connector>($nsid, "connector", /*#__PURE__*/ l.object({"id":/*#__PURE__*/ l.string<{"knownValues":["slack","github","drive","notion","gong","salesforce"]}>(),"name":/*#__PURE__*/ l.string(),"status":/*#__PURE__*/ l.string<{"knownValues":["running","noConnection","notStarted","notSetUp","unknown"]}>(),"webhookUrl":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string({"format":"uri"}))}));
 
 export { connector };

@@ -157,9 +157,9 @@
           "format": "did",
           "description": "The member whose connection it is."
         },
-        "user": {
+        "userName": {
           "type": "string",
-          "description": "The ID of their user at Salesforce, if it is known."
+          "description": "The name of their user at Salesforce, if it is known."
         },
         "state": {
           "type": "string",

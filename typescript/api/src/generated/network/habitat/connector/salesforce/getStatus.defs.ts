@@ -104,9 +104,9 @@ type Connection = { $type?: "network.habitat.connector.salesforce.getStatus#conn
   "member":l.DidString;
 
   /**
-   * The ID of their user at Salesforce, if it is known.
+   * The name of their user at Salesforce, if it is known.
    */
-  "user"?:string;
+  "userName"?:string;
 
   /**
    * reading: Habitat reads with it. waiting: it is not read with yet, or Salesforce asked for a pause, or an older connection of the member is used. otherOrg: it belongs to another Salesforce org than the one mirrored. failed: Habitat could not read with it, see error.
@@ -125,7 +125,7 @@ type Connection = { $type?: "network.habitat.connector.salesforce.getStatus#conn
 
 export type { Connection };
 
-const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"member":/*#__PURE__*/ l.string({"format":"did"}),"user":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"state":/*#__PURE__*/ l.string<{"knownValues":["reading","waiting","otherOrg","failed"]}>(),"error":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"failing":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<FailingObject>((() => failingObject) as any), ))}));
+const connection = /*#__PURE__*/ l.typedObject<Connection>($nsid, "connection", /*#__PURE__*/ l.object({"member":/*#__PURE__*/ l.string({"format":"did"}),"userName":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"state":/*#__PURE__*/ l.string<{"knownValues":["reading","waiting","otherOrg","failed"]}>(),"error":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.string()),"failing":/*#__PURE__*/ l.optional(/*#__PURE__*/ l.array(/*#__PURE__*/ l.ref<FailingObject>((() => failingObject) as any), ))}));
 
 export { connection };
 

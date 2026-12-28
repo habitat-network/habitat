@@ -25,7 +25,7 @@ type NetworkHabitatConnectorSalesforceGetStatusConnection struct {
 	Failing       []NetworkHabitatConnectorSalesforceGetStatusFailingObject `json:"failing,omitempty"`
 	Member        string                                                    `json:"member"`
 	State         string                                                    `json:"state"`
-	User          string                                                    `json:"user,omitempty"`
+	UserName      string                                                    `json:"userName,omitempty"`
 }
 
 // MarshalJSON sets $type to "network.habitat.connector.salesforce.getStatus#connection" before encoding.

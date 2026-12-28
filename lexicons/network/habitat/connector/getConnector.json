@@ -41,14 +41,9 @@
               "type": "string",
               "description": "ID of the group's connection that the connector reads with. Absent if it does not run, and for a connector that reads with its members' connections."
             },
-            "webhookUrl": {
-              "type": "string",
-              "format": "uri",
-              "description": "Where the org's own app at the source should send its events. Absent if the source sends none."
-            },
             "sharedApp": {
               "type": "boolean",
-              "description": "Whether the group connected through Habitat's own app at the source, so that nobody has to set webhookUrl there. Absent if the source sends no events."
+              "description": "Whether the group connected through Habitat's own app at the source, so that nobody has to enter the webhookUrl of list there. Absent if the source sends no events."
             },
             "users": {
               "type": "array",

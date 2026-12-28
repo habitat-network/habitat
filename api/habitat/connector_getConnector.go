@@ -18,7 +18,6 @@ type NetworkHabitatConnectorGetConnectorOutput struct {
 	Status     string                                    `json:"status"`
 	Users      []NetworkHabitatConnectorGetConnectorUser `json:"users"`
 	UsersError string                                    `json:"usersError,omitempty"`
-	WebhookUrl string                                    `json:"webhookUrl,omitempty"`
 }
 
 // NetworkHabitatConnectorGetConnectorUser represents a user object
