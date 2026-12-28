@@ -71,6 +71,16 @@ describe("disconnecting a group", () => {
     expect(await isConnected()).toBe(false);
   });
 
+  it.each(["connectors.example", "https://"])(
+    "changes nothing where the deployment misspells the service: %s",
+    async (url) => {
+      expect(await disconnect(ADMIN, url)).toBe(NOT_STOPPED);
+      expect(fake.requests).toEqual([]);
+      expect(log).toEqual([]);
+      expect(await isConnected()).toBe(true);
+    },
+  );
+
   it("stops nothing for a member who is no admin", async () => {
     expect(await disconnect(MEMBER)).toBe(
       "Only an admin of this group can disconnect it.",

@@ -9,7 +9,7 @@ import {
   connectorsUrl,
 } from "@/server/connectors";
 import { OrgNotConnected } from "@/server/effect/errors";
-import { query, OAuth } from "@/server/effect/services";
+import { AppEnv, query, OAuth } from "@/server/effect/services";
 import { requireGroupAdmin } from "./access";
 
 // Whether the app holds a group's own OAuth session: an admin connects it,
@@ -30,7 +30,11 @@ const stopConnectors = Effect.fn("stopConnectors")(function* (
   did: DidString,
   org: DidString,
 ) {
-  if (!(yield* connectorsUrl)) return;
+  if (!(yield* AppEnv).APP_CONNECTORS_URL) return;
+  // Named, but by no web address: connectors may well run there.
+  if (!(yield* connectorsUrl)) {
+    return yield* connectorsError("unreachable", NOT_STOPPED);
+  }
   yield* callConnectors(did, network.habitat.connector.stop.main, {
     body: { org },
   }).pipe(
