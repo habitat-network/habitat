@@ -18,9 +18,11 @@ const LABELS: Record<Source, SourceConnectorLabels> = {
         "Habitat has no Slack app for this organization yet. An admin adds the organization's own on Habitat's client page.",
     },
     webhook: {
-      label: "Events Request URL",
-      app: "Slack app",
-      urlTestId: "slack-request-url",
+      own: {
+        label: "Events Request URL",
+        app: "Slack app",
+        urlTestId: "slack-request-url",
+      },
       shared: "Habitat's Slack app delivers this workspace's events.",
     },
   },
@@ -28,13 +30,10 @@ const LABELS: Record<Source, SourceConnectorLabels> = {
     nextStep: {
       available:
         "Set up GitHub above and install the GitHub App on your organization on Habitat's consent page.",
-      unavailable:
-        "Habitat has no GitHub App for this organization yet. An admin adds the organization's own on Habitat's client page.",
+      // Unlike the others, pear takes no GitHub App of an organization's own.
+      unavailable: "GitHub isn't available on this Habitat yet.",
     },
     webhook: {
-      label: "Webhook URL",
-      app: "GitHub App",
-      urlTestId: "github-webhook-url",
       shared: "Habitat's GitHub App delivers this organization's webhooks.",
     },
   },
@@ -50,7 +49,8 @@ const LABELS: Record<Source, SourceConnectorLabels> = {
 
 // The Slack, GitHub and Google Drive connectors: the admin sets one up and, on
 // pear's consent page, installs its app or signs in as an admin of the source
-// (with the org's own app or Habitat's, which pear keeps). Then they link the
+// (with the org's own app, except for GitHub, or Habitat's, which pear keeps).
+// Then they link the
 // source's users to members.
 export function SourceConnector({
   org,

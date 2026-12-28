@@ -309,6 +309,32 @@ describe("for an admin", () => {
     expect(screen.queryByTestId("slack-next-step")).toBeNull();
   });
 
+  // An organization can't add a GitHub App of its own, as it can a Slack app.
+  it("doesn't tell an admin to add their own GitHub App", async () => {
+    const webhookUrl = "https://connectors.example/webhooks";
+    const off = { status: "notSetUp", webhookUrl } as const;
+    list(listed("slack", off), listed("github", off));
+    fns.getSourceConnector.mockResolvedValue(
+      source({ status: "notSetUp", available: false, sharedApp: false }),
+    );
+    renderPage();
+
+    const github = await screen.findByTestId("github-connector");
+    expect(github.textContent).toBe(
+      "GitHub isn't available on this Habitat yet.",
+    );
+    const slack = await screen.findByTestId("slack-connector");
+    expect(slack.textContent).toContain("adds the organization's own");
+    expect(within(slack).getByText(webhookUrl)).toBeTruthy();
+  });
+
+  it("says that Habitat's GitHub App delivers the webhooks", async () => {
+    list(listed("github"));
+    fns.getSourceConnector.mockResolvedValue(source({ sharedApp: true }));
+    renderPage();
+    await screen.findByText(/Habitat's GitHub App delivers/);
+  });
+
   describe("linking a source's users", () => {
     const BO = { did: "did:plc:bo", handle: "bo.example" };
     const users = ["Ann", "Bo", "Cy"].map((name, i) => ({

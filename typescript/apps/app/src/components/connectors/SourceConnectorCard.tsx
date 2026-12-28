@@ -17,13 +17,12 @@ import { linkConnectorUsers } from "@/server/fns/connectors";
 export interface SourceConnectorLabels {
   // Shown while the connector isn't running.
   nextStep: { available: string; unavailable: string };
-  // For a source with webhooks: its own app's webhook URL (label, then
-  // ", for your own <app>"), and what to say when Habitat's app delivers.
+  // For a source with webhooks: what to say when Habitat's app delivers them,
+  // and, where an org can have its own app, that app's webhook URL (label,
+  // then ", for your own <app>").
   webhook?: {
-    label: string;
-    app: string;
-    urlTestId: string;
     shared: string;
+    own?: { label: string; app: string; urlTestId: string };
   };
 }
 
@@ -75,32 +74,31 @@ export function SourceConnectorCard({
   const queryClient = useQueryClient();
   const link = useLinkUsers(org, source);
   const { webhook } = labels;
+  const ownWebhook = listed.webhookUrl ? webhook?.own : undefined;
   return (
     <section
       className="flex flex-col gap-6"
       data-testid={`${source}-connector`}
     >
-      {webhook && (view.sharedApp || listed.webhookUrl) && (
+      {webhook && view.sharedApp ? (
         <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[max-content_1fr] text-sm">
-          {view.sharedApp ? (
-            <>
-              <dt className="text-muted-foreground">Events</dt>
-              <dd data-testid={`${source}-shared-app`}>{webhook.shared}</dd>
-            </>
-          ) : (
-            <>
-              <dt className="text-muted-foreground">
-                {webhook.label}, for your own {webhook.app}
-              </dt>
-              <dd
-                className="font-mono break-all"
-                data-testid={webhook.urlTestId}
-              >
-                {listed.webhookUrl}
-              </dd>
-            </>
-          )}
+          <dt className="text-muted-foreground">Events</dt>
+          <dd data-testid={`${source}-shared-app`}>{webhook.shared}</dd>
         </dl>
+      ) : (
+        ownWebhook && (
+          <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[max-content_1fr] text-sm">
+            <dt className="text-muted-foreground">
+              {ownWebhook.label}, for your own {ownWebhook.app}
+            </dt>
+            <dd
+              className="font-mono break-all"
+              data-testid={ownWebhook.urlTestId}
+            >
+              {listed.webhookUrl}
+            </dd>
+          </dl>
+        )
       )}
       {view.status === "running" ? (
         <>
