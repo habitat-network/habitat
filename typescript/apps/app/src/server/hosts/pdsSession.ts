@@ -55,6 +55,12 @@ class PdsUnreachable extends Schema.TaggedError<PdsUnreachable>()(
   { did: Schema.String, message: Schema.String, cause: Schema.Defect() },
 ) {}
 
+// WrongServer: the call named a server that isn't the session's own.
+class WrongServer extends Schema.TaggedError<WrongServer>()("WrongServer", {
+  did: Schema.String,
+  message: Schema.String,
+}) {}
+
 // The answer to a call the session can't make, as an XRPC error, so the
 // caller has one error path (see PdsFetch in xrpc/transport.ts).
 const unavailable = (message: string) =>
@@ -120,13 +126,32 @@ const restore = Effect.fn("PdsSession.restore")(function* (s: State) {
   );
 });
 
+// originOf is the origin of the session's own server: the one its token is
+// for.
+const originOf = (s: State, session: OAuthSession) =>
+  Effect.tryPromise({
+    try: async () => new URL((await session.getTokenInfo(false)).aud).origin,
+    catch: (cause) =>
+      new RestoreFailed({ did: s.did, message: messageOf(cause), cause }),
+  });
+
 // call makes one call as the session: to a path on its server, or to an
-// absolute URL (the stream's). A session that can't be restored is
-// answered with 401 SessionUnavailable.
+// absolute URL on it (the stream's). The session's token and DPoP proof go to
+// whatever host an absolute URL names, so any other origin is refused. A
+// session that can't be restored is answered with 401 SessionUnavailable.
 const call = Effect.fn("PdsSession.call")(
   function* (s: State, target: string, init: RequestInit) {
     yield* Effect.annotateCurrentSpan({ did: s.did });
     const session = yield* restore(s);
+    if (URL.canParse(target)) {
+      const origin = yield* originOf(s, session);
+      if (new URL(target).origin !== origin) {
+        return yield* new WrongServer({
+          did: s.did,
+          message: `a session's fetch only reaches ${origin}, not ${target}`,
+        });
+      }
+    }
     return yield* Effect.tryPromise({
       try: () => session.fetchHandler(target, init),
       catch: (cause) =>
@@ -185,20 +210,20 @@ export class PdsSession {
   }
 
   // fetch is the session's own fetch handler, for the group's stream: a path
-  // on the session's server, or an absolute URL. The session's token and
-  // DPoP proof go to whatever host an absolute URL names, so only
-  // APP_HABITAT_URL's origin is allowed.
+  // on the session's server, or an absolute URL on it.
   fetch(input: string, init?: RequestInit): Promise<Response> {
-    const { env } = this.state;
-    if (URL.canParse(input)) {
-      const origin = new URL(env.APP_HABITAT_URL).origin;
-      if (new URL(input).origin !== origin) {
-        return Promise.reject(
-          new Error(`a session's fetch only reaches ${origin}, not ${input}`),
-        );
-      }
-    }
     return this.run("PdsSession.fetch", call(this.state, input, init ?? {}));
+  }
+
+  // origin is the origin of the session's own server. Rejects when the
+  // session can't be restored.
+  origin(): Promise<string> {
+    return this.run(
+      "PdsSession.origin",
+      restore(this.state).pipe(
+        Effect.flatMap((session) => originOf(this.state, session)),
+      ),
+    );
   }
 
   // status says whether the session can be restored.

@@ -1,5 +1,6 @@
 import {
   isSpaceRefString,
+  SpaceRef,
   type DidString,
   type SpaceRefString,
 } from "@atproto/syntax";
@@ -7,6 +8,7 @@ import { network } from "api";
 import { Effect } from "effect";
 import { type Access, holds } from "./access";
 import { catchWhen, errorNamed, isRefusal } from "@/server/xrpc/errors";
+import { atHost } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { createSpace } from "@/server/xrpc/records";
 import { commentsSpaceUri } from "./comments.server";
@@ -54,10 +56,12 @@ const checkRelation = Effect.fn("checkRelation")(function* (
 ) {
   if (!isSpaceRefString(space)) return false;
   // Asked as the member: the check answers for the caller.
-  const xrpc = yield* Xrpc;
-  return yield* xrpc
-    .asUser(did)
-    .atHost.call(relationship.checkUserRelation.main, {
+  const host = yield* atHost(
+    (yield* Xrpc).asUser(did),
+    SpaceRef.parse(space).spaceDid,
+  );
+  return yield* host
+    .call(relationship.checkUserRelation.main, {
       params: { subject: did, access, space },
     })
     .pipe(
@@ -133,7 +137,7 @@ export const listUserGrants = Effect.fn("listUserGrants")(function* (
   space: SpaceRefString,
   filter: { subjectDid?: DidString; access?: Access } = {},
 ) {
-  const group = (yield* Xrpc).asGroup(org).atHost;
+  const group = yield* atHost((yield* Xrpc).asGroup(org), org);
   return yield* group
     .call(relationship.listRelations.main, {
       params: { space, subjectType: "user", ...filter },
@@ -170,7 +174,7 @@ export const deleteUserGrant = Effect.fn("deleteUserGrant")(function* (
 ) {
   const [relation] = yield* listUserGrants(org, space, { subjectDid });
   if (!relation) return undefined;
-  const group = (yield* Xrpc).asGroup(org).atHost;
+  const group = yield* atHost((yield* Xrpc).asGroup(org), org);
   yield* group.call(relationship.deleteRelation.main, {
     body: { uri: relation.uri },
   });

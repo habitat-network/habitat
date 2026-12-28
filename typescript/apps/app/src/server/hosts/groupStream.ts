@@ -29,7 +29,7 @@ export class StreamStopped extends Schema.TaggedError<StreamStopped>()(
 ) {}
 
 export interface GroupStreamOptions {
-  // The Habitat instance the stream follows: APP_HABITAT_URL.
+  // The origin of the group's host, whose stream this follows.
   readonly service: string;
   // The group's own session's fetch: no hop to another object.
   readonly fetch: FetchHandler;

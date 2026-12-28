@@ -8,6 +8,7 @@ import {
   type CredentialReads,
   SpaceCredentials,
 } from "@/server/xrpc/credential";
+import { fakeHosts } from "./fakeHosts";
 
 const MEMBER = "did:plc:alice" as DidString;
 const ORG = "did:web:org.example";
@@ -35,9 +36,7 @@ function run(world: World) {
           ? Effect.succeed(world.methods[method.nsid])
           : Effect.fail(refused(method.nsid));
       },
-      get atHost() {
-        return client(as, "host");
-      },
+      via: () => client(as, "host"),
     }) as unknown as XrpcClient;
   const xrpc = Xrpc.of({
     asUser: () => client("user", "none"),
@@ -82,6 +81,7 @@ function run(world: World) {
         Layer.mergeAll(
           Layer.succeed(Xrpc, xrpc),
           Layer.succeed(SpaceCredentials, credentials),
+          fakeHosts,
         ),
       ),
     ),

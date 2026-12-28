@@ -75,13 +75,31 @@ async function apply(uri: string, value: unknown, cid = RECORD_CID) {
 }
 
 // fakePds answers the owner lookup indexUnknownDoc makes (listRelations, as
-// the space authority) via the given callback.
+// the space authority) via the given callback, once the app has found the
+// authority's host.
 function fakePds(
   listRelations: () => Response = () => Response.json({ relations: [] }),
 ) {
   return async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("relationship.listRelations")) return listRelations();
+    if (url.includes("identity.resolveIdentity"))
+      return Response.json({
+        did: OWNER,
+        handle: "alice.example",
+        didDoc: {
+          id: OWNER,
+          service: [
+            {
+              id: "#atproto_pds",
+              type: "AtprotoPersonalDataServer",
+              serviceEndpoint: "https://pds.test",
+            },
+          ],
+        },
+      });
+    if (url.includes("server.describeServer"))
+      return Response.json({ did: "did:web:pds.test" });
     throw new Error(`unexpected fetch: ${url}`);
   };
 }

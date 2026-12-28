@@ -15,6 +15,7 @@ import {
 import { SpaceCredentials } from "@/server/xrpc/credential";
 import { SessionExpired } from "@/server/xrpc/errors";
 import { FakePear, nsidOf } from "./fakeGroup";
+import { fakeHosts, HOST } from "./fakeHosts";
 import { fakeXrpc } from "./fakeXrpc";
 
 // A group's profile and names, read as the connected group, and people's
@@ -39,6 +40,7 @@ const layer = (pear: FakePear) => {
   const xrpc = fakeXrpc(pear.handle);
   return Layer.mergeAll(
     xrpc,
+    fakeHosts,
     Layer.succeed(Database, db),
     Layer.succeed(AppEnv, env as Env),
     Layer.succeed(
@@ -234,7 +236,7 @@ describe("getProfiles", () => {
         assert.deepStrictEqual(url.searchParams.getAll("dids"), [MEMBER, BOB]);
         assert.strictEqual(url.searchParams.get("org"), ORG);
         const proxy = new Headers(req.init.headers).get("atproto-proxy");
-        assert.match(proxy ?? "", /^did:web:.*#atgrp$/);
+        assert.strictEqual(proxy, HOST.service);
       }),
   );
 

@@ -55,6 +55,7 @@ import { AppEnv, currentMember, query } from "@/server/effect/services";
 import { requireConnected } from "@/server/group/connection";
 import { getProfiles } from "@/server/group/profile";
 import * as atgrp from "internal/atgrp";
+import { atHost } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 import { spaceRecords } from "@/server/xrpc/records";
 
@@ -179,7 +180,7 @@ export const createDoc = createServerFn({ method: "POST" })
       // Sharing an org doc goes through the group's own session.
       yield* requireConnected(org);
       const xrpc = yield* Xrpc;
-      const group = (yield* Xrpc).asGroup(org).atHost;
+      const group = yield* atHost((yield* Xrpc).asGroup(org), org);
       const env = yield* AppEnv;
       const ownerDid = org;
 
@@ -314,7 +315,7 @@ export const shareDoc = createServerFn({ method: "POST" })
           message: "Only editors can share this doc",
         });
       }
-      const group = (yield* Xrpc).asGroup(org).atHost;
+      const group = yield* atHost((yield* Xrpc).asGroup(org), org);
       const { access, onComments } = ROLE_TO_GRANT[data.role];
       const spaces = grantSpaces(data.docId);
       const space = spaces.find((s) => s.onComments === onComments)?.space;
@@ -383,7 +384,7 @@ const groupRelation = Effect.fn("groupRelation")(function* (
   org: DidString,
   docId: SpaceRefString,
 ) {
-  const group = (yield* Xrpc).asGroup(org).atHost;
+  const group = yield* atHost((yield* Xrpc).asGroup(org), org);
   const { relations } = yield* group.call(relationship.listRelations.main, {
     params: { space: docId, subjectType: "space" },
   });
@@ -420,7 +421,7 @@ export const shareDocWithOrg = createServerFn({ method: "POST" })
           message: "Only editors can share this doc",
         });
       }
-      const group = (yield* Xrpc).asGroup(org).atHost;
+      const group = yield* atHost((yield* Xrpc).asGroup(org), org);
       const { uri } = yield* group.call(relationship.setSpaceRelation.main, {
         body: {
           subject: atgrp.membersSpace(org),
@@ -451,7 +452,7 @@ export const revokeDocOrgAccess = createServerFn({ method: "POST" })
       }
       const relation = yield* groupRelation(org, data.docId);
       if (!relation) return;
-      const group = (yield* Xrpc).asGroup(org).atHost;
+      const group = yield* atHost((yield* Xrpc).asGroup(org), org);
       yield* group.call(relationship.deleteRelation.main, {
         body: { uri: relation.uri },
       });

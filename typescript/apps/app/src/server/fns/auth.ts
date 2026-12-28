@@ -97,7 +97,8 @@ export const startGroupConnect = createServerFn({ method: "POST" })
 // startCreateGroup begins creating an org.atgrp group: pear's create-group
 // page asks for the group's name and handle, signs the member in, creates
 // the group with them as its admin, and redirects back to /oauth/callback
-// with a session for the group.
+// with a session for the group. The group doesn't exist yet, so it has no
+// host to look up: every group is created on the pear at APP_HABITAT_URL.
 export const startCreateGroup = createServerFn({ method: "POST" }).handler(() =>
   runEffect(
     "auth.startCreateGroup",

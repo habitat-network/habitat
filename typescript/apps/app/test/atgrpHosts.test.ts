@@ -1,24 +1,29 @@
-import { env } from "cloudflare:workers";
 import type { DidString } from "@atproto/syntax";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll } from "vitest";
-import { AppEnv, OAuth, type OAuthService } from "@/server/effect/services";
+import { OAuth, type OAuthService } from "@/server/effect/services";
 import { AtgrpHosts } from "@/server/xrpc/atgrpHosts";
+import { isRefusal } from "@/server/xrpc/errors";
 
-// Where a group's org.atgrp methods are proxied: the #atgrp service of the
-// host its DID document names as its PDS.
+// Where a group is hosted: the PDS its DID document names, whichever pear or
+// other group host that is.
 
 const PEAR_GROUP = "did:plc:peargroup" as DidString;
 const OUTSIDE_GROUP = "did:plc:outsidegroup" as DidString;
 const NO_PDS_GROUP = "did:plc:nopds" as DidString;
+const BROKEN_GROUP = "did:plc:brokenhost" as DidString;
+const PEAR = "https://pear.customer.example";
 const GROUP_HOST = "https://groups.example";
+const BROKEN_HOST = "https://broken.example";
 
 const docs: Record<string, unknown> = {
-  [PEAR_GROUP]: docFor(PEAR_GROUP, env.APP_HABITAT_URL),
+  [PEAR_GROUP]: docFor(PEAR_GROUP, PEAR),
   [OUTSIDE_GROUP]: docFor(OUTSIDE_GROUP, GROUP_HOST),
+  [BROKEN_GROUP]: docFor(BROKEN_GROUP, BROKEN_HOST),
   [NO_PDS_GROUP]: { id: NO_PDS_GROUP, service: [] },
 };
 
@@ -44,6 +49,15 @@ const server = setupServer(
       availableUserDomains: [],
     });
   }),
+  // pear serves no describeServer.
+  http.get(
+    `${PEAR}/xrpc/com.atproto.server.describeServer`,
+    () => new HttpResponse("404 page not found", { status: 404 }),
+  ),
+  http.get(
+    `${BROKEN_HOST}/xrpc/com.atproto.server.describeServer`,
+    () => new HttpResponse(null, { status: 403 }),
+  ),
 );
 beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterEach(() => {
@@ -61,43 +75,53 @@ const oauth = Layer.succeed(
   } as unknown as OAuthService),
 );
 
-const layer = AtgrpHosts.layer.pipe(
-  Layer.provide(oauth),
-  Layer.provide(Layer.succeed(AppEnv, env as Env)),
-);
+// Built afresh for each run, as a request's services are.
+const run = <A, E>(effect: Effect.Effect<A, E, AtgrpHosts>) =>
+  effect.pipe(
+    Effect.provide(Layer.fresh(AtgrpHosts.layer.pipe(Layer.provide(oauth)))),
+  );
+const hostOf = (org: DidString) => run(AtgrpHosts.use((h) => h.hostOf(org)));
 
 describe("AtgrpHosts", () => {
-  it.effect("names the instance for a group it hosts, without asking", () =>
+  it.effect("names a pear other than the instance by its hostname", () =>
     Effect.gen(function* () {
-      const service = yield* (yield* AtgrpHosts).serviceOf(PEAR_GROUP);
-      assert.strictEqual(
-        service,
-        `did:web:${new URL(env.APP_HABITAT_URL).host}#atgrp`,
-      );
-      assert.strictEqual(described, 0);
-    }).pipe(Effect.provide(layer)),
+      assert.deepStrictEqual(yield* hostOf(PEAR_GROUP), {
+        origin: PEAR,
+        service: "did:web:pear.customer.example#atgrp",
+      });
+    }),
   );
 
-  it.effect("names an outside group's own host, as it describes itself", () =>
+  it.effect("names a group host as it describes itself, and remembers it", () =>
     Effect.gen(function* () {
-      const hosts = yield* AtgrpHosts;
-      assert.strictEqual(
-        yield* hosts.serviceOf(OUTSIDE_GROUP),
-        "did:web:groups.example#atgrp",
-      );
-      // Remembered: a second join doesn't ask again.
-      yield* hosts.serviceOf(OUTSIDE_GROUP);
+      const host = {
+        origin: GROUP_HOST,
+        service: "did:web:groups.example#atgrp",
+      } as const;
+      assert.deepStrictEqual(yield* hostOf(OUTSIDE_GROUP), host);
+      // Another request doesn't ask again, until the answer is old.
+      assert.deepStrictEqual(yield* hostOf(OUTSIDE_GROUP), host);
       assert.strictEqual(described, 1);
-    }).pipe(Effect.provide(layer)),
+      yield* TestClock.adjust("11 minutes");
+      yield* hostOf(OUTSIDE_GROUP);
+      assert.strictEqual(described, 2);
+    }),
   );
 
   it.effect("fails when the group names no PDS", () =>
     Effect.gen(function* () {
-      const error = yield* (yield* AtgrpHosts)
-        .serviceOf(NO_PDS_GROUP)
-        .pipe(Effect.flip);
+      const error = yield* Effect.flip(hostOf(NO_PDS_GROUP));
       assert.strictEqual(error._tag, "HabitatError");
       assert.match(error.message, /names no PDS/);
-    }).pipe(Effect.provide(layer)),
+    }),
+  );
+
+  // Callers read a 4xx as the host refusing the call: no access.
+  it.effect("reports a host that won't describe itself as unavailable", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(hostOf(BROKEN_GROUP));
+      assert.strictEqual(error.status, 0);
+      assert.isFalse(isRefusal(error));
+    }),
   );
 });

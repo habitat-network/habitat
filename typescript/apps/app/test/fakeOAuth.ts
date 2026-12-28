@@ -27,12 +27,23 @@ export function createOAuthClient(_env?: unknown) {
       if (missingSessions.has(did)) throw new Error(`no session for ${did}`);
       return session(did);
     },
+    // Every DID is hosted at PDS.
+    identityResolver: {
+      resolve: async (did: string) => ({
+        did,
+        didDoc: {
+          id: did,
+          service: [{ id: "#atproto_pds", serviceEndpoint: PDS }],
+        },
+      }),
+    },
   };
 }
 
 function session(did: string) {
   return {
     did,
+    getTokenInfo: async () => ({ aud: PDS }),
     fetchHandler: (path: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       headers.set(TEST_DID_HEADER, did);

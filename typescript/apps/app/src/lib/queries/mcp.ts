@@ -1,4 +1,3 @@
-import { queryOptions } from "@tanstack/react-query";
 import {
   FIVE_MINUTES_MS,
   ONE_HOUR_MS,
@@ -24,9 +23,8 @@ export const orgMcpUrlQuery = serverFnQueryOptions(getOrgMcpUrl, {
   staleTime: ONE_HOUR_MS,
 });
 
-export const pearLinkQuery = queryOptions({
-  queryKey: ["pearLink"],
-  queryFn: () => getPearLink(),
+export const pearLinkQuery = serverFnQueryOptions(getPearLink, {
+  queryKey: ({ org }) => ["mcp", org, "pearLink"],
   staleTime: ONE_HOUR_MS,
 });
 

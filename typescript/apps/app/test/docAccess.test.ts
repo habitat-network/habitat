@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { docRole, hasDocAccess } from "@/server/docs/docs.server";
 import { HabitatError, SessionExpired } from "@/server/effect/errors";
 import { AppEnv } from "@/server/effect/services";
+import type { AtgrpHosts } from "@/server/xrpc/atgrpHosts";
 import { Xrpc, type XrpcClient } from "@/server/xrpc/client";
+import { fakeHosts, HOST } from "./fakeHosts";
 
 const MEMBER = "did:plc:alice";
 const DOC = "at:space/did:web:org.example/network.habitat.docs/abc";
@@ -16,7 +18,11 @@ let calls: string[] = [];
 // `answer`: a failure, or whether the relation is held. It resolves with
 // the Effect's value, or rejects with its typed failure.
 function run<A>(
-  effect: Effect.Effect<A, HabitatError | SessionExpired, Xrpc | AppEnv>,
+  effect: Effect.Effect<
+    A,
+    HabitatError | SessionExpired,
+    Xrpc | AppEnv | AtgrpHosts
+  >,
   answer: HabitatError | SessionExpired | boolean,
 ) {
   calls = [];
@@ -29,9 +35,7 @@ function run<A>(
           ? Effect.succeed({ allowed: answer })
           : Effect.fail(answer);
       },
-      get atHost() {
-        return client(as, did, "host");
-      },
+      via: (service: string) => client(as, did, service),
     }) as unknown as XrpcClient;
   const xrpc = Xrpc.of({
     asUser: (did) => client("user", did),
@@ -43,6 +47,7 @@ function run<A>(
         Layer.mergeAll(
           Layer.succeed(Xrpc, xrpc),
           Layer.succeed(AppEnv, env as Env),
+          fakeHosts,
         ),
       ),
     ),
@@ -72,7 +77,7 @@ describe("hasDocAccess", () => {
   it("asks the group host as the member", async () => {
     await run(hasDocAccess(MEMBER, DOC), true);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toBe("user did:plc:alice host");
+    expect(calls[0]).toBe(`user did:plc:alice ${HOST.service}`);
   });
 
   it("answers what pear answers", async () => {

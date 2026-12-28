@@ -11,6 +11,7 @@ import { fakeXrpc, type FakeRequest } from "./fakeXrpc";
 
 const USER: DidString = "did:plc:user123456789abcdefghij";
 const ORG: DidString = "did:plc:org1234567890abcdefghij";
+const HOST = "did:web:groups.example#atgrp";
 const CID: CidString =
   "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 const SPACE_TYPE = "network.habitat.inbox";
@@ -71,17 +72,16 @@ describe("Xrpc", () => {
   });
 
   it.effect(
-    "atHost sets Atproto-Proxy to the group host and leaves the original client unproxied",
+    "via sets Atproto-Proxy to the service and leaves the original client unproxied",
     () => {
       const seen: FakeRequest[] = [];
       return Effect.gen(function* () {
         const xrpc = yield* Xrpc;
-        const service = "did:web:pear.habitat.network#atgrp";
         const user = xrpc.asUser(USER);
-        const proxied = user.atHost;
+        const proxied = user.via(HOST);
         yield* proxied.call(listSpaces, { params: {} });
         yield* user.call(listSpaces, { params: {} });
-        assert.strictEqual(proxyHeader(seen[0]), service);
+        assert.strictEqual(proxyHeader(seen[0]), HOST);
         assert.isNull(proxyHeader(seen[1]));
       }).pipe(Effect.provide(AppEnv.layer), (e) =>
         run(e, (req) => {
@@ -110,7 +110,7 @@ describe("Xrpc", () => {
     Effect.gen(function* () {
       const xrpc = yield* Xrpc;
       const error = yield* Effect.flip(
-        xrpc.asUser(USER).atHost.call(listSpaces, { params: {} }),
+        xrpc.asUser(USER).via(HOST).call(listSpaces, { params: {} }),
       );
       assert.strictEqual(error._tag, "HabitatError");
       assert.instanceOf(error, HabitatError);
@@ -139,7 +139,7 @@ describe("Xrpc", () => {
       Effect.gen(function* () {
         const xrpc = yield* Xrpc;
         const error = yield* Effect.flip(
-          xrpc.asUser(USER).atHost.call(listSpaces, { params: {} }),
+          xrpc.asUser(USER).via(HOST).call(listSpaces, { params: {} }),
         );
         assert.strictEqual(error._tag, "SessionExpired");
         assert.instanceOf(error, SessionExpired);
@@ -182,7 +182,7 @@ describe("Xrpc", () => {
         assert.isTrue(Exit.isFailure(exit));
         if (Exit.isFailure(exit)) {
           assert.isTrue(Cause.hasDies(exit.cause));
-          assert.include(Cause.pretty(exit.cause), ".atHost");
+          assert.include(Cause.pretty(exit.cause), "atHost");
         }
         assert.strictEqual(sent, 0);
       }).pipe((e) =>
@@ -224,7 +224,7 @@ describe("Xrpc", () => {
         const user = xrpc.asUser(USER);
         const ref = yield* user.uploadBlob(bytes, "image/png");
         assert.strictEqual(ref.mimeType, "image/png");
-        yield* user.atHost.uploadBlob(bytes, "image/png");
+        yield* user.via(HOST).uploadBlob(bytes, "image/png");
         assert.strictEqual(seen.length, 2);
         for (const req of seen) {
           assert.strictEqual(req.as, "user");

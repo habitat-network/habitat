@@ -18,7 +18,7 @@ import { type PdsHost, type PdsHosts, sessionHosts } from "./transport";
 
 // XrpcClient makes calls as one DID, to the destination its constructor
 // named: the DID's own PDS (asUser) or the group's (asGroup), optionally
-// forwarded on to the group host (atHost). Clients are immutable.
+// forwarded on to another service (via). Clients are immutable.
 export interface XrpcClient {
   readonly did: DidString;
   // call answers with the response body, already decoded against the
@@ -32,13 +32,9 @@ export interface XrpcClient {
     bytes: Uint8Array,
     mimeType: string,
   ) => Effect.Effect<BlobRef, CallError>;
-  // atHost is this client with its calls forwarded by the PDS to the group
-  // host (Atproto-Proxy), which serves network.habitat.* and org.atgrp.*.
-  // The host is the instance's own DID, never a group's: a call names its
-  // group in its params or body.
-  readonly atHost: XrpcClient;
-  // via is this client with its calls forwarded by the PDS to service, such
-  // as a group's own host (see AtgrpHosts), which may not be the instance.
+  // via is this client with its calls forwarded by the PDS to service
+  // (Atproto-Proxy): a group's own host, which atHost (./atgrpHosts.ts)
+  // finds.
   readonly via: (service: Service) => XrpcClient;
   readonly status: Effect.Effect<{ issuer?: string }, SessionExpired>;
 }
@@ -58,12 +54,9 @@ export class Xrpc extends Context.Service<
       Effect.gen(function* () {
         const env = yield* AppEnv;
         const pds = hosts(env);
-        // The one proxy target: the instance's own #atgrp service.
-        const host =
-          `did:web:${new URL(env.APP_HABITAT_URL).host}#atgrp` as Service;
         return Xrpc.of({
-          asUser: (did) => makeClient(did, "user", pds.user(did), host),
-          asGroup: (org) => makeClient(org, "group", pds.group(org), host),
+          asUser: (did) => makeClient(did, "user", pds.user(did)),
+          asGroup: (org) => makeClient(org, "group", pds.group(org)),
         });
       }),
     );
@@ -71,16 +64,15 @@ export class Xrpc extends Context.Service<
   static readonly layer = Xrpc.layerWith(sessionHosts);
 }
 
-// A method the Habitat instance serves, not the PDS: a member's session
+// A method a group's host serves, not the PDS: a member's session
 // reaches it only through Atproto-Proxy.
-const isInstanceMethod = (nsid: string) =>
+const isHostMethod = (nsid: string) =>
   nsid.startsWith("network.habitat.") || nsid.startsWith("org.atgrp.");
 
 function makeClient(
   did: DidString,
   as: "user" | "group",
   host: PdsHost,
-  groupHost: Service,
   service?: Service,
 ): XrpcClient {
   const client = new Client(
@@ -98,10 +90,10 @@ function makeClient(
       as,
       proxy: service ?? "none",
     });
-    if (as === "user" && !service && isInstanceMethod(nsid)) {
+    if (as === "user" && !service && isHostMethod(nsid)) {
       return yield* Effect.die(
         new Error(
-          `${nsid} is served by the Habitat instance: call it as a user with .atHost`,
+          `${nsid} is served by a group's host: call it as a user with atHost`,
         ),
       );
     }
@@ -133,18 +125,13 @@ function makeClient(
       : Effect.die(res.cause);
   });
 
-  const self: XrpcClient = {
+  return {
     did,
     call: call as XrpcClient["call"],
     uploadBlob,
-    get atHost() {
-      return service ? this : makeClient(did, as, host, groupHost, groupHost);
-    },
-    via: (to) =>
-      to === service ? self : makeClient(did, as, host, groupHost, to),
+    via: (to) => makeClient(did, as, host, to),
     status: host.status,
   };
-  return self;
 }
 
 // methodNsid reads a lexicon method's NSID off its schema (or the module

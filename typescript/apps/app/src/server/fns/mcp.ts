@@ -7,6 +7,7 @@ import { runEffect } from "@/server/effect/run";
 import { AppEnv } from "@/server/effect/services";
 import { orgMcpUrl } from "@/server/mcp";
 import { clientMetadata } from "@/server/oauth";
+import { AtgrpHosts, atHost } from "@/server/xrpc/atgrpHosts";
 import { Xrpc } from "@/server/xrpc/client";
 
 // MCP servers: the tools members' agents can call inside the group, served
@@ -44,7 +45,7 @@ export const listMcpServers = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(
     orgFn("mcp.list", function* ({ did, org }) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       const { servers } = yield* mcp.call(
         network.habitat.mcp.listServers.main,
         { params: { org } },
@@ -53,26 +54,27 @@ export const listMcpServers = createServerFn({ method: "GET" })
     }),
   );
 
-// getOrgMcpUrl is the org's MCP endpoint on the Habitat instance, which MCP
+// getOrgMcpUrl is the org's MCP endpoint on the group's host, which MCP
 // clients are pointed at (see orgMcpUrl).
 export const getOrgMcpUrl = createServerFn({ method: "GET" })
   .validator(orgInput())
   .handler(({ data }) => runEffect("mcp.url", orgMcpUrl(data.org)));
 
-// getPearLink is what a link to one of pear's pages says of this app: pear's
-// origin, and the app's OAuth client ID. Neither is secret.
-export const getPearLink = createServerFn({ method: "GET" }).handler(() =>
-  runEffect(
-    "mcp.pearLink",
-    Effect.gen(function* () {
+// getPearLink is what a link to one of pear's pages says of this app: the
+// origin of the pear that hosts the group, and the app's OAuth client ID.
+// Neither is secret.
+export const getPearLink = createServerFn({ method: "GET" })
+  .validator(orgInput())
+  .handler(
+    orgFn("mcp.pearLink", function* ({ org }) {
       const env = yield* AppEnv;
+      const { origin } = yield* (yield* AtgrpHosts).hostOf(org);
       return {
-        serverUrl: env.APP_HABITAT_URL,
+        serverUrl: origin,
         clientId: clientMetadata(env.APP_BASE_URL).client_id!,
       };
     }),
-  ),
-);
+  );
 
 const AUTH_TYPES = ["oauth", "token", "manual"] as const;
 const PRESETS = [
@@ -101,7 +103,7 @@ export const addMcpServer = createServerFn({ method: "POST" })
   )
   .handler(
     orgFn("mcp.add", function* ({ did, org }, data) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       const { org: _org, url, ...input } = data;
       const { server } = yield* mcp.call(network.habitat.mcp.addServer.main, {
         body: { org, ...input, url: url as Uri | undefined },
@@ -121,7 +123,7 @@ export const updateMcpServer = createServerFn({ method: "POST" })
   )
   .handler(
     orgFn("mcp.update", function* ({ did, org }, data) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       const { server } = yield* mcp.call(
         network.habitat.mcp.updateServer.main,
         {
@@ -141,7 +143,7 @@ export const removeMcpServer = createServerFn({ method: "POST" })
   .validator(orgInput(ServerFields))
   .handler(
     orgFn("mcp.remove", function* ({ did, org }, data) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       yield* mcp.call(network.habitat.mcp.removeServer.main, {
         body: { org, id: data.id },
       });
@@ -158,7 +160,7 @@ export const connectMcpServer = createServerFn({ method: "POST" })
   )
   .handler(
     orgFn("mcp.connect", function* ({ did, org }, data) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       const out = yield* mcp.call(network.habitat.mcp.startAuthorization.main, {
         body: { org, id: data.id, token: data.token },
       });
@@ -194,7 +196,7 @@ export const disconnectMcpServer = createServerFn({ method: "POST" })
   .validator(orgInput(ServerFields))
   .handler(
     orgFn("mcp.disconnect", function* ({ did, org }, data) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       yield* mcp.call(network.habitat.mcp.disconnectServer.main, {
         body: { org, id: data.id },
       });
@@ -219,7 +221,7 @@ export const listMcpTools = createServerFn({ method: "GET" })
   .validator(orgInput(ServerFields))
   .handler(
     orgFn("mcp.tools", function* ({ did, org }, data) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       const out = yield* mcp.call(network.habitat.mcp.debug.main, {
         body: { org, id: data.id, method: "tools/list" },
       });
@@ -259,7 +261,7 @@ export const searchGroup = createServerFn({ method: "POST" })
   )
   .handler(
     orgFn("search.query", function* ({ did, org }, data) {
-      const mcp = (yield* Xrpc).asUser(did).atHost;
+      const mcp = yield* atHost((yield* Xrpc).asUser(did), org);
       const page = yield* mcp.call(network.habitat.mcp.search.main, {
         validateResponse: false,
         body: data.cursor

@@ -20,7 +20,7 @@ export const identityResolverUrl = import.meta.env.VITE_HABITAT_DOMAIN
 // getProfiles takes at most this many DIDs per call.
 const MAX_BATCH = 100;
 
-// One batcher per group ("" outside one): every profile asked for within a
+// One batcher per group: every profile asked for within a
 // few milliseconds, across components, goes into one getProfiles call.
 const batchers = new Map<string, Batcher<Actor[], string, Actor | undefined>>();
 
@@ -44,12 +44,12 @@ function batcherFor(org: string) {
 // profileQuery is one person's profile, read through Habitat's getProfiles
 // (which falls back to their Bluesky profile, then their handle), batched
 // with every other profile asked for at the same time. org is the group
-// they're shown in, or null outside one.
-export const profileQuery = (org: string | null, did: string) =>
+// they're shown in.
+export const profileQuery = (org: string, did: string) =>
   queryOptions({
-    queryKey: ["profile", org ?? "", did],
+    queryKey: ["profile", org, did],
     queryFn: async (): Promise<Actor> =>
-      (await batcherFor(org ?? "").fetch(did)) ?? { did },
+      (await batcherFor(org).fetch(did)) ?? { did },
     staleTime: 5 * 60 * 1000,
   });
 
@@ -57,7 +57,7 @@ export const profileQuery = (org: string | null, did: string) =>
 // each. Until a profile loads (or if it can't be read), the lookup returns a
 // bare { did }, which components show as the DID.
 export function useProfiles(
-  org: string | null,
+  org: string,
   dids: readonly string[],
 ): (did: string) => Actor {
   const unique = useMemo(() => [...new Set(dids)], [dids]);

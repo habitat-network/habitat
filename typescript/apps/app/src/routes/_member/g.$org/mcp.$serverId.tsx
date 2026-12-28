@@ -79,7 +79,7 @@ export const Route = createFileRoute("/_member/g/$org/mcp/$serverId")({
     Promise.all([
       context.queryClient.ensureQueryData(groupQuery({ org: params.org })),
       context.queryClient.ensureQueryData(mcpServersQuery({ org: params.org })),
-      context.queryClient.ensureQueryData(pearLinkQuery),
+      context.queryClient.ensureQueryData(pearLinkQuery({ org: params.org })),
     ]),
   component: ServerPage,
 });
@@ -90,7 +90,7 @@ function ServerPage() {
   const navigate = useNavigate();
   const { data: group } = useSuspenseQuery(groupQuery({ org }));
   const { data: servers } = useSuspenseQuery(mcpServersQuery({ org }));
-  const { data: pear } = useSuspenseQuery(pearLinkQuery);
+  const { data: pear } = useSuspenseQuery(pearLinkQuery({ org }));
   const { member } = Route.useRouteContext();
   const pathname = useLocation({ select: (l) => l.pathname });
   const { register, handleSubmit, reset, watch } = useForm<{ token: string }>({
