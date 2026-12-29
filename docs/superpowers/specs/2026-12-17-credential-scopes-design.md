@@ -338,6 +338,8 @@ shipped, so nothing migrates.
   and narrows or unticks it; the new session replaces the old scope. There
   is no per-connection revoke. **(call)** This is the cost of having no
   grant table; it matches data scopes.
+  *Superseded: earlier sessions keep their scope. See "Cutting an app off" in
+  [how apps use connections](2026-12-29-app-credential-use-design.md).*
 - Changing a role policy, or the authorizer leaving or losing the role, takes
   effect on the next request (check 3). Access returns when a member who may
   grant it signs the app in.
