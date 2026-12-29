@@ -198,3 +198,9 @@ origin, which the Worker forwards to PostHog (`src/server/posthogProxy.ts`), so
 tracker blockers don't drop it. A zone trace rule in `terraform/cloudflare`
 keeps those requests out of traces. Session replay, heatmaps and exception
 autocapture also need turning on in the PostHog project's settings.
+
+## Self-hosting
+
+Customers can run the app without Cloudflare: [selfhost/](selfhost/README.md)
+builds an image of it on plain workerd. A new kind of binding in
+`wrangler.jsonc` needs support there too, or the image's build fails.

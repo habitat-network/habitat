@@ -79,8 +79,9 @@ export function AppSidebar({
     ? [
         { to: "/g/$org", label: "Home", icon: Home },
         { to: "/g/$org/files", label: "Files", icon: FolderOpen },
-        // Apps is a dev-only section while it's being built.
-        ...(import.meta.env.DEV
+        // Apps is still being built: shown in dev, and in builds that ask for
+        // it (the self-hosted image, see selfhost/Dockerfile).
+        ...(import.meta.env.DEV || import.meta.env.VITE_APPS_ENABLED === "true"
           ? [{ to: "/g/$org/apps" as const, label: "Apps", icon: AppWindow }]
           : []),
       ]
