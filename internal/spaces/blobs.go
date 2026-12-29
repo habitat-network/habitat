@@ -23,6 +23,7 @@ import (
 	// Registered blob drivers, selected by the bucket connection string scheme:
 	// s3:// , gs:// , azblob:// , file:// , mem:// . Credentials are supplied
 	// inline in the connection string (see gocloud.dev/blob driver docs).
+	_ "gocloud.dev/blob/azureblob"
 	_ "gocloud.dev/blob/fileblob"
 	_ "gocloud.dev/blob/gcsblob"
 	_ "gocloud.dev/blob/memblob"
