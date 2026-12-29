@@ -3,9 +3,10 @@ projects:
   sources:
     root: .
     typescript/internal: typescript/internal
-    integration: integration
-    ragbench-scorer: integration/mcp-evals/ragbench/scorer
-    e2e: e2e
+    evals: integration/evals
+    ragbench-scorer: integration/evals/ragbench/scorer
+    playwright: integration/playwright
+    testbed: integration/testbed
     typescript/api: typescript/api
     typescript/habitat: typescript/habitat
     go/api: api

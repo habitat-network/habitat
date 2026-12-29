@@ -6,7 +6,10 @@
       "path": "./api-docs"
     },
     {
-      "path": "./e2e"
+      "path": "./integration/playwright"
+    },
+    {
+      "path": "./integration/testbed"
     },
     {
       "path": "./typescript/api"

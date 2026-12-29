@@ -38,7 +38,7 @@ const Path = "/mcp"
 // put them in the model's system prompt even when tools are deferred, so they
 // are the main place to tell agents when to reach for Habitat. They're only
 // sent when get_context searches (see WithSearch), since they direct agents to
-// it. integration/mcp-evals measures how well they work; rerun it after
+// it. integration/evals/mcp-evals measures how well they work; rerun it after
 // editing.
 const serverInstructions = `Habitat holds this user's organizational knowledge base: documents, notes, policies, files, plans, decisions and other data records shared within their org, including files they've uploaded, and reaches the org's connected apps.
 

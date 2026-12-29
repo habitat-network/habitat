@@ -21,7 +21,7 @@ const config = defineConfig({
       ".ngrok-free.app",
     ],
   },
-  // The e2e test bed (e2e/compose.yaml) serves the build at chalk.habitat-e2e.dev.
+  // The integration test bed (integration/testbed/compose.yaml) serves the build at chalk.habitat-e2e.dev.
   preview: {
     allowedHosts: [".ts.net", ".local.habitat.network", ".habitat-e2e.dev"],
   },

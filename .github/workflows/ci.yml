@@ -19,6 +19,12 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # The Go tests' containers share one testcontainers reaper, which by
+      # default exits 10s after the last package using it. A package starting
+      # one just then fails ("wait for reaper ... removing"), so outlast the
+      # gaps between packages.
+      TESTCONTAINERS_RYUK_RECONNECTION_TIMEOUT: 5m
     steps:
       - uses: actions/checkout@v7
         with:

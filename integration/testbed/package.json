@@ -1,0 +1,18 @@
+{
+  "name": "testbed",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@atproto/crypto": "catalog:",
+    "@atproto/lex-cbor": "^0.1.11",
+    "@types/node": "catalog:",
+    "testcontainers": "^11.0.0",
+    "typescript": "catalog:"
+  }
+}

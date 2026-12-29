@@ -7,5 +7,5 @@ use (
 	./cmd/keygen
 	./cmd/lexgen
 	./cmd/pear
-	./integration
+	./integration/evals
 )

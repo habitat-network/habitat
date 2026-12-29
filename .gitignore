@@ -68,8 +68,8 @@ cmd/pear/repo.db
 *.tfstate*
 *.auto.tfvars
 
-# Playwright e2e output
-e2e/test-results/
-e2e/playwright-report/
-# Signed-in browser state and the shared org, from the e2e setup projects
-e2e/.auth/
+# Playwright output
+integration/playwright/test-results/
+integration/playwright/playwright-report/
+# Signed-in browser state and the shared org, from the Playwright setup projects
+integration/playwright/.auth/

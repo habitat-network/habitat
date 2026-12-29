@@ -18,18 +18,18 @@ jobs:
           auto-install: true
 
       - name: Install Playwright browsers
-        run: pnpm install --frozen-lockfile --filter e2e... && pnpm --dir e2e exec playwright install --with-deps chromium
+        run: pnpm install --frozen-lockfile --filter playwright-tests... && pnpm --dir integration/playwright exec playwright install --with-deps chromium
 
       # Brings up the docker compose test bed (builds the images)
       # and runs the Playwright suite. Run directly rather than through moon:
       # moon skips runInCI:false tasks when CI=true, which GitHub always sets.
       - name: Run integration tests
-        run: pnpm --dir e2e exec playwright test
+        run: pnpm --dir integration/playwright exec playwright test
 
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report
-          path: e2e/playwright-report/
+          path: integration/playwright/playwright-report/
           retention-days: 7

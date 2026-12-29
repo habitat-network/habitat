@@ -1,0 +1,278 @@
+# Test bed for the integration tests: pear on Postgres and Meilisearch, the
+# Habitat app, a PDS, and a TLS front. pear.ts brings it up and reads the
+# published ports back: `moon run testbed:up` keeps it running, and the
+# Playwright suite starts one of its own otherwise. Pear's secrets arrive from
+# pear.ts' environment so they are defined in one place.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: habitat
+      POSTGRES_USER: habitat
+      POSTGRES_PASSWORD: habitat
+    volumes:
+      # Creates the database the PLC directory uses.
+      - ./pds/init-plc-db.sql:/docker-entrypoint-initdb.d/init-plc-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U habitat -d habitat"]
+      interval: 1s
+      retries: 60
+
+  # Indexes space records for pear's search. Keep the version in step with
+  # production's, like internal/search/searchtest.
+  meilisearch:
+    image: getmeili/meilisearch:v1.54.2
+    environment:
+      MEILI_ENV: development
+      MEILI_NO_ANALYTICS: "true"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:7700/health"]
+      interval: 1s
+      retries: 60
+
+  pear:
+    image: ${PEAR_IMAGE:-pear:e2e}
+    build:
+      context: ../..
+      dockerfile: cmd/pear/Dockerfile
+    environment:
+      HABITAT_DOMAIN: ${HABITAT_DOMAIN:?}
+      HABITAT_PORT: "8000"
+      HABITAT_DB: postgres://habitat:habitat@postgres:5432/habitat?sslmode=disable
+      HABITAT_MEILISEARCH_URL: http://meilisearch:7700
+      HABITAT_SPACE_SIGNING_KEY: ${HABITAT_SPACE_SIGNING_KEY:?}
+      HABITAT_PDS_CRED_ENCRYPT_KEY: ${HABITAT_PDS_CRED_ENCRYPT_KEY:?}
+      HABITAT_CREDENTIAL_KEYSET: ${HABITAT_CREDENTIAL_KEYSET:?}
+      HABITAT_OAUTH_SERVER_SECRET: ${HABITAT_OAUTH_SERVER_SECRET:?}
+      HABITAT_OAUTH_CLIENT_SECRET: ${HABITAT_OAUTH_CLIENT_SECRET:?}
+      HABITAT_GOOGLE_CLIENT_ID: ${HABITAT_GOOGLE_CLIENT_ID:?}
+      HABITAT_GOOGLE_CLIENT_SECRET: ${HABITAT_GOOGLE_CLIENT_SECRET:?}
+      # Pear fetches the app's OAuth metadata from https://chalk.habitat-e2e.dev.
+      SSL_CERT_FILE: /certs/cert.pem
+      # Resolves the PDS accounts' did:plc DIDs against the local directory.
+      HABITAT_PLC_URL: http://plc:2582
+      # The app's space syncer registers for notifications at its own origin,
+      # which is on this private network.
+      HABITAT_ALLOW_PRIVATE_NETWORKS: "true"
+    # The server does not migrate on startup, so migrate first.
+    command: ["sh", "-c", "/app/pear migrate && exec /app/pear serve"]
+    dns: [10.231.17.53]
+    ports: ["8000"]
+    volumes:
+      - ./certs:/certs:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      meilisearch: { condition: service_healthy }
+      dns: { condition: service_started }
+
+  # The Habitat app (typescript/apps/app), which combines chalk (docs), drop
+  # (files) and the group management plane. A Cloudflare Worker, run by
+  # `vite preview` with local D1 and Durable Objects.
+  chalk:
+    build:
+      context: ../..
+      dockerfile: integration/testbed/chalk.Dockerfile
+      args:
+        HABITAT_DOMAIN: habitat-e2e.dev
+    environment:
+      APP_SESSION_SECRET: e2e-session-secret-0123456789abcdef0123456789abcdef
+      APP_CREDENTIALS_KEY: WRlpsucNQl8AVO1qNN+T+hzbVtYjdoF21QfF+0uDJSM=
+      APP_BASE_URL: https://chalk.habitat-e2e.dev
+      APP_HABITAT_URL: https://habitat-e2e.dev
+      # Apps deployed in the app run at https://<app>.apps.habitat-e2e.dev
+      # (caddy routes them back here).
+      APP_RUN_DOMAIN: apps.habitat-e2e.dev
+      # Not the Habitat identity resolver: the app resolves handles at the
+      # alpha PDS and did:plc in the local PLC directory, like any atproto
+      # client, so sign-in goes straight to the members' PDS.
+      APP_HANDLE_RESOLVER: https://pds.habitat-e2e.dev
+      APP_PLC_URL: https://plc.habitat-e2e.dev
+      # The worker (workerd) and node trust the test bed's self-signed certificate,
+      # which serves pear, the PDS and the PLC directory.
+      SSL_CERT_FILE: /certs/cert.pem
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+    ports: ["5181"]
+    dns: [10.231.17.53]
+    volumes:
+      - ./certs:/certs:ro
+    depends_on:
+      pear: { condition: service_started }
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+    networks:
+      default:
+        # Where the wildcard DNS (`dns` below) points every name under the
+        # domain.
+        ipv4_address: 10.231.17.10
+        # Lets pear reach the web client's origin (for its OAuth metadata) and its
+        # own (to resolve did:web:habitat-e2e.dev).
+        # Docker DNS has no wildcards, so the handles of the PDS accounts (see
+        # accounts.ts, PDS_ACCOUNTS) are listed one by one: an atproto handle
+        # resolves over HTTPS at its own host, and pear does that from here.
+        aliases:
+          - habitat-e2e.dev
+          - chalk.habitat-e2e.dev
+          - pds.habitat-e2e.dev
+          - dave.pds.habitat-e2e.dev
+          - erin.pds.habitat-e2e.dev
+          - frank.pds.habitat-e2e.dev
+          - olive.pds.habitat-e2e.dev
+      # jetstream-spaces reaches every service through caddy on this network
+      # (see `jetstream-spaces`).
+      sync:
+        ipv4_address: 11.231.17.10
+    depends_on:
+      pear: { condition: service_started }
+      chalk: { condition: service_started }
+      pds: { condition: service_started }
+
+  # Wildcard DNS for the services that resolve did:webs (pear, the app, the
+  # PDS): every name under habitat-e2e.dev is caddy. Docker's DNS answers the
+  # compose service names and the aliases above first, and asks this for the
+  # rest, such as an org's did:web:<random>.habitat-e2e.dev.
+  dns:
+    image: coredns/coredns:1.15.0
+    command: ["-conf", "/etc/coredns/Corefile"]
+    volumes:
+      - ./dns/Corefile:/etc/coredns/Corefile:ro
+    networks:
+      default:
+        ipv4_address: 10.231.17.53
+      sync:
+        ipv4_address: 11.231.17.53
+
+  # Local PLC directory, so the PDS's accounts get did:plc identities without
+  # the public plc.directory. Built from the upstream server at a pinned commit.
+  plc:
+    build:
+      context: https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334
+      dockerfile: packages/server/Dockerfile
+    # Published so the lexicon authority can be registered (lexicons.ts).
+    ports: ["2582"]
+    environment:
+      PORT: "2582"
+      ENABLE_MIGRATIONS: "true"
+      DB_CREDS_JSON: '{"username":"habitat","password":"habitat","host":"postgres","port":5432,"database":"plc"}'
+      DB_MIGRATE_CREDS_JSON: '{"username":"habitat","password":"habitat","host":"postgres","port":5432,"database":"plc"}'
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # The official PDS (https://github.com/bluesky-social/pds) at a main build
+  # with spaces support (@atproto/pds 0.6.0): the tagged releases (0.4.x) are
+  # still on 0.5.x, without spaces. Its data lives in a named volume, which is
+  # removed with the rest of the test bed.
+  pds:
+    image: ${PDS_IMAGE:-ghcr.io/bluesky-social/pds:sha-f3ce8887cbcecf7cda942d482d1c536b7e725fe1}
+    # The published alpha image only carries an amd64 manifest. On arm64 hosts
+    # Docker must be told to pull and emulate that variant (on amd64 this is a
+    # no-op).
+    platform: linux/amd64
+    # The image runs as `node` but has no /pds, so the volume mounted there is
+    # root's.
+    user: root
+    environment:
+      PDS_HOSTNAME: pds.habitat-e2e.dev
+      PDS_PORT: "3000"
+      PDS_DATA_DIRECTORY: /pds
+      PDS_BLOBSTORE_DISK_LOCATION: /pds/blocks
+      PDS_DID_PLC_URL: http://plc:2582
+      # Every lexicon (space types, permission sets) resolves from the test
+      # bed's own authority account, which publishes this checkout's lexicons/
+      # (lexicons.ts; the DID is fixed by its key), not through DNS.
+      PDS_LEXICON_AUTHORITY_DID: did:plc:zxl3d3wqblzzfduckntf6eoa
+      PDS_SERVICE_HANDLE_DOMAINS: .pds.habitat-e2e.dev
+      PDS_INVITE_REQUIRED: "false"
+      PDS_RATE_LIMITS_ENABLED: "false"
+      PDS_CRAWLERS: ""
+      # Throwaway secrets, for the test instance only.
+      PDS_JWT_SECRET: e2e-jwt-secret-0123456789abcdef
+      PDS_ADMIN_PASSWORD: e2e-admin-password
+      PDS_DPOP_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: 7ed17afd1a9ae5c1c9a2f6b0d3e5b4c8a1f2e3d4c5b6a79881726354453627a1
+      # The PDS fetches OAuth client metadata from pear and the web client, which
+      # are on the compose network behind the self-signed certificate.
+      PDS_DEV_MODE: "true"
+      PDS_DISABLE_SSRF_PROTECTION: "true"
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+      LOG_ENABLED: "true"
+    ports: ["3000"]
+    dns: [10.231.17.53]
+    volumes:
+      - pds-data:/pds
+      - ./certs:/certs:ro
+    depends_on:
+      plc: { condition: service_started }
+
+  # jetstream-spaces (https://github.com/bluesky-social/jetstream-spaces), the
+  # upstream archive and stream service for spaces, syncing spaces pear hosts:
+  # ../playwright/tests/jetstream-spaces.spec.ts plays the app that drives it. Keep the tag
+  # at the commit external/jetstream-spaces is pinned to.
+  #
+  # Its HTTP client only dials public addresses (loopback aside, which can't
+  # reach the other containers), so it is not on the default network, whose
+  # 10.x addresses it refuses. It sits alone with caddy and the DNS on `sync`,
+  # whose subnet is outside every reserved range, and the DNS answers it every
+  # name under the domain with caddy's address there.
+  jetstream-spaces:
+    image: ${JETSTREAM_SPACES_IMAGE:-ghcr.io/bluesky-social/jetstream-spaces:7916fc1dad4476a09818550f9e52c7899ec26946}
+    # The image only carries an amd64 manifest. On arm64 hosts Docker must be
+    # told to pull and emulate that variant (on amd64 this is a no-op).
+    platform: linux/amd64
+    command:
+      - --addr=0.0.0.0:3002
+      - --notification-listen=0.0.0.0:3004
+      # Pear sends confirmRegistration and notifySpaceUpdate here; caddy
+      # routes it to the notification listener.
+      - --public-origin=https://jetstream-spaces.habitat-e2e.dev
+      - --broker-token-file=/run/broker-token
+      - --plc-url=https://plc.habitat-e2e.dev
+      # Account lifecycle events: `account-stream` stands in for the public
+      # Jetstream (see there).
+      - --public-jetstream-url=https://account-stream.habitat-e2e.dev/
+      - --reconcile-interval=2s
+      - --log-level=debug
+    environment:
+      # Trusts the test bed's self-signed certificate.
+      SSL_CERT_FILE: /certs/cert.pem
+    # The app control socket and the event stream, for the test.
+    ports: ["3002"]
+    dns: [11.231.17.53]
+    volumes:
+      - ./certs:/certs:ro
+      - ./jetstream-spaces/broker-token:/run/broker-token:ro
+    networks:
+      sync:
+        ipv4_address: 11.231.17.20
+    depends_on:
+      caddy: { condition: service_started }
+      dns: { condition: service_started }
+      account-stream: { condition: service_started }
+
+  # Stands in for the public Jetstream, which jetstream-spaces must be
+  # connected to before it serves (jetstream-spaces/account-stream.mjs).
+  account-stream:
+    image: node:26-slim
+    command: ["node", "/srv/account-stream.mjs"]
+    volumes:
+      - ./jetstream-spaces/account-stream.mjs:/srv/account-stream.mjs:ro
+
+volumes:
+  pds-data:
+
+networks:
+  default:
+    # Fixed addresses for caddy and the wildcard DNS (see `dns`).
+    ipam:
+      config:
+        - subnet: 10.231.17.0/24
+  # Only caddy, the DNS and jetstream-spaces (see there). Any range outside
+  # the reserved ones works: nothing on it is reached from outside the test bed.
+  sync:
+    ipam:
+      config:
+        - subnet: 11.231.17.0/24
