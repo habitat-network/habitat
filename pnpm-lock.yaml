@@ -477,7 +477,7 @@ importers:
         version: 1.2.1(react@19.3.1)
       '@tanstack/react-ai-devtools':
         specifier: ^1.0.1
-        version: 1.0.1(@opentelemetry/api@1.10.0)(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.14)(zod@4.6.7)
+        version: 1.0.2(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.20)
       '@tanstack/react-devtools':
         specifier: 'catalog:'
         version: 0.10.15(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(csstype@3.2.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -5169,11 +5169,8 @@ packages:
   '@tanstack/ai-client@1.4.0':
     resolution: {integrity: sha512-crtxLXpUEUu3NwY60UzPY+Voc7uONxdDb/ZBYKFYv48xTvhwpblgjBPBcVttFNUQRzsyyXJZ1HcrWZQ4i954HA==}
 
-  '@tanstack/ai-devtools-core@1.0.1':
-    resolution: {integrity: sha512-XLlzw6XqPfqtR1E0E14ToVRIlNrKiX5iPsWPWz7InXetP1pDa2CP2X+j3WzUiIBsYIC+RS2Gz8C55g9+BAtqpA==}
-
-  '@tanstack/ai-event-client@1.1.0':
-    resolution: {integrity: sha512-g4ctAzbvC1CuAjjTnp8iH5hlnFzVPJybVhuRMItUb5ISC4bQsrhUyhrsZ4QHW1brEpaAhfdss+MpdWux+7glUw==}
+  '@tanstack/ai-devtools-core@1.1.2':
+    resolution: {integrity: sha512-T403IliFE1dQvGHp6JAMrymBAEySqY8TJXuvADBuNFcMbooUL1+gyq0LOx2eMRbTGLr3BTQbJ0QATtsj4zJ1lw==}
 
   '@tanstack/ai-event-client@1.2.0':
     resolution: {integrity: sha512-TvGe2ph27AiDjqCbERQu7ots/Q1E747JO5oPigw/t3wG0H9BRGmobPQGVI7ti4hjx3dcHTzOKgBweeyzTxQqRg==}
@@ -5317,8 +5314,8 @@ packages:
   '@tanstack/query-devtools@5.108.4':
     resolution: {integrity: sha512-jSlDCeqn2mqxsGeey4qtFIQlxZNWaKVu1x0wTAf86654rHuh6RLikAFrcDpaQ1EIKUYuL1/FxQtrzfGpd7TeFw==}
 
-  '@tanstack/react-ai-devtools@1.0.1':
-    resolution: {integrity: sha512-/F9/N/KJBM962XC619FqpHqBCY8D6/dnzLNOqU2ccV2g/wHvCk6k7AG8cR1/OzR4amQRxpVC+EPb5SNU1Qz4zQ==}
+  '@tanstack/react-ai-devtools@1.0.2':
+    resolution: {integrity: sha512-ZgSj7eZhd0/fNKOYV63c6l3BRQNpYQB5I9AHXkgn3mZWA1TWN6+b49jPyUAbEdRpKgLF4e8MAees6a/jgl+IZg==}
     peerDependencies:
       '@types/react': ^17.0.0 || ^18.0.0 || ^19.0.0
       react: ^17.0.0 || ^18.0.0 || ^19.0.0
@@ -10736,12 +10733,6 @@ packages:
   serialize-javascript@6.0.2:
     resolution: {integrity: sha512-Saa1xPByTTq2gdeFZYLLo+RFE35NHZkAbqZeWNd3BpzppeVisAqpDjcp8dyf6uIvEqJRd46jemmyA4iFIeVk8g==}
 
-  seroval-plugins@1.5.6:
-    resolution: {integrity: sha512-HXuLAX2pu/UByPpaeo/TaMfvMIi+1QqIoPJYCcAtU8QkVNwgR6MPlGuCQTErV1JwraaMbYaWVIBX7mppzGLATQ==}
-    engines: {node: '>=10'}
-    peerDependencies:
-      seroval: ^1.0
-
   seroval-plugins@1.6.12:
     resolution: {integrity: sha512-+reiwp/lYxiyctSrdvX7OQ1YLrcbWYgBiZrhSFL+V43b0/DGRLNVSDyZINbQe+tWplPOI2fw2dPrdv6hcc09kQ==}
     engines: {node: '>=10'}
@@ -10753,10 +10744,6 @@ packages:
     engines: {node: '>=20'}
     peerDependencies:
       seroval: ^1.8.0
-
-  seroval@1.5.6:
-    resolution: {integrity: sha512-rVQVWjjSvlINzaQPZH5JFqsqEsIWdTxY3iJZCnTL/5gQbXIRooVZKI60tVCkOVfzcRPejboxO2t0P89dg5mQaA==}
-    engines: {node: '>=10'}
 
   seroval@1.6.12:
     resolution: {integrity: sha512-CqbIVfk/7GL3ITwZI55lcPbpQbjHZ2DD5cUj4iH7E9YsCfHNJV1mx7yNp86Z84w5IpmkZZS/2s5vPOWmVWSdQg==}
@@ -10924,9 +10911,6 @@ packages:
   socks@2.8.9:
     resolution: {integrity: sha512-LJhUYUvItdQ0LkJTmPeaEObWXAqFyfmP85x0tch/ez9cahmhlBBLbIqDFnvBnUJGagb0JbIQrkBs1wJ+yRYpEw==}
     engines: {node: '>= 10.0.0', npm: '>= 3.0.0'}
-
-  solid-js@1.9.14:
-    resolution: {integrity: sha512-sAEXC0Kk0S1EDg+8ysEWJDbYhA3RRoEjwuySUGlKIemeo0I5YZfOyumNjNs9Sv3y2nmhD+0rW66ag2HsMuQiGQ==}
 
   solid-js@1.9.20:
     resolution: {integrity: sha512-7zEbPxRU5/hHX8O/rYtQ34p/wq44w09gv0u4+myOW5Ode8unKhoG5FbcGlqRXKqqDuDW9yOJ1OXoHgUUl/1f3Q==}
@@ -17154,28 +17138,21 @@ snapshots:
       - '@opentelemetry/api'
       - zod
 
-  '@tanstack/ai-devtools-core@1.0.1(@opentelemetry/api@1.10.0)(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)(zod@4.6.7)':
+  '@tanstack/ai-devtools-core@1.1.2(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)':
     dependencies:
-      '@tanstack/ai': 1.11.0(@opentelemetry/api@1.10.0)(zod@4.6.7)
-      '@tanstack/ai-event-client': 1.1.0
-      '@tanstack/devtools-ui': 0.5.3(csstype@3.2.3)(solid-js@1.9.14)
-      '@tanstack/devtools-utils': 0.7.2(@types/react@19.3.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.14)
+      '@tanstack/ai-event-client': 1.2.0
+      '@tanstack/devtools-ui': 0.5.3(csstype@3.2.3)(solid-js@1.9.20)
+      '@tanstack/devtools-utils': 0.7.2(@types/react@19.3.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.20)
       goober: 2.1.19(csstype@3.2.3)
-      solid-js: 1.9.14
+      solid-js: 1.9.20
     transitivePeerDependencies:
       - '@angular/core'
-      - '@opentelemetry/api'
       - '@types/react'
       - csstype
       - preact
       - react
       - svelte
       - vue
-      - zod
-
-  '@tanstack/ai-event-client@1.1.0':
-    dependencies:
-      '@tanstack/devtools-event-client': 0.4.4
 
   '@tanstack/ai-event-client@1.2.0':
     dependencies:
@@ -17266,21 +17243,21 @@ snapshots:
 
   '@tanstack/devtools-event-client@0.5.0': {}
 
-  '@tanstack/devtools-ui@0.5.3(csstype@3.2.3)(solid-js@1.9.14)':
+  '@tanstack/devtools-ui@0.5.3(csstype@3.2.3)(solid-js@1.9.20)':
     dependencies:
       clsx: 2.1.1
       dayjs: 1.11.23
       goober: 2.1.19(csstype@3.2.3)
-      solid-js: 1.9.14
+      solid-js: 1.9.20
     transitivePeerDependencies:
       - csstype
 
-  '@tanstack/devtools-utils@0.7.2(@types/react@19.3.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.14)':
+  '@tanstack/devtools-utils@0.7.2(@types/react@19.3.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.20)':
     optionalDependencies:
       '@types/react': 19.3.3
       preact: 10.29.8
       react: 19.3.1
-      solid-js: 1.9.14
+      solid-js: 1.9.20
 
   '@tanstack/devtools-vite@0.8.7(@emnapi/core@1.11.2)(@emnapi/runtime@1.11.3)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.101.3)(terser@5.49.0)(tsx@4.23.15)(yaml@2.9.0))':
     dependencies:
@@ -17351,21 +17328,19 @@ snapshots:
       solid-transition-group: 0.2.3(solid-js@1.9.20)
       superjson: 2.2.7
 
-  '@tanstack/react-ai-devtools@1.0.1(@opentelemetry/api@1.10.0)(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.14)(zod@4.6.7)':
+  '@tanstack/react-ai-devtools@1.0.2(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.20)':
     dependencies:
-      '@tanstack/ai-devtools-core': 1.0.1(@opentelemetry/api@1.10.0)(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)(zod@4.6.7)
-      '@tanstack/devtools-utils': 0.7.2(@types/react@19.3.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.14)
+      '@tanstack/ai-devtools-core': 1.1.2(@types/react@19.3.3)(csstype@3.2.3)(preact@10.29.8)(react@19.3.1)
+      '@tanstack/devtools-utils': 0.7.2(@types/react@19.3.3)(preact@10.29.8)(react@19.3.1)(solid-js@1.9.20)
       '@types/react': 19.3.3
       react: 19.3.1
     transitivePeerDependencies:
       - '@angular/core'
-      - '@opentelemetry/api'
       - csstype
       - preact
       - solid-js
       - svelte
       - vue
-      - zod
 
   '@tanstack/react-devtools@0.10.15(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(csstype@3.2.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
@@ -23536,10 +23511,6 @@ snapshots:
     dependencies:
       randombytes: 2.1.0
 
-  seroval-plugins@1.5.6(seroval@1.5.6):
-    dependencies:
-      seroval: 1.5.6
-
   seroval-plugins@1.6.12(seroval@1.6.12):
     dependencies:
       seroval: 1.6.12
@@ -23547,8 +23518,6 @@ snapshots:
   seroval-plugins@1.9.1(seroval@1.9.5):
     dependencies:
       seroval: 1.9.5
-
-  seroval@1.5.6: {}
 
   seroval@1.6.12: {}
 
@@ -23844,12 +23813,6 @@ snapshots:
     dependencies:
       ip-address: 10.5.0
       smart-buffer: 4.2.0
-
-  solid-js@1.9.14:
-    dependencies:
-      csstype: 3.2.3
-      seroval: 1.5.6
-      seroval-plugins: 1.5.6(seroval@1.5.6)
 
   solid-js@1.9.20:
     dependencies:
