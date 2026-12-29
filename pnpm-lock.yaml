@@ -47,7 +47,7 @@ catalogs:
       version: 0.8.7
     '@tanstack/pacer':
       specifier: ^0.23.0
-      version: 0.23.1
+      version: 0.23.2
     '@tanstack/react-devtools':
       specifier: ^0.10.8
       version: 0.10.15
@@ -695,7 +695,7 @@ importers:
         version: 0.3.1(@types/react@19.3.3)(react@19.3.1)
       '@tanstack/pacer':
         specifier: 'catalog:'
-        version: 0.23.1
+        version: 0.23.2
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.108.4(@types/react@19.3.3)(react@19.3.1)
@@ -5240,6 +5240,10 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
+  '@tanstack/devtools-event-client@0.5.2':
+    resolution: {integrity: sha512-FKOQ6l5f8W7NtV2E+lrzI3cShSP4zYGTjypI1Zf1dQChD0txt6i7/qpdS3q05Fcfqff29VD/WNFPnVO6lvxX4g==}
+    engines: {node: '>=18'}
+
   '@tanstack/devtools-ui@0.5.3':
     resolution: {integrity: sha512-iJjwWtdXhUGpeHyyW9+3NhXhmlVFhh3v3UBNKCouykG9UFXEtneVVNXgSRpd70DeYJFmvKOY19LafKRI5/cM7A==}
     engines: {node: '>=18'}
@@ -5307,8 +5311,8 @@ packages:
     peerDependencies:
       '@tanstack/ai': ^1.10.1
 
-  '@tanstack/pacer@0.23.1':
-    resolution: {integrity: sha512-ROZj19aPPGYebeRPhFZNRlqNaR2e4vkcLbgiXfbi5uJu8WiW/etsYmkcAcoSQRGOwGZbbioWRX7xssewDRVRhw==}
+  '@tanstack/pacer@0.23.2':
+    resolution: {integrity: sha512-phrgvcYtcrc9EQ01mL1paTrkchte0tra2tbJm1clSrvmedkUm6stM8kU5CRowvzw+q7aJxnPQ6KSsYPX9MX3jQ==}
     engines: {node: '>=20'}
 
   '@tanstack/query-core@5.108.4':
@@ -17266,6 +17270,8 @@ snapshots:
 
   '@tanstack/devtools-event-client@0.5.0': {}
 
+  '@tanstack/devtools-event-client@0.5.2': {}
+
   '@tanstack/devtools-ui@0.5.3(csstype@3.2.3)(solid-js@1.9.14)':
     dependencies:
       clsx: 2.1.1
@@ -17331,9 +17337,9 @@ snapshots:
       - ws
       - zod
 
-  '@tanstack/pacer@0.23.1':
+  '@tanstack/pacer@0.23.2':
     dependencies:
-      '@tanstack/devtools-event-client': 0.5.0
+      '@tanstack/devtools-event-client': 0.5.2
       '@tanstack/store': 0.11.2
 
   '@tanstack/query-core@5.108.4': {}
