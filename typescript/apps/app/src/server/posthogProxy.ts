@@ -1,5 +1,5 @@
 // Reverse proxy for PostHog, served by the /relay-7f3a/$ route (a zone trace
-// rule in terraform/cloudflare keeps it out of traces): the browser
+// rule in habitat-network/mono's terraform/cloudflare keeps it out of traces): the browser
 // SDK sends events and loads its lazy bundles from POSTHOG_PROXY_PATH on this
 // origin, and this forwards them to PostHog. Follows https://posthog.com/docs/advanced/proxy/cloudflare.
 import { POSTHOG_API_HOST, POSTHOG_PROXY_PATH } from "@/lib/posthogSettings";

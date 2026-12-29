@@ -93,7 +93,7 @@ services:
 
   # River's job dashboard over pear's Postgres. No host port is published;
   # reachable via Caddy at riverui.local.habitat.network. Keep the tag in step
-  # with terraform/pear/riverui.tf.
+  # with terraform/pear/riverui.tf in habitat-network/mono.
   riverui:
     image: ghcr.io/riverqueue/riverui:0.23.0
     environment:

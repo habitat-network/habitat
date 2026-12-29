@@ -63,10 +63,6 @@ cmd/pear/repo.db
 
 # UI MCP
 .playwright-mcp/
-# Terraform
-**/.terraform/
-*.tfstate*
-*.auto.tfvars
 
 # Playwright e2e output
 e2e/test-results/
