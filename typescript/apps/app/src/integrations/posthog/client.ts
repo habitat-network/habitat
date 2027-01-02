@@ -30,7 +30,12 @@ if (enabled) {
     capture_exceptions: true,
     // Session replay, with console logs.
     disable_session_recording: false,
-    enable_recording_console_log: true,
+    enable_recording_console_log: false,
+    session_recording: {
+      maskAllInputs: true,
+      maskTextSelector: '*',
+    },
+    mask_all_text: true,
   });
 }
 
